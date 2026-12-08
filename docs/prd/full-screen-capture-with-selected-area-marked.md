@@ -71,8 +71,9 @@ RFC-0003 budget so the wider frame does not become a wider bill.
   docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R1.md
   - Serves: the model having no context around the selection.
   - Gate: `cd shell/src-tauri && cargo test --lib overlay::tests::region_keeps_the_whole_display` → `1 passed`
-- [ ] R2 — When that frame is stored, the selection shall be marked — an outline plus a dimmed
-  area outside it — so the part the user pointed at is unmistakable.
+- [x] R2 — When that frame is stored, the selection shall be marked — an outline plus a dimmed
+  area outside it — so the part the user pointed at is unmistakable. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R2.md
   - Serves: nothing in the image saying where the user was pointing.
   - Gate: `cd shell/src-tauri && cargo test --lib overlay::tests::selection_is_marked_and_the_rest_dimmed` → `1 passed`
 - [ ] R3 — When the capture is shown in the timeline, its thumbnail shall still show the
@@ -108,6 +109,9 @@ blocker rather than ticking a box.
 
 ## 5. History
 
+- 2026-12-09 — R2 landed: `mark_selection` draws the overlay's own look on the stored frame
+  — `{colors.primary}` outline, `{colors.overlay-dim}` outside — and `region_marked_png` is
+  what `commit` stores.
 - 2026-12-09 — R1 landed: `overlay.rs` stores the whole frame through `region_frame_png`;
   `crop_rect` now only rejects a stray click and anchors the panel.
 - 2026-12-08 — PRD written from the crop at `overlay.rs:251-255` and the un-downscaled handoff
