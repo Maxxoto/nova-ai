@@ -1,7 +1,42 @@
-"""The in-memory adapter imports and is a concrete implementation of MemoryPort."""
+"""The in-memory adapter imports, fills MemoryPort, and clears a thread it is asked to."""
 
 import inspect
 from pathlib import Path
+
+from langgraph.checkpoint.base import empty_checkpoint
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+
+from app.adapters.memory.in_memory_adapter import InMemoryMemoryAdapter
+
+MESSAGES = [
+    {"role": "system", "content": "be brief"},
+    {"role": "user", "content": "my address is Jakarta"},
+]
+
+
+def build_adapter() -> tuple[InMemoryMemoryAdapter, InMemorySaver]:
+    """Build a real in-memory adapter, returning its checkpointer for seeding."""
+    saver = InMemorySaver()
+    adapter = InMemoryMemoryAdapter(
+        llm_client=object(),
+        thread_memory_saver=saver,
+        longterm_memory_store=InMemoryStore(),
+    )
+    return adapter, saver
+
+
+def seed_thread(saver: InMemorySaver, thread_id: str, messages) -> None:
+    """Write one thread's messages the way a running graph would."""
+    checkpoint = empty_checkpoint()
+    checkpoint["channel_values"] = {"messages": messages}
+    checkpoint["channel_versions"] = {"messages": 1}
+    saver.put(
+        {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}},
+        checkpoint,
+        {"source": "input", "step": 0},
+        {"messages": 1},
+    )
 
 
 def test_adapter_module_imports():
@@ -22,3 +57,14 @@ def test_adapter_is_a_concrete_memory_port():
 
     assert issubclass(InMemoryMemoryAdapter, MemoryPort)
     assert InMemoryMemoryAdapter.__abstractmethods__ == frozenset()
+
+
+async def test_clear_conversation_memory_clears_thread():
+    """A cleared thread must read back empty, not the history it was told to forget."""
+    adapter, saver = build_adapter()
+    seed_thread(saver, "thread-to-clear", MESSAGES)
+
+    assert await adapter.get_conversation_history("thread-to-clear") == MESSAGES
+
+    assert await adapter.clear_conversation_memory("thread-to-clear") is True
+    assert await adapter.get_conversation_history("thread-to-clear") is None

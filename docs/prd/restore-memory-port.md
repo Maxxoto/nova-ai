@@ -66,10 +66,11 @@ are untouched, and a second clear still reports success.
   - Serves: the import failure above.
   - Gate: `uv run python -c "from app.adapters.memory.in_memory_adapter import InMemoryMemoryAdapter"` → exit 0
   · evidence: docs/evidence/2026-12-08/restore-memory-port/R2.md
-- [ ] R3 — When `clear_conversation_memory(thread_id)` returns, `get_conversation_history(thread_id)`
+- [x] R3 — When `clear_conversation_memory(thread_id)` returns, `get_conversation_history(thread_id)`
   shall return `None`.
   - Serves: "cleared" must mean cleared.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k clears_thread` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R3.md
 - [ ] R4 — When one thread is cleared, the adapter shall not change any other thread's
   history.
   - Serves: clearing must not destroy unrelated context.
@@ -97,3 +98,8 @@ are untouched, and a second clear still reports success.
 - 2026-12-08 — R2 done: the adapter's import already resolved once R1 restored the port,
   so the run only pinned it — `tests/unit/test_memory_adapter.py` fails on the pre-R1 tree
   and passes now, and `InMemoryMemoryAdapter` is a concrete `MemoryPort`.
+- 2026-12-08 — R3 done: `clear_conversation_memory` deletes the thread through
+  `InMemorySaver.delete_thread` and verifies the thread reads back empty, and
+  `get_conversation_history` now resolves `channel_values["messages"]` — the read that the
+  checkpointer actually returns — so a cleared thread is observable instead of always
+  `None`.
