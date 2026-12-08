@@ -110,10 +110,11 @@ record an abort marker instead of an answer, which is never restored as context.
   - Serves: a window whose size is unbounded by tokens and whose answers stop mid-sentence.
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k episodic_window_is_bounded_and_whole` → `1 passed`
   - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R3.md
-- [ ] R4 — When a turn is aborted, the session shall record an abort marker with no answer
+- [x] R4 — When a turn is aborted, the session shall record an abort marker with no answer
   text, and a later process shall not offer that turn as conversation context.
   - Serves: an answer the user rejected coming back as context after a restart.
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k aborted_turn_is_marked_and_never_restored` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R4.md
 
 ### Baseline gate
 
@@ -147,3 +148,11 @@ prints `GATE: PASS`.
   keeps the newest turns whole, drops older ones entire and names how many did not fit; the
   `turn['a'][:400]` cut is gone, so no answer reaches the model as a fragment. Gate:
   `75 passed`, `GATE: PASS`.
+- 2026-12-09 — R4 landed: an aborted turn is recorded as a marker, never as an answer. The
+  session keeps the question and its captures, the assistant record carries `aborted: true`
+  and `[aborted by user: no answer]`, and `_restore_turns` skips it, so a restarted process
+  does not offer the rejected turn as context. `_record_abort` covers the paths Esc actually
+  takes — mid-stream, before the tool loop, and the task cancellation in `_run_ask` — and
+  `_turn_recorded` keeps one turn to one record. `Message.aborted` / `add_message(aborted=)`
+  make the marker structured rather than inferred from text. Gate: `77 passed`,
+  `GATE: PASS`.

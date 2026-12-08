@@ -61,6 +61,13 @@ _DIGEST_CAP_CHARS = 1600
 # shell already hands the sidecar, so a respawned brain resumes the same thread.
 _SESSION_KEY = "panel:desktop"
 
+# A turn the user stopped is still a turn: it is recorded so the file says what
+# happened, but its answer was rejected, so the record is this marker and never
+# the answer text. Restoring skips it (`aborted`), because context the user
+# stopped must not shape the next answer.
+_ABORT_MARKER = "[aborted by user: no answer]"
+_ABORT_MARKERS = frozenset({_ABORT_MARKER})
+
 # RFC-0007 §4.2 layer 4 gives the episodic window a soft cap of ~1200 tokens;
 # at roughly four characters per token that is 4800 characters. The cap is soft:
 # the newest turn is always kept, and a turn is kept whole or dropped whole.
@@ -107,6 +114,9 @@ class SidecarServer:
         self._upstream_seq = 0
         self._turns: deque[dict[str, str]] = deque(maxlen=6)
         self._sessions: SessionManager | None = None
+        # One turn is recorded once: a finished answer or an abort marker, never
+        # both, however many abort paths (stream, tool loop, cancellation) fire.
+        self._turn_recorded = False
         self._script_cursor = 0
         self._latencies: deque[float] = deque(maxlen=200)
         self._ask_started = 0.0
@@ -285,7 +295,8 @@ class SidecarServer:
             if message.role == "user":
                 question = message.content
             elif message.role == "assistant" and question is not None:
-                self._turns.append({"q": question, "a": message.content})
+                if not message.aborted and message.content not in _ABORT_MARKERS:
+                    self._turns.append({"q": question, "a": message.content})
                 question = None
         if self._turns:
             LOG.info(
@@ -302,11 +313,14 @@ class SidecarServer:
 
         The thread is the one thing a restart must not take: the next process
         reads this file at startup, so a follow-up keeps its antecedent. A turn
-        the user stopped is not a finished turn and is never written. A write
-        that fails is reported, never silent, and never eats an answer that has
-        already been streamed.
+        the user stopped is not a finished turn: it is recorded as an abort
+        marker instead, with no answer text. A write that fails is reported,
+        never silent, and never eats an answer that has already been streamed.
         """
         if self._abort.is_set():
+            # Esc reached us before this turn settled: the answer is rejected,
+            # so the session says so and keeps none of its text.
+            self._record_abort(params)
             return
         if not params.transcript.strip() or not answer.strip():
             return
@@ -318,8 +332,33 @@ class SidecarServer:
             )
             session.add_message("assistant", answer, memory_refs=memory_refs or [])
             store.save(session)
+            self._turn_recorded = True
         except Exception as exc:  # noqa: BLE001 — the answer already streamed
             LOG.warning("turn not written to %s: %s", _SESSION_KEY, exc)
+
+    def _record_abort(self, params: AskParams) -> None:
+        """Record a turn the user stopped, as a marker and never as an answer.
+
+        Esc is a rejection, not an absence: without a record the file cannot say
+        the turn happened at all, and a partial answer written before the abort
+        landed would be restored as finished context. The question and its
+        captures are kept, the answer is not, and ``aborted`` tells the next
+        process to leave the turn out of the thread. At most one record per
+        turn: a turn that already settled is left alone.
+        """
+        if self._turn_recorded or not params.transcript.strip():
+            return
+        try:
+            store = self._session_store()
+            session = store.get_or_create(_SESSION_KEY)
+            session.add_message(
+                "user", params.transcript, capture_ids=list(params.capture_ids)
+            )
+            session.add_message("assistant", _ABORT_MARKER, aborted=True)
+            store.save(session)
+            self._turn_recorded = True
+        except Exception as exc:  # noqa: BLE001 — the turn already settled for the user
+            LOG.warning("abort not written to %s: %s", _SESSION_KEY, exc)
 
     def _build_registry(self, tracker: dict[str, float]) -> Any:
         """Shell tools + the repo's file/web/shell tools, sandboxed to a workspace.
@@ -642,6 +681,7 @@ class SidecarServer:
 
     async def _agent_answer(self, params: AskParams, answer_id: str) -> str | None:
         self._ask_started = time.monotonic()
+        self._turn_recorded = False
         self._timing = {"retrieval": 0.0, "tools": 0.0, "llm": 0.0, "steps": 0.0}
         LOG.info(
             "ask %s | transcript=%r captures=%d",
@@ -695,6 +735,9 @@ class SidecarServer:
         messages = await self._build_messages(params, memory_hits)
         self._timing["retrieval"] = (time.monotonic() - retrieval_t0) * 1000
         if self._abort.is_set():
+            # Esc before the loop started: nothing streamed, but the turn still
+            # happened and the session records that it was stopped.
+            self._record_abort(params)
             return None
 
         registry = self._build_registry(self._timing)
@@ -757,7 +800,12 @@ class SidecarServer:
             )
             if len(self._latencies) % 10 == 0:
                 self._log_latency_summary()
-        return None if self._abort.is_set() else text
+        if self._abort.is_set():
+            # Esc after the loop returned, or a loop that stopped with no text:
+            # the turn is settled as stopped, and its text is never the answer.
+            self._record_abort(params)
+            return None
+        return text
 
     def _log_latency_summary(self) -> None:
         def pct(values: list[float], p: float) -> float:
@@ -858,6 +906,9 @@ class SidecarServer:
                 return
             answer = await self._agent_answer(params, answer_id)
             if answer is None:
+                # `_agent_answer` records the abort for the paths it owns; this
+                # covers the abort that lands between its record and its return.
+                self._record_abort(params)
                 await self._send_aborted(request_id)
                 return
             await self._send(
@@ -875,7 +926,9 @@ class SidecarServer:
             # Esc cancels this task inside an await (an LLM call, an upstream
             # reply): the shell still holds the request id, so it is answered
             # here. Shielded, because this reply must survive the cancellation
-            # that is unwinding the rest of the turn.
+            # that is unwinding the rest of the turn. The turn is recorded as
+            # aborted first, so the stopped ask is not lost with its text.
+            self._record_abort(params)
             await asyncio.shield(self._send_aborted(request_id))
             raise
         except Exception as exc:

@@ -13,6 +13,8 @@ import io
 import json
 from pathlib import Path
 
+import pytest
+
 from app.interfaces.sidecar.envelopes import AskParams
 
 _HITS = [
@@ -194,4 +196,140 @@ def test_episodic_window_is_bounded_and_whole(tmp_path: Path, monkeypatch) -> No
     # A dropped turn is named, so a missing thread is never read as an empty one.
     assert "did not fit" in block, (
         f"the window silently dropped turns instead of saying so: {block[-120:]!r}"
+    )
+
+
+def test_aborted_turn_is_marked_and_never_restored(tmp_path: Path, monkeypatch) -> None:
+    """R4: a stopped turn leaves a marker, never an answer, and is not context.
+
+    Esc lands while the second answer is on the wire. The turn used to vanish
+    from the session entirely, so nothing recorded that the user stopped it; and
+    an answer that had already been appended was restored by the next process as
+    conversation the user rejected. The file is observed directly, and the
+    restart is observed the way the model sees it: in the episodic block and in
+    the next ask's system prompt.
+    """
+    first = _server(tmp_path, monkeypatch)
+    kept = asyncio.run(_ask(first, "my exam is on Friday", ["cap_a1"], "ans_1"))
+    assert kept, "the kept turn must exist before the aborted one is judged"
+
+    streamed: list[str] = []
+
+    async def stream_then_abort(answer_id: str, text: str) -> None:
+        streamed.append(text)
+        first._abort.set()  # Esc arrives before this turn settles
+
+    # A distinct answer for the stopped turn: with the same offline answer as the
+    # kept turn, "the rejected text is absent" would hold for the wrong reason.
+    monkeypatch.delenv("RUOXI_OFFLINE", raising=False)
+    monkeypatch.setenv("RUOXI_LLM_MOCK", "1")
+    first._stream_text = stream_then_abort  # type: ignore[method-assign]
+    first._abort.clear()
+    stopped = asyncio.run(
+        _ask(first, "forget that, show me my notes", ["cap_a2"], "ans_2")
+    )
+    assert stopped is None, "the aborted turn did not settle as aborted"
+    assert streamed, "the stopped answer never streamed, so nothing was rejected"
+    stopped_answer = streamed[-1]
+    assert stopped_answer != kept, "the stopped answer repeats the kept one"
+
+    session_path = tmp_path / "sessions" / "panel_desktop.json"
+    stored = json.loads(session_path.read_text(encoding="utf-8"))
+    messages = stored["messages"]
+    assert [m["role"] for m in messages] == [
+        "user",
+        "assistant",
+        "user",
+        "assistant",
+    ], messages
+
+    question, marker = messages[2], messages[3]
+    assert question["content"] == "forget that, show me my notes"
+    assert question["capture_ids"] == ["cap_a2"], (
+        "the aborted turn must still name the captures it carried"
+    )
+    assert marker["aborted"] is True, (
+        f"the aborted turn left no abort marker: {marker}"
+    )
+    assert stopped_answer not in str(marker["content"]), (
+        "the stop marker carries the rejected answer's text"
+    )
+    assert stopped_answer not in json.dumps(stored, ensure_ascii=False), (
+        "the rejected answer was recorded as session text"
+    )
+
+    # The shell respawns the brain: the stopped turn must not be offered back.
+    restarted = _server(tmp_path, monkeypatch)
+    assert list(restarted._turns) == [{"q": "my exam is on Friday", "a": kept}], (
+        f"the aborted turn came back as conversation context: {restarted._turns}"
+    )
+
+    block = restarted._episodic_block()
+    assert "my exam is on Friday" in block, (
+        f"the kept turn must still be restored: {block!r}"
+    )
+    assert "forget that, show me my notes" not in block, (
+        f"the aborted question is context again: {block!r}"
+    )
+
+    system = asyncio.run(
+        restarted._build_messages(
+            AskParams(transcript="and what about Thursday?", capture_ids=[])
+        )
+    )[0]["content"]
+    assert "my exam is on Friday" in str(system), (
+        "the kept turn must still reach the next ask's prompt"
+    )
+    assert "forget that, show me my notes" not in str(system), (
+        "the aborted turn shaped the next ask's prompt"
+    )
+    assert stopped_answer not in str(system), (
+        "the rejected answer reached the next ask as context"
+    )
+
+
+def test_cancelled_turn_is_marked(tmp_path: Path, monkeypatch) -> None:
+    """R4, the path Esc actually takes: the ask task is cancelled mid-stream.
+
+    ``session.abort`` cancels the in-flight task, so the turn is torn down inside
+    an await and never reaches the end of ``_agent_answer``. The marker has to be
+    written from that path too, or the abort that matters most leaves no record.
+    """
+    server = _server(tmp_path, monkeypatch)
+    started = asyncio.Event()
+
+    async def blocking_stream(answer_id: str, text: str) -> None:
+        started.set()
+        await asyncio.Event().wait()  # never returns; the abort cancels it
+
+    server._stream_text = blocking_stream  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        task = asyncio.create_task(
+            server._run_ask(
+                1,
+                "ans_1",
+                AskParams(transcript="show me my notes", capture_ids=["cap_b1"]),
+            )
+        )
+        server._ask_task = task
+        await started.wait()
+        server._abort.set()
+        server._cancel_ask()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+
+    stored = json.loads(
+        (tmp_path / "sessions" / "panel_desktop.json").read_text(encoding="utf-8")
+    )
+    question, marker = stored["messages"][-2:]
+    assert question["content"] == "show me my notes"
+    assert question["capture_ids"] == ["cap_b1"]
+    assert marker["aborted"] is True, (
+        f"the cancelled turn left no abort marker: {marker}"
+    )
+    assert "Offline" not in str(marker["content"]), (
+        "the cancelled turn recorded answer text"
     )
