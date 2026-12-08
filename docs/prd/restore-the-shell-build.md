@@ -147,9 +147,9 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
     shell/src-tauri/resources/brain/brain`, the same command prints `package: ready` and
     `exit=0`; `python3 -c 'import json,sys; c=json.load(open("shell/src-tauri/tauri.conf.json"));
     sys.exit(0 if "resources" not in c["bundle"] else 1)'` → exit 0
-- [ ] R4 — When the repository gate runs, it shall run the shell's Rust library suite and
+- [x] R4 — When the repository gate runs, it shall run the shell's Rust library suite and
   report its result, so a `shell` requirement is never ticked against a crate that does not
-  compile.
+  compile. · evidence: docs/evidence/2026-12-09/restore-the-shell-build/R4.md
   - Serves: `scripts/autonomy/gate.sh` printing `GATE: PASS` while the Rust crate is
     unbuildable.
   - Gate: `bash scripts/autonomy/gate.sh` → a `rust: 120 passed` line followed by
@@ -173,6 +173,12 @@ above as well; R3's script is bash and needs no build.
 
 ## 5. History
 
+- 2026-12-09 — R4 landed: `scripts/autonomy/rust-gate.sh` runs `cargo test --lib` in
+  `shell/src-tauri` and prints `rust: 120 passed`, and `gate.sh` calls it before
+  `GATE: PASS`, so a compile error, a failing test or a missing toolchain now fails the
+  repository gate instead of hiding behind it. `$CARGO` overrides the binary, which is how
+  `tests/unit/test_rust_gate.py` exercises the passing, failing, non-compiling and
+  no-toolchain paths without a build.
 - 2026-12-09 — R3 landed: `scripts/package-shell.sh` checks the frozen brain before it
   does anything (`package: missing shell/src-tauri/resources/brain/brain`, exit 1, or
   `package: ready`, exit 0) and bundles with `tauri.bundle.conf.json`, the only config that
