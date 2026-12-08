@@ -58,24 +58,29 @@ are untouched, and a second clear still reports success.
 
 ## 3. Requirements
 
-- [ ] R1 — When the application imports the memory port, the module shall resolve from
+- [x] R1 — When the application imports the memory port, the module shall resolve from
   `src/app/domain/ports/memory_port.py` with the abstract methods the adapter implements.
   - Serves: the import failure above.
   - Gate: `uv run python -c "from app.domain.ports.memory_port import MemoryPort"` → exit 0
-- [ ] R2 — When the application imports the adapter, the import shall succeed.
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R1.md
+- [x] R2 — When the application imports the adapter, the import shall succeed.
   - Serves: the import failure above.
   - Gate: `uv run python -c "from app.adapters.memory.in_memory_adapter import InMemoryMemoryAdapter"` → exit 0
-- [ ] R3 — When `clear_conversation_memory(thread_id)` returns, `get_conversation_history(thread_id)`
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R2.md
+- [x] R3 — When `clear_conversation_memory(thread_id)` returns, `get_conversation_history(thread_id)`
   shall return `None`.
   - Serves: "cleared" must mean cleared.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k clears_thread` → `1 passed`
-- [ ] R4 — When one thread is cleared, the adapter shall not change any other thread's
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R3.md
+- [x] R4 — When one thread is cleared, the adapter shall not change any other thread's
   history.
   - Serves: clearing must not destroy unrelated context.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k isolates_other_threads` → `1 passed`
-- [ ] R5 — When a thread is cleared twice, the adapter shall return `True` both times.
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R4.md
+- [x] R5 — When a thread is cleared twice, the adapter shall return `True` both times.
   - Serves: idempotence, so a retry after a crash cannot fail the caller.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k is_idempotent` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R5.md
 
 ### Baseline gate
 
@@ -90,3 +95,23 @@ are untouched, and a second clear still reports success.
 ## 5. History
 
 - 2026-12-08 — PRD written from the failing import and the author's `TODO: IMPLEMENT LATER`.
+- 2026-12-08 — R1 done: `src/app/domain/ports/memory_port.py` restores the four abstract
+  methods the adapter implements; `tests/unit/test_memory_port.py` covers the module
+  location, the method set and abstract instantiation.
+- 2026-12-08 — R2 done: the adapter's import already resolved once R1 restored the port,
+  so the run only pinned it — `tests/unit/test_memory_adapter.py` fails on the pre-R1 tree
+  and passes now, and `InMemoryMemoryAdapter` is a concrete `MemoryPort`.
+- 2026-12-08 — R3 done: `clear_conversation_memory` deletes the thread through
+  `InMemorySaver.delete_thread` and verifies the thread reads back empty, and
+  `get_conversation_history` now resolves `channel_values["messages"]` — the read that the
+  checkpointer actually returns — so a cleared thread is observable instead of always
+  `None`.
+- 2026-12-08 — R4 done: `test_clear_conversation_memory_isolates_other_threads` seeds two
+  threads, clears one and asserts the other still reads back its own messages. The
+  adapter needed no change (`InMemorySaver.delete_thread` is per-thread); the requirement
+  pins it, and the gate command exits 5 on the tree without the test.
+- 2026-12-08 — R5 done: `test_clear_conversation_memory_is_idempotent` clears one thread
+  twice and asserts `True` both times. The adapter needed no change
+  (`InMemorySaver.delete_thread` accepts an already-dropped thread, verified for a thread
+  that never existed), so the requirement pins it; the test fails against a
+  non-idempotent adapter, which was demonstrated by a temporary mutation and reverted.
