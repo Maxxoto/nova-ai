@@ -85,10 +85,11 @@ aborted turn appends nothing to the session history.
 
 ## 3. Requirements
 
-- [ ] R1 — When `session.abort` arrives while a turn is running, no new tool step shall start
+- [x] R1 — When `session.abort` arrives while a turn is running, no new tool step shall start
   for that turn.
   - Serves: tool effects the user cancelled still executing.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k abort_stops_new_tool_steps` → `1 passed`
+  - evidence: docs/evidence/2026-12-08/abort-cancels-the-turn/R1.md
 - [ ] R2 — When `session.abort` arrives during an in-flight LLM call, the ask shall settle
   with the `ABORTED` error without waiting for that call to return.
   - Serves: Esc holding the turn open for the rest of the provider call.
@@ -115,3 +116,5 @@ prints `GATE: PASS`.
 
 - 2026-12-08 — PRD written from the measurement above (Esc during the first LLM call: 2.06s
   tail, one tool step, one extra LLM call, one aborted turn kept in history).
+- 2026-12-08 — R1 done: `run_tool_loop` takes a `should_stop` check and the sidecar passes
+  `self._abort.is_set`, so an abort mid-turn starts no further tool step.

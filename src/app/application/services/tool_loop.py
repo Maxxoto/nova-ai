@@ -15,6 +15,7 @@ logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[str], Awaitable[None]]
 ToolResultCallback = Callable[[str, str], Awaitable[None]]
+StopCheck = Callable[[], bool]
 
 
 def _parse_arguments(raw: Any) -> Dict[str, Any]:
@@ -47,6 +48,7 @@ async def run_tool_loop(
     on_progress: Optional[ProgressCallback] = None,
     on_tool_result: Optional[ToolResultCallback] = None,
     wrap_up_on_exhaustion: bool = False,
+    should_stop: Optional[StopCheck] = None,
 ) -> Tuple[Optional[str], List[str]]:
     """Run the tool-calling loop and return (final_content, tools_used).
 
@@ -56,6 +58,11 @@ async def run_tool_loop(
     (the sidecar guards citations from it). With `wrap_up_on_exhaustion`, an
     exhausted budget gets one final tools-disabled turn asking the model to
     answer from what it has, instead of the canned apology.
+
+    `should_stop` is the caller's cancellation check (the sidecar's Esc): it is
+    tested before each LLM call and before each tool execution, and a loop that
+    sees it stop returns `(None, tools_used)` so the caller can settle the turn
+    as aborted instead of finishing work the user cancelled.
     """
     iteration = 0
     tools_used: List[str] = []
@@ -63,6 +70,10 @@ async def run_tool_loop(
 
     while iteration < max_iterations:
         iteration += 1
+
+        if should_stop is not None and should_stop():
+            logger.info("Agent loop stopped by caller before iteration %d", iteration)
+            return None, tools_used
 
         tool_definitions = tool_registry.get_definitions()
 
@@ -127,6 +138,10 @@ async def run_tool_loop(
             if not tool_name:
                 logger.warning(f"Skipping tool call with no name: {tc}")
                 continue
+
+            if should_stop is not None and should_stop():
+                logger.info(f"Agent loop stopped by caller before tool: {tool_name}")
+                return None, tools_used
 
             if on_progress is not None:
                 try:

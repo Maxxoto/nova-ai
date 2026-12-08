@@ -466,6 +466,65 @@ def test_agent_loop_runs_tool_then_answers(tmp_path: Path) -> None:
             sidecar.close()
 
 
+def test_abort_stops_new_tool_steps(tmp_path: Path) -> None:
+    """R1: an abort that lands mid-turn starts no further tool step.
+
+    The script asks for a tool on turn 1 and again on turn 2. The test holds the
+    first tool's upstream reply, sends `session.abort` while it is in flight,
+    then releases it. A loop that ignores the abort runs the second tool step;
+    the requirement is that neither it nor a second LLM call happens.
+    """
+    script = _script_file(tmp_path, [
+        {"content": "", "tool_calls": [
+            {"id": "c1", "name": "memory_search", "arguments": "{\"query\": \"first\"}"}
+        ]},
+        {"content": "", "tool_calls": [
+            {"id": "c2", "name": "memory_search", "arguments": "{\"query\": \"second\"}"}
+        ]},
+        {"content": "never reached", "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do you know about krebs", "capture_ids": []},
+        })
+        queries: list[str] = []
+        aborted = False
+        final: dict[str, object] | None = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            elif msg.get("method") == "memory.search":
+                query = str(msg["params"].get("query"))
+                queries.append(query)
+                if query == "first" and not aborted:
+                    # Esc lands while the first tool step is still in flight.
+                    sidecar.send({"jsonrpc": "2.0", "id": 3,
+                                  "method": "session.abort", "params": {}})
+                    aborted = True
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": []})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert aborted, "the test never got to press Esc mid-turn"
+        assert "second" not in queries, f"a tool step started after the abort: {queries}"
+        assert final is not None, "the aborted ask never settled"
+        error = final.get("error")
+        assert isinstance(error, dict) and error["code"] == -32000  # ABORTED
+    finally:
+        sidecar.close()
+
+
 def test_tool_found_citation_survives(tmp_path: Path) -> None:
     """R1: an id a memory_search returned during the loop is not fabricated.
 

@@ -605,6 +605,7 @@ class SidecarServer:
             on_progress=self._progress_callback(answer_id),
             on_tool_result=_record_tool_result,
             wrap_up_on_exhaustion=True,
+            should_stop=self._abort.is_set,
         )
         self._timing["llm"] = max(
             0.0, (time.monotonic() - loop_started) * 1000 - self._timing.get("tools", 0.0)
