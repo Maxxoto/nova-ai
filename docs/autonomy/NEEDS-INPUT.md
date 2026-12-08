@@ -14,3 +14,36 @@ issue:
 - a `notarytool` credential set (Apple ID, team id, app-specific password).
 
 No code change can substitute for either.
+
+## 2026-12-08 — no feature can be cut from `stage` until the backlog PR merges
+
+`bash scripts/autonomy/start-feature.sh restore-memory-port` exits 6 and no run can reach a
+requirement:
+
+```
+start-feature: cutting feat/restore-memory-port from origin/stage
+Switched to a new branch 'feat/restore-memory-port'
+start-feature: docs/prd/restore-memory-port.md is not on feat/restore-memory-port - merge the backlog PR into stage first
+```
+
+`origin/stage` carries nothing the loop needs — not the backlog, not the contract, not the
+scripts:
+
+```
+$ git ls-tree -r --name-only origin/stage | grep -E 'docs/prd|scripts/autonomy|docs/autonomy' | wc -l
+       0
+```
+
+`docs/prd/`, `docs/autonomy/` and `scripts/autonomy/` exist only on `chore/autonomy-loop`,
+which is open as **PR #8** (`chore(autonomy): scheduled feature loop with per-feature
+branches and PRs to stage`) — `mergeable: MERGEABLE`, `mergeStateStatus: CLEAN`, review
+requested from `Maxxoto`, no review yet.
+
+**Ask:** merge PR #8 into `stage`.
+
+The loop never merges a pull request, so it cannot clear this itself, and the blocker is not
+a requirement: marking requirements `(blocked: …)` would outlive the merge and strand them.
+Per `docs/autonomy/LOOP.md` a feature whose base does not carry it is skipped, not
+force-carried, so the run records the blocker here and stops. Nothing else needs to change:
+the next run cuts from a `stage` that carries the PRD and starts at R1 of
+`docs/prd/restore-memory-port.md`.
