@@ -396,6 +396,9 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
         .app_data_dir()
         .map_err(|e| format!("overlay: app data dir: {e}"))?;
     let store = crate::capture_store::CaptureStore::open(&data_dir).map_err(|e| e.to_string())?;
+    // A region capture is an insert like any other: it trims to the retention
+    // policy the person configured, read now rather than at app start.
+    store.set_policy(crate::settings::load(app).retention_policy());
     let (record, _created) = store
         .insert(&crate::capture::to_new_capture(captured))
         .map_err(|e| e.to_string())?;

@@ -117,30 +117,30 @@ is never above its quota by more than the one capture that was just written.
 
 ## 3. Requirements
 
-- [ ] R1 — When `settings.json` carries no retention keys, the loaded settings
+- [x] R1 — When `settings.json` carries no retention keys, the loaded settings
   shall present `retention_days: null` and a quota of 5 368 709 120 bytes, and
   a file written before these keys existed shall load with those defaults
-  rather than fail.
+  rather than fail. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R1.md
   - Serves: the cap that exists only in an RFC.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::retention_defaults_keep_everything_under_a_five_gib_cap` → `1 passed`
-- [ ] R2 — When a retention window is configured, the planner shall select
+- [x] R2 — When a retention window is configured, the planner shall select
   every capture older than that window and no capture inside it, and shall
-  never select a capture whose `retention` is `pinned`.
+  never select a capture whose `retention` is `pinned`. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R2.md
   - Serves: the capture from 2026-09-30 that no mechanism will ever remove.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_retention_window_selects_only_older_unpinned_captures` → `1 passed`
-- [ ] R3 — When the store's bytes exceed the quota, the planner shall select
+- [x] R3 — When the store's bytes exceed the quota, the planner shall select
   the oldest unpinned captures until the remaining bytes fit under the quota
-  and no further, and shall select nothing when the store already fits.
+  and no further, and shall select nothing when the store already fits. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R3.md
   - Serves: the unbounded store behind the Settings window's growing total.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::the_planner_trims_the_oldest_until_the_store_fits` → `1 passed`
-- [ ] R4 — When `trim` runs, it shall delete the image file, the JSON sidecar
+- [x] R4 — When `trim` runs, it shall delete the image file, the JSON sidecar
   and the index row of every capture the plan names, leave every other capture
-  and its file in place, and return the ids it removed.
+  and its file in place, and return the ids it removed. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R4.md
   - Serves: a trim that reports what it took, so a notice and the memory-ref sweep can follow it.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids` → `1 passed`
-- [ ] R5 — When a capture is inserted and the store is over its policy, the
+- [x] R5 — When a capture is inserted and the store is over its policy, the
   insert shall trim before it returns, keeping the capture just written, so the
-  store never holds a whole capture more than the quota allows.
+  store never holds a whole capture more than the quota allows. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R5.md
   - Serves: a cap that only holds if something remembers to run.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_trims_what_the_policy_selects` → `1 passed`
 
@@ -173,6 +173,36 @@ above is a narrower run of the same suite.
 
 ## 5. History
 
+- 2026-12-09 — R5 landed: `CaptureStore` carries the `RetentionPolicy` it trims to
+  (`set_policy` / `policy`, defaulting to keep-everything under
+  `settings::DEFAULT_QUOTA_BYTES`), `insert` runs the trim after the row lands and before
+  it returns, and `trim_locked` takes the capture just written as `keep`, so a cap below
+  one capture leaves the newest one in place instead of emptying the store. `Settings`
+  grew `retention_policy()` and both capture flows — the hotkey worker and the region
+  overlay — hand the store the policy they read, so a quota or window saved in Settings
+  bounds the next capture rather than the next launch. The tray notice RFC-0003:133 asks
+  for is still unbuilt; the ids `trim` returns are its input.
+- 2026-12-09 — R4 landed: `CaptureStore::trim(policy, now_ms)` reads the timeline
+  and each record's on-disk image size, asks `plan_trim` what the policy
+  selects, then deletes those captures' image, JSON sidecar and index row
+  through a statement keyed on the capture id, leaving every capture the plan
+  does not name untouched, and returns the plan's ids oldest first. `insert`
+  does not call it yet; the policy is still read by no caller, which is R5.
+- 2026-12-09 — R3 landed: `plan_trim(records, sizes, policy, now_ms)` takes each
+  record's image size and enforces `quota_bytes` after the window pass — the
+  oldest unpinned captures go until what is left fits, and no further; a pinned
+  capture is never selected but its bytes still count, so a store pinned past
+  its quota reports every unpinned capture it can remove instead of claiming to
+  fit. R2's test passes one size per record with the quota disabled.
+- 2026-12-09 — R2 landed: `RetentionPolicy { window_days, quota_bytes }` and a pure
+  `plan_trim(records, policy, now_ms)` that returns the captures older than
+  `window_days`, oldest first, never one inside the window and never one whose
+  `retention` is `pinned`; `window_days: None` selects nothing. The quota pass is
+  R3, so the function documents that it does not enforce `quota_bytes` yet.
+- 2026-12-09 — R1 landed: `Settings` carries `retention_days` (absent = `null`) and
+  `quota_gb` (absent = 5), with `quota_bytes()` reading the cap as 5 368 709 120
+  bytes and a zero/NaN quota normalizing to it; a `settings.json` without the keys
+  keeps its other choices.
 - 2026-12-09 — PRD written: the 5 GB soft cap in RFC-0003 §4.7 has no code,
   measured against a live store that already holds 39.1 MB across 11 captures
   and reaches back to 2026-09-30.

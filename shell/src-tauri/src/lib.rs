@@ -380,9 +380,14 @@ fn capture_worker(
         }
     };
     while let Ok(intent) = intents.recv() {
+        // The policy is read per intent, not once at start: a tighter cap saved
+        // in Settings has to bound the very next capture, and the store only
+        // trims through the policy it holds.
+        let current = settings::load(&handle);
+        store.set_policy(current.retention_policy());
         let result = match intent {
             hotkeys::CaptureIntent::Fullscreen => {
-                capture::capture_fullscreen(settings::load(&handle).fullscreen_display_id)
+                capture::capture_fullscreen(current.fullscreen_display_id)
             }
             hotkeys::CaptureIntent::Window => capture::capture_window(std::process::id()),
             hotkeys::CaptureIntent::Region => match overlay::start(&handle) {

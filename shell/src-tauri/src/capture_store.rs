@@ -146,6 +146,9 @@ pub struct DeletedCaptures {
 pub struct CaptureStore {
     conn: Mutex<Connection>,
     root: PathBuf,
+    /// What the store is allowed to keep. `insert` trims through it, so the
+    /// cap holds without a caller remembering to ask — RFC-0003 §4.7.
+    policy: Mutex<RetentionPolicy>,
 }
 
 impl CaptureStore {
@@ -157,6 +160,7 @@ impl CaptureStore {
         Ok(Self {
             conn: Mutex::new(conn),
             root: root.to_path_buf(),
+            policy: Mutex::new(RetentionPolicy::default()),
         })
     }
 
@@ -268,7 +272,23 @@ impl CaptureStore {
                 record.selection.map(|s| s.h),
             ],
         )?;
+        // The store changes size here and nowhere else, so this is the one
+        // moment a trim cannot race a question about a capture: everything the
+        // policy selects goes now, and the capture just written never does.
+        let policy = self.policy();
+        self.trim_locked(&conn, policy, record.ts, Some(&record.capture_id))?;
         Ok((record, true))
+    }
+
+    /// The policy this store trims to on every insert.
+    pub fn policy(&self) -> RetentionPolicy {
+        *self.policy.lock().unwrap()
+    }
+
+    /// Replaces the policy an insert trims to, so a settings change — a tighter
+    /// cap, or a window that was not set before — applies to the next capture.
+    pub fn set_policy(&self, policy: RetentionPolicy) {
+        *self.policy.lock().unwrap() = policy;
     }
 
     pub fn lookup(&self, capture_id: &str) -> Result<Option<CaptureRecord>> {
@@ -351,6 +371,164 @@ impl CaptureStore {
             removed,
         })
     }
+
+    /// Forgets every capture `policy` selects: each planned capture loses its
+    /// image, its JSON sidecar and its index row, every capture the plan does
+    /// not name keeps all three, and the removed ids come back oldest first so
+    /// a caller can report what a trim took.
+    ///
+    /// `now_ms` is the clock the caller read, so the window pass and a test
+    /// agree on what "old" means; the quota pass needs no clock at all.
+    pub fn trim(&self, policy: RetentionPolicy, now_ms: u64) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        self.trim_locked(&conn, policy, now_ms, None)
+    }
+
+    /// `keep` is the capture that must survive the plan — the one `insert` just
+    /// wrote, which cannot pay for a cap it is already counted in.
+    fn trim_locked(
+        &self,
+        conn: &Connection,
+        policy: RetentionPolicy,
+        now_ms: u64,
+        keep: Option<&str>,
+    ) -> Result<Vec<String>> {
+        // Oldest first, so the plan `plan_trim` returns is already in the order
+        // a caller wants to report: the captures that outlived their reason go
+        // first.
+        let mut stmt = conn.prepare(
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+             FROM captures ORDER BY ts ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_record)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        drop(stmt);
+        // The size the store already reports for these captures: an image that
+        // is missing from disk held no bytes, exactly as `stats_from` counts it.
+        let sizes: Vec<u64> = records
+            .iter()
+            .map(|record| {
+                fs::metadata(self.root.join(&record.path))
+                    .map(|meta| meta.len())
+                    .unwrap_or(0)
+            })
+            .collect();
+        let plan: Vec<String> = plan_trim(&records, &sizes, policy, now_ms)
+            .into_iter()
+            .filter(|id| keep != Some(id.as_str()))
+            .collect();
+
+        for id in &plan {
+            if let Some(record) = records.iter().find(|record| &record.capture_id == id) {
+                let abs = self.root.join(&record.path);
+                let _ = fs::remove_file(abs.with_extension("json"));
+                let _ = fs::remove_file(&abs);
+            }
+            conn.execute("DELETE FROM captures WHERE capture_id = ?1", params![id])?;
+        }
+        Ok(plan)
+    }
+}
+
+/// RFC-0003 §4.7 / RFC-0009 §5: what the store is allowed to keep, in the
+/// units the store works in. Built from the two settings keys `Settings`
+/// already carries — `retention_days` and `quota_gb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    /// `retention_days`: forget a capture once it is older than this many days.
+    /// `None` keeps everything, which is RFC-0003's manual-delete default and
+    /// the reason the oldest capture in the store is still there.
+    pub window_days: Option<u32>,
+    /// `quota_gb` as bytes: the soft cap on how much the store holds.
+    pub quota_bytes: u64,
+}
+
+impl Default for RetentionPolicy {
+    /// The RFC's defaults for a store nobody has configured: keep everything,
+    /// under the 5 GiB soft cap — the policy a capture flow holds before it has
+    /// read a `settings.json`.
+    fn default() -> Self {
+        Self {
+            window_days: None,
+            quota_bytes: crate::settings::DEFAULT_QUOTA_BYTES,
+        }
+    }
+}
+
+const DAY_MS: u64 = 86_400_000;
+const PINNED: &str = "pinned";
+
+/// The captures a policy says the store must forget, oldest first.
+///
+/// Pure: `records` is the timeline, `sizes` is each record's image size in the
+/// same order, and `now_ms` is the clock the caller read, so the same store
+/// always produces the same plan and a test can hand in a fixed clock and fixed
+/// sizes.
+///
+/// Two passes, both oldest first and neither able to name a capture the other
+/// already took: the retention window, then the quota. In the quota pass the
+/// oldest unpinned captures go until what is left fits under `quota_bytes`, and
+/// no further. A capture whose `retention` is `pinned` is never selected, but
+/// its bytes still count: pinning is a promise not to delete it, not a promise
+/// the store has room for it.
+pub fn plan_trim(
+    records: &[CaptureRecord],
+    sizes: &[u64],
+    policy: RetentionPolicy,
+    now_ms: u64,
+) -> Vec<String> {
+    debug_assert_eq!(
+        records.len(),
+        sizes.len(),
+        "sizes must carry one entry per record"
+    );
+    let size_of = |index: usize| sizes.get(index).copied().unwrap_or(0);
+    let mut selected = vec![false; records.len()];
+    let mut plan: Vec<usize> = Vec::new();
+
+    if let Some(days) = policy.window_days {
+        // A capture exactly at the edge is still inside the window: it goes
+        // only once it is older than `window_days`, not on the day it reaches
+        // them.
+        let cutoff = now_ms.saturating_sub(u64::from(days).saturating_mul(DAY_MS));
+        let mut expired: Vec<usize> = (0..records.len())
+            .filter(|&index| records[index].retention != PINNED && records[index].ts < cutoff)
+            .collect();
+        expired.sort_by_key(|&index| records[index].ts);
+        for index in expired {
+            selected[index] = true;
+            plan.push(index);
+        }
+    }
+
+    // What the store holds once the window pass is done. Pinned captures are
+    // part of it and cannot leave, so they are never subtracted.
+    let mut held: u64 = (0..records.len())
+        .filter(|&index| !selected[index])
+        .map(size_of)
+        .sum();
+    if held > policy.quota_bytes {
+        let mut oldest: Vec<usize> = (0..records.len())
+            .filter(|&index| !selected[index] && records[index].retention != PINNED)
+            .collect();
+        oldest.sort_by_key(|&index| records[index].ts);
+        for index in oldest {
+            if held <= policy.quota_bytes {
+                // Fits: not one capture further, however cheap the next is.
+                break;
+            }
+            selected[index] = true;
+            plan.push(index);
+            held = held.saturating_sub(size_of(index));
+        }
+    }
+
+    plan.into_iter()
+        .map(|index| records[index].capture_id.clone())
+        .collect()
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
@@ -735,6 +913,76 @@ mod tests {
     }
 
     #[test]
+    fn trim_deletes_the_planned_files_and_reports_the_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert").0
+        };
+        let oldest = insert(1_000, b"one");
+        let middle = insert(2_000, b"twoo");
+        let newest = insert(3_000, b"three");
+
+        // 12 bytes held against a 9 byte cap: the oldest capture pays for it,
+        // and the plan names no other one.
+        let quota = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 9,
+        };
+        let removed = store.trim(quota, 4_000).expect("trim");
+        assert_eq!(
+            removed,
+            vec![oldest.capture_id.clone()],
+            "the ids the plan named come back"
+        );
+
+        let image = |record: &CaptureRecord| dir.path().join(&record.path);
+        assert!(!image(&oldest).exists(), "the trimmed image is gone");
+        assert!(
+            !image(&oldest).with_extension("json").exists(),
+            "its sidecar went with it"
+        );
+        assert!(
+            store
+                .lookup(&oldest.capture_id)
+                .expect("lookup")
+                .is_none(),
+            "and its index row"
+        );
+        for kept in [&middle, &newest] {
+            assert!(
+                image(kept).exists(),
+                "{} was not in the plan, so its image stays",
+                kept.capture_id
+            );
+            assert!(
+                image(kept).with_extension("json").exists(),
+                "{} keeps its sidecar",
+                kept.capture_id
+            );
+            assert!(
+                store.lookup(&kept.capture_id).expect("lookup").is_some(),
+                "{} keeps its index row",
+                kept.capture_id
+            );
+        }
+    }
+
+    #[test]
     fn delete_all_reports_the_ids_it_removed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
@@ -820,6 +1068,252 @@ mod tests {
             "the deleted capture's ref becomes the marker, the other ref is untouched"
         );
         assert_eq!(after.body, note.body, "the body is still the user's");
+    }
+
+    #[test]
+    fn a_retention_window_selects_only_older_unpinned_captures() {
+        let now: u64 = 1_765_000_000_000;
+        let day: u64 = 86_400_000;
+        let record = |id: &str, ts: u64, retention: &str| CaptureRecord {
+            capture_id: id.to_string(),
+            ts,
+            day: "2025-12-08".to_string(),
+            scope: "window".to_string(),
+            display_id: "1".to_string(),
+            app: None,
+            window_title: None,
+            path: format!("captures/{id}.png"),
+            w_px: 1,
+            h_px: 1,
+            scale: 1.0,
+            sha256: id.to_string(),
+            retention: retention.to_string(),
+            auto: false,
+            selection: None,
+        };
+        // The store that motivated this: captures from months ago next to the
+        // one just taken, and a pinned capture the window must not touch.
+        let records = vec![
+            record("cap_pinned", now - 90 * day, "pinned"),
+            record("cap_oldest", now - 90 * day, "default"),
+            record("cap_old", now - 30 * day, "default"),
+            record("cap_edge", now - 7 * day, "default"),
+            record("cap_inside", now - 6 * day, "default"),
+            record("cap_fresh", now, "default"),
+        ];
+
+        let sizes = vec![1_000_000u64; records.len()];
+        let week = RetentionPolicy {
+            window_days: Some(7),
+            quota_bytes: u64::MAX,
+        };
+        assert_eq!(
+            plan_trim(&records, &sizes, week, now),
+            vec!["cap_oldest".to_string(), "cap_old".to_string()],
+            "a capture older than the window goes, oldest first; one exactly at \
+             the edge is still inside it, one inside it stays, and the pinned \
+             one outlives the window"
+        );
+
+        // RFC-0003 §4.7: the auto-delete window is the opt-in part. No window
+        // configured has to mean nothing is selected, not everything.
+        let keep_everything = RetentionPolicy {
+            window_days: None,
+            quota_bytes: u64::MAX,
+        };
+        assert!(
+            plan_trim(&records, &sizes, keep_everything, now).is_empty(),
+            "without a window the planner selects nothing"
+        );
+    }
+
+    #[test]
+    fn the_planner_trims_the_oldest_until_the_store_fits() {
+        let now: u64 = 1_765_000_000_000;
+        let day: u64 = 86_400_000;
+        let mb: u64 = 1024 * 1024;
+        let record = |id: &str, age_ms: u64, retention: &str| CaptureRecord {
+            capture_id: id.to_string(),
+            ts: now - age_ms,
+            day: "2025-12-08".to_string(),
+            scope: "window".to_string(),
+            display_id: "1".to_string(),
+            app: None,
+            window_title: None,
+            path: format!("captures/{id}.png"),
+            w_px: 1,
+            h_px: 1,
+            scale: 1.0,
+            sha256: id.to_string(),
+            retention: retention.to_string(),
+            auto: false,
+            selection: None,
+        };
+
+        let records = vec![
+            record("cap_a", 5 * day, "default"),
+            record("cap_b", 4 * day, "default"),
+            record("cap_c", 3 * day, "default"),
+            record("cap_d", 2 * day, "default"),
+            record("cap_e", day, "default"),
+        ];
+        let sizes = vec![mb, 2 * mb, 3 * mb, 4 * mb, 5 * mb];
+
+        // 15 MB held against a 10 MB quota: the three oldest go (1+2+3 MB) and
+        // the store is left at 9 MB. The fourth would take it to 5 MB, which
+        // nobody asked for, so the planner must stop after the third.
+        let ten_mb = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 10 * mb,
+        };
+        assert_eq!(
+            plan_trim(&records, &sizes, ten_mb, now),
+            vec![
+                "cap_a".to_string(),
+                "cap_b".to_string(),
+                "cap_c".to_string()
+            ],
+            "the oldest captures go until the store fits, and not one capture further"
+        );
+
+        // A store that already fits loses nothing, and exactly at the quota
+        // still counts as fitting.
+        let exactly = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 15 * mb,
+        };
+        assert!(
+            plan_trim(&records, &sizes, exactly, now).is_empty(),
+            "a store exactly at the quota fits"
+        );
+        let roomy = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 500 * mb,
+        };
+        assert!(
+            plan_trim(&records, &sizes, roomy, now).is_empty(),
+            "a store under the quota fits"
+        );
+
+        // Pinning is a promise not to delete, not a promise the store has room:
+        // the pinned capture is the oldest and by far the largest and stays,
+        // while its bytes still count — so both unpinned captures have to go.
+        let pinned = vec![
+            record("cap_pinned", 9 * day, "pinned"),
+            record("cap_x", 5 * day, "default"),
+            record("cap_y", day, "default"),
+        ];
+        let pinned_sizes = vec![10 * mb, mb, mb];
+        let tight = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 10 * mb,
+        };
+        assert_eq!(
+            plan_trim(&pinned, &pinned_sizes, tight, now),
+            vec!["cap_x".to_string(), "cap_y".to_string()],
+            "a pinned capture is never selected even as the oldest, and its bytes still count"
+        );
+
+        // The window pass runs first and the quota pass continues after it: the
+        // two oldest are outside a three-day window, the third is taken by the
+        // quota, and no id appears twice.
+        let window = RetentionPolicy {
+            window_days: Some(3),
+            quota_bytes: 10 * mb,
+        };
+        assert_eq!(
+            plan_trim(&records, &sizes, window, now),
+            vec![
+                "cap_a".to_string(),
+                "cap_b".to_string(),
+                "cap_c".to_string()
+            ],
+            "the window's captures come first, the quota pass continues after them, and no id repeats"
+        );
+    }
+
+    #[test]
+    fn an_insert_trims_what_the_policy_selects() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert").0
+        };
+
+        // Ten bytes in, ten bytes more, against a fifteen byte cap: the insert
+        // that takes the store over is the insert that pays for it.
+        store.set_policy(RetentionPolicy {
+            window_days: None,
+            quota_bytes: 15,
+        });
+        let first = insert(1_000, b"0123456789");
+        let second = insert(2_000, b"abcdefghij");
+
+        let image = |record: &CaptureRecord| dir.path().join(&record.path);
+        assert!(
+            !image(&first).exists() && !image(&first).with_extension("json").exists(),
+            "the oldest capture paid for the cap, image and sidecar both"
+        );
+        assert!(
+            store.lookup(&first.capture_id).expect("lookup").is_none(),
+            "and its index row"
+        );
+        assert!(
+            image(&second).exists() && image(&second).with_extension("json").exists(),
+            "the capture just written keeps its image and sidecar"
+        );
+        assert!(
+            store.lookup(&second.capture_id).expect("lookup").is_some(),
+            "and its index row: insert never trims what it just wrote"
+        );
+
+        // A cap below one capture cannot be met, and the capture that cannot
+        // pay is not the one the person just took: the store keeps the newest
+        // and forgets the capture that outlived it.
+        store.set_policy(RetentionPolicy {
+            window_days: None,
+            quota_bytes: 1,
+        });
+        let newest = insert(3_000, b"another frame, far larger than one byte");
+        assert!(
+            image(&newest).exists() && store.lookup(&newest.capture_id).expect("lookup").is_some(),
+            "the capture just written is never the one trimmed"
+        );
+        assert!(
+            store.lookup(&second.capture_id).expect("lookup").is_none(),
+            "everything the cap can pay for still goes"
+        );
+
+        // The window pass runs at insert time too: an insert past the window's
+        // edge forgets the captures that outlived it, not only the ones a
+        // quota selected.
+        store.set_policy(RetentionPolicy {
+            window_days: Some(0),
+            quota_bytes: u64::MAX,
+        });
+        let after = insert(4_000, b"one more");
+        assert!(
+            store.lookup(&newest.capture_id).expect("lookup").is_none(),
+            "a capture older than the window went with the next insert"
+        );
+        assert!(
+            store.lookup(&after.capture_id).expect("lookup").is_some(),
+            "and the capture just written stayed"
+        );
     }
 
     #[test]
