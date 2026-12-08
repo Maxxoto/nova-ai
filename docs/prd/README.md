@@ -36,8 +36,9 @@ Checkbox lines drive state:
 
 A feature with open boxes and no pull request is **work**. A feature with every box
 checked and no pull request is **publish** — the loop opens the PR. A feature with an open
-or merged PR is skipped, so one feature is developed at a time and finishable work gets
-published before new work starts.
+or merged PR is skipped, and the next feature is worked: **the loop never waits for a pull
+request to merge.** When no box is left to work, the job is **propose** — the run
+researches one gap and writes a new PRD for review.
 
 ## Rules a PRD must satisfy
 
@@ -51,6 +52,14 @@ published before new work starts.
 
 ## Adding work
 
-Write the PRD on a branch, open a PR to `stage`, merge it. The loop reads `docs/prd/`
-from `origin/stage`, so a PRD that is not merged is not work yet — that is deliberate:
-the integration branch is the only backlog.
+Two ways, both reviewed before anything is built.
+
+**By hand.** Write the PRD on a `prd/<slug>` branch, open a PR to `stage`. The loop reads
+the PRDs from the ref that carries the backlog (`scripts/autonomy/features.py
+backlog-ref`), so a PRD is work as soon as its branch exists — a merge is not a
+precondition for the loop to see it.
+
+**By the loop.** With no open requirement left, `features.py next` answers `propose`:
+the run reads the code and the RFCs, writes one PRD from the template, runs
+`prd-check`, and opens it as a PR. One proposal at a time — while it waits for review,
+runs skip. Nothing in a proposed PRD is implemented until its PR is merged.

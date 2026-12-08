@@ -1,11 +1,14 @@
 # nova-ai autonomous feature loop
 
 Binding contract for the Orca automation **"nova-ai feature loop"**. One run = one
-iteration = at most one requirement finished, or one finished feature published. The tree
-ends green and committed, or the run ends with an explicit blocker.
+iteration = at most one requirement finished, one finished feature published, or one PRD
+proposed for review. The tree ends green and committed, or the run ends with an explicit
+blocker.
 
-The loop is backlog-driven: it never invents a feature. Work exists only as a checked-in
-PRD under `docs/prd/`. No eligible PRD means the run skips.
+The loop is backlog-driven: work exists only as a checked-in PRD under `docs/prd/`. A
+run never waits for a pull request to merge — a feature under review is skipped and the
+next one is worked. When no requirement is left anywhere, the run researches one gap and
+**proposes** a PRD for `Maxxoto` to review; one proposal at a time.
 
 ## Schedule
 
@@ -14,7 +17,7 @@ PRD under `docs/prd/`. No eligible PRD means the run skips.
 | Fire | `*/5 * * * *` Asia/Jakarta — every five minutes |
 | Gate | `scripts/autonomy/precheck.sh` decides whether a fire becomes a run |
 | Allowed hours | **17:01–07:59 WIB** and **11:01–12:59 WIB** (OpenCode off-peak) |
-| Skipped when | peak hours · a run is in flight · `docs/autonomy/STOP` exists · no eligible PRD |
+| Skipped when | peak hours · a run is in flight · `docs/autonomy/STOP` exists · a PRD proposal is already open for review |
 | Stop switch | `touch docs/autonomy/STOP` (delete it to resume) |
 
 Peak hours are the whole point of the gate: a fire outside the windows exits before any
@@ -30,9 +33,9 @@ bash scripts/autonomy/gh-account.sh use     # switches gh, prints the previous l
 bash scripts/autonomy/gh-account.sh restore <login>
 ```
 
-`publish.sh` does this switch itself and restores the account it found, even on failure.
-A push must go to the fork `nova-ruoxi/nova-ai`, because `nova-ruoxi` has read-only access
-to the upstream repository.
+`publish.sh` and `publish-prd.sh` do this switch themselves and restore the account they
+found, even on failure. A push must go to the fork `nova-ruoxi/nova-ai`, because
+`nova-ruoxi` has read-only access to the upstream repository.
 
 **Why `git_for_fork` exists:** this machine has a global
 `url.git@github.com:.insteadOf https://github.com/` rewrite, and `Host github.com` uses the
@@ -49,12 +52,26 @@ with plain `git push`.
 | Feature branch | `feat/<slug>`, cut from `origin/<base>` |
 | Base | `stage` — see *Why not `main`* below |
 | Pull request | `nova-ruoxi:feat/<slug>` → `Maxxoto/nova-ai:stage` |
-| Reviewer | `Maxxoto`, requested by `Maxxoto` — `nova-ruoxi` has read-only access upstream and GitHub refuses a review request from it, so `publish.sh` switches to the reviewer account for that one call and switches back |
+| Proposal branch | `prd/<slug>`, cut from the backlog ref, never from `stage` |
+| Proposal request | `nova-ruoxi:prd/<slug>` → `Maxxoto/nova-ai:stage`, reviewed by `Maxxoto` |
+| Reviewer | `Maxxoto`, requested by `Maxxoto` — `nova-ruoxi` has read-only access upstream and GitHub refuses a review request from it, so the publish scripts switch to the reviewer account for that one call and switch back |
 | Merge | Only `Maxxoto` merges; the loop never merges and never rebases history |
 
 One feature per branch. Never commit to `stage` or `main`. Never force-push over a branch
-someone else touched — `publish.sh` uses `--force-with-lease`, and only for this loop's
-own branches.
+someone else touched — the publish scripts use `--force-with-lease`, and only for this
+loop's own branches.
+
+### The backlog branch
+
+The backlog — `docs/prd/`, `docs/templates/`, `docs/autonomy/` and `scripts/autonomy/` —
+travels on its own branch, `BACKLOG_BRANCH` in `config.env` (today
+`chore/autonomy-loop`), until it is merged into `stage`. A run does not wait for that
+merge: `features.py backlog-ref` finds the ref that carries `docs/prd/README.md`, and a
+feature branch that does not have its PRD merges that ref in before any work starts.
+
+That is why a feature branch may contain the backlog commit. Once the backlog is on
+`stage`, `backlog-ref` resolves to `origin/stage` and the carry is a no-op — nothing else
+changes.
 
 ### Why not `main`
 
@@ -77,15 +94,17 @@ already carries every feature merged into `stage`, which is the dependency rule 
 by construction. With `FEATURE_BASE=main` the same command actively pulls each dependency
 branch from the fork.
 
-A feature whose dependency is neither on `stage` nor in `main` is **not eligible**: the
-dependency is finished and merged first.
+A dependency does not have to be merged: if its branch exists on `origin`, the fork, or
+locally, it is carried. A feature whose dependency branch exists nowhere is **not
+eligible** — the dependency is written first.
 
 ## Read before acting
 
 1. `docs/prd/README.md` — the PRD contract the loop parses.
 2. `docs/prd/*.md` — the backlog. Never edit a PRD's scope, only tick boxes and append
    history.
-3. The code the selected requirement touches.
+3. `docs/templates/prd.md` — the shape a proposed PRD must have.
+4. The code the selected requirement touches.
 
 ## Procedure
 
@@ -97,13 +116,16 @@ dependency is finished and merged first.
    and commit that first — never discard it. Then `bash scripts/autonomy/gate.sh`; if the
    baseline is red, fixing it is this run's only job.
 
-3. **Select.** `python3 scripts/autonomy/features.py next`. It prints
-   `{"job": "work"|"publish", ...}` for the feature this run owns. Exit code 1 means there
-   is nothing to do: release the lock and stop.
+3. **Select.** `python3 scripts/autonomy/features.py next`. It prints one of four jobs:
+   `work` (open requirements), `publish` (finished, no pull request yet), `propose`
+   (nothing left to build), or `idle`. Exit code 1 is `idle` — a proposal is already
+   waiting for review, or the backlog is unreachable: release the lock and stop. The
+   queue never waits for a pull request to merge; a feature under review is skipped.
 
 4. **Branch.** `bash scripts/autonomy/start-feature.sh <slug>`. It cuts or resumes
-   `feat/<slug>`, syncs the base, and carries dependencies. Exit 4 or 5 means a dependency
-   cannot be carried: write it to `docs/autonomy/NEEDS-INPUT.md` and stop.
+   `feat/<slug>`, carries the backlog when the base does not have it, syncs the base, and
+   carries dependencies. Exit 4 or 5 means a dependency or the backlog cannot be carried:
+   write it to `docs/autonomy/NEEDS-INPUT.md` and stop.
 
 5. **Implement.** One requirement, plus a test that fails before the change and passes
    after. Deterministic tests: no `sleep`, no network, no new runtime dependency. No scope
@@ -128,9 +150,26 @@ dependency is finished and merged first.
     to `stage` with `Maxxoto` as reviewer. It is idempotent: an existing PR is reported,
     not duplicated.
 
-11. **Report.** Five lines: requirement, files, gate result, commit hash, next requirement.
+11. **Propose, when the job is `propose`.** Nothing in the backlog has an open
+    requirement, so the run adds work instead of idling:
 
-12. **Release.** `bash scripts/autonomy/lock.sh release`.
+    1. `bash scripts/autonomy/start-prd.sh <slug>` cuts `prd/<slug>` from the backlog ref.
+    2. Research: read the code, the RFCs in `docs/rfc/`, and `docs/ARCHITECTURE_SUMMARY.md`
+       for a real gap with written evidence — a `file:line`, a command and its output, a
+       document line. A gap nobody has observed is not a PRD.
+    3. Write `docs/prd/<slug>.md` from `docs/templates/prd.md`. Every requirement names a
+       runnable `Gate:` command and the problem it `Serves:`. No version numbers.
+    4. `python3 scripts/autonomy/features.py prd-check docs/prd/<slug>.md` must print
+       `is queueable`; a proposal the loop cannot parse is not reviewable.
+    5. `bash scripts/autonomy/publish-prd.sh <slug>` pushes the branch and opens the PR to
+       `stage` with `Maxxoto` as reviewer. Nothing is implemented: the PRD waits for
+       review, and a merge queues the requirements.
+
+    One proposal at a time. While it is open, `next` answers `idle` and fires skip.
+
+12. **Report.** Five lines: requirement, files, gate result, commit hash, next requirement.
+
+13. **Release.** `bash scripts/autonomy/lock.sh release`.
 
 ## When a human is needed
 
@@ -146,19 +185,23 @@ If the run cannot proceed without a decision, credential, paid step, or account:
 
 | Condition | Effect |
 | --- | --- |
-| Every requirement is checked or blocked | precheck exits non-zero, runs skip |
+| Every requirement is checked and has a pull request | the job becomes `propose`; the run researches instead of idling |
+| Every requirement is checked or blocked and a proposal PR is open | precheck exits non-zero, runs skip until the proposal is reviewed |
 | Only `(blocked)` requirements remain | precheck exits non-zero, runs skip until unblocked |
 | `docs/autonomy/STOP` exists | every scheduled run skips |
 | Another run holds `docs/autonomy/.lock` | this run stops at once, touches nothing |
 | Outside the off-peak windows | precheck exits non-zero, no agent starts |
 | Gate red after an honest attempt | leave the branch as it is, write the failure into `NEEDS-INPUT.md` |
-| A dependency is not merged and not on `stage` | the dependent feature is skipped, not force-carried |
+| A dependency branch exists nowhere | the dependent feature is skipped, never force-carried |
 
 ## Never
 
 - Never commit to `stage` or `main`; never merge a pull request.
 - Never push or open a pull request as any account other than `nova-ruoxi`.
-- Never invent a feature, a requirement, or an acceptance criterion the PRD does not state.
+- Never invent a requirement, or an acceptance criterion, inside a PRD that already exists.
+  A PRD that does not exist yet may be proposed — that is the `propose` job, and it is
+  reviewed before a single line of it is implemented.
+- Never implement a requirement from a PRD that is still an open proposal.
 - Never weaken a PRD's gate to make a box tickable.
 - Never add a dependency, call a paid service, or create an account.
 - Never edit `.env`, delete captures, or change deployment configuration.

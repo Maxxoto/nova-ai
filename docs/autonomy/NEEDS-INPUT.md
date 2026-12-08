@@ -47,3 +47,8 @@ Per `docs/autonomy/LOOP.md` a feature whose base does not carry it is skipped, n
 force-carried, so the run records the blocker here and stops. Nothing else needs to change:
 the next run cuts from a `stage` that carries the PRD and starts at R1 of
 `docs/prd/restore-memory-port.md`.
+
+**Resolved 2026-12-08** — waiting for that merge is no longer a precondition. The loop
+carries the backlog branch itself (`BACKLOG_BRANCH` in `docs/autonomy/config.env`) and
+proposes its own PRDs, so a run starts as soon as a ref carries `docs/prd/`. See the
+*backlog branch* and *propose* sections of `docs/autonomy/LOOP.md`.

@@ -22,9 +22,16 @@ is done, and ``- [ ] R2 ... (blocked: why)`` waits for a human.
 Subcommands::
 
     list --rev <ref>     every feature and its state, as JSON
-    next --rev <ref>     the next job as JSON, exit 1 when there is none
+    next --rev <ref>     the next job as JSON, exit 1 only for job "idle"
     get <slug> <key>     one frontmatter value (feature|branch|base|title)
     deps <slug>          the dependency slugs, one per line
+    backlog-ref          the git ref that carries docs/prd/, or nothing
+    prd-check <path>     validate a PRD a run wrote before it is published
+
+``next`` answers one of four jobs: **publish** (a feature is finished and has no
+pull request), **work** (a feature has open requirements), **propose** (nothing
+left to build, so the run researches and proposes a new PRD), or **idle** (a
+proposal is already waiting for review, or the backlog is unreachable).
 
 ``--rev`` reads the PRDs out of a git ref (``origin/stage``) instead of the
 working tree, so the precheck answers the same way no matter which feature
@@ -64,6 +71,7 @@ def config() -> dict[str, str]:
             key, _, value = line.partition("=")
             values[key.strip()] = value.strip().strip("'\"")
     values.setdefault("FEATURE_BASE", "stage")
+    values.setdefault("PRD_BRANCH_PREFIX", "prd/")
     return values
 
 
@@ -105,6 +113,25 @@ def prd_texts(rev: str | None) -> dict[str, str]:
     }
 
 
+def backlog_ref(settings: dict[str, str] | None = None) -> str:
+    """The ref that carries the backlog: PRDs, the template and this script.
+
+    The backlog is its own branch until it is merged into the feature base, so a
+    run must not assume the base has it. Every candidate is checked for
+    `docs/prd/README.md`, the file that marks a tree as carrying the backlog.
+    """
+    settings = settings or config()
+    base = settings["FEATURE_BASE"]
+    backlog = settings.get("BACKLOG_BRANCH", "").strip()
+    candidates = [f"origin/{base}"]
+    if backlog:
+        candidates += [f"fork/{backlog}", f"origin/{backlog}", backlog]
+    for ref in candidates:
+        if git_ok("cat-file", "-e", f"{ref}:docs/prd/README.md"):
+            return ref
+    return ""
+
+
 def parse_frontmatter(text: str) -> dict[str, object]:
     match = FRONTMATTER.match(text)
     if not match:
@@ -138,44 +165,81 @@ def parse_frontmatter(text: str) -> dict[str, object]:
     return data
 
 
-def requirements(text: str) -> tuple[list[str], list[str], list[str]]:
-    """Split the checkbox lines into checked, unchecked and blocked requirement ids.
+def requirement_chunks(text: str) -> list[tuple[str, bool, list[str]]]:
+    """The (id, done, lines) of every requirement line, in document order.
 
     A requirement owns every line until the next requirement or heading, so a
-    `(blocked: ...)` marker reads correctly when it lands on a wrapped line.
+    `(blocked: ...)` marker or a `Gate:` line reads correctly when it lands on a
+    wrapped line.
     """
     body = FRONTMATTER.sub("", text, count=1).splitlines()
-    checked: list[str] = []
-    unchecked: list[str] = []
-    blocked: list[str] = []
-    current: list[object] | None = None
+    chunks: list[tuple[str, bool, list[str]]] = []
+    current: tuple[str, bool, list[str]] | None = None
 
     def flush() -> None:
         nonlocal current
-        if current is None:
-            return
-        ident, done, chunk = current
-        if done:
-            checked.append(ident)  # type: ignore[arg-type]
-        elif any("(blocked" in line for line in chunk):  # type: ignore[union-attr]
-            blocked.append(ident)  # type: ignore[arg-type]
-        else:
-            unchecked.append(ident)  # type: ignore[arg-type]
+        if current is not None:
+            chunks.append(current)
         current = None
 
     for line in body:
         match = REQUIREMENT.match(line)
         if match:
             flush()
-            current = [match.group(2), match.group(1).lower() == "x", [line]]
+            current = (match.group(2), match.group(1).lower() == "x", [line])
             continue
         if line.startswith("#"):
             flush()
             continue
         if current is not None:
-            current[2].append(line)  # type: ignore[union-attr]
+            current[2].append(line)
     flush()
+    return chunks
+
+
+def requirements(text: str) -> tuple[list[str], list[str], list[str]]:
+    """Split the checkbox lines into checked, unchecked and blocked requirement ids."""
+    checked: list[str] = []
+    unchecked: list[str] = []
+    blocked: list[str] = []
+    for ident, done, chunk in requirement_chunks(text):
+        if done:
+            checked.append(ident)
+        elif any("(blocked" in line for line in chunk):
+            blocked.append(ident)
+        else:
+            unchecked.append(ident)
     return checked, unchecked, blocked
+
+
+def prd_check(text: str) -> list[str]:
+    """Reasons a PRD a run wrote cannot be published, empty when it can.
+
+    The loop reads the frontmatter and the checkbox lines, so a proposal that
+    cannot be read is not reviewable: the run would file a document its own
+    contract cannot queue.
+    """
+    problems: list[str] = []
+    meta = parse_frontmatter(text)
+    if not meta:
+        problems.append("no `---` frontmatter block at the top of the file")
+    else:
+        for key in ("feature", "base"):
+            if not str(meta.get(key) or "").strip():
+                problems.append(f"frontmatter is missing `{key}:`")
+    body = FRONTMATTER.sub("", text, count=1)
+    if not HEADING.search(body):
+        problems.append("no `# <Feature name>` heading")
+    chunks = requirement_chunks(text)
+    if not chunks:
+        problems.append("no `- [ ] R1 — ...` requirement lines")
+    for ident, _done, chunk in chunks:
+        joined = "\n".join(chunk)
+        if "Gate:" not in joined:
+            problems.append(f"{ident} has no `Gate:` command")
+        if "Serves:" not in joined:
+            problems.append(f"{ident} has no `Serves:` line")
+    return problems
 
 
 def load(rev: str | None) -> list[dict[str, object]]:
@@ -253,6 +317,42 @@ def pr_state(branch: str) -> str:
     return "none"
 
 
+def open_proposals(prefix: str) -> list[dict[str, object]]:
+    """Open pull requests whose branch starts with <prefix>."""
+    if not prefix:
+        return []
+    proc = subprocess.run(
+        [
+            "gh",
+            "pr",
+            "list",
+            "--repo",
+            UPSTREAM,
+            "--state",
+            "open",
+            "--json",
+            "number,headRefName,url",
+            "--limit",
+            "50",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return []
+    try:
+        found = json.loads(proc.stdout or "[]")
+    except json.JSONDecodeError:
+        return []
+    return [
+        pr
+        for pr in found
+        if str(pr.get("headRefName", "")).startswith(prefix)
+    ]
+
+
 def contained(branch: str, base: str) -> bool:
     """True when <branch> is already an ancestor of <base>."""
     for ref in (f"origin/{branch}", branch):
@@ -261,10 +361,22 @@ def contained(branch: str, base: str) -> bool:
     return False
 
 
+def carryable(branch: str) -> bool:
+    """True when a run can merge <branch> into a feature branch from some remote.
+
+    A dependency does not have to be merged: `start-feature.sh` carries the
+    branch itself. Only a dependency with no branch anywhere is a real wait.
+    """
+    for ref in (f"origin/{branch}", f"fork/{branch}", branch):
+        if git_ok("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
+            return True
+    return False
+
+
 def dependency_blockers(
     feature: dict[str, object], features: list[dict[str, object]]
 ) -> list[str]:
-    """Dependencies that are neither on the feature's base branch nor in main."""
+    """Dependencies that are neither on the base, in main, nor carryable."""
     by_slug = {str(item["slug"]): item for item in features}
     by_name = {str(item["feature"]): item for item in features}
     base = str(feature["base"])
@@ -277,7 +389,9 @@ def dependency_blockers(
         branch = str(target["branch"])
         if contained(branch, base) or contained(branch, "main"):
             continue
-        waiting.append(f"{dep} (branch {branch} is not on {base} or main yet)")
+        if carryable(branch):
+            continue
+        waiting.append(f"{dep} (branch {branch} is not on {base}, main, or the fork)")
     return waiting
 
 
@@ -285,7 +399,15 @@ def dependency_blockers(
 # selection
 
 
-def choose(features: list[dict[str, object]]) -> dict[str, object] | None:
+def choose(features: list[dict[str, object]]) -> dict[str, object]:
+    """The one job this run owns.
+
+    The run never waits for a pull request to merge: a feature with an open PR is
+    skipped in favour of the next one, and when no feature is left the run
+    proposes a new PRD instead of idling.
+    """
+    settings = config()
+
     # 1. A feature whose requirements are all done but which has no pull request
     #    yet must be published before anything new starts.
     for feature in features:
@@ -310,7 +432,33 @@ def choose(features: list[dict[str, object]]) -> dict[str, object] | None:
             continue
         return {**feature, "job": "work", "reason": "open requirements remain"}
 
-    return None
+    # 3. Nothing to build: research one gap and propose a PRD for review. One
+    #    proposal at a time, so an unreviewed PRD cannot be re-proposed every run.
+    prefix = settings["PRD_BRANCH_PREFIX"]
+    waiting = open_proposals(prefix)
+    if waiting:
+        first = waiting[0]
+        return {
+            "job": "idle",
+            "reason": "a PRD proposal is waiting for review",
+            "pr": str(first.get("url", "")),
+            "branch": str(first.get("headRefName", "")),
+        }
+
+    ref = backlog_ref(settings)
+    if not ref:
+        return {
+            "job": "idle",
+            "reason": "no ref carries docs/prd/; set BACKLOG_BRANCH in docs/autonomy/config.env",
+        }
+    return {
+        "job": "propose",
+        "reason": "no open requirement left, so propose one new PRD",
+        "backlog": ref,
+        "template": "docs/templates/prd.md",
+        "branch_prefix": prefix,
+        "prd_dir": PRD_DIR,
+    }
 
 
 # --------------------------------------------------------------------------
@@ -338,10 +486,31 @@ def main(argv: list[str]) -> int:
 
     if command == "next":
         feature = choose(features)
-        if feature is None:
-            print(json.dumps({"job": "idle", "reason": "no eligible feature"}))
-            return 1
         print(json.dumps(feature, indent=2))
+        # Only `idle` is a skip. `propose` is work: the run researches and files
+        # a PRD, so a fire with nothing to build still produces something.
+        return 1 if feature.get("job") == "idle" else 0
+
+    if command == "backlog-ref":
+        ref = backlog_ref()
+        if ref:
+            print(ref)
+            return 0
+        return 1
+
+    if command == "prd-check" and len(args) >= 2:
+        path = Path(args[1])
+        if not path.is_absolute():
+            path = ROOT / path
+        if not path.exists():
+            print(f"prd-check: {path} does not exist", file=sys.stderr)
+            return 2
+        problems = prd_check(path.read_text())
+        if problems:
+            for problem in problems:
+                print(f"prd-check: {problem}", file=sys.stderr)
+            return 1
+        print(f"prd-check: {path.name} is queueable")
         return 0
 
     if command == "get" and len(args) >= 3:

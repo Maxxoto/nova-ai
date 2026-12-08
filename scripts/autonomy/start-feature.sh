@@ -9,7 +9,7 @@
 #
 # Exit codes: 0 ready, 2 bad input, 3 dirty tree or branch failure,
 #             4 a dependency has no PRD or no fetchable branch, 5 a merge
-#             conflicted, 6 the PRD is not on the base branch.
+#             conflicted, 6 the PRD exists on no ref at all.
 # Contract: docs/autonomy/LOOP.md
 set -uo pipefail
 
@@ -82,9 +82,25 @@ else
 fi
 
 # The PRD must exist on this branch, or this run cannot read its requirements.
+# It may still live on the backlog branch: carry that branch instead of waiting
+# for its pull request to merge, so no run is ever parked on a review.
 if [ ! -f "docs/prd/$slug.md" ]; then
-	echo "start-feature: docs/prd/$slug.md is not on $branch - merge the backlog PR into $base first" >&2
-	exit 6
+	backlog_ref="$(python3 "$SCRIPT_DIR/features.py" backlog-ref)" || backlog_ref=""
+	if [ -z "$backlog_ref" ]; then
+		echo "start-feature: docs/prd/$slug.md is not on $branch and no ref carries the backlog" >&2
+		echo "start-feature: set BACKLOG_BRANCH in docs/autonomy/config.env or merge the backlog PR into $base" >&2
+		exit 6
+	fi
+	echo "start-feature: carrying the backlog from $backlog_ref"
+	if ! git merge --no-edit -m "chore: carry the backlog from $backlog_ref" "$backlog_ref"; then
+		git merge --abort
+		echo "start-feature: $backlog_ref conflicts with $branch" >&2
+		exit 5
+	fi
+	if [ ! -f "docs/prd/$slug.md" ]; then
+		echo "start-feature: docs/prd/$slug.md is not on $backlog_ref either" >&2
+		exit 6
+	fi
 fi
 
 # ---------------------------------------------------------------------------
