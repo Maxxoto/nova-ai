@@ -20,13 +20,14 @@ if [ -f docs/autonomy/STOP ]; then
 	exit 1
 fi
 
-# 2. Off-peak window on the WIB clock.
-if ! python3 scripts/autonomy/offpeak.py; then
+# 2. Off-peak window on the WIB clock. Its chatter goes to stderr: stdout is
+#    the job, and a caller parses it.
+if ! python3 scripts/autonomy/offpeak.py >&2; then
 	exit 1
 fi
 
 # 3. One run at a time.
-if ! bash scripts/autonomy/lock.sh check; then
+if ! bash scripts/autonomy/lock.sh check >&2; then
 	echo "precheck: another run is in flight, skipping" >&2
 	exit 1
 fi
