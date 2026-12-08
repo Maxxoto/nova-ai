@@ -12,6 +12,7 @@ module provides the sidecar's concrete clients:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -19,6 +20,18 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger("ruoxi.py")
+
+
+def _fifo_write(path: str) -> None:
+    """Announce from inside the call; blocks until the reader opens."""
+    with open(path, "wb") as handle:
+        handle.write(b"1")
+
+
+def _fifo_read(path: str) -> None:
+    """Hold the call until the reader writes and closes."""
+    with open(path, "rb") as handle:
+        handle.read()
 
 
 def _has_image(messages: List[Dict[str, Any]]) -> bool:
@@ -56,6 +69,11 @@ class ScriptedLLMClient:
 
     Each entry may carry `content` and a compact `tool_calls` list
     (`{id, name, arguments}`); `{"raise": "..."}` simulates a provider error.
+    `signal_fifo` and `await_fifo` place two FIFOs around a slow provider: the
+    call opens `signal_fifo` for writing from inside the call (it unblocks when
+    a reader opens it) and then blocks on `await_fifo` until a writer releases
+    it. A held call is the stand-in for a provider that takes its time, with no
+    sleep and no clock in the test.
     """
 
     def __init__(self, script_path: Path):
@@ -77,6 +95,12 @@ class ScriptedLLMClient:
         logger.info("llm.call | scripted turn tools=%s", bool(tools))
         if entry.get("raise"):
             raise RuntimeError(str(entry["raise"]))
+        signal = str(entry.get("signal_fifo") or "").strip()
+        if signal:
+            await asyncio.to_thread(_fifo_write, signal)
+        held = str(entry.get("await_fifo") or "").strip()
+        if held:
+            await asyncio.to_thread(_fifo_read, held)
         calls = [
             {
                 "id": call.get("id", f"call_{i}"),

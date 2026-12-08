@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,6 +37,8 @@ class SidecarProcess:
             env=env,
             cwd=REPO_ROOT,
         )
+        self._lines: queue.Queue[str | None] = queue.Queue()
+        self._pump: threading.Thread | None = None
 
     def send(self, payload: dict[str, object]) -> None:
         assert self.proc.stdin is not None
@@ -46,6 +50,29 @@ class SidecarProcess:
         line = self.proc.stdout.readline()
         assert line, "sidecar closed stdout unexpectedly"
         return json.loads(line)
+
+    def read_msg_within(self, timeout: float) -> dict[str, object]:
+        """Read one message, failing instead of hanging when none arrives.
+
+        `read_msg` blocks forever, which turns "the reply never came" into a
+        hung test. A background thread pumps stdout so a missing reply is an
+        assertion with a nameable cause.
+        """
+        if self._pump is None:
+            self._pump = threading.Thread(target=self._pump_lines, daemon=True)
+            self._pump.start()
+        try:
+            line = self._lines.get(timeout=timeout)
+        except queue.Empty:
+            raise AssertionError(f"no message from the sidecar within {timeout}s") from None
+        assert line is not None, "sidecar closed stdout unexpectedly"
+        return json.loads(line)
+
+    def _pump_lines(self) -> None:
+        assert self.proc.stdout is not None
+        for line in self.proc.stdout:
+            self._lines.put(line)
+        self._lines.put(None)
 
     def request(self, id: int, method: str, params: dict[str, object] | None = None) -> dict[str, object]:
         self.send({"jsonrpc": "2.0", "id": id, "method": method, "params": params or {}})
@@ -522,6 +549,81 @@ def test_abort_stops_new_tool_steps(tmp_path: Path) -> None:
         error = final.get("error")
         assert isinstance(error, dict) and error["code"] == -32000  # ABORTED
     finally:
+        sidecar.close()
+
+
+def test_abort_settles_before_the_llm_returns(tmp_path: Path) -> None:
+    """R2: Esc settles the ask while the model call is still in flight.
+
+    The scripted client announces its call on one FIFO and holds it on a
+    second, so the call cannot return on its own. The test presses Esc only
+    after the announcement and requires the ABORTED reply before releasing the
+    held call: a sidecar that waits for the call to return never answers.
+    """
+    in_flight = tmp_path / "llm-in-flight"
+    held = tmp_path / "llm-held"
+    os.mkfifo(in_flight)
+    os.mkfifo(held)
+    script = _script_file(tmp_path, [
+        {
+            "signal_fifo": str(in_flight),
+            "await_fifo": str(held),
+            "content": "an answer the user cancelled",
+            "tool_calls": [],
+        },
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    released = False
+
+    def release() -> None:
+        nonlocal released
+        if released:
+            return
+        released = True
+        try:
+            with open(held, "wb") as handle:
+                handle.write(b"1")
+        except OSError:
+            pass
+
+    try:
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "does Esc wait for the model", "capture_ids": []},
+        })
+        pre_turn = {"memory.search", "memory.digest"}
+        answered: set[str] = set()
+        while answered != pre_turn:
+            msg = sidecar.read_msg_within(10.0)
+            method = str(msg.get("method") or "")
+            if method not in pre_turn or method in answered:
+                continue
+            result = {"digest": ""} if method == "memory.digest" else []
+            sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": result})
+            answered.add(method)
+        # The client opens this FIFO only from inside the call, so the read
+        # returns exactly once the model call is in flight.
+        with open(in_flight, "rb") as handle:
+            assert handle.read(1) == b"1"
+        sidecar.send({"jsonrpc": "2.0", "id": 3, "method": "session.abort", "params": {}})
+        final: dict[str, object] | None = None
+        while final is None:
+            msg = sidecar.read_msg_within(2.0)
+            if msg.get("id") == 2:
+                final = msg
+        error = final.get("error")
+        assert isinstance(error, dict) and error["code"] == -32000, (
+            f"the ask did not settle as ABORTED while the call was held: {final}"
+        )
+    finally:
+        release()
         sidecar.close()
 
 
