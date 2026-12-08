@@ -2,6 +2,7 @@
 feature: <feature-slug>
 branch: feat/<feature-slug>
 base: stage
+surface: <shell|ui|sidecar|harness>
 order: 10
 depends: []
 ---
