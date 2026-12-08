@@ -605,6 +605,7 @@ class SidecarServer:
             on_progress=self._progress_callback(answer_id),
             on_tool_result=_record_tool_result,
             wrap_up_on_exhaustion=True,
+            should_stop=self._abort.is_set,
         )
         self._timing["llm"] = max(
             0.0, (time.monotonic() - loop_started) * 1000 - self._timing.get("tools", 0.0)
@@ -621,7 +622,12 @@ class SidecarServer:
                     "stripped %d bogus citation(s) from answer", bogus
                 )
             await self._stream_text(answer_id, text)
-            self._turns.append({"q": params.transcript, "a": text})
+            # Esc means the user rejected this answer: appending it would make
+            # the rejected text context for the next answer, which is the one
+            # thing "stop" must not do. The abort can land after the loop
+            # returned, so the append itself is what checks it.
+            if not self._abort.is_set():
+                self._turns.append({"q": params.transcript, "a": text})
             total = (time.monotonic() - self._ask_started) * 1000
             self._latencies.append(total)
             t = self._timing
@@ -686,6 +692,7 @@ class SidecarServer:
             await self._send(RpcResponse(id=request.id, result=result))
         elif method == "session.abort":
             self._abort.set()
+            self._cancel_ask()
             await self._send(
                 RpcResponse(id=request.id, result={"aborting": True})
             )
@@ -744,6 +751,13 @@ class SidecarServer:
                     },
                 )
             )
+        except asyncio.CancelledError:
+            # Esc cancels this task inside an await (an LLM call, an upstream
+            # reply): the shell still holds the request id, so it is answered
+            # here. Shielded, because this reply must survive the cancellation
+            # that is unwinding the rest of the turn.
+            await asyncio.shield(self._send_aborted(request_id))
+            raise
         except Exception as exc:
             LOG.exception("ask %s | failed", answer_id)
             await self._send(
@@ -755,6 +769,19 @@ class SidecarServer:
         finally:
             self._busy = False
             self._ask_task = None
+
+    def _cancel_ask(self) -> None:
+        """Drop the in-flight turn at its await point instead of its next check.
+
+        The abort flag is only read between steps, so an in-flight model call
+        would hold Esc for the rest of the provider call. Cancelling the task
+        propagates asyncio cancellation into that call; `_run_ask` answers the
+        request id from its CancelledError path, so the shell never waits on a
+        request that will not return.
+        """
+        task = self._ask_task
+        if task is not None and not task.done():
+            task.cancel()
 
     async def _send_aborted(self, request_id: int) -> None:
         await self._send(

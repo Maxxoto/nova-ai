@@ -85,17 +85,20 @@ aborted turn appends nothing to the session history.
 
 ## 3. Requirements
 
-- [ ] R1 — When `session.abort` arrives while a turn is running, no new tool step shall start
+- [x] R1 — When `session.abort` arrives while a turn is running, no new tool step shall start
   for that turn.
   - Serves: tool effects the user cancelled still executing.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k abort_stops_new_tool_steps` → `1 passed`
-- [ ] R2 — When `session.abort` arrives during an in-flight LLM call, the ask shall settle
+  - evidence: docs/evidence/2026-12-08/abort-cancels-the-turn/R1.md
+- [x] R2 — When `session.abort` arrives during an in-flight LLM call, the ask shall settle
   with the `ABORTED` error without waiting for that call to return.
   - Serves: Esc holding the turn open for the rest of the provider call.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k abort_settles_before_the_llm_returns` → `1 passed`
-- [ ] R3 — When a turn is aborted, its answer shall not be appended to the session history.
+  - evidence: docs/evidence/2026-12-08/abort-cancels-the-turn/R2.md
+- [x] R3 — When a turn is aborted, its answer shall not be appended to the session history.
   - Serves: the rejected answer becoming context for the next answer.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k aborted_turn_leaves_no_history` → `1 passed`
+  - evidence: docs/evidence/2026-12-08/abort-cancels-the-turn/R3.md
 
 ### Baseline gate
 
@@ -115,3 +118,11 @@ prints `GATE: PASS`.
 
 - 2026-12-08 — PRD written from the measurement above (Esc during the first LLM call: 2.06s
   tail, one tool step, one extra LLM call, one aborted turn kept in history).
+- 2026-12-08 — R1 done: `run_tool_loop` takes a `should_stop` check and the sidecar passes
+  `self._abort.is_set`, so an abort mid-turn starts no further tool step.
+- 2026-12-08 — R2 done: `session.abort` cancels the in-flight ask task, so cancellation
+  reaches the held LLM call, and `_run_ask` answers the request id with `ABORTED` from its
+  cancellation path.
+- 2026-12-08 — R3 done: the history append checks `_abort` at the append itself, so an answer
+  that streamed before Esc reached the task is not kept, and the next ask's episodic block
+  carries only turns the user kept.
