@@ -94,23 +94,27 @@ record an abort marker instead of an answer, which is never restored as context.
 
 ## 3. Requirements
 
-- [ ] R1 — When a turn completes, the sidecar shall append it to the workspace session file,
+- [x] R1 — When a turn completes, the sidecar shall append it to the workspace session file,
   carrying the question, the answer, the capture ids and the memory ids the answer was
   allowed to cite.
   - Serves: a finished turn leaving no trace in the workspace (`files left behind: (none)`).
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k turn_is_written` → `1 passed`
-- [ ] R2 — When the sidecar starts, it shall load the turns from that session file, so the
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R1.md
+- [x] R2 — When the sidecar starts, it shall load the turns from that session file, so the
   next ask's context carries what the previous process finished.
   - Serves: the follow-up after a restart having no antecedent (`process B context block: ''`).
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k restart_keeps_the_thread` → `1 passed`
-- [ ] R3 — The episodic window shall be bounded by characters, keeping the newest whole turns
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R2.md
+- [x] R3 — The episodic window shall be bounded by characters, keeping the newest whole turns
   and dropping older ones entire, and shall never hand the model a truncated answer.
   - Serves: a window whose size is unbounded by tokens and whose answers stop mid-sentence.
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k episodic_window_is_bounded_and_whole` → `1 passed`
-- [ ] R4 — When a turn is aborted, the session shall record an abort marker with no answer
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R3.md
+- [x] R4 — When a turn is aborted, the session shall record an abort marker with no answer
   text, and a later process shall not offer that turn as conversation context.
   - Serves: an answer the user rejected coming back as context after a restart.
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k aborted_turn_is_marked_and_never_restored` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R4.md
 
 ### Baseline gate
 
@@ -129,3 +133,26 @@ prints `GATE: PASS`.
 
 - 2026-12-08 — PRD written from the two-process probe above: one completed turn leaves no
   file in the workspace, and the next process starts with an empty episodic block.
+- 2026-12-09 — R1 landed: the sidecar owns `sessions/panel_desktop.json` in the workspace
+  (`key: panel:desktop`) and appends every finished turn to it with its `capture_ids` and
+  `memory_refs`, from all four completion paths; `Message`/`add_message` grew those two
+  optional fields (RFC-0007 §4.9). Gate: `73 passed`, `GATE: PASS`.
+- 2026-12-09 — R2 landed: startup rebuilds the episodic window from that file
+  (`_restore_turns`, pairing each question with the answer that followed it), so the process
+  the shell respawns mid-use has the thread the previous one finished; `SessionManager.path_for`
+  lets the restore check existence without creating anything. R2 also exposed that two sidecar
+  tests ran against the developer's real `~/.nova`; both now own a `RUOXI_WORKSPACE`. Gate:
+  `74 passed`, `GATE: PASS`.
+- 2026-12-09 — R3 landed: `_episodic_block` is bounded by characters (`_EPISODIC_CAP_CHARS =
+  4800`, RFC-0007 §4.2 layer 4's ~1200-token soft cap) instead of by `deque(maxlen=6)` alone,
+  keeps the newest turns whole, drops older ones entire and names how many did not fit; the
+  `turn['a'][:400]` cut is gone, so no answer reaches the model as a fragment. Gate:
+  `75 passed`, `GATE: PASS`.
+- 2026-12-09 — R4 landed: an aborted turn is recorded as a marker, never as an answer. The
+  session keeps the question and its captures, the assistant record carries `aborted: true`
+  and `[aborted by user: no answer]`, and `_restore_turns` skips it, so a restarted process
+  does not offer the rejected turn as context. `_record_abort` covers the paths Esc actually
+  takes — mid-stream, before the tool loop, and the task cancellation in `_run_ask` — and
+  `_turn_recorded` keeps one turn to one record. `Message.aborted` / `add_message(aborted=)`
+  make the marker structured rather than inferred from text. Gate: `77 passed`,
+  `GATE: PASS`.

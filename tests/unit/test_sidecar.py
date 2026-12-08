@@ -12,16 +12,24 @@ import os
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# The sidecar loads its thread from ``RUOXI_WORKSPACE`` at startup and appends
+# every finished turn there (R1/R2 of the panel-session PRD). A test process must
+# own that directory: without this it reads and grows the user's real ``~/.nova``.
+WORKSPACE = Path(tempfile.mkdtemp(prefix="nova-sidecar-test-"))
+
 ENV = {
     **os.environ,
     "PYTHONPATH": str(REPO_ROOT / "src"),
     "RUOXI_UPSTREAM_TIMEOUT_S": "0.5",
     # Deterministic streamed answers with no network: the agent loop's mock path.
     "RUOXI_LLM_MOCK": "1",
+    "RUOXI_WORKSPACE": str(WORKSPACE),
 }
 
 
@@ -627,13 +635,17 @@ def test_abort_settles_before_the_llm_returns(tmp_path: Path) -> None:
         sidecar.close()
 
 
-def test_aborted_turn_leaves_no_history(monkeypatch) -> None:
+def test_aborted_turn_leaves_no_history(tmp_path: Path, monkeypatch) -> None:
     """R3: a turn the user stopped is not context for the next answer.
 
     Esc lands while the second answer is on the wire, before that turn settles —
     the window where the answer used to be appended anyway. History is observed
     the way the model sees it: in the system prompt of the next ask. The first
     turn is not aborted, so the same prompt proves the check is not vacuous.
+
+    ``RUOXI_WORKSPACE`` is this test's own: since R2 the sidecar restores the
+    thread from that workspace at startup, and reading the machine's real
+    ``~/.nova`` would put someone else's turns at ``history[0]``.
     """
     import asyncio
     import io
@@ -641,6 +653,7 @@ def test_aborted_turn_leaves_no_history(monkeypatch) -> None:
     from app.interfaces.sidecar.envelopes import AskParams
     from app.interfaces.sidecar.server import SidecarServer
 
+    monkeypatch.setenv("RUOXI_WORKSPACE", str(tmp_path))
     monkeypatch.setenv("RUOXI_LLM_MOCK", "")
     monkeypatch.delenv("RUOXI_OFFLINE", raising=False)
     monkeypatch.setenv("RUOXI_LLM_SCRIPT", "/nonexistent-script.json")

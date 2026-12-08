@@ -12,6 +12,13 @@ class Message(BaseModel):
     content: str = Field(min_length=1, max_length=50000)
     timestamp: datetime = Field(default_factory=datetime.now)
     tools_used: Optional[List[str]] = Field(default=None)
+    # RFC-0007 §4.9: a turn keeps what it was allowed to cite, so a restored
+    # thread can still be answered from the same captures and memory notes.
+    capture_ids: Optional[List[str]] = Field(default=None)
+    memory_refs: Optional[List[str]] = Field(default=None)
+    # A turn the user stopped is recorded, but it has no answer: the assistant
+    # record is a marker, and a restored thread must not treat it as context.
+    aborted: bool = Field(default=False)
 
     @field_validator("content")
     @classmethod
@@ -47,6 +54,9 @@ class Session(BaseModel):
         role: Literal["user", "assistant", "system"],
         content: str,
         tools_used: Optional[List[str]] = None,
+        capture_ids: Optional[List[str]] = None,
+        memory_refs: Optional[List[str]] = None,
+        aborted: bool = False,
     ) -> None:
         """Add a validated message to the session.
 
@@ -54,8 +64,18 @@ class Session(BaseModel):
             role: Message role (user, assistant, system)
             content: Message content
             tools_used: Optional list of tools used
+            capture_ids: Optional captures the turn carried
+            memory_refs: Optional memory ids the answer could cite
+            aborted: Whether this is the marker of a turn the user stopped
         """
-        message = Message(role=role, content=content, tools_used=tools_used)
+        message = Message(
+            role=role,
+            content=content,
+            tools_used=tools_used,
+            capture_ids=capture_ids,
+            memory_refs=memory_refs,
+            aborted=aborted,
+        )
         self.messages.append(message)
         self.updated_at = datetime.now()
 
