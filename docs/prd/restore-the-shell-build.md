@@ -129,8 +129,9 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
   - Serves: the build script aborting on a gitignored path, so no Rust test can run.
   - Gate: `cd shell/src-tauri && cargo test --lib` → `test result: ok. 120 passed; 0 failed;
     1 ignored` and exit 0
-- [ ] R2 — When the integration test target is compiled, it shall match the current
-  `SidecarProcess::spawn` signature and build without error.
+- [x] R2 — When the integration test target is compiled, it shall match the current
+  `SidecarProcess::spawn` signature and build without error. · evidence:
+  docs/evidence/2026-12-09/restore-the-shell-build/R2.md
   - Serves: the cross-language target dying silently on a stale call.
   - Gate: `cd shell/src-tauri && cargo test --test sidecar_integration --no-run` →
     `Finished` with no `error[E0061]`
@@ -171,6 +172,10 @@ above as well; R3's script is bash and needs no build.
 
 ## 5. History
 
+- 2026-12-09 — R2 landed: `tests/sidecar_integration.rs` spells
+  `SidecarProcess::spawn(&settings, workspace)` and owns the workspace as a temp directory
+  per spawn, so the target compiles (`--no-run`, exit 0) and its 3 cross-language tests
+  run green instead of writing into `~/.nova`.
 - 2026-12-09 — R1 landed: `tauri.conf.json` declares no `bundle.resources`, so
   `cargo test --lib` compiles from a checkout with no `resources/brain`
   (`120 passed; 1 ignored`, exit 0). The packaging mapping moves back in R3.
