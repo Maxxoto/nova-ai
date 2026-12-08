@@ -61,6 +61,11 @@ _DIGEST_CAP_CHARS = 1600
 # shell already hands the sidecar, so a respawned brain resumes the same thread.
 _SESSION_KEY = "panel:desktop"
 
+# RFC-0007 §4.2 layer 4 gives the episodic window a soft cap of ~1200 tokens;
+# at roughly four characters per token that is 4800 characters. The cap is soft:
+# the newest turn is always kept, and a turn is kept whole or dropped whole.
+_EPISODIC_CAP_CHARS = 4800
+
 
 def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
     """Keep whole fact lines up to `cap`, and say what did not fit.
@@ -538,12 +543,37 @@ class SidecarServer:
         return "\n".join(lines)
 
     def _episodic_block(self) -> str:
+        """The newest whole turns, bounded to RFC-0007 §4.2's episodic cap.
+
+        The window used to be bounded by the turn count only (``deque(maxlen=6)``)
+        while each answer was cut with ``[:400]``: six long answers could sit far
+        over the layer's ~1200-token cap, and the model read a sentence that
+        stopped mid-word as a finished answer. A turn is now measured whole and
+        dropped whole, newest first, so what reaches the prompt is only turns the
+        user actually finished. Like ``_trim_digest`` the cap is soft — a single
+        turn larger than it is still kept, because a partial answer is worse than
+        an overflow — and dropped turns are counted, so a missing thread is never
+        read as an empty one.
+        """
         if not self._turns:
             return ""
-        lines = ["", "Recent conversation (context only):"]
-        for turn in self._turns:
-            lines.append(f"User: {turn['q']}")
-            lines.append(f"Ruoxi: {turn['a'][:400]}")
+        kept: list[str] = []
+        used = 0
+        dropped = 0
+        for turn in reversed(self._turns):
+            entry = f"User: {turn['q']}\nRuoxi: {turn['a']}"
+            cost = len(entry) + 1  # the newline that joins it to the block
+            if kept and used + cost > _EPISODIC_CAP_CHARS:
+                dropped += 1
+                continue
+            kept.append(entry)
+            used += cost
+        kept.reverse()
+        lines = ["", "Recent conversation (context only):", *kept]
+        if dropped:
+            lines.append(
+                f"[episodic window truncated: {dropped} older turn(s) did not fit]"
+            )
         return "\n".join(lines)
 
     @staticmethod

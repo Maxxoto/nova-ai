@@ -105,10 +105,11 @@ record an abort marker instead of an answer, which is never restored as context.
   - Serves: the follow-up after a restart having no antecedent (`process B context block: ''`).
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k restart_keeps_the_thread` → `1 passed`
   - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R2.md
-- [ ] R3 — The episodic window shall be bounded by characters, keeping the newest whole turns
+- [x] R3 — The episodic window shall be bounded by characters, keeping the newest whole turns
   and dropping older ones entire, and shall never hand the model a truncated answer.
   - Serves: a window whose size is unbounded by tokens and whose answers stop mid-sentence.
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k episodic_window_is_bounded_and_whole` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R3.md
 - [ ] R4 — When a turn is aborted, the session shall record an abort marker with no answer
   text, and a later process shall not offer that turn as conversation context.
   - Serves: an answer the user rejected coming back as context after a restart.
@@ -141,3 +142,8 @@ prints `GATE: PASS`.
   lets the restore check existence without creating anything. R2 also exposed that two sidecar
   tests ran against the developer's real `~/.nova`; both now own a `RUOXI_WORKSPACE`. Gate:
   `74 passed`, `GATE: PASS`.
+- 2026-12-09 — R3 landed: `_episodic_block` is bounded by characters (`_EPISODIC_CAP_CHARS =
+  4800`, RFC-0007 §4.2 layer 4's ~1200-token soft cap) instead of by `deque(maxlen=6)` alone,
+  keeps the newest turns whole, drops older ones entire and names how many did not fit; the
+  `turn['a'][:400]` cut is gone, so no answer reaches the model as a fragment. Gate:
+  `75 passed`, `GATE: PASS`.

@@ -137,3 +137,61 @@ def test_restart_keeps_the_thread(tmp_path: Path, monkeypatch) -> None:
     assert "my exam is on Friday" in str(system), (
         "the restored thread never reached the next ask's system prompt"
     )
+
+
+def test_episodic_window_is_bounded_and_whole(tmp_path: Path, monkeypatch) -> None:
+    """R3: the window is bounded by characters and never cuts an answer.
+
+    RFC-0007 §4.2 gives the episodic layer a soft cap of ~1200 tokens, and
+    §4.2's trimming is layer-specific. The window used to keep six turns of any
+    size and cut each answer at 400 characters, so the model read a sentence
+    that stopped mid-word as a finished answer.
+    """
+    server = _server(tmp_path, monkeypatch)
+
+    answers: dict[str, str] = {}
+    for index in range(6):
+        question = f"question {index}"
+        # Long enough that six turns blow the cap: ~1300 characters each.
+        answer = f"answer {index} " + "detail " * 190
+        answers[question] = answer.strip()
+        server._turns.append({"q": question, "a": answers[question]})
+
+    block = server._episodic_block()
+    assert "Recent conversation (context only):" in block, (
+        f"the window did not render at all: {block!r}"
+    )
+
+    # Bounded in characters, not only in turns: ~1200 tokens plus the header,
+    # the newest turn and the marker naming what did not fit.
+    assert len(block) <= 5000, (
+        f"the episodic window is unbounded in size: {len(block)} characters for "
+        f"{len(server._turns)} turns"
+    )
+
+    # The newest turn survives whole — the answer verbatim, not a prefix.
+    assert answers["question 5"] in block, (
+        "the newest answer was cut instead of kept whole"
+    )
+
+    # Older turns are dropped entire, so no truncated fragment of one survives.
+    assert "question 0" not in block, (
+        "the oldest turn was dropped only in part; a fragment is read as a turn"
+    )
+
+    # Whatever did fit is a whole turn: every rendered answer is one we stored.
+    rendered = [
+        line[len("Ruoxi: ") :]
+        for line in block.split("\n")
+        if line.startswith("Ruoxi: ")
+    ]
+    assert rendered, "the window rendered no answer at all"
+    assert all(text in answers.values() for text in rendered), (
+        f"a rendered answer is a truncated fragment: "
+        f"{[text[-40:] for text in rendered if text not in answers.values()]}"
+    )
+
+    # A dropped turn is named, so a missing thread is never read as an empty one.
+    assert "did not fit" in block, (
+        f"the window silently dropped turns instead of saying so: {block[-120:]!r}"
+    )
