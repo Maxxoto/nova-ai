@@ -5,6 +5,11 @@ iteration = at most one requirement finished, one finished feature published, or
 proposed for review. The tree ends green and committed, or the run ends with an explicit
 blocker.
 
+Every run reads [`AGENTS.md`](../../AGENTS.md) first and `docs/autonomy/LOOP.md` second.
+They answer different questions: `AGENTS.md` is how a change lands here (branches, commit
+shape, proof, pull request, red lines), and this file is what a run does. A run that has not
+read both has not started.
+
 The loop is backlog-driven: work exists only as a checked-in PRD under `docs/prd/`. A
 run never waits for a pull request to merge — a feature under review is skipped and the
 next one is worked. When no requirement is left anywhere, the run researches one gap and
@@ -119,11 +124,13 @@ dependency is written first.
 
 ## Read before acting
 
-1. `docs/prd/README.md` — the PRD contract the loop parses.
-2. `docs/prd/*.md` — the backlog. Never edit a PRD's scope, only tick boxes and append
+1. `AGENTS.md` — the commit, proof and pull-request conventions every run must satisfy,
+   plus the red lines. Read it before the first command.
+2. `docs/prd/README.md` — the PRD contract the loop parses.
+3. `docs/prd/*.md` — the backlog. Never edit a PRD's scope, only tick boxes and append
    history.
-3. `docs/templates/prd.md` — the shape a proposed PRD must have.
-4. The code the selected requirement touches.
+4. `docs/templates/prd.md` — the shape a proposed PRD must have.
+5. The code the selected requirement touches.
 
 ## Procedure
 
@@ -160,9 +167,10 @@ dependency is written first.
 8. **Tick.** Change `- [ ] R<n>` to `- [x] R<n>` and append
    `· evidence: docs/evidence/<date>/<slug>/<R-id>.md`. Append a `### History` bullet.
 
-9. **Commit.** `feat(<area>): <what changed>`, body lines `Req: R<n>` and
-   `Gate: bash scripts/autonomy/gate.sh (PASS)`. Commit only the files this requirement
-   touched.
+9. **Commit.** `feat(<area>): <what changed>`, body lines `Req: R<n>`,
+   `Gate: bash scripts/autonomy/gate.sh (PASS)` and `Owner: Maxxoto`. Commit only the files
+   this requirement touched. The full message shape — scope, problem-first body, no counts
+   from memory — is `AGENTS.md` §2.
 
 10. **Publish, when the feature is finished.** When no open box remains,
     `bash scripts/autonomy/publish.sh <slug>` pushes the branch to `Maxxoto/nova-ai` and
