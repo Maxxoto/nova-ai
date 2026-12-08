@@ -81,8 +81,9 @@ RFC-0003 budget so the wider frame does not become a wider bill.
   docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R3.md
   - Serves: the timeline turning into a wall of full screenshots.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::region_thumbnail_shows_the_selection` → `1 passed`
-- [ ] R4 — When a capture image is handed to the model, it shall be downscaled to at most
-  1568 px on its long edge, while the file on disk stays untouched.
+- [x] R4 — When a capture image is handed to the model, it shall be downscaled to at most
+  1568 px on its long edge, while the file on disk stays untouched. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R4.md
   - Serves: the unpoliced vision budget RFC-0003 line 112 already specifies.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k capture_image_is_downscaled_for_the_model` → `1 passed`
 
@@ -110,6 +111,9 @@ blocker rather than ticking a box.
 
 ## 5. History
 
+- 2026-12-09 — R4 landed: the sidecar attaches `capture_image.for_model(path)`, which
+  resamples a frame over the 1568 px budget through macOS' `sips` (no package can be added)
+  and never writes the stored file; a failure logs and hands the original over.
 - 2026-12-09 — R3 landed: the region rect is on the record (`Selection`, `sel_x..sel_h`, with
   a migration for indexes written before it) and `thumbnail_png` crops the stored frame back
   to it, so the timeline row is the box the user dragged instead of the dimmed whole display.

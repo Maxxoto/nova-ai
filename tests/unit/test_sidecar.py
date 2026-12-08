@@ -1147,6 +1147,109 @@ def test_capture_block_tolerates_sparse_records() -> None:
     assert "(" not in block.split("unknown app")[1].split("\n")[0], "no time when ts missing"
 
 
+def _write_png(path: Path, width: int, height: int) -> None:
+    """A real 8-bit RGBA PNG, written with the standard library only.
+
+    Every row is the same gradient rotated a little, so the file has content to
+    resample without spending a per-pixel Python loop on 6 M pixels.
+    """
+    import struct
+    import zlib
+
+    row = bytearray()
+    for x in range(width):
+        row += bytes(((x * 7) % 256, (x * 13) % 256, (x * 29) % 256, 0xFF))
+    body = bytearray()
+    for y in range(height):
+        shift = (y * 4) % len(row)
+        body += b"\x00" + row[shift:] + row[:shift]
+
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + tag
+            + data
+            + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+        )
+
+    header = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", zlib.compress(bytes(body), 1))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_capture_image_is_downscaled_for_the_model(tmp_path: Path) -> None:
+    """R4: RFC-0003 §4.5's 1568 px budget, with the stored file left alone.
+
+    R1 made a region capture store the whole display frame, so the image handed
+    to the model is now a full 3024×1964 frame — four times the budget the RFC
+    names, and vision tokens are what the request actually costs. Asserted on
+    the bytes ``_build_messages`` attaches, not just on the helper.
+    """
+    import asyncio
+    import base64
+
+    from app.interfaces.sidecar import capture_image
+    from app.interfaces.sidecar.envelopes import AskParams
+    from app.interfaces.sidecar.server import SidecarServer
+
+    assert capture_image.MAX_EDGE_PX == 1568
+
+    large = tmp_path / "cap_full.png"
+    _write_png(large, 3024, 1964)
+    stored = large.read_bytes()
+    assert capture_image.png_dimensions(stored) == (3024, 1964)
+
+    scaled = capture_image.for_model(str(large))
+    assert scaled is not None
+    size = capture_image.png_dimensions(scaled)
+    assert size is not None
+    assert max(size) <= capture_image.MAX_EDGE_PX, f"long edge {max(size)} over budget"
+    assert size[0] > size[1], "the landscape frame keeps its orientation"
+    expected_h = round(1964 * capture_image.MAX_EDGE_PX / 3024)
+    assert abs(size[1] - expected_h) <= 2, "aspect ratio preserved"
+    assert large.read_bytes() == stored, "the stored capture is never rewritten"
+
+    small = tmp_path / "cap_region.png"
+    _write_png(small, 800, 600)
+    inside_budget = small.read_bytes()
+    assert capture_image.for_model(str(small)) == inside_budget, "no resize, no upscale"
+    assert capture_image.for_model(str(tmp_path / "gone.png")) is None
+
+    # The handoff itself: what session.ask would attach for that capture.
+    server = SidecarServer.__new__(SidecarServer)
+    server._turns = []
+
+    async def lookup(capture_id: str) -> dict[str, object]:
+        return {"capture_id": capture_id, "abs_path": str(large), "app": "Finder"}
+
+    async def digest() -> str:
+        return ""
+
+    server._lookup_capture_record = lookup  # type: ignore[method-assign]
+    server._memory_digest = digest  # type: ignore[method-assign]
+    messages = asyncio.run(
+        server._build_messages(AskParams(transcript="what is this", capture_ids=["cap_x"]))
+    )
+
+    attached = [
+        part
+        for part in messages[1]["content"]  # type: ignore[index]
+        if part.get("type") == "image_url"
+    ]
+    assert len(attached) == 1, "one image per capture, as before"
+    url = str(attached[0]["image_url"]["url"])
+    assert url.startswith("data:image/png;base64,")
+    payload = base64.b64decode(url.split(",", 1)[1])
+    payload_size = capture_image.png_dimensions(payload)
+    assert payload_size is not None
+    assert max(payload_size) <= 1568, f"attached {payload_size}, over the vision budget"
+    assert large.read_bytes() == stored, "the ask never rewrote the capture"
+
+
 def test_reflect_distils_facts_from_scripted_llm(tmp_path: Path) -> None:
     import tempfile
 
