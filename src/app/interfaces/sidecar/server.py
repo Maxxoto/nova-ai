@@ -52,6 +52,35 @@ _MEMORY_ID_TOOLS = frozenset({"memory_search", "memory_lookup"})
 _MEMORY_ID_RE = r"\bmem_[A-Za-z0-9]+"
 _CAPTURE_ID_RE = r"\bcap_[A-Za-z0-9]+"
 
+# The digest is the always-load layer of facts about the user, one fact per
+# line, and RFC-0007 §4.2 caps it at roughly 400 tokens (1600 characters).
+_DIGEST_CAP_CHARS = 1600
+
+
+def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
+    """Keep whole fact lines up to `cap`, and say what did not fit.
+
+    A character cut bisects whichever fact the boundary falls inside, and the
+    model reads the fragment as a known fact. Lines are kept whole instead, and
+    a single line longer than the cap is kept even though it overflows: the cap
+    is soft, a partial fact is not. When facts are dropped, the block ends with
+    a marker naming how many, so a missing fact is never read as an absent one.
+    """
+    if len(text) <= cap:
+        return text
+    lines = text.split("\n")
+    kept: list[str] = []
+    dropped = 0
+    for index, line in enumerate(lines):
+        if kept and len("\n".join([*kept, line])) > cap:
+            dropped = len(lines) - index
+            break
+        kept.append(line)
+    else:
+        return text
+    marker = f"[digest truncated: {dropped} more fact line(s) did not fit]"
+    return "\n".join([*kept, "", marker])
+
 
 class SidecarServer:
     """JSON-RPC peer over stdio: serves the shell's requests and issues
@@ -267,7 +296,7 @@ class SidecarServer:
         response = await self._request_upstream("memory.digest", {})
         result = response.get("result") if response else None
         text = result.get("digest") if isinstance(result, dict) else None
-        digest = str(text)[:1600] if text else ""
+        digest = _trim_digest(str(text)) if text else ""
         LOG.info("memory.digest | %d chars", len(digest))
         return digest
 

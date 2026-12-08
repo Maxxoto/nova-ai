@@ -72,18 +72,21 @@ byte-identical, so trimming can never edit a fact it did not have to drop.
 
 ## 3. Requirements
 
-- [ ] R1 — When the digest is longer than the cap, the injected block shall end on a complete
+- [x] R1 — When the digest is longer than the cap, the injected block shall end on a complete
   fact line, never on a partial one.
   - Serves: a bisected fact reaching the model as a known fact.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_ends_at_a_line_boundary` → `1 passed`
-- [ ] R2 — When facts were dropped to fit the cap, the block shall say so in the prompt, so a
+  · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R1.md
+- [x] R2 — When facts were dropped to fit the cap, the block shall say so in the prompt, so a
   missing fact is never read as an absent one.
   - Serves: the silent drop of every fact past the boundary.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_marks_what_it_dropped` → `1 passed`
-- [ ] R3 — When the digest fits the cap, the block shall be byte-identical to what
+  · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R2.md
+- [x] R3 — When the digest fits the cap, the block shall be byte-identical to what
   `memory.digest` returned.
   - Serves: trimming must not edit facts it does not have to drop.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_under_cap_unchanged` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R3.md
 
 ### Baseline gate
 
@@ -103,3 +106,15 @@ prints `GATE: PASS`.
 ## 5. History
 
 - 2026-12-08 — PRD written from the reproduction above.
+- 2026-12-08 — R1 done: `_trim_digest` keeps whole fact lines up to the 1600-character cap
+  (a single over-long line is kept whole, never bisected) and `_memory_digest` uses it
+  instead of `str(text)[:1600]`; `test_digest_ends_at_a_line_boundary` fails on the pre-change
+  tree and passes now. The dropped tail is still unmarked — R2 owns that.
+- 2026-12-08 — R2 done: `_trim_digest` counts the lines that did not fit and appends
+  `[digest truncated: N more fact line(s) did not fit]` after a blank line, so the marker is
+  never read as a fact. `test_digest_marks_what_it_dropped` fails on the R1 tree (silent
+  trim) and passes now; R1's test measures the facts part of the block, which is where its
+  guarantee lives.
+- 2026-12-08 — R3 done: `test_digest_under_cap_unchanged` pins a short digest and one at
+  exactly 1600 characters as byte-identical, and fails against a trimmer that marks a digest
+  it did not have to touch. No production code changed; the pin is the deliverable.
