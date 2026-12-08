@@ -371,26 +371,71 @@ const PINNED: &str = "pinned";
 
 /// The captures a policy says the store must forget, oldest first.
 ///
-/// Pure: `records` is the timeline and `now_ms` is the clock the caller read,
-/// so the same store always produces the same plan and a test can hand in a
-/// fixed clock. Only the retention window is decided here so far; the quota
-/// pass lands with the rest of the planner, so no caller may read this as
-/// enforcing `quota_bytes` yet — it deliberately selects nothing on size.
-pub fn plan_trim(records: &[CaptureRecord], policy: RetentionPolicy, now_ms: u64) -> Vec<String> {
-    let Some(days) = policy.window_days else {
-        return Vec::new();
-    };
-    // A capture exactly at the edge is still inside the window: it goes only
-    // once it is older than `window_days`, not on the day it reaches them.
-    let cutoff = now_ms.saturating_sub(u64::from(days).saturating_mul(DAY_MS));
-    let mut expired: Vec<&CaptureRecord> = records
-        .iter()
-        .filter(|record| record.retention != PINNED && record.ts < cutoff)
-        .collect();
-    expired.sort_by_key(|record| record.ts);
-    expired
-        .into_iter()
-        .map(|record| record.capture_id.clone())
+/// Pure: `records` is the timeline, `sizes` is each record's image size in the
+/// same order, and `now_ms` is the clock the caller read, so the same store
+/// always produces the same plan and a test can hand in a fixed clock and fixed
+/// sizes.
+///
+/// Two passes, both oldest first and neither able to name a capture the other
+/// already took: the retention window, then the quota. In the quota pass the
+/// oldest unpinned captures go until what is left fits under `quota_bytes`, and
+/// no further. A capture whose `retention` is `pinned` is never selected, but
+/// its bytes still count: pinning is a promise not to delete it, not a promise
+/// the store has room for it.
+pub fn plan_trim(
+    records: &[CaptureRecord],
+    sizes: &[u64],
+    policy: RetentionPolicy,
+    now_ms: u64,
+) -> Vec<String> {
+    debug_assert_eq!(
+        records.len(),
+        sizes.len(),
+        "sizes must carry one entry per record"
+    );
+    let size_of = |index: usize| sizes.get(index).copied().unwrap_or(0);
+    let mut selected = vec![false; records.len()];
+    let mut plan: Vec<usize> = Vec::new();
+
+    if let Some(days) = policy.window_days {
+        // A capture exactly at the edge is still inside the window: it goes
+        // only once it is older than `window_days`, not on the day it reaches
+        // them.
+        let cutoff = now_ms.saturating_sub(u64::from(days).saturating_mul(DAY_MS));
+        let mut expired: Vec<usize> = (0..records.len())
+            .filter(|&index| records[index].retention != PINNED && records[index].ts < cutoff)
+            .collect();
+        expired.sort_by_key(|&index| records[index].ts);
+        for index in expired {
+            selected[index] = true;
+            plan.push(index);
+        }
+    }
+
+    // What the store holds once the window pass is done. Pinned captures are
+    // part of it and cannot leave, so they are never subtracted.
+    let mut held: u64 = (0..records.len())
+        .filter(|&index| !selected[index])
+        .map(size_of)
+        .sum();
+    if held > policy.quota_bytes {
+        let mut oldest: Vec<usize> = (0..records.len())
+            .filter(|&index| !selected[index] && records[index].retention != PINNED)
+            .collect();
+        oldest.sort_by_key(|&index| records[index].ts);
+        for index in oldest {
+            if held <= policy.quota_bytes {
+                // Fits: not one capture further, however cheap the next is.
+                break;
+            }
+            selected[index] = true;
+            plan.push(index);
+            held = held.saturating_sub(size_of(index));
+        }
+    }
+
+    plan.into_iter()
+        .map(|index| records[index].capture_id.clone())
         .collect()
 }
 
@@ -895,12 +940,13 @@ mod tests {
             record("cap_fresh", now, "default"),
         ];
 
+        let sizes = vec![1_000_000u64; records.len()];
         let week = RetentionPolicy {
             window_days: Some(7),
             quota_bytes: u64::MAX,
         };
         assert_eq!(
-            plan_trim(&records, week, now),
+            plan_trim(&records, &sizes, week, now),
             vec!["cap_oldest".to_string(), "cap_old".to_string()],
             "a capture older than the window goes, oldest first; one exactly at \
              the edge is still inside it, one inside it stays, and the pinned \
@@ -914,8 +960,113 @@ mod tests {
             quota_bytes: u64::MAX,
         };
         assert!(
-            plan_trim(&records, keep_everything, now).is_empty(),
+            plan_trim(&records, &sizes, keep_everything, now).is_empty(),
             "without a window the planner selects nothing"
+        );
+    }
+
+    #[test]
+    fn the_planner_trims_the_oldest_until_the_store_fits() {
+        let now: u64 = 1_765_000_000_000;
+        let day: u64 = 86_400_000;
+        let mb: u64 = 1024 * 1024;
+        let record = |id: &str, age_ms: u64, retention: &str| CaptureRecord {
+            capture_id: id.to_string(),
+            ts: now - age_ms,
+            day: "2025-12-08".to_string(),
+            scope: "window".to_string(),
+            display_id: "1".to_string(),
+            app: None,
+            window_title: None,
+            path: format!("captures/{id}.png"),
+            w_px: 1,
+            h_px: 1,
+            scale: 1.0,
+            sha256: id.to_string(),
+            retention: retention.to_string(),
+            auto: false,
+            selection: None,
+        };
+
+        let records = vec![
+            record("cap_a", 5 * day, "default"),
+            record("cap_b", 4 * day, "default"),
+            record("cap_c", 3 * day, "default"),
+            record("cap_d", 2 * day, "default"),
+            record("cap_e", day, "default"),
+        ];
+        let sizes = vec![mb, 2 * mb, 3 * mb, 4 * mb, 5 * mb];
+
+        // 15 MB held against a 10 MB quota: the three oldest go (1+2+3 MB) and
+        // the store is left at 9 MB. The fourth would take it to 5 MB, which
+        // nobody asked for, so the planner must stop after the third.
+        let ten_mb = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 10 * mb,
+        };
+        assert_eq!(
+            plan_trim(&records, &sizes, ten_mb, now),
+            vec![
+                "cap_a".to_string(),
+                "cap_b".to_string(),
+                "cap_c".to_string()
+            ],
+            "the oldest captures go until the store fits, and not one capture further"
+        );
+
+        // A store that already fits loses nothing, and exactly at the quota
+        // still counts as fitting.
+        let exactly = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 15 * mb,
+        };
+        assert!(
+            plan_trim(&records, &sizes, exactly, now).is_empty(),
+            "a store exactly at the quota fits"
+        );
+        let roomy = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 500 * mb,
+        };
+        assert!(
+            plan_trim(&records, &sizes, roomy, now).is_empty(),
+            "a store under the quota fits"
+        );
+
+        // Pinning is a promise not to delete, not a promise the store has room:
+        // the pinned capture is the oldest and by far the largest and stays,
+        // while its bytes still count — so both unpinned captures have to go.
+        let pinned = vec![
+            record("cap_pinned", 9 * day, "pinned"),
+            record("cap_x", 5 * day, "default"),
+            record("cap_y", day, "default"),
+        ];
+        let pinned_sizes = vec![10 * mb, mb, mb];
+        let tight = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 10 * mb,
+        };
+        assert_eq!(
+            plan_trim(&pinned, &pinned_sizes, tight, now),
+            vec!["cap_x".to_string(), "cap_y".to_string()],
+            "a pinned capture is never selected even as the oldest, and its bytes still count"
+        );
+
+        // The window pass runs first and the quota pass continues after it: the
+        // two oldest are outside a three-day window, the third is taken by the
+        // quota, and no id appears twice.
+        let window = RetentionPolicy {
+            window_days: Some(3),
+            quota_bytes: 10 * mb,
+        };
+        assert_eq!(
+            plan_trim(&records, &sizes, window, now),
+            vec![
+                "cap_a".to_string(),
+                "cap_b".to_string(),
+                "cap_c".to_string()
+            ],
+            "the window's captures come first, the quota pass continues after them, and no id repeats"
         );
     }
 

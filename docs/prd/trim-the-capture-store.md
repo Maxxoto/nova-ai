@@ -128,9 +128,9 @@ is never above its quota by more than the one capture that was just written.
   never select a capture whose `retention` is `pinned`. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R2.md
   - Serves: the capture from 2026-09-30 that no mechanism will ever remove.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_retention_window_selects_only_older_unpinned_captures` → `1 passed`
-- [ ] R3 — When the store's bytes exceed the quota, the planner shall select
+- [x] R3 — When the store's bytes exceed the quota, the planner shall select
   the oldest unpinned captures until the remaining bytes fit under the quota
-  and no further, and shall select nothing when the store already fits.
+  and no further, and shall select nothing when the store already fits. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R3.md
   - Serves: the unbounded store behind the Settings window's growing total.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::the_planner_trims_the_oldest_until_the_store_fits` → `1 passed`
 - [ ] R4 — When `trim` runs, it shall delete the image file, the JSON sidecar
@@ -173,6 +173,12 @@ above is a narrower run of the same suite.
 
 ## 5. History
 
+- 2026-12-09 — R3 landed: `plan_trim(records, sizes, policy, now_ms)` takes each
+  record's image size and enforces `quota_bytes` after the window pass — the
+  oldest unpinned captures go until what is left fits, and no further; a pinned
+  capture is never selected but its bytes still count, so a store pinned past
+  its quota reports every unpinned capture it can remove instead of claiming to
+  fit. R2's test passes one size per record with the quota disabled.
 - 2026-12-09 — R2 landed: `RetentionPolicy { window_days, quota_bytes }` and a pure
   `plan_trim(records, policy, now_ms)` that returns the captures older than
   `window_days`, oldest first, never one inside the window and never one whose
