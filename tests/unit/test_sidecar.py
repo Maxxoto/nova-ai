@@ -406,6 +406,58 @@ def test_agent_loop_runs_tool_then_answers(tmp_path: Path) -> None:
             sidecar.close()
 
 
+def test_tool_found_citation_survives(tmp_path: Path) -> None:
+    """R1: an id a memory_search returned during the loop is not fabricated.
+
+    The pre-retrieval only sees the top of memory (here mem_WARM); the tool
+    searches on its own query and finds mem_COLD. The answer cites the id the
+    tool handed the model, so the citation guard must keep it.
+    """
+    script = _script_file(tmp_path, [
+        {"content": "", "tool_calls": [
+            {"id": "c1", "name": "memory_search", "arguments": "{\"query\": \"krebs cycle\"}"}
+        ]},
+        {"content": "Krebs happens in the mitochondria [mem_COLD].", "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do I know about krebs", "capture_ids": []},
+        })
+        queries: list[str] = []
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.search":
+                query = str(msg["params"].get("query"))
+                queries.append(query)
+                hit = "mem_COLD" if "cycle" in query else "mem_WARM"
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"id": hit, "kind": "semantic", "snippet": "krebs",
+                     "score": 0.9, "source_refs": []}
+                ]})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert "krebs cycle" in queries, "the tool must run its own search"
+        assert final is not None
+        answer = str(final["result"]["answer"])
+        assert "[mem_COLD]" in answer, "the id the tool returned must survive the guard"
+    finally:
+        sidecar.close()
+
+
 def test_agent_loop_caps_tool_budget(tmp_path: Path) -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as td:

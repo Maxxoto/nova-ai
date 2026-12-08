@@ -79,10 +79,11 @@ answer, the returned answer is identical, and a genuinely invented id is still d
 
 ## 3. Requirements
 
-- [ ] R1 — When a `memory_search` during the ask returns a hit, an answer citing that hit's
+- [x] R1 — When a `memory_search` during the ask returns a hit, an answer citing that hit's
   id shall keep the marker.
   - Serves: the tool's own instruction is undone by the guard (defect 1).
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k tool_found_citation_survives` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R1.md
 - [ ] R2 — When an answer is streamed, the tokens the shell received shall equal the
   `answer` in the final result.
   - Serves: the panel and the transcript disagreeing (defect 2).
@@ -109,3 +110,9 @@ prints `GATE: PASS`.
 
 - 2026-12-08 — PRD written from the reproduction above; the desktop-scoped replacement for
   the withdrawn Telegram consolidation proposal (PR #10).
+- 2026-12-08 — R1 done: `run_tool_loop` gained an optional `on_tool_result(name, result)`
+  seam and the sidecar collects `mem_*` ids from every `memory_search`/`memory_lookup` and
+  `cap_*` ids from `capture_lookup`, so the guard validates against what the model was
+  actually shown; `tests/unit/test_sidecar.py::test_tool_found_citation_survives` fails on
+  the pre-change tree and passes now. The guard itself is unchanged — an invented id is
+  still deleted, and R2 still owns the stream/final ordering.
