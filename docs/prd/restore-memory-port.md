@@ -62,9 +62,10 @@ are untouched, and a second clear still reports success.
   - Serves: the import failure above.
   - Gate: `uv run python -c "from app.domain.ports.memory_port import MemoryPort"` → exit 0
   · evidence: docs/evidence/2026-12-08/restore-memory-port/R1.md
-- [ ] R2 — When the application imports the adapter, the import shall succeed.
+- [x] R2 — When the application imports the adapter, the import shall succeed.
   - Serves: the import failure above.
   - Gate: `uv run python -c "from app.adapters.memory.in_memory_adapter import InMemoryMemoryAdapter"` → exit 0
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R2.md
 - [ ] R3 — When `clear_conversation_memory(thread_id)` returns, `get_conversation_history(thread_id)`
   shall return `None`.
   - Serves: "cleared" must mean cleared.
@@ -93,3 +94,6 @@ are untouched, and a second clear still reports success.
 - 2026-12-08 — R1 done: `src/app/domain/ports/memory_port.py` restores the four abstract
   methods the adapter implements; `tests/unit/test_memory_port.py` covers the module
   location, the method set and abstract instantiation.
+- 2026-12-08 — R2 done: the adapter's import already resolved once R1 restored the port,
+  so the run only pinned it — `tests/unit/test_memory_adapter.py` fails on the pre-R1 tree
+  and passes now, and `InMemoryMemoryAdapter` is a concrete `MemoryPort`.
