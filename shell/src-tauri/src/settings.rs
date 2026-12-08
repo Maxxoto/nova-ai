@@ -103,6 +103,18 @@ fn default_llm() -> LlmSettings {
     }
 }
 
+/// Bytes in a gibibyte — the unit `formatBytes` shows capture sizes in, so a
+/// `quota_gb` of 5 reads as "5 GB" to the same person the Settings window
+/// reports the store's size to.
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// RFC-0003 §4.7's "default 5 GB" soft cap, in bytes.
+pub const DEFAULT_QUOTA_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+fn default_quota_gb() -> f64 {
+    DEFAULT_QUOTA_BYTES as f64 / GIB
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SttSettings {
     #[serde(default)]
@@ -190,6 +202,15 @@ pub struct Settings {
     pub tts: TtsSettings,
     #[serde(default = "default_llm")]
     pub llm: LlmSettings,
+    /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
+    /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
+    /// window" is the opt-in part); absent from an older `settings.json` reads
+    /// as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
+    /// RFC-0009 §5 `quota_gb`: the soft cap on the capture store's bytes.
+    #[serde(default = "default_quota_gb")]
+    pub quota_gb: f64,
 }
 
 impl Settings {
@@ -220,6 +241,14 @@ impl Settings {
         if crate::hotkeys::ptt_keycode(&self.ptt_hotkey).is_none() {
             self.ptt_hotkey = default_ptt_hotkey();
         }
+        if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
+            self.quota_gb = default_quota_gb();
+        }
+    }
+
+    /// The soft cap the capture store trims to, in bytes.
+    pub fn quota_bytes(&self) -> u64 {
+        (self.quota_gb * GIB).round() as u64
     }
 }
 
@@ -255,6 +284,8 @@ impl Default for Settings {
             stt: default_stt(),
             tts: default_tts(),
             llm: default_llm(),
+            retention_days: None,
+            quota_gb: default_quota_gb(),
         }
     }
 }
@@ -539,6 +570,8 @@ mod tests {
                 vision_model: "vision-test".to_string(),
                 api_key_set: true,
             },
+            retention_days: Some(14),
+            quota_gb: 2.5,
         };
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
@@ -565,6 +598,40 @@ mod tests {
         assert_eq!(back.llm.base_url, "https://api.example.com/v1");
         assert_eq!(back.llm.model, "gpt-test");
         assert!(back.llm.api_key_set);
+        assert_eq!(back.retention_days, Some(14));
+        assert_eq!(back.quota_bytes(), 2_684_354_560);
+    }
+
+    #[test]
+    fn retention_defaults_keep_everything_under_a_five_gib_cap() {
+        // A `settings.json` written before the retention keys existed has to
+        // load with the RFC's defaults, not fail — an upgraded profile must
+        // not turn into `Settings::default()` and lose every other choice.
+        let legacy: Settings = serde_json::from_str(
+            r#"{"theme":"night","pause_captures":true,"ping_interval_secs":2}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.theme, "night");
+        assert!(legacy.pause_captures);
+        assert_eq!(legacy.retention_days, None);
+        assert_eq!(legacy.quota_bytes(), 5_368_709_120);
+
+        // Nothing configured at all behaves the same way.
+        let fresh = Settings::default();
+        assert_eq!(fresh.retention_days, None);
+        assert_eq!(fresh.quota_bytes(), 5_368_709_120);
+
+        // A nonsense cap is the default cap, never a zero-byte store that
+        // trims every capture on the next insert.
+        let mut nonsense = Settings {
+            quota_gb: 0.0,
+            ..Settings::default()
+        };
+        nonsense.normalize();
+        assert_eq!(nonsense.quota_bytes(), 5_368_709_120);
+        nonsense.quota_gb = f64::NAN;
+        nonsense.normalize();
+        assert_eq!(nonsense.quota_gb, 5.0);
     }
 
     #[test]

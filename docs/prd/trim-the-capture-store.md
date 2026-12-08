@@ -117,10 +117,10 @@ is never above its quota by more than the one capture that was just written.
 
 ## 3. Requirements
 
-- [ ] R1 — When `settings.json` carries no retention keys, the loaded settings
+- [x] R1 — When `settings.json` carries no retention keys, the loaded settings
   shall present `retention_days: null` and a quota of 5 368 709 120 bytes, and
   a file written before these keys existed shall load with those defaults
-  rather than fail.
+  rather than fail. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R1.md
   - Serves: the cap that exists only in an RFC.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::retention_defaults_keep_everything_under_a_five_gib_cap` → `1 passed`
 - [ ] R2 — When a retention window is configured, the planner shall select
@@ -173,6 +173,10 @@ above is a narrower run of the same suite.
 
 ## 5. History
 
+- 2026-12-09 — R1 landed: `Settings` carries `retention_days` (absent = `null`) and
+  `quota_gb` (absent = 5), with `quota_bytes()` reading the cap as 5 368 709 120
+  bytes and a zero/NaN quota normalizing to it; a `settings.json` without the keys
+  keeps its other choices.
 - 2026-12-09 — PRD written: the 5 GB soft cap in RFC-0003 §4.7 has no code,
   measured against a live store that already holds 39.1 MB across 11 captures
   and reaches back to 2026-09-30.
