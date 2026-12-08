@@ -97,6 +97,15 @@ pub fn crop_rect(
     Some((left as u32, top as u32, cw, ch))
 }
 
+/// The bytes a region capture stores: the whole display frame, not the
+/// selection crop. The model reads the frame around the box instead of the box
+/// alone (RFC-0003 §4.5), and nothing here depends on a display.
+pub fn region_frame_png(image: &xcap::image::RgbaImage) -> Result<(Vec<u8>, u32, u32), String> {
+    let (w, h) = (image.width(), image.height());
+    let png = crate::capture::encode_png(image.as_raw(), w, h).map_err(|e| e.to_string())?;
+    Ok((png, w, h))
+}
+
 /// Opens the overlay on the display under the cursor, falling back to focusing
 /// an existing overlay window. The target is stored before the window is shown
 /// so a commit racing the drag already finds it.
@@ -190,8 +199,8 @@ pub fn start_region_capture(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// Commits a drag: the overlay is hidden first, then the display is captured at
-/// native resolution and cropped to the logical rect, stored, and surfaced in
-/// the panel. Any failure still leaves no overlay behind.
+/// native resolution, stored whole, and surfaced in the panel. Any failure still
+/// leaves no overlay behind.
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn capture_region_commit(
@@ -248,12 +257,17 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
         .capture_image()
         .map_err(|e| format!("overlay: capture failed: {e}"))?;
 
-    let (cx, cy, cw, ch) = crop_rect(x, y, w, h, target.scale, image.width(), image.height())
+    // The selection still decides whether this was a real drag (a stray click
+    // is rejected here) and where the panel anchors, but it no longer decides
+    // what is stored: the whole frame is, so the model keeps the context
+    // around the box (RFC-0003 §4.5).
+    let (sx, sy, sw, sh) = crop_rect(x, y, w, h, target.scale, image.width(), image.height())
         .ok_or_else(|| "overlay: selection too small or off-display".to_string())?;
 
-    let cropped = xcap::image::imageops::crop_imm(&image, cx, cy, cw, ch).to_image();
-    let png =
-        crate::capture::encode_png(cropped.as_raw(), cw, ch).map_err(|e| e.to_string())?;
+    let (png, w_px, h_px) = region_frame_png(&image)?;
+    eprintln!(
+        "ruoxi: region {sw}x{sh} at {sx},{sy} stored with the whole display {w_px}x{h_px}"
+    );
 
     // The selection is CSS px in the overlay viewport, and the overlay window
     // sits at the monitor's CG origin sized to the monitor — so viewport
@@ -266,8 +280,8 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
     let captured = crate::capture::Captured {
         scope: crate::capture_store::Scope::Region,
         png,
-        w_px: cw,
-        h_px: ch,
+        w_px,
+        h_px,
         scale: target.scale as f32,
         app: None,
         title: None,
@@ -322,6 +336,42 @@ fn monitor_by_id(id: u32) -> Option<xcap::Monitor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decodes an encoded frame back into `(width, height, rgba)` so a test can
+    /// read the pixels the store would have written.
+    fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .expect("png header");
+        let mut buf = vec![0; reader.output_buffer_size().expect("png frame size")];
+        let info = reader.next_frame(&mut buf).expect("png frame");
+        buf.truncate(info.buffer_size());
+        (info.width, info.height, buf)
+    }
+
+    #[test]
+    fn region_keeps_the_whole_display() {
+        // A 40x30 display whose selection would be 10x8 at (5,5): cropping it
+        // would drop both marked corners, so they prove the frame survived.
+        let dark = xcap::image::Rgba([30, 30, 30, 255]);
+        let mut image = xcap::image::RgbaImage::from_pixel(40, 30, dark);
+        image.put_pixel(0, 0, xcap::image::Rgba([255, 0, 0, 255]));
+        image.put_pixel(39, 29, xcap::image::Rgba([0, 255, 0, 255]));
+        assert!(crop_rect(5.0, 5.0, 10.0, 8.0, 1.0, 40, 30).is_some());
+
+        let (png, w, h) = region_frame_png(&image).expect("the frame encodes");
+        assert_eq!((w, h), (40, 30));
+
+        let (decoded_w, decoded_h, rgba) = decode_rgba(&png);
+        assert_eq!((decoded_w, decoded_h), (40, 30));
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255], "top-left corner kept");
+        let bottom_right = ((29 * 40 + 39) * 4) as usize;
+        assert_eq!(
+            &rgba[bottom_right..bottom_right + 4],
+            &[0, 255, 0, 255],
+            "bottom-right corner kept"
+        );
+    }
 
     #[test]
     fn crop_scales_logical_to_physical() {

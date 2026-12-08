@@ -66,8 +66,9 @@ RFC-0003 budget so the wider frame does not become a wider bill.
 
 ## 3. Requirements
 
-- [ ] R1 — When a region capture is committed, the stored image shall be the whole display
-  frame, not the selection crop.
+- [x] R1 — When a region capture is committed, the stored image shall be the whole display
+  frame, not the selection crop. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R1.md
   - Serves: the model having no context around the selection.
   - Gate: `cd shell/src-tauri && cargo test --lib overlay::tests::region_keeps_the_whole_display` → `1 passed`
 - [ ] R2 — When that frame is stored, the selection shall be marked — an outline plus a dimmed
@@ -107,5 +108,7 @@ blocker rather than ticking a box.
 
 ## 5. History
 
+- 2026-12-09 — R1 landed: `overlay.rs` stores the whole frame through `region_frame_png`;
+  `crop_rect` now only rejects a stray click and anchors the panel.
 - 2026-12-08 — PRD written from the crop at `overlay.rs:251-255` and the un-downscaled handoff
   at `server.py:550-557`.
