@@ -39,7 +39,6 @@ branch="${prefix}${slug}"
 # 1. The backlog itself: where the template and the PRD directory live. Fetched
 #    first, so a branch pushed by another run is visible to this one.
 git fetch --quiet --prune origin 2>/dev/null || echo "start-prd: origin fetch failed, continuing" >&2
-git_for_fork fetch --quiet --prune fork 2>/dev/null || echo "start-prd: fork fetch failed, continuing" >&2
 backlog_ref="$(python3 "$SCRIPT_DIR/features.py" backlog-ref)" || backlog_ref=""
 if [ -z "$backlog_ref" ]; then
 	echo "start-prd: no ref carries docs/prd/; set BACKLOG_BRANCH in docs/autonomy/config.env" >&2
@@ -51,7 +50,7 @@ if git cat-file -e "$backlog_ref:docs/prd/$slug.md" 2>/dev/null; then
 	echo "start-prd: docs/prd/$slug.md already exists on $backlog_ref - propose a different gap" >&2
 	exit 7
 fi
-for ref in "refs/heads/$branch" "refs/remotes/fork/$branch" "refs/remotes/origin/$branch"; do
+for ref in "refs/heads/$branch" "refs/remotes/origin/$branch"; do
 	if git show-ref --verify --quiet "$ref"; then
 		echo "start-prd: $branch already exists ($ref) - propose a different gap" >&2
 		exit 7

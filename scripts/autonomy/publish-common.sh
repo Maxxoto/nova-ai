@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# Shared tail of every publish: push one branch to the fork and open its pull
-# request against the configured base, with the configured reviewer.
+# Shared tail of every publish: push one branch to the upstream repository and
+# open its pull request against the configured base, with the configured
+# reviewer.
 #
 #   publish_branch <branch> <base> <title> <body_file>
 #
 # Prints the pull-request URL on stdout and every progress line on stderr, so a
 # caller can capture the URL on its own stdout. Returns 0 when a pull request
-# already exists or was just opened, 3 when the fork or the push failed, 5 when
-# GitHub refused the pull request.
+# already exists or was just opened, 3 when the push failed, 5 when GitHub
+# refused the pull request.
 #
 # The caller sources config.sh before this file, sets SCRIPT_DIR, and has
 # already switched `gh` to the configured account: both publish.sh and
@@ -18,9 +19,9 @@ set -uo pipefail
 
 # request_review <pr_url>
 #
-# nova-ruoxi has read-only access upstream, so GitHub refuses a review request
-# made from it. The named reviewer asks on its own behalf for this one call and
-# the loop's account is put back.
+# The loop authors the pull request as nova-ruoxi, and GitHub refuses to add the
+# author as its own reviewer. The named reviewer asks on its own behalf for this
+# one call and the loop's account is put back.
 request_review() {
 	local pr_url="$1" reviewer reviewer_account before
 	reviewer="$(read_config PR_REVIEWER)"
@@ -39,24 +40,19 @@ request_review() {
 
 publish_branch() {
 	local branch="$1" base="$2" title="$3" body_file="$4"
-	local upstream fork owner existing pr_url
+	local upstream owner existing pr_url
 
 	upstream="$(read_config UPSTREAM_REPO)"
-	fork="$(read_config FORK_REPO)"
-	[ -n "$branch" ] && [ -n "$upstream" ] && [ -n "$fork" ] || {
-		echo "publish: branch, UPSTREAM_REPO or FORK_REPO is missing" >&2
+	[ -n "$branch" ] && [ -n "$upstream" ] || {
+		echo "publish: branch or UPSTREAM_REPO is missing" >&2
 		return 2
 	}
-	owner="${fork%%/*}"
+	owner="${upstream%%/*}"
 
-	gh repo view "$fork" >/dev/null 2>&1 ||
-		gh repo fork "$upstream" --clone=false >/dev/null 2>&1 || {
-		echo "publish: fork $fork is not reachable" >&2
-		return 3
-	}
-
-	if ! git remote get-url fork >/dev/null 2>&1; then
-		git remote add fork "https://github.com/$fork.git" || return 3
+	# The branch is pushed to the repository itself: nova-ruoxi is a write
+	# collaborator, so there is no fork remote and no cross-repository request.
+	if ! git remote get-url upstream >/dev/null 2>&1; then
+		git remote add upstream "https://github.com/$upstream.git" || return 3
 	fi
 
 	existing="$(gh pr list --repo "$upstream" --head "$owner:$branch" --state open \
@@ -67,10 +63,10 @@ publish_branch() {
 		return 0
 	fi
 
-	echo "publish: pushing $branch to $fork" >&2
-	git_for_fork fetch --quiet --prune fork || true
-	git_for_fork push --quiet --force-with-lease fork "HEAD:refs/heads/$branch" || {
-		echo "publish: push of $branch to $fork failed" >&2
+	echo "publish: pushing $branch to $upstream" >&2
+	git_for_upstream fetch --quiet --prune upstream || true
+	git_for_upstream push --quiet --force-with-lease upstream "HEAD:refs/heads/$branch" || {
+		echo "publish: push of $branch to $upstream failed" >&2
 		return 3
 	}
 

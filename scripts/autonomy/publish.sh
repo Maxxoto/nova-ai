@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Push the feature branch to the fork and open (or report) its pull request.
+# Push the feature branch to the upstream repository and open (or report) its
+# pull request.
 #
 #   publish.sh <slug>
 #
@@ -33,8 +34,7 @@ title="$(python3 "$SCRIPT_DIR/features.py" get "$slug" title)"
 
 pr_branch="$(read_config PR_BRANCH)"
 upstream="$(read_config UPSTREAM_REPO)"
-fork="$(read_config FORK_REPO)"
-[ -n "$pr_branch" ] && [ -n "$upstream" ] && [ -n "$fork" ] || {
+[ -n "$pr_branch" ] && [ -n "$upstream" ] || {
 	echo "publish: docs/autonomy/config.env is incomplete" >&2
 	exit 2
 }

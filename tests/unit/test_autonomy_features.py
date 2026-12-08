@@ -237,8 +237,8 @@ def test_choose_is_idle_when_no_ref_carries_the_backlog(no_pull_requests):
 # dependencies
 
 
-def test_a_dependency_on_the_fork_is_carryable(monkeypatch):
-    refs = {"fork/feat/dep", "origin/stage"}
+def test_a_dependency_on_origin_is_carryable(monkeypatch):
+    refs = {"origin/feat/dep", "origin/stage"}
 
     def fake_git_ok(*args):
         if args and args[0] == "rev-parse":

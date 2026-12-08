@@ -51,7 +51,7 @@ ROOT = Path(__file__).resolve().parents[2]
 PRD_DIR = "docs/prd"
 CONFIG = ROOT / "docs" / "autonomy" / "config.env"
 UPSTREAM = "Maxxoto/nova-ai"
-FORK_OWNER = "nova-ruoxi"
+UPSTREAM_OWNER = UPSTREAM.split("/", 1)[0]
 
 # The desktop companion is the only thing this loop builds: the Tauri shell, its
 # React UI, the Python brain sidecar that answers the panel, and the harness that
@@ -134,7 +134,7 @@ def backlog_ref(settings: dict[str, str] | None = None) -> str:
     backlog = settings.get("BACKLOG_BRANCH", "").strip()
     candidates = [f"origin/{base}"]
     if backlog:
-        candidates += [f"fork/{backlog}", f"origin/{backlog}", backlog]
+        candidates += [f"origin/{backlog}", backlog]
     for ref in candidates:
         if git_ok("cat-file", "-e", f"{ref}:docs/prd/README.md"):
             return ref
@@ -308,7 +308,7 @@ def load(rev: str | None) -> list[dict[str, object]]:
 def pr_state(branch: str) -> str:
     """open | merged | closed | none | unknown for this feature branch."""
     queries = (
-        ["--head", f"{FORK_OWNER}:{branch}"],
+        ["--head", f"{UPSTREAM_OWNER}:{branch}"],
         ["--head", branch],
     )
     for query in queries:
@@ -397,7 +397,7 @@ def carryable(branch: str) -> bool:
     A dependency does not have to be merged: `start-feature.sh` carries the
     branch itself. Only a dependency with no branch anywhere is a real wait.
     """
-    for ref in (f"origin/{branch}", f"fork/{branch}", branch):
+    for ref in (f"origin/{branch}", branch):
         if git_ok("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"):
             return True
     return False
@@ -421,7 +421,7 @@ def dependency_blockers(
             continue
         if carryable(branch):
             continue
-        waiting.append(f"{dep} (branch {branch} is not on {base}, main, or the fork)")
+        waiting.append(f"{dep} (branch {branch} is not on {base}, main, or origin)")
     return waiting
 
 

@@ -4,8 +4,8 @@
 #   start-feature.sh <slug>
 #
 # The branch is cut from origin/<base> (config.env FEATURE_BASE, default stage).
-# A dependency that is not already contained in the base is merged in from the
-# fork first, so a feature is always developed on top of the features it needs.
+# A dependency that is not already contained in the base is merged in from
+# origin first, so a feature is always developed on top of the features it needs.
 #
 # Exit codes: 0 ready, 2 bad input, 3 dirty tree or branch failure,
 #             4 a dependency has no PRD or no fetchable branch, 5 a merge
@@ -61,12 +61,9 @@ if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 3. The fork is where this loop pushes; add it once per clone.
-if ! git remote get-url fork >/dev/null 2>&1; then
-	git remote add fork "https://github.com/$(read_config FORK_REPO).git" || exit 3
-fi
+# 3. Fresh refs: every branch this loop pushes lives on origin, the repository
+#    itself.
 git fetch --quiet --prune origin || exit 3
-git_for_fork fetch --quiet --prune fork || echo "start-feature: fork fetch failed, continuing" >&2
 
 # The backlog may live on its own branch, and a feature branch cut from the base
 # will not carry these scripts. Resolve the ref now, while the worktree still has
@@ -78,9 +75,9 @@ backlog_ref="$(python3 "$SCRIPT_DIR/features.py" backlog-ref)" || backlog_ref=""
 if git show-ref --verify --quiet "refs/heads/$branch"; then
 	echo "start-feature: resuming $branch"
 	git checkout "$branch" || exit 3
-elif git show-ref --verify --quiet "refs/remotes/fork/$branch"; then
-	echo "start-feature: resuming $branch from the fork"
-	git checkout --no-track -b "$branch" "fork/$branch" || exit 3
+elif git show-ref --verify --quiet "refs/remotes/origin/$branch"; then
+	echo "start-feature: resuming $branch from origin"
+	git checkout --no-track -b "$branch" "origin/$branch" || exit 3
 else
 	echo "start-feature: cutting $branch from origin/$base"
 	git checkout --no-track -b "$branch" "origin/$base" || exit 3
@@ -123,7 +120,7 @@ fi
 while read -r dep dep_branch; do
 	[ -n "${dep:-}" ] || continue
 	dep_ref=""
-	for candidate in "fork/$dep_branch" "origin/$dep_branch"; do
+	for candidate in "origin/$dep_branch" "$dep_branch"; do
 		if git rev-parse --verify --quiet "$candidate" >/dev/null; then
 			dep_ref="$candidate"
 			break
