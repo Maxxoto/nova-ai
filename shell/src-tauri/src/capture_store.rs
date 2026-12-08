@@ -70,6 +70,20 @@ impl From<serde_json::Error> for StoreError {
 
 pub type Result<T> = std::result::Result<T, StoreError>;
 
+/// The rectangle the user dragged, in physical pixels of the stored frame.
+///
+/// A region capture stores the whole display with that box marked
+/// (RFC-0003 §4.5), so this is the one thing that still says *where* the user
+/// pointed: the timeline thumbnail crops back to it instead of showing the
+/// dimmed full screenshot (`crate::timeline::capture_thumbnail`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewCapture {
     pub scope: Scope,
@@ -83,6 +97,9 @@ pub struct NewCapture {
     pub image: Vec<u8>,
     pub ext: String,
     pub auto: bool,
+    /// `Some` for a region capture: the box the user dragged, kept on the
+    /// record so the thumbnail can show it again.
+    pub selection: Option<Selection>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +118,10 @@ pub struct CaptureRecord {
     pub sha256: String,
     pub retention: String,
     pub auto: bool,
+    /// The region capture's selection; absent for window/fullscreen captures
+    /// and for sidecars written before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<Selection>,
 }
 
 #[derive(Debug, Default)]
@@ -122,6 +143,7 @@ impl CaptureStore {
         fs::create_dir_all(root.join("captures"))?;
         let conn = Connection::open(root.join("capture_index.sqlite"))?;
         conn.execute_batch(SCHEMA)?;
+        migrate_index(&conn);
         Ok(Self {
             conn: Mutex::new(conn),
             root: root.to_path_buf(),
@@ -139,8 +161,8 @@ impl CaptureStore {
             let text = fs::read_to_string(&path)?;
             let record: CaptureRecord = serde_json::from_str(&text)?;
             conn.execute(
-                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     record.capture_id,
                     record.ts as i64,
@@ -156,6 +178,10 @@ impl CaptureStore {
                     record.sha256,
                     record.retention,
                     record.auto as i64,
+                    record.selection.map(|s| s.x),
+                    record.selection.map(|s| s.y),
+                    record.selection.map(|s| s.w),
+                    record.selection.map(|s| s.h),
                 ],
             )?;
         }
@@ -170,7 +196,7 @@ impl CaptureStore {
         let conn = self.conn.lock().unwrap();
         let existing: Option<CaptureRecord> = conn
             .query_row(
-                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto
+                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
                  FROM captures WHERE sha256 = ?1",
                 params![sha],
                 row_to_record,
@@ -198,6 +224,7 @@ impl CaptureStore {
             sha256: sha,
             retention: "default".to_string(),
             auto: new.auto,
+            selection: new.selection,
         };
 
         let abs = self.root.join(&rel_path);
@@ -208,8 +235,8 @@ impl CaptureStore {
         let sidecar = abs.with_extension("json");
         fs::write(&sidecar, serde_json::to_string(&record)?)?;
         conn.execute(
-            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 record.capture_id,
                 record.ts as i64,
@@ -225,6 +252,10 @@ impl CaptureStore {
                 record.sha256,
                 record.retention,
                 record.auto as i64,
+                record.selection.map(|s| s.x),
+                record.selection.map(|s| s.y),
+                record.selection.map(|s| s.w),
+                record.selection.map(|s| s.h),
             ],
         )?;
         Ok((record, true))
@@ -234,7 +265,7 @@ impl CaptureStore {
         let conn = self.conn.lock().unwrap();
         let record = conn
             .query_row(
-                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto
+                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
                  FROM captures WHERE capture_id = ?1",
                 params![capture_id],
                 row_to_record,
@@ -252,7 +283,7 @@ impl CaptureStore {
 
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
              FROM captures
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
@@ -303,6 +334,15 @@ impl CaptureStore {
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
+    let sel = match (
+        row.get::<_, Option<i64>>(14)?,
+        row.get::<_, Option<i64>>(15)?,
+        row.get::<_, Option<i64>>(16)?,
+        row.get::<_, Option<i64>>(17)?,
+    ) {
+        (Some(x), Some(y), Some(w), Some(h)) => Some(Selection { x, y, w, h }),
+        _ => None,
+    };
     Ok(CaptureRecord {
         capture_id: row.get(0)?,
         ts: row.get::<_, i64>(1)? as u64,
@@ -318,7 +358,29 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
         sha256: row.get(11)?,
         retention: row.get(12)?,
         auto: row.get::<_, i64>(13)? != 0,
+        selection: sel,
     })
+}
+
+/// Adds the selection columns stores written before region thumbnails predate.
+/// SQLite has no `ADD COLUMN IF NOT EXISTS`, so presence is checked through the
+/// table info, exactly as `memory::migrate_index` does.
+fn migrate_index(conn: &Connection) {
+    let has = |col: &str| {
+        conn.prepare("PRAGMA table_info(captures)")
+            .and_then(|mut stmt| {
+                let names = stmt
+                    .query_map([], |row| row.get::<_, String>(1))
+                    .map(|rows| rows.filter_map(|r| r.ok()).collect::<Vec<_>>())?;
+                Ok::<_, rusqlite::Error>(names.iter().any(|n| n == col))
+            })
+            .unwrap_or(false)
+    };
+    for col in ["sel_x", "sel_y", "sel_w", "sel_h"] {
+        if !has(col) {
+            let _ = conn.execute(&format!("ALTER TABLE captures ADD COLUMN {col} INTEGER"), []);
+        }
+    }
 }
 
 fn collect_sidecars(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -380,7 +442,11 @@ CREATE TABLE IF NOT EXISTS captures (
     scale REAL NOT NULL,
     sha256 TEXT NOT NULL UNIQUE,
     retention TEXT NOT NULL DEFAULT 'default',
-    auto INTEGER NOT NULL DEFAULT 0
+    auto INTEGER NOT NULL DEFAULT 0,
+    sel_x INTEGER,
+    sel_y INTEGER,
+    sel_w INTEGER,
+    sel_h INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_captures_ts ON captures (ts);
 CREATE INDEX IF NOT EXISTS idx_captures_day ON captures (day);
@@ -526,6 +592,72 @@ mod tests {
     use super::*;
 
     #[test]
+    fn region_selection_survives_the_store() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let new = NewCapture {
+            scope: Scope::Region,
+            ts_ms: 1_758_211_353_000,
+            display_id: "1".to_string(),
+            app: None,
+            window_title: None,
+            w_px: 40,
+            h_px: 30,
+            scale: 2.0,
+            image: b"not really a png".to_vec(),
+            ext: "png".to_string(),
+            auto: false,
+            selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
+        };
+        let (record, created) = store.insert(&new).expect("insert");
+        assert!(created);
+
+        let found = store
+            .lookup(&record.capture_id)
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(found.selection, Some(Selection { x: 5, y: 5, w: 10, h: 8 }));
+
+        // The index is derived data: the sidecar has to carry the rect too, or
+        // a rebuild would turn every region thumbnail back into a full frame.
+        let rebuilt = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        let again = rebuilt
+            .lookup(&record.capture_id)
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(again.selection, Some(Selection { x: 5, y: 5, w: 10, h: 8 }));
+    }
+
+    #[test]
+    fn an_index_written_before_the_selection_columns_still_opens() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("captures")).expect("captures dir");
+        {
+            let conn =
+                Connection::open(dir.path().join("capture_index.sqlite")).expect("old index");
+            conn.execute_batch(
+                "CREATE TABLE captures (
+                     capture_id TEXT PRIMARY KEY, ts INTEGER NOT NULL, day TEXT NOT NULL,
+                     scope TEXT NOT NULL, display_id TEXT NOT NULL, app TEXT,
+                     window_title TEXT, path TEXT NOT NULL, w_px INTEGER NOT NULL,
+                     h_px INTEGER NOT NULL, scale REAL NOT NULL, sha256 TEXT NOT NULL UNIQUE,
+                     retention TEXT NOT NULL DEFAULT 'default', auto INTEGER NOT NULL DEFAULT 0);
+                 INSERT INTO captures VALUES ('cap_old', 1, '1970-01-01', 'region', '1', NULL,
+                     NULL, 'captures/1970/01/01/cap_old.png', 40, 30, 2.0, 'aa', 'default', 0);",
+            )
+            .expect("old schema");
+        }
+
+        let store = CaptureStore::open(dir.path()).expect("open migrates the index");
+        let found = store
+            .lookup("cap_old")
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(found.selection, None, "an old record has no rect to crop to");
+        assert_eq!(found.w_px, 40);
+    }
+
+    #[test]
     fn stats_sum_sizes_and_track_oldest() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
@@ -546,6 +678,7 @@ mod tests {
             sha256: path.to_string(),
             retention: "default".to_string(),
             auto: false,
+            selection: None,
         };
         let records = vec![record("a.png", 200), record("b.png", 100)];
         let stats = stats_from(&records, root);

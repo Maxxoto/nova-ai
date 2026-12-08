@@ -76,8 +76,9 @@ RFC-0003 budget so the wider frame does not become a wider bill.
   docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R2.md
   - Serves: nothing in the image saying where the user was pointing.
   - Gate: `cd shell/src-tauri && cargo test --lib overlay::tests::selection_is_marked_and_the_rest_dimmed` → `1 passed`
-- [ ] R3 — When the capture is shown in the timeline, its thumbnail shall still show the
-  selection, not the whole display.
+- [x] R3 — When the capture is shown in the timeline, its thumbnail shall still show the
+  selection, not the whole display. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R3.md
   - Serves: the timeline turning into a wall of full screenshots.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::region_thumbnail_shows_the_selection` → `1 passed`
 - [ ] R4 — When a capture image is handed to the model, it shall be downscaled to at most
@@ -109,6 +110,9 @@ blocker rather than ticking a box.
 
 ## 5. History
 
+- 2026-12-09 — R3 landed: the region rect is on the record (`Selection`, `sel_x..sel_h`, with
+  a migration for indexes written before it) and `thumbnail_png` crops the stored frame back
+  to it, so the timeline row is the box the user dragged instead of the dimmed whole display.
 - 2026-12-09 — R2 landed: `mark_selection` draws the overlay's own look on the stored frame
   — `{colors.primary}` outline, `{colors.overlay-dim}` outside — and `region_marked_png` is
   what `commit` stores.

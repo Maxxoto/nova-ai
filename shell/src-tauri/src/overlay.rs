@@ -380,6 +380,15 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
         display_id: Some(target.monitor_id),
         origin_x: origin.0,
         origin_y: origin.1,
+        // The stored image is the whole display, so the rect is the only
+        // record of what the user boxed (RFC-0003 §4.5); the timeline
+        // thumbnail crops back to it.
+        selection: Some(crate::capture_store::Selection {
+            x: i64::from(sx),
+            y: i64::from(sy),
+            w: i64::from(sw),
+            h: i64::from(sh),
+        }),
     };
 
     let data_dir = app
