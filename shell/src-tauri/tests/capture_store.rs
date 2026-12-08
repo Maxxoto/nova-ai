@@ -26,6 +26,7 @@ fn capture(ts_ms: u64, image: Vec<u8>, app: Option<&str>) -> NewCapture {
         image,
         ext: "png".to_string(),
         auto: false,
+        selection: None,
     }
 }
 
@@ -148,7 +149,8 @@ fn delete_day_removes_rows_and_files() {
     assert_ne!(keep.day, drop.day);
 
     let removed = store.delete_day(&drop.day).expect("delete day");
-    assert_eq!(removed, 1);
+    assert_eq!(removed.removed, 1);
+    assert_eq!(removed.capture_ids, vec![drop.capture_id.clone()]);
     assert!(store.lookup(&drop.capture_id).expect("gone").is_none());
     assert!(!root.path().join(&drop.path).is_file());
     assert!(store.lookup(&keep.capture_id).expect("kept").is_some());
@@ -167,7 +169,7 @@ fn delete_all_wipes_everything() {
         .insert(&capture(2_000, vec![2], None))
         .expect("b");
 
-    assert_eq!(store.delete_all().expect("delete all"), 2);
+    assert_eq!(store.delete_all().expect("delete all").removed, 2);
     assert!(store
         .timeline(&TimelineFilter {
             limit: 10,

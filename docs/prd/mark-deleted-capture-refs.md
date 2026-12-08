@@ -119,10 +119,11 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
   - Serves: a marker that exists only until the next restart.
   - Gate: `cd shell/src-tauri && cargo test --lib memory::tests::a_marked_ref_survives_reopen` → `1 passed`
   - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R2.md
-- [ ] R3 — When the capture store deletes rows, it shall return the capture ids it
+- [x] R3 — When the capture store deletes rows, it shall return the capture ids it
   removed alongside the count, so the sweep never has to infer an id from a file path.
   - Serves: a sweep that cannot know what it is sweeping.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::delete_all_reports_the_ids_it_removed` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R3.md
 - [ ] R4 — When the local store is cleared from the timeline or the settings window,
   the shell command shall delete the captures and mark their refs in one pass, so the
   notice the user reads is true.
@@ -160,3 +161,8 @@ build, so each names its own `cargo test` command above as well.
   itself bracketed, so a rebuilt index served `[deleted-capture` — or a bare
   `deleted-capture` when it was the only ref. It now strips exactly one outer pair, and the
   test rebuilds from the files and reads the marker back through `lookup` and `search`.
+- 2026-12-09 — R3 built: `delete_all` / `delete_day` return `DeletedCaptures`
+  (`capture_ids` + `removed`) instead of a bare count, taken from the same locked statement
+  that deletes the rows, so R4's sweep is handed the ids instead of parsing them out of a
+  file path. `tests/capture_store.rs` was updated to the new type and its `capture()` helper
+  given the `selection` field it had been missing since the selection column landed.
