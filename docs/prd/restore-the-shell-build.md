@@ -123,20 +123,23 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
 
 ## 3. Requirements
 
-- [ ] R1 — When the repository is checked out with no `shell/src-tauri/resources/brain`
-  directory, `cargo test --lib` shall compile the crate and run the unit suite.
+- [x] R1 — When the repository is checked out with no `shell/src-tauri/resources/brain`
+  directory, `cargo test --lib` shall compile the crate and run the unit suite. · evidence:
+  docs/evidence/2026-12-09/restore-the-shell-build/R1.md
   - Serves: the build script aborting on a gitignored path, so no Rust test can run.
   - Gate: `cd shell/src-tauri && cargo test --lib` → `test result: ok. 120 passed; 0 failed;
     1 ignored` and exit 0
-- [ ] R2 — When the integration test target is compiled, it shall match the current
-  `SidecarProcess::spawn` signature and build without error.
+- [x] R2 — When the integration test target is compiled, it shall match the current
+  `SidecarProcess::spawn` signature and build without error. · evidence:
+  docs/evidence/2026-12-09/restore-the-shell-build/R2.md
   - Serves: the cross-language target dying silently on a stale call.
   - Gate: `cd shell/src-tauri && cargo test --test sidecar_integration --no-run` →
     `Finished` with no `error[E0061]`
-- [ ] R3 — When packaging is asked to run without a staged frozen brain,
+- [x] R3 — When packaging is asked to run without a staged frozen brain,
   `scripts/package-shell.sh` shall exit non-zero naming the missing path; when the brain is
   staged, it shall report ready and bundle it via `tauri.bundle.conf.json`. The development
-  config shall declare no `bundle.resources`.
+  config shall declare no `bundle.resources`. · evidence:
+  docs/evidence/2026-12-09/restore-the-shell-build/R3.md
   - Serves: the advertised DMG command failing (or silently shipping no brain) depending on
     an undocumented hand-made directory.
   - Gate: `bash scripts/package-shell.sh --check; echo "exit=$?"` → `package: missing
@@ -144,9 +147,9 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
     shell/src-tauri/resources/brain/brain`, the same command prints `package: ready` and
     `exit=0`; `python3 -c 'import json,sys; c=json.load(open("shell/src-tauri/tauri.conf.json"));
     sys.exit(0 if "resources" not in c["bundle"] else 1)'` → exit 0
-- [ ] R4 — When the repository gate runs, it shall run the shell's Rust library suite and
+- [x] R4 — When the repository gate runs, it shall run the shell's Rust library suite and
   report its result, so a `shell` requirement is never ticked against a crate that does not
-  compile.
+  compile. · evidence: docs/evidence/2026-12-09/restore-the-shell-build/R4.md
   - Serves: `scripts/autonomy/gate.sh` printing `GATE: PASS` while the Rust crate is
     unbuildable.
   - Gate: `bash scripts/autonomy/gate.sh` → a `rust: 120 passed` line followed by
@@ -170,6 +173,25 @@ above as well; R3's script is bash and needs no build.
 
 ## 5. History
 
+- 2026-12-09 — R4 landed: `scripts/autonomy/rust-gate.sh` runs `cargo test --lib` in
+  `shell/src-tauri` and prints `rust: 120 passed`, and `gate.sh` calls it before
+  `GATE: PASS`, so a compile error, a failing test or a missing toolchain now fails the
+  repository gate instead of hiding behind it. `$CARGO` overrides the binary, which is how
+  `tests/unit/test_rust_gate.py` exercises the passing, failing, non-compiling and
+  no-toolchain paths without a build.
+- 2026-12-09 — R3 landed: `scripts/package-shell.sh` checks the frozen brain before it
+  does anything (`package: missing shell/src-tauri/resources/brain/brain`, exit 1, or
+  `package: ready`, exit 0) and bundles with `tauri.bundle.conf.json`, the only config that
+  carries the `resources/brain → brain` mapping. `make shell-package` and the shell README
+  point at the script, so the advertised DMG command is one command that names its real
+  prerequisite.
+- 2026-12-09 — R2 landed: `tests/sidecar_integration.rs` spells
+  `SidecarProcess::spawn(&settings, workspace)` and owns the workspace as a temp directory
+  per spawn, so the target compiles (`--no-run`, exit 0) and its 3 cross-language tests
+  run green instead of writing into `~/.nova`.
+- 2026-12-09 — R1 landed: `tauri.conf.json` declares no `bundle.resources`, so
+  `cargo test --lib` compiles from a checkout with no `resources/brain`
+  (`120 passed; 1 ignored`, exit 0). The packaging mapping moves back in R3.
 - 2026-12-08 — PRD written after `cargo test` failed on `stage` with `resource path
   `resources/brain` doesn't exist` (exit 101) and `cargo test --test sidecar_integration
   --no-run` failed with `error[E0061]` at `tests/sidecar_integration.rs:59`.

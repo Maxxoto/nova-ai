@@ -54,17 +54,32 @@ fn test_sidecar_settings() -> Settings {
     settings
 }
 
-async fn spawn_test_sidecar() -> SidecarProcess {
+/// A sidecar and the workspace that has to outlive it. The brain restores its
+/// panel thread from `RUOXI_WORKSPACE` at startup, so a test that spawns it
+/// without one writes into the developer's `~/.nova`; each spawn owns a temp
+/// directory instead, dropped with the sidecar.
+struct TestSidecar {
+    sidecar: SidecarProcess,
+    _workspace: tempfile::TempDir,
+}
+
+async fn spawn_test_sidecar() -> TestSidecar {
     let settings = test_sidecar_settings();
-    SidecarProcess::spawn(&settings).expect("python sidecar must spawn")
+    let workspace = tempfile::tempdir().expect("test workspace must be creatable");
+    let sidecar = SidecarProcess::spawn(&settings, Some(workspace.path().to_path_buf()))
+        .expect("python sidecar must spawn");
+    TestSidecar {
+        sidecar,
+        _workspace: workspace,
+    }
 }
 
 #[tokio::test]
 async fn python_sidecar_answers_ping() {
     let work = tokio::time::timeout(ASK_TIMEOUT, async {
-        let mut sidecar = spawn_test_sidecar().await;
-        let alive = sidecar.ping(Duration::from_secs(10)).await;
-        sidecar.kill().await;
+        let mut spawned = spawn_test_sidecar().await;
+        let alive = spawned.sidecar.ping(Duration::from_secs(10)).await;
+        spawned.sidecar.kill().await;
         alive
     });
     assert!(work.await.is_ok_and(|alive| alive), "ping must round-trip");
@@ -73,8 +88,9 @@ async fn python_sidecar_answers_ping() {
 #[tokio::test]
 async fn python_sidecar_streams_tokens_then_final_answer() {
     let work = tokio::time::timeout(ASK_TIMEOUT, async {
-        let mut sidecar = spawn_test_sidecar().await;
-        let id = sidecar
+        let mut spawned = spawn_test_sidecar().await;
+        let id = spawned
+            .sidecar
             .request(
                 "session.ask",
                 r#"{"transcript":"integration check","capture_ids":[]}"#,
@@ -82,13 +98,13 @@ async fn python_sidecar_streams_tokens_then_final_answer() {
             .await;
         let mut tokens = 0u32;
         loop {
-            match sidecar.next_message(Duration::from_secs(10)).await {
+            match spawned.sidecar.next_message(Duration::from_secs(10)).await {
                 LineState::Received(line) => {
                     let value: serde_json::Value = serde_json::from_str(&line).expect("valid json");
                     if value.get("id").and_then(|v| v.as_u64()) == Some(id) {
                         let answer = value["result"]["answer"].as_str().unwrap_or_default();
                         let answer_id = value["result"]["answer_id"].as_str().unwrap_or_default();
-                        sidecar.kill().await;
+                        spawned.sidecar.kill().await;
                         return Some((tokens, answer.to_string(), answer_id.to_string()));
                     }
                     if value.get("method").and_then(|m| m.as_str()) == Some("agent.token") {
@@ -96,7 +112,7 @@ async fn python_sidecar_streams_tokens_then_final_answer() {
                     }
                 }
                 _ => {
-                    sidecar.kill().await;
+                    spawned.sidecar.kill().await;
                     return None;
                 }
             }
@@ -115,12 +131,12 @@ async fn python_sidecar_streams_tokens_then_final_answer() {
 async fn python_sidecar_can_be_respawned_after_kill() {
     let work = tokio::time::timeout(ASK_TIMEOUT, async {
         let mut first = spawn_test_sidecar().await;
-        let healthy = first.ping(Duration::from_secs(10)).await;
-        first.kill().await;
+        let healthy = first.sidecar.ping(Duration::from_secs(10)).await;
+        first.sidecar.kill().await;
 
         let mut second = spawn_test_sidecar().await;
-        let healthy_after = second.ping(Duration::from_secs(10)).await;
-        second.kill().await;
+        let healthy_after = second.sidecar.ping(Duration::from_secs(10)).await;
+        second.sidecar.kill().await;
         (healthy, healthy_after)
     });
     assert!(
@@ -128,4 +144,3 @@ async fn python_sidecar_can_be_respawned_after_kill() {
         "sidecar must ping before and after respawn"
     );
 }
-

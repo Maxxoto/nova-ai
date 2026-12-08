@@ -1,0 +1,74 @@
+"""R3: packaging refuses to start without a staged brain, and never asks the
+development config for one.
+
+``scripts/package-shell.sh`` is the advertised DMG entry point. Before this
+requirement the documented command was a bare ``tauri build``, whose build
+script aborted unless someone had hand-made ``shell/src-tauri/resources/brain``
+— a directory ``.gitignore`` keeps out of the tree, so a fresh checkout could
+not package at all.
+
+Each test runs the real script against a throwaway repository layout, so
+``--check`` is exercised as a user would run it; nothing here builds or needs
+the network.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "scripts" / "package-shell.sh"
+TAURI_DIR = REPO / "shell" / "src-tauri"
+BRAIN_REL = "shell/src-tauri/resources/brain/brain"
+
+
+def _layout(tmp_path: Path) -> Path:
+    """A minimal repo tree: the script plus the bundle config it merges."""
+    root = tmp_path / "repo"
+    (root / "scripts").mkdir(parents=True)
+    (root / "shell" / "src-tauri").mkdir(parents=True)
+    shutil.copy(SCRIPT, root / "scripts" / "package-shell.sh")
+    shutil.copy(
+        TAURI_DIR / "tauri.bundle.conf.json",
+        root / "shell" / "src-tauri" / "tauri.bundle.conf.json",
+    )
+    return root
+
+
+def _check(root: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        ["bash", str(root / "scripts" / "package-shell.sh"), "--check"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_check_names_the_missing_brain_and_fails(tmp_path: Path) -> None:
+    result = _check(_layout(tmp_path))
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert f"package: missing {BRAIN_REL}" in result.stdout
+
+
+def test_check_reports_ready_once_the_brain_is_staged(tmp_path: Path) -> None:
+    root = _layout(tmp_path)
+    brain = root / BRAIN_REL
+    brain.parent.mkdir(parents=True)
+    brain.touch()
+
+    result = _check(root)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "package: ready" in result.stdout
+
+
+def test_the_brain_mapping_only_reaches_the_packaging_config() -> None:
+    dev = json.loads((TAURI_DIR / "tauri.conf.json").read_text())
+    bundle = json.loads((TAURI_DIR / "tauri.bundle.conf.json").read_text())
+
+    assert "resources" not in dev["bundle"]
+    assert bundle["bundle"]["resources"] == {"resources/brain": "brain"}
