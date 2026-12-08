@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Publish a PRD proposal: push prd/<slug> to the fork and open its pull request.
+# Publish a PRD proposal: push prd/<slug> to the upstream repository and open
+# its pull request.
 #
 #   publish-prd.sh <slug>
 #

@@ -34,16 +34,16 @@ bash scripts/autonomy/gh-account.sh restore <login>
 ```
 
 `publish.sh` and `publish-prd.sh` do this switch themselves and restore the account they
-found, even on failure. A push must go to the fork `nova-ruoxi/nova-ai`, because
-`nova-ruoxi` has read-only access to the upstream repository.
+found, even on failure. A push goes to the repository itself, `Maxxoto/nova-ai`: `nova-ruoxi`
+is a write collaborator there, so there is no fork and no cross-repository pull request.
 
-**Why `git_for_fork` exists:** this machine has a global
+**Why `git_for_upstream` exists:** this machine has a global
 `url.git@github.com:.insteadOf https://github.com/` rewrite, and `Host github.com` uses the
-work-account SSH key. A plain `git push https://github.com/nova-ruoxi/...` is therefore
+work-account SSH key. A plain `git push https://github.com/Maxxoto/...` is therefore
 rewritten to SSH, and GitHub refuses it (`Permission ... denied to dani-tyrads`).
-`config.sh` adds a longer, identity `insteadOf` for the fork's prefix, so the URL stays
-HTTPS and the `gh` credential helper answers with the active account. Never push the fork
-with plain `git push`.
+`config.sh` adds a longer, identity `insteadOf` for the upstream prefix, so the URL stays
+HTTPS and the `gh` credential helper answers with the active account — `nova-ruoxi`. Never
+push the upstream with plain `git push`.
 
 ## Scope
 
@@ -70,10 +70,10 @@ gap instead. Widening the scope is an edit to `SCOPE_SURFACES` in
 | --- | --- |
 | Feature branch | `feat/<slug>`, cut from `origin/<base>` |
 | Base | `stage` — see *Why not `main`* below |
-| Pull request | `nova-ruoxi:feat/<slug>` → `Maxxoto/nova-ai:stage` |
+| Pull request | `Maxxoto:feat/<slug>` → `Maxxoto/nova-ai:stage` (same repository) |
 | Proposal branch | `prd/<slug>`, cut from the backlog ref, never from `stage` |
-| Proposal request | `nova-ruoxi:prd/<slug>` → `Maxxoto/nova-ai:stage`, reviewed by `Maxxoto` |
-| Reviewer | `Maxxoto`, requested by `Maxxoto` — `nova-ruoxi` has read-only access upstream and GitHub refuses a review request from it, so the publish scripts switch to the reviewer account for that one call and switch back |
+| Proposal request | `Maxxoto:prd/<slug>` → `Maxxoto/nova-ai:stage`, reviewed by `Maxxoto` |
+| Reviewer | `Maxxoto`, requested by `Maxxoto` — the loop authors every pull request as `nova-ruoxi` and GitHub refuses to add the author as its own reviewer, so the publish scripts switch to the reviewer account for that one call and switch back |
 | Merge | Only `Maxxoto` merges; the loop never merges and never rebases history |
 
 One feature per branch. Never commit to `stage` or `main`. Never force-push over a branch
@@ -111,11 +111,11 @@ in the feature's base branch is merged into the feature branch before work start
 With `FEATURE_BASE=stage` this is usually a no-op — a branch cut from the integration tip
 already carries every feature merged into `stage`, which is the dependency rule satisfied
 by construction. With `FEATURE_BASE=main` the same command actively pulls each dependency
-branch from the fork.
+branch from `origin`.
 
-A dependency does not have to be merged: if its branch exists on `origin`, the fork, or
-locally, it is carried. A feature whose dependency branch exists nowhere is **not
-eligible** — the dependency is written first.
+A dependency does not have to be merged: if its branch exists on `origin` or locally, it is
+carried. A feature whose dependency branch exists nowhere is **not eligible** — the
+dependency is written first.
 
 ## Read before acting
 
@@ -165,9 +165,9 @@ eligible** — the dependency is written first.
    touched.
 
 10. **Publish, when the feature is finished.** When no open box remains,
-    `bash scripts/autonomy/publish.sh <slug>` pushes to the fork and opens the pull request
-    to `stage` with `Maxxoto` as reviewer. It is idempotent: an existing PR is reported,
-    not duplicated.
+    `bash scripts/autonomy/publish.sh <slug>` pushes the branch to `Maxxoto/nova-ai` and
+    opens the pull request to `stage` with `Maxxoto` as reviewer. It is idempotent: an
+    existing PR is reported, not duplicated.
 
 11. **Propose, when the job is `propose`.** Nothing in the backlog has an open
     requirement, so the run adds work instead of idling:

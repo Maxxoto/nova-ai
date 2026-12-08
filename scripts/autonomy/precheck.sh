@@ -32,11 +32,8 @@ if ! bash scripts/autonomy/lock.sh check >&2; then
 	exit 1
 fi
 
-# 4. Fresh refs: the answer depends on what is on stage, main and the fork.
+# 4. Fresh refs: the answer depends on what is on stage, main and origin.
 git fetch --quiet --prune origin 2>/dev/null || echo "precheck: origin fetch failed" >&2
-if git remote get-url fork >/dev/null 2>&1; then
-	git_for_fork fetch --quiet --prune fork 2>/dev/null || echo "precheck: fork fetch failed" >&2
-fi
 
 # 5. Is there a job to do? The PRDs may live on the backlog branch rather than
 #    on the feature base, so the answer is read from whichever ref carries them.
