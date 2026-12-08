@@ -133,9 +133,9 @@ is never above its quota by more than the one capture that was just written.
   and no further, and shall select nothing when the store already fits. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R3.md
   - Serves: the unbounded store behind the Settings window's growing total.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::the_planner_trims_the_oldest_until_the_store_fits` → `1 passed`
-- [ ] R4 — When `trim` runs, it shall delete the image file, the JSON sidecar
+- [x] R4 — When `trim` runs, it shall delete the image file, the JSON sidecar
   and the index row of every capture the plan names, leave every other capture
-  and its file in place, and return the ids it removed.
+  and its file in place, and return the ids it removed. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R4.md
   - Serves: a trim that reports what it took, so a notice and the memory-ref sweep can follow it.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids` → `1 passed`
 - [ ] R5 — When a capture is inserted and the store is over its policy, the
@@ -173,6 +173,12 @@ above is a narrower run of the same suite.
 
 ## 5. History
 
+- 2026-12-09 — R4 landed: `CaptureStore::trim(policy, now_ms)` reads the timeline
+  and each record's on-disk image size, asks `plan_trim` what the policy
+  selects, then deletes those captures' image, JSON sidecar and index row
+  through a statement keyed on the capture id, leaving every capture the plan
+  does not name untouched, and returns the plan's ids oldest first. `insert`
+  does not call it yet; the policy is still read by no caller, which is R5.
 - 2026-12-09 — R3 landed: `plan_trim(records, sizes, policy, now_ms)` takes each
   record's image size and enforces `quota_bytes` after the window pass — the
   oldest unpinned captures go until what is left fits, and no further; a pinned

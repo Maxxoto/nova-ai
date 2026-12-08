@@ -351,6 +351,60 @@ impl CaptureStore {
             removed,
         })
     }
+
+    /// Forgets every capture `policy` selects: each planned capture loses its
+    /// image, its JSON sidecar and its index row, every capture the plan does
+    /// not name keeps all three, and the removed ids come back oldest first so
+    /// a caller can report what a trim took.
+    ///
+    /// `now_ms` is the clock the caller read, so the window pass and a test
+    /// agree on what "old" means; the quota pass needs no clock at all.
+    pub fn trim(&self, policy: RetentionPolicy, now_ms: u64) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        self.trim_locked(&conn, policy, now_ms)
+    }
+
+    fn trim_locked(
+        &self,
+        conn: &Connection,
+        policy: RetentionPolicy,
+        now_ms: u64,
+    ) -> Result<Vec<String>> {
+        // Oldest first, so the plan `plan_trim` returns is already in the order
+        // a caller wants to report: the captures that outlived their reason go
+        // first.
+        let mut stmt = conn.prepare(
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+             FROM captures ORDER BY ts ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_record)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        drop(stmt);
+        // The size the store already reports for these captures: an image that
+        // is missing from disk held no bytes, exactly as `stats_from` counts it.
+        let sizes: Vec<u64> = records
+            .iter()
+            .map(|record| {
+                fs::metadata(self.root.join(&record.path))
+                    .map(|meta| meta.len())
+                    .unwrap_or(0)
+            })
+            .collect();
+        let plan = plan_trim(&records, &sizes, policy, now_ms);
+
+        for id in &plan {
+            if let Some(record) = records.iter().find(|record| &record.capture_id == id) {
+                let abs = self.root.join(&record.path);
+                let _ = fs::remove_file(abs.with_extension("json"));
+                let _ = fs::remove_file(&abs);
+            }
+            conn.execute("DELETE FROM captures WHERE capture_id = ?1", params![id])?;
+        }
+        Ok(plan)
+    }
 }
 
 /// RFC-0003 §4.7 / RFC-0009 §5: what the store is allowed to keep, in the
@@ -818,6 +872,76 @@ mod tests {
         let missing = stats_from(&[record("gone.png", 5)], root);
         assert_eq!(missing.bytes, 0);
         assert_eq!(missing.oldest_ms, Some(5));
+    }
+
+    #[test]
+    fn trim_deletes_the_planned_files_and_reports_the_ids() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert").0
+        };
+        let oldest = insert(1_000, b"one");
+        let middle = insert(2_000, b"twoo");
+        let newest = insert(3_000, b"three");
+
+        // 12 bytes held against a 9 byte cap: the oldest capture pays for it,
+        // and the plan names no other one.
+        let quota = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 9,
+        };
+        let removed = store.trim(quota, 4_000).expect("trim");
+        assert_eq!(
+            removed,
+            vec![oldest.capture_id.clone()],
+            "the ids the plan named come back"
+        );
+
+        let image = |record: &CaptureRecord| dir.path().join(&record.path);
+        assert!(!image(&oldest).exists(), "the trimmed image is gone");
+        assert!(
+            !image(&oldest).with_extension("json").exists(),
+            "its sidecar went with it"
+        );
+        assert!(
+            store
+                .lookup(&oldest.capture_id)
+                .expect("lookup")
+                .is_none(),
+            "and its index row"
+        );
+        for kept in [&middle, &newest] {
+            assert!(
+                image(kept).exists(),
+                "{} was not in the plan, so its image stays",
+                kept.capture_id
+            );
+            assert!(
+                image(kept).with_extension("json").exists(),
+                "{} keeps its sidecar",
+                kept.capture_id
+            );
+            assert!(
+                store.lookup(&kept.capture_id).expect("lookup").is_some(),
+                "{} keeps its index row",
+                kept.capture_id
+            );
+        }
     }
 
     #[test]
