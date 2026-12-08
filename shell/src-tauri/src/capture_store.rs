@@ -133,6 +133,16 @@ pub struct TimelineFilter {
     pub offset: u64,
 }
 
+/// What a delete removed: the rows' capture ids, plus the count for the callers
+/// that only report how many captures are gone. The ids come from the same
+/// locked statement that removes the rows, so a sweep of the memory refs never
+/// has to rebuild `cap_…` from a file path.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeletedCaptures {
+    pub capture_ids: Vec<String>,
+    pub removed: usize,
+}
+
 pub struct CaptureStore {
     conn: Mutex<Connection>,
     root: PathBuf,
@@ -299,37 +309,47 @@ impl CaptureStore {
         Ok(records)
     }
 
-    pub fn delete_all(&self) -> Result<usize> {
+    pub fn delete_all(&self) -> Result<DeletedCaptures> {
         self.delete_where(None)
     }
 
-    pub fn delete_day(&self, day: &str) -> Result<usize> {
+    pub fn delete_day(&self, day: &str) -> Result<DeletedCaptures> {
         self.delete_where(Some(day))
     }
 
-    fn delete_where(&self, day: Option<&str>) -> Result<usize> {
+    fn delete_where(&self, day: Option<&str>) -> Result<DeletedCaptures> {
         let conn = self.conn.lock().unwrap();
-        let paths: Vec<String> = match day {
+        let rows: Vec<(String, String)> = match day {
             Some(day) => {
-                let mut stmt = conn.prepare("SELECT path FROM captures WHERE day = ?1")?;
-                let rows = stmt.query_map(params![day], |row| row.get::<_, String>(0))?;
+                let mut stmt =
+                    conn.prepare("SELECT capture_id, path FROM captures WHERE day = ?1")?;
+                let rows = stmt.query_map(params![day], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             }
             None => {
-                let mut stmt = conn.prepare("SELECT path FROM captures")?;
-                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                let mut stmt = conn.prepare("SELECT capture_id, path FROM captures")?;
+                let rows = stmt.query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?;
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             }
         };
-        for rel in &paths {
+        for (_, rel) in &rows {
             let _ = fs::remove_file(self.root.join(rel).with_extension("json"));
             let _ = fs::remove_file(self.root.join(rel));
         }
+        // The mutex is held across the select and the delete, so no insert can
+        // land between them: the reported ids are exactly the removed rows.
         let removed = match day {
             Some(day) => conn.execute("DELETE FROM captures WHERE day = ?1", params![day])?,
             None => conn.execute("DELETE FROM captures", [])?,
         };
-        Ok(removed)
+        Ok(DeletedCaptures {
+            capture_ids: rows.into_iter().map(|(capture_id, _)| capture_id).collect(),
+            removed,
+        })
     }
 }
 
@@ -580,11 +600,34 @@ pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<(), Stri
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    let store = CaptureStore::open(&data_dir).map_err(|e| e.to_string())?;
-    store
-        .delete_all()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    clear_local_store(&data_dir).map(|_| ())
+}
+
+/// What clearing the local store did: the captures that went, plus how many
+/// memory entries had a ref swept to `[deleted-capture]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClearedStore {
+    pub captures: DeletedCaptures,
+    pub marked_memory: usize,
+}
+
+/// Deletes every capture and marks the memory refs that named them in one
+/// pass, so "Local store cleared" is true when the timeline or the settings
+/// window prints it. RFC-0003 §4.7 / RFC-0009 §4.5: the delete hard-deletes
+/// image, index row and the memory citations; the note stays, its pointer
+/// becomes `[deleted-capture]`. Both windows call `capture_delete_all`, so
+/// there is one place that can get this wrong.
+pub fn clear_local_store(root: &Path) -> std::result::Result<ClearedStore, String> {
+    let captures = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let deleted = captures.delete_all().map_err(|e| e.to_string())?;
+    // Open the memory store after the delete, and only to sweep: the ids come
+    // from the delete itself, never rebuilt from a file path.
+    let memory = crate::memory::MemoryStore::open(root)?;
+    let marked_memory = memory.mark_deleted_captures(&deleted.capture_ids)?;
+    Ok(ClearedStore {
+        captures: deleted,
+        marked_memory,
+    })
 }
 
 #[cfg(test)]
@@ -689,6 +732,94 @@ mod tests {
         let missing = stats_from(&[record("gone.png", 5)], root);
         assert_eq!(missing.bytes, 0);
         assert_eq!(missing.oldest_ms, Some(5));
+    }
+
+    #[test]
+    fn delete_all_reports_the_ids_it_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert").0
+        };
+        let first = insert(1_000, b"one");
+        let second = insert(2_000, b"two");
+
+        let deleted = store.delete_all().expect("delete all");
+
+        assert_eq!(deleted.removed, 2, "the count still comes back");
+        let mut reported = deleted.capture_ids.clone();
+        reported.sort();
+        let mut expected = vec![first.capture_id, second.capture_id];
+        expected.sort();
+        assert_eq!(
+            reported, expected,
+            "every removed id is reported, not only a count"
+        );
+    }
+
+    #[test]
+    fn clearing_the_store_marks_memory_refs() {
+        use crate::memory::{MemoryEntry, MemoryStore, MemoryType, DELETED_CAPTURE_REF};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let captures = CaptureStore::open(dir.path()).expect("open");
+        let (record, _) = captures
+            .insert(&NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"not really a png".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+
+        let memory = MemoryStore::open(dir.path()).expect("memory open");
+        let mut note = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Krebs cycle\nA fact learned from a capture.".to_string(),
+        );
+        note.origin = "user-save".to_string();
+        note.source_refs = vec![record.capture_id.clone(), "cap_kept".to_string()];
+        memory.write(&note).expect("write note");
+
+        let cleared = clear_local_store(dir.path()).expect("clear");
+
+        assert_eq!(cleared.captures.removed, 1, "the capture row is gone");
+        assert_eq!(
+            cleared.marked_memory, 1,
+            "the note that cited it is swept in the same pass"
+        );
+        let after = memory
+            .lookup(&note.id)
+            .expect("lookup")
+            .expect("the note itself survives");
+        assert_eq!(
+            after.source_refs,
+            vec![DELETED_CAPTURE_REF.to_string(), "cap_kept".to_string()],
+            "the deleted capture's ref becomes the marker, the other ref is untouched"
+        );
+        assert_eq!(after.body, note.body, "the body is still the user's");
     }
 
     #[test]

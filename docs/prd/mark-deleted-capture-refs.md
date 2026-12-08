@@ -107,25 +107,29 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
 
 ## 3. Requirements
 
-- [ ] R1 — When a capture is deleted, every memory entry whose `source_refs` names it
+- [x] R1 — When a capture is deleted, every memory entry whose `source_refs` names it
   shall have that ref replaced by `[deleted-capture]`, leaving the note body and its
   other refs unchanged.
   - Serves: the memory note that keeps pointing at a capture the user deleted.
   - Gate: `cd shell/src-tauri && cargo test --lib memory::tests::deleting_a_capture_marks_its_ref` → `1 passed`
-- [ ] R2 — When that rewrite happens, the entry shall be written through the store, so
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R1.md
+- [x] R2 — When that rewrite happens, the entry shall be written through the store, so
   the Markdown file, the rebuilt index and `memory.search` all serve the marker after
   a reopen, not only the copy held in memory.
   - Serves: a marker that exists only until the next restart.
   - Gate: `cd shell/src-tauri && cargo test --lib memory::tests::a_marked_ref_survives_reopen` → `1 passed`
-- [ ] R3 — When the capture store deletes rows, it shall return the capture ids it
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R2.md
+- [x] R3 — When the capture store deletes rows, it shall return the capture ids it
   removed alongside the count, so the sweep never has to infer an id from a file path.
   - Serves: a sweep that cannot know what it is sweeping.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::delete_all_reports_the_ids_it_removed` → `1 passed`
-- [ ] R4 — When the local store is cleared from the timeline or the settings window,
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R3.md
+- [x] R4 — When the local store is cleared from the timeline or the settings window,
   the shell command shall delete the captures and mark their refs in one pass, so the
   notice the user reads is true.
   - Serves: "Local store cleared" printed while the memory note still cites the capture.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::clearing_the_store_marks_memory_refs` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R4.md
 
 ### Baseline gate
 
@@ -150,3 +154,19 @@ build, so each names its own `cargo test` command above as well.
 
 - 2026-12-09 — PRD written after reproducing the orphaned `cap_` ref with a failing
   cargo test and finding zero occurrences of the promised marker in the tree.
+- 2026-12-09 — R1 built: `MemoryStore::mark_deleted_captures` rewrites a deleted capture's
+  refs to `[deleted-capture]` and writes the entry back through the store. The delete path
+  does not call it yet — R3 reports the removed ids and R4 wires the sweep.
+- 2026-12-09 — R2 built: the marker did not survive a reopen. `from_markdown` parsed the
+  front-matter list with `trim_matches(['[', ']'])`, which ate the brackets of a ref that is
+  itself bracketed, so a rebuilt index served `[deleted-capture` — or a bare
+  `deleted-capture` when it was the only ref. It now strips exactly one outer pair, and the
+  test rebuilds from the files and reads the marker back through `lookup` and `search`.
+- 2026-12-09 — R3 built: `delete_all` / `delete_day` return `DeletedCaptures`
+  (`capture_ids` + `removed`) instead of a bare count, taken from the same locked statement
+  that deletes the rows, so R4's sweep is handed the ids instead of parsing them out of a
+  file path. `tests/capture_store.rs` was updated to the new type and its `capture()` helper
+  given the `selection` field it had been missing since the selection column landed.
+- 2026-12-09 — R4: `clear_local_store` joins the delete to the sweep and
+  `capture_delete_all` calls it, so the timeline and the settings window clear the
+  store in one pass and the notice they print is true.
