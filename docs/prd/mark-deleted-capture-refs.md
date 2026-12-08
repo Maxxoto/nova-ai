@@ -129,7 +129,7 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
 
 ### Baseline gate
 
-Every requirement also satisfies the repository gate: `bash scripts/autonomy/gate.sh`
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
 prints `GATE: PASS`. These requirements touch the Rust shell, which that gate does not
 build, so each names its own `cargo test` command above as well.
 

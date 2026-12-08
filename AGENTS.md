@@ -4,8 +4,9 @@ Instructions for an agent working in this repo. Adapted from the `ruo-harness` c
 both repos commit and open pull requests the same way.
 
 For anything the autonomy loop does — one run, one requirement, branches, evidence, PRDs —
-[`docs/autonomy/LOOP.md`](docs/autonomy/LOOP.md) is the binding contract and this file does
-not override it. This file governs hand work and the shape of what gets committed and
+`~/.orca/automations/nova-ai-loop/LOOP.md` is the binding contract and this file does not
+override it. The harness is Orca configuration, not project code: the checkout carries the
+app, `docs/prd/`, `docs/evidence/`, this file and the PR template — nothing that runs the loop. This file governs hand work and the shape of what gets committed and
 reviewed. Where the two disagree about the loop, `LOOP.md` wins and this file is fixed in the
 same PR.
 
@@ -20,7 +21,7 @@ git switch -c chore/<name> origin/stage   # or feat/, fix/, docs/, prd/
 ```
 
 `stage` is the integration branch: features merge there, and it is the base every feature
-branch is cut from (`FEATURE_BASE` in `docs/autonomy/config.env`). `main` is the release
+branch is cut from (`FEATURE_BASE` in `~/.orca/automations/nova-ai-loop/config.env`). `main` is the release
 line and sits far behind `stage`; it moves only by a `stage → main` pull request after the
 change has lived on `stage` and been exercised. Never commit on `stage` or `main`; if you are
 on either, stop and branch.
@@ -35,7 +36,7 @@ on either, stop and branch.
 
 A merged branch is never reused. The loop cuts and reuses its own `feat/<slug>` and
 `prd/<slug>` branches; do not touch them by hand while a run holds the lock
-(`docs/autonomy/.lock`).
+(`~/.orca/automations/nova-ai-loop/.lock`).
 
 ## 2. Commit message
 
@@ -52,7 +53,7 @@ where it was found. Not a file list.
 - tests/unit/test_thing.py: the assertion that fails without this commit
 
 Req: R2
-Gate: bash scripts/autonomy/gate.sh (PASS)
+Gate: bash ~/.orca/automations/nova-ai-loop/gate.sh (PASS)
 Owner: Maxxoto
 ```
 
@@ -80,8 +81,8 @@ gh pr create --repo Maxxoto/nova-ai --base stage --head Maxxoto:<branch> \
 
 - **Author:** `nova-ruoxi`, always — never the work account, never `Maxxoto`. It has write
   access, so branches are pushed to this repository; there is no fork and no
-  cross-repository pull request. Use `scripts/autonomy/publish.sh` / `publish-prd.sh` when
-  the change came from the loop, and `scripts/autonomy/gh-account.sh` to switch back after.
+  cross-repository pull request. Use `~/.orca/automations/nova-ai-loop/publish.sh` / `publish-prd.sh` when
+  the change came from the loop, and `~/.orca/automations/nova-ai-loop/gh-account.sh` to switch back after.
 - **Reviewer:** `Maxxoto`. The standing global rule asks review from `nova-ruoxi`, but
   `nova-ruoxi` is the author here and GitHub refuses to add the author as its own reviewer —
   the request goes to the owner, and the PR says so.
@@ -96,9 +97,10 @@ Run these on the branch before pushing, and paste the real output — not a memo
 
 | Gate | Command | Expected |
 | --- | --- | --- |
-| Repository | `bash scripts/autonomy/gate.sh` | `GATE: PASS` (pytest, sidecar import, `verify_design_md`) |
+| Repository | `bash ~/.orca/automations/nova-ai-loop/gate.sh` | `GATE: PASS` |
+| Same, without the harness | `uv run pytest -q` · `uv run python -c "import app.interfaces.sidecar"` · `python3 scripts/verify_design_md.py` · `cd shell/src-tauri && cargo test --lib` | pytest count, no output, `ALL CHECKS PASSED`, `rust: <n> passed` |
 | Requirement | the PRD's own `Gate:` line | the stated result, e.g. `1 passed` |
-| PRD shape | `python3 scripts/autonomy/features.py prd-check docs/prd/<slug>.md` | `is queueable` |
+| PRD shape | `python3 ~/.orca/automations/nova-ai-loop/features.py prd-check docs/prd/<slug>.md` | `is queueable` |
 | Evidence | `docs/evidence/<date>/<slug>/<R-id>.md` exists for every ticked box | present, with the command and its output |
 
 A requirement is never ticked on a red gate, and a gate is never weakened to go green. If the
@@ -118,14 +120,14 @@ gate itself is wrong, that is a separate `fix/` PR naming the gate and why.
 - Never force-push a shared branch, never rebase `stage` or `main`, never rewrite history
   another agent runs on. `--force-with-lease` is only for the loop's own branches.
 - Do not push as any account other than `nova-ruoxi`, and never commit on `stage` or `main`.
-- Do not touch `docs/autonomy/STOP`, the lock, or a run's branch while a run is in flight.
+- Do not touch `~/.orca/automations/nova-ai-loop/STOP`, the lock, or a run's branch while a run is in flight.
 
 ## 6. Definition of done
 
 A task is finished when every line is true, and the report names the command that proved it:
 
 - [ ] The change is on a `feat/` `fix/` `docs/` `chore/` or `prd/` branch cut from `origin/stage`
-- [ ] `bash scripts/autonomy/gate.sh` printed `GATE: PASS` on this branch, and the output is pasted
+- [ ] `bash ~/.orca/automations/nova-ai-loop/gate.sh` printed `GATE: PASS` on this branch, and the output is pasted
 - [ ] New behaviour has a test that fails without the change (red, then green)
 - [ ] Every ticked PRD box has its `docs/evidence/...` file
 - [ ] The commit carries the problem, the proof and `Owner: Maxxoto`

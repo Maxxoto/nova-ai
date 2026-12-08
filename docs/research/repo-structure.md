@@ -86,7 +86,7 @@ nova-ai/
 
 | Phase | Change | Gate |
 | --- | --- | --- |
-| P1 | `shell/ui` → `apps/desktop/src`, `shell/src-tauri` → `apps/desktop/src-tauri`; `frontendDist`, Makefile, CI | `make shell-ui && make shell-test` · `bash scripts/autonomy/gate.sh` |
+| P1 | `shell/ui` → `apps/desktop/src`, `shell/src-tauri` → `apps/desktop/src-tauri`; `frontendDist`, Makefile, CI | `make shell-ui && make shell-test` · `bash ~/.orca/automations/nova-ai-loop/gate.sh` |
 | P2 | `src/app` → `services/brain/src/app`; uv workspace; docs paths | `uv run pytest -q` · `uv run python -c "import app.interfaces.sidecar"` |
 | P3 | extract `packages/protocol`: schema + fixtures, both suites replay them | a round-trip fixture test on each side |
 | P4 | extract `crates/memory` + `crates/capture-store` | `cargo test -p ruoxi-memory` |
@@ -100,7 +100,7 @@ calls out (`docs/ARCHITECTURE_SUMMARY.md` *Legacy / Stale*).
 
 - Every move rewrites paths that other documents quote: `shell/README.md`,
   `docs/ARCHITECTURE_SUMMARY.md`, `docs/SYSTEM_FLOW.md`, `Makefile`, and the loop's own
-  surface map (`docs/autonomy/LOOP.md` *Scope*) — that map must change in the same PR or
+  surface map (`~/.orca/automations/nova-ai-loop/LOOP.md` *Scope*) — that map must change in the same PR or
   the next PRD points at a directory that no longer exists.
 - An installed app's `settings.json` may pin `sidecar_command` to a checkout
   (`~/Library/Application Support/com.ruoxi.shell/settings.json`), so a move must keep the

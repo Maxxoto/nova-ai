@@ -225,5 +225,5 @@ dist/
 tmp/
 shell/src-tauri/resources/brain/
 
-# Autonomy loop run lock (docs/autonomy/LOOP.md)
-docs/autonomy/.lock/
+# The autonomy harness lives in Orca's config dir, not here:
+# ~/.orca/automations/nova-ai-loop/ (its .lock and STOP never enter the tree)

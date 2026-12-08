@@ -85,7 +85,7 @@ consolidation task per message once the session is past the window
 ## 3. Requirements
 
 The defect below is real and reproduced, but it is on the Telegram daemon — not the
-desktop app the loop now builds exclusively (`docs/autonomy/LOOP.md` *Scope*). Every
+desktop app the loop now builds exclusively (`~/.orca/automations/nova-ai-loop/LOOP.md` *Scope*). Every
 requirement is blocked on that scope decision, so the loop queues none of them.
 
 - [ ] R1 — When a session grows past the memory window, consolidation shall append the
@@ -110,7 +110,7 @@ requirement is blocked on that scope decision, so the loop queues none of them.
 
 ### Baseline gate
 
-Every requirement also satisfies the repository gate: `bash scripts/autonomy/gate.sh`
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
 prints `GATE: PASS`.
 
 ## 4. Out of scope
@@ -126,5 +126,5 @@ prints `GATE: PASS`.
 - 2026-12-08 — PRD written from the reproduced `AttributeError` in both consolidation
   implementations and the absence of any test covering them.
 - 2026-12-08 — Withdrawn: the loop now builds the desktop app exclusively
-  (`docs/autonomy/LOOP.md` *Scope*), and this defect lives on the Telegram daemon. The
+  (`~/.orca/automations/nova-ai-loop/LOOP.md` *Scope*), and this defect lives on the Telegram daemon. The
   evidence stays here so the work is not re-researched if that scope ever widens.
