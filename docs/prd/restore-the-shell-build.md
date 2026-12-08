@@ -123,8 +123,9 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
 
 ## 3. Requirements
 
-- [ ] R1 — When the repository is checked out with no `shell/src-tauri/resources/brain`
-  directory, `cargo test --lib` shall compile the crate and run the unit suite.
+- [x] R1 — When the repository is checked out with no `shell/src-tauri/resources/brain`
+  directory, `cargo test --lib` shall compile the crate and run the unit suite. · evidence:
+  docs/evidence/2026-12-09/restore-the-shell-build/R1.md
   - Serves: the build script aborting on a gitignored path, so no Rust test can run.
   - Gate: `cd shell/src-tauri && cargo test --lib` → `test result: ok. 120 passed; 0 failed;
     1 ignored` and exit 0
@@ -170,6 +171,9 @@ above as well; R3's script is bash and needs no build.
 
 ## 5. History
 
+- 2026-12-09 — R1 landed: `tauri.conf.json` declares no `bundle.resources`, so
+  `cargo test --lib` compiles from a checkout with no `resources/brain`
+  (`120 passed; 1 ignored`, exit 0). The packaging mapping moves back in R3.
 - 2026-12-08 — PRD written after `cargo test` failed on `stage` with `resource path
   `resources/brain` doesn't exist` (exit 101) and `cargo test --test sidecar_integration
   --no-run` failed with `error[E0061]` at `tests/sidecar_integration.rs:59`.
