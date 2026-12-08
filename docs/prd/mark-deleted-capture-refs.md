@@ -124,11 +124,12 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
   - Serves: a sweep that cannot know what it is sweeping.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::delete_all_reports_the_ids_it_removed` → `1 passed`
   - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R3.md
-- [ ] R4 — When the local store is cleared from the timeline or the settings window,
+- [x] R4 — When the local store is cleared from the timeline or the settings window,
   the shell command shall delete the captures and mark their refs in one pass, so the
   notice the user reads is true.
   - Serves: "Local store cleared" printed while the memory note still cites the capture.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::clearing_the_store_marks_memory_refs` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R4.md
 
 ### Baseline gate
 
@@ -166,3 +167,6 @@ build, so each names its own `cargo test` command above as well.
   that deletes the rows, so R4's sweep is handed the ids instead of parsing them out of a
   file path. `tests/capture_store.rs` was updated to the new type and its `capture()` helper
   given the `selection` field it had been missing since the selection column landed.
+- 2026-12-09 — R4: `clear_local_store` joins the delete to the sweep and
+  `capture_delete_all` calls it, so the timeline and the settings window clear the
+  store in one pass and the notice they print is true.

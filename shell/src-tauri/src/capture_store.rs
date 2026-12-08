@@ -600,11 +600,34 @@ pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<(), Stri
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    let store = CaptureStore::open(&data_dir).map_err(|e| e.to_string())?;
-    store
-        .delete_all()
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+    clear_local_store(&data_dir).map(|_| ())
+}
+
+/// What clearing the local store did: the captures that went, plus how many
+/// memory entries had a ref swept to `[deleted-capture]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClearedStore {
+    pub captures: DeletedCaptures,
+    pub marked_memory: usize,
+}
+
+/// Deletes every capture and marks the memory refs that named them in one
+/// pass, so "Local store cleared" is true when the timeline or the settings
+/// window prints it. RFC-0003 §4.7 / RFC-0009 §4.5: the delete hard-deletes
+/// image, index row and the memory citations; the note stays, its pointer
+/// becomes `[deleted-capture]`. Both windows call `capture_delete_all`, so
+/// there is one place that can get this wrong.
+pub fn clear_local_store(root: &Path) -> std::result::Result<ClearedStore, String> {
+    let captures = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let deleted = captures.delete_all().map_err(|e| e.to_string())?;
+    // Open the memory store after the delete, and only to sweep: the ids come
+    // from the delete itself, never rebuilt from a file path.
+    let memory = crate::memory::MemoryStore::open(root)?;
+    let marked_memory = memory.mark_deleted_captures(&deleted.capture_ids)?;
+    Ok(ClearedStore {
+        captures: deleted,
+        marked_memory,
+    })
 }
 
 #[cfg(test)]
@@ -746,6 +769,57 @@ mod tests {
             reported, expected,
             "every removed id is reported, not only a count"
         );
+    }
+
+    #[test]
+    fn clearing_the_store_marks_memory_refs() {
+        use crate::memory::{MemoryEntry, MemoryStore, MemoryType, DELETED_CAPTURE_REF};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let captures = CaptureStore::open(dir.path()).expect("open");
+        let (record, _) = captures
+            .insert(&NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"not really a png".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+
+        let memory = MemoryStore::open(dir.path()).expect("memory open");
+        let mut note = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Krebs cycle\nA fact learned from a capture.".to_string(),
+        );
+        note.origin = "user-save".to_string();
+        note.source_refs = vec![record.capture_id.clone(), "cap_kept".to_string()];
+        memory.write(&note).expect("write note");
+
+        let cleared = clear_local_store(dir.path()).expect("clear");
+
+        assert_eq!(cleared.captures.removed, 1, "the capture row is gone");
+        assert_eq!(
+            cleared.marked_memory, 1,
+            "the note that cited it is swept in the same pass"
+        );
+        let after = memory
+            .lookup(&note.id)
+            .expect("lookup")
+            .expect("the note itself survives");
+        assert_eq!(
+            after.source_refs,
+            vec![DELETED_CAPTURE_REF.to_string(), "cap_kept".to_string()],
+            "the deleted capture's ref becomes the marker, the other ref is untouched"
+        );
+        assert_eq!(after.body, note.body, "the body is still the user's");
     }
 
     #[test]
