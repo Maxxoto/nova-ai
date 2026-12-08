@@ -57,10 +57,11 @@ are untouched, and a second clear still reports success.
 
 ## 3. Requirements
 
-- [ ] R1 — When the application imports the memory port, the module shall resolve from
+- [x] R1 — When the application imports the memory port, the module shall resolve from
   `src/app/domain/ports/memory_port.py` with the abstract methods the adapter implements.
   - Serves: the import failure above.
   - Gate: `uv run python -c "from app.domain.ports.memory_port import MemoryPort"` → exit 0
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R1.md
 - [ ] R2 — When the application imports the adapter, the import shall succeed.
   - Serves: the import failure above.
   - Gate: `uv run python -c "from app.adapters.memory.in_memory_adapter import InMemoryMemoryAdapter"` → exit 0
@@ -89,3 +90,6 @@ are untouched, and a second clear still reports success.
 ## 5. History
 
 - 2026-12-08 — PRD written from the failing import and the author's `TODO: IMPLEMENT LATER`.
+- 2026-12-08 — R1 done: `src/app/domain/ports/memory_port.py` restores the four abstract
+  methods the adapter implements; `tests/unit/test_memory_port.py` covers the module
+  location, the method set and abstract instantiation.
