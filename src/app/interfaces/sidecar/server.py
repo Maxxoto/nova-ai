@@ -58,21 +58,28 @@ _DIGEST_CAP_CHARS = 1600
 
 
 def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
-    """Keep whole fact lines up to `cap`, never half of one.
+    """Keep whole fact lines up to `cap`, and say what did not fit.
 
     A character cut bisects whichever fact the boundary falls inside, and the
     model reads the fragment as a known fact. Lines are kept whole instead, and
     a single line longer than the cap is kept even though it overflows: the cap
-    is soft, a partial fact is not.
+    is soft, a partial fact is not. When facts are dropped, the block ends with
+    a marker naming how many, so a missing fact is never read as an absent one.
     """
     if len(text) <= cap:
         return text
+    lines = text.split("\n")
     kept: list[str] = []
-    for line in text.split("\n"):
+    dropped = 0
+    for index, line in enumerate(lines):
         if kept and len("\n".join([*kept, line])) > cap:
+            dropped = len(lines) - index
             break
         kept.append(line)
-    return "\n".join(kept)
+    else:
+        return text
+    marker = f"[digest truncated: {dropped} more fact line(s) did not fit]"
+    return "\n".join([*kept, "", marker])
 
 
 class SidecarServer:

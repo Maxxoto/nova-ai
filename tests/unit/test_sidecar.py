@@ -314,16 +314,39 @@ def test_digest_ends_at_a_line_boundary() -> None:
     assert len(digest) > 1600, "the fixture must overflow the cap"
 
     got = asyncio.run(_server_with_digest(digest)._memory_digest())
+    # R2 appends a marker after a blank line; R1 is about the facts themselves.
+    facts = got.split("\n\n[digest truncated", 1)[0]
 
-    assert digest.startswith(got), "trimming may only drop a tail, never edit facts"
-    at_boundary = got.endswith("\n") or (
-        len(got) < len(digest) and digest[len(got)] == "\n"
+    assert digest.startswith(facts), "trimming may only drop a tail, never edit facts"
+    at_boundary = facts.endswith("\n") or (
+        len(facts) < len(digest) and digest[len(facts)] == "\n"
     )
-    assert got == digest or at_boundary, (
+    assert facts == digest or at_boundary, (
         "digest was cut inside a fact: "
-        + repr(digest[max(0, len(got) - 20):len(got) + 20])
+        + repr(digest[max(0, len(facts) - 20):len(facts) + 20])
     )
     assert "named An" not in got, "the model must never see half a fact"
+
+
+def test_digest_marks_what_it_dropped() -> None:
+    """R2: a fact that did not fit is reported, not silently absent."""
+    import asyncio
+
+    work = "- 2026-11-30 — " + "work notes; " * 16 + "..."
+    sister = "- 2026-12-01 — User's sister is named Anisa; call her on Sundays."
+    friday = "- 2026-12-02 — User ships on Fridays."
+    digest = "\n".join([work] * 8 + [sister, friday])
+
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+
+    kept = got.split("\n\n[digest truncated", 1)[0].split("\n")
+    dropped = len(digest.split("\n")) - len(kept)
+    assert dropped == 3, "the fixture drops the last work line plus both tail facts"
+    assert f"[digest truncated: {dropped} more fact line(s) did not fit]" in got, (
+        "the block must say how many facts it dropped: " + repr(got[-120:])
+    )
+    assert sister not in got and friday not in got, "both tail facts really were dropped"
+    assert "\n\n[digest truncated" in got, "the marker is not one of the facts"
 
 
 def test_strip_bogus_citations_keeps_valid_ids() -> None:
