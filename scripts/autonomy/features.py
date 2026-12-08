@@ -233,12 +233,20 @@ def prd_check(text: str) -> list[str]:
     chunks = requirement_chunks(text)
     if not chunks:
         problems.append("no `- [ ] R1 — ...` requirement lines")
+    runnable = 0
     for ident, _done, chunk in chunks:
         joined = "\n".join(chunk)
+        # A blocked requirement cannot have a runnable gate yet: it waits on a
+        # human. Requiring one would fail every PRD that is honest about it.
+        if any("(blocked" in line for line in chunk):
+            continue
+        runnable += 1
         if "Gate:" not in joined:
             problems.append(f"{ident} has no `Gate:` command")
         if "Serves:" not in joined:
             problems.append(f"{ident} has no `Serves:` line")
+    if chunks and not runnable:
+        problems.append("every requirement is blocked; the PRD queues no work")
     return problems
 
 

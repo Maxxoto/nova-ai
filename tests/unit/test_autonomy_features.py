@@ -100,6 +100,26 @@ def test_prd_check_rejects_a_prd_without_requirements():
     assert any("requirement lines" in problem for problem in problems)
 
 
+def test_prd_check_lets_a_blocked_requirement_wait_without_a_gate():
+    text = (
+        "---\nfeature: demo\nbase: stage\n---\n\n# Demo\n\n"
+        "- [ ] R1 — Signs the build. (blocked: needs a paid certificate)\n"
+        "- [ ] R2 — Fails loudly without one.\n"
+        "  - Serves: an unsigned artifact shipped\n"
+        "  - Gate: `true` → exit 0\n"
+    )
+    assert features.prd_check(text) == []
+
+
+def test_prd_check_rejects_a_prd_where_every_requirement_is_blocked():
+    text = (
+        "---\nfeature: demo\nbase: stage\n---\n\n# Demo\n\n"
+        "- [ ] R1 — Signs the build. (blocked: needs a paid certificate)\n"
+    )
+    problems = features.prd_check(text)
+    assert any("queues no work" in problem for problem in problems)
+
+
 # ---------------------------------------------------------------------------
 # choosing a job
 
