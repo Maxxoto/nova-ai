@@ -627,6 +627,88 @@ def test_abort_settles_before_the_llm_returns(tmp_path: Path) -> None:
         sidecar.close()
 
 
+def test_aborted_turn_leaves_no_history(monkeypatch) -> None:
+    """R3: a turn the user stopped is not context for the next answer.
+
+    Esc lands while the second answer is on the wire, before that turn settles —
+    the window where the answer used to be appended anyway. History is observed
+    the way the model sees it: in the system prompt of the next ask. The first
+    turn is not aborted, so the same prompt proves the check is not vacuous.
+    """
+    import asyncio
+    import io
+
+    from app.interfaces.sidecar.envelopes import AskParams
+    from app.interfaces.sidecar.server import SidecarServer
+
+    monkeypatch.setenv("RUOXI_LLM_MOCK", "")
+    monkeypatch.delenv("RUOXI_OFFLINE", raising=False)
+    monkeypatch.setenv("RUOXI_LLM_SCRIPT", "/nonexistent-script.json")
+
+    server = SidecarServer(io.StringIO(), io.StringIO())
+
+    async def fake_upstream(method: str, params: dict[str, object]) -> dict[str, object]:
+        return {"result": {"digest": ""}} if method == "memory.digest" else {"result": []}
+
+    server._request_upstream = fake_upstream  # type: ignore[method-assign]
+
+    prompts: list[str] = []
+    streamed: list[str] = []
+
+    class _Client:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def chat_completion(self, messages, **kwargs):  # noqa: ANN001, ANN003
+            self.calls += 1
+            prompts.append(str(messages[0]["content"]))
+            return {
+                "response": f"answer number {self.calls}",
+                "tool_calls": [],
+                "reasoning_content": None,
+            }
+
+    client = _Client()
+    server._llm_client = lambda: client  # type: ignore[method-assign]
+
+    async def fake_stream(answer_id: str, text: str) -> None:
+        streamed.append(text)
+
+    server._stream_text = fake_stream  # type: ignore[method-assign]
+
+    async def scenario() -> tuple[str | None, str | None]:
+        first = await server._agent_answer(
+            AskParams(transcript="a question that is kept"), "ans_1"
+        )
+
+        async def stream_then_abort(answer_id: str, text: str) -> None:
+            await fake_stream(answer_id, text)
+            server._abort.set()  # Esc arrives before this turn settles
+
+        server._stream_text = stream_then_abort  # type: ignore[method-assign]
+        second = await server._agent_answer(
+            AskParams(transcript="a question the user stopped"), "ans_2"
+        )
+
+        server._stream_text = fake_stream  # type: ignore[method-assign]
+        server._abort.clear()
+        await server._agent_answer(AskParams(transcript="the next question"), "ans_3")
+        return first, second
+
+    first, second = asyncio.run(scenario())
+
+    assert first == "answer number 1", "the first turn was not aborted"
+    assert second is None, "the aborted turn did not settle as aborted"
+    assert "answer number 2" in streamed, "the stopped answer never streamed"
+    history = list(server._turns)
+    assert history[0] == {"q": "a question that is kept", "a": "answer number 1"}, history
+    assert "a question the user stopped" not in [turn["q"] for turn in history], history
+    assert "answer number 2" not in str(history), "the stopped answer is in history"
+    last_prompt = prompts[-1]
+    assert "answer number 1" in last_prompt, "a kept turn must still reach the next prompt"
+    assert "answer number 2" not in last_prompt, "the stopped answer shaped the next answer"
+
+
 def test_tool_found_citation_survives(tmp_path: Path) -> None:
     """R1: an id a memory_search returned during the loop is not fabricated.
 

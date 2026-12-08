@@ -622,7 +622,12 @@ class SidecarServer:
                     "stripped %d bogus citation(s) from answer", bogus
                 )
             await self._stream_text(answer_id, text)
-            self._turns.append({"q": params.transcript, "a": text})
+            # Esc means the user rejected this answer: appending it would make
+            # the rejected text context for the next answer, which is the one
+            # thing "stop" must not do. The abort can land after the loop
+            # returned, so the append itself is what checks it.
+            if not self._abort.is_set():
+                self._turns.append({"q": params.transcript, "a": text})
             total = (time.monotonic() - self._ask_started) * 1000
             self._latencies.append(total)
             t = self._timing

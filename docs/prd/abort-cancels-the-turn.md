@@ -95,9 +95,10 @@ aborted turn appends nothing to the session history.
   - Serves: Esc holding the turn open for the rest of the provider call.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k abort_settles_before_the_llm_returns` → `1 passed`
   - evidence: docs/evidence/2026-12-08/abort-cancels-the-turn/R2.md
-- [ ] R3 — When a turn is aborted, its answer shall not be appended to the session history.
+- [x] R3 — When a turn is aborted, its answer shall not be appended to the session history.
   - Serves: the rejected answer becoming context for the next answer.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k aborted_turn_leaves_no_history` → `1 passed`
+  - evidence: docs/evidence/2026-12-08/abort-cancels-the-turn/R3.md
 
 ### Baseline gate
 
@@ -122,3 +123,6 @@ prints `GATE: PASS`.
 - 2026-12-08 — R2 done: `session.abort` cancels the in-flight ask task, so cancellation
   reaches the held LLM call, and `_run_ask` answers the request id with `ABORTED` from its
   cancellation path.
+- 2026-12-08 — R3 done: the history append checks `_abort` at the append itself, so an answer
+  that streamed before Esc reached the task is not kept, and the next ask's episodic block
+  carries only turns the user kept.
