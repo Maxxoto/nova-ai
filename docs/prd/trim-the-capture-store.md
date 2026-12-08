@@ -138,9 +138,9 @@ is never above its quota by more than the one capture that was just written.
   and its file in place, and return the ids it removed. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R4.md
   - Serves: a trim that reports what it took, so a notice and the memory-ref sweep can follow it.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids` → `1 passed`
-- [ ] R5 — When a capture is inserted and the store is over its policy, the
+- [x] R5 — When a capture is inserted and the store is over its policy, the
   insert shall trim before it returns, keeping the capture just written, so the
-  store never holds a whole capture more than the quota allows.
+  store never holds a whole capture more than the quota allows. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R5.md
   - Serves: a cap that only holds if something remembers to run.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_trims_what_the_policy_selects` → `1 passed`
 
@@ -173,6 +173,15 @@ above is a narrower run of the same suite.
 
 ## 5. History
 
+- 2026-12-09 — R5 landed: `CaptureStore` carries the `RetentionPolicy` it trims to
+  (`set_policy` / `policy`, defaulting to keep-everything under
+  `settings::DEFAULT_QUOTA_BYTES`), `insert` runs the trim after the row lands and before
+  it returns, and `trim_locked` takes the capture just written as `keep`, so a cap below
+  one capture leaves the newest one in place instead of emptying the store. `Settings`
+  grew `retention_policy()` and both capture flows — the hotkey worker and the region
+  overlay — hand the store the policy they read, so a quota or window saved in Settings
+  bounds the next capture rather than the next launch. The tray notice RFC-0003:133 asks
+  for is still unbuilt; the ids `trim` returns are its input.
 - 2026-12-09 — R4 landed: `CaptureStore::trim(policy, now_ms)` reads the timeline
   and each record's on-disk image size, asks `plan_trim` what the policy
   selects, then deletes those captures' image, JSON sidecar and index row

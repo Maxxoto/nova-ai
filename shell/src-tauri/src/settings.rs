@@ -250,6 +250,15 @@ impl Settings {
     pub fn quota_bytes(&self) -> u64 {
         (self.quota_gb * GIB).round() as u64
     }
+
+    /// The two retention keys as the capture store's own policy, so the cap
+    /// and the window the person configured are what an insert trims to.
+    pub fn retention_policy(&self) -> crate::capture_store::RetentionPolicy {
+        crate::capture_store::RetentionPolicy {
+            window_days: self.retention_days,
+            quota_bytes: self.quota_bytes(),
+        }
+    }
 }
 
 fn is_panel_anchor(anchor: &str) -> bool {
@@ -600,6 +609,14 @@ mod tests {
         assert!(back.llm.api_key_set);
         assert_eq!(back.retention_days, Some(14));
         assert_eq!(back.quota_bytes(), 2_684_354_560);
+        // The store trims to these two keys, so the bridge has to carry both.
+        assert_eq!(
+            back.retention_policy(),
+            crate::capture_store::RetentionPolicy {
+                window_days: Some(14),
+                quota_bytes: 2_684_354_560,
+            }
+        );
     }
 
     #[test]
@@ -614,6 +631,11 @@ mod tests {
         assert_eq!(legacy.theme, "night");
         assert!(legacy.pause_captures);
         assert_eq!(legacy.retention_days, None);
+        assert_eq!(
+            legacy.retention_policy(),
+            crate::capture_store::RetentionPolicy::default(),
+            "an unconfigured profile trims to the RFC's defaults"
+        );
         assert_eq!(legacy.quota_bytes(), 5_368_709_120);
 
         // Nothing configured at all behaves the same way.
