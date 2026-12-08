@@ -3,7 +3,7 @@
 //! (RFC-0003 §4.1–4.2). Geometry is captured at physical pixels; the store
 //! keeps logical dimensions plus scale factor.
 
-use crate::capture_store::{NewCapture, Scope};
+use crate::capture_store::{NewCapture, Scope, Selection};
 
 #[derive(Debug)]
 pub enum CaptureError {
@@ -56,6 +56,10 @@ pub struct Captured {
     /// means unknown and the panel falls back to centred.
     pub origin_x: f64,
     pub origin_y: f64,
+    /// The box the user dragged, when this path knew it. `None` for window and
+    /// fullscreen captures and for the system picker, which never reports its
+    /// rect; a region capture from the overlay always has it.
+    pub selection: Option<Selection>,
 }
 
 pub struct WindowMeta {
@@ -140,6 +144,7 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
         image: cap.png,
         ext: "png".to_string(),
         auto: false,
+        selection: cap.selection,
     }
 }
 
@@ -184,6 +189,7 @@ mod mac {
             // Callers overwrite the origin with the path's real screen rect.
             origin_x: 0.0,
             origin_y: 0.0,
+            selection: None,
         })
     }
 
@@ -288,6 +294,7 @@ mod mac {
             // boxed rather than falling back to centred.
             origin_x: x as f64,
             origin_y: y as f64,
+            selection: None,
         })
     }
 }

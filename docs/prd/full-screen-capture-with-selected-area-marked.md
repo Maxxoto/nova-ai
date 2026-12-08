@@ -66,20 +66,24 @@ RFC-0003 budget so the wider frame does not become a wider bill.
 
 ## 3. Requirements
 
-- [ ] R1 — When a region capture is committed, the stored image shall be the whole display
-  frame, not the selection crop.
+- [x] R1 — When a region capture is committed, the stored image shall be the whole display
+  frame, not the selection crop. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R1.md
   - Serves: the model having no context around the selection.
   - Gate: `cd shell/src-tauri && cargo test --lib overlay::tests::region_keeps_the_whole_display` → `1 passed`
-- [ ] R2 — When that frame is stored, the selection shall be marked — an outline plus a dimmed
-  area outside it — so the part the user pointed at is unmistakable.
+- [x] R2 — When that frame is stored, the selection shall be marked — an outline plus a dimmed
+  area outside it — so the part the user pointed at is unmistakable. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R2.md
   - Serves: nothing in the image saying where the user was pointing.
   - Gate: `cd shell/src-tauri && cargo test --lib overlay::tests::selection_is_marked_and_the_rest_dimmed` → `1 passed`
-- [ ] R3 — When the capture is shown in the timeline, its thumbnail shall still show the
-  selection, not the whole display.
+- [x] R3 — When the capture is shown in the timeline, its thumbnail shall still show the
+  selection, not the whole display. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R3.md
   - Serves: the timeline turning into a wall of full screenshots.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::region_thumbnail_shows_the_selection` → `1 passed`
-- [ ] R4 — When a capture image is handed to the model, it shall be downscaled to at most
-  1568 px on its long edge, while the file on disk stays untouched.
+- [x] R4 — When a capture image is handed to the model, it shall be downscaled to at most
+  1568 px on its long edge, while the file on disk stays untouched. · evidence:
+  docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/R4.md
   - Serves: the unpoliced vision budget RFC-0003 line 112 already specifies.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k capture_image_is_downscaled_for_the_model` → `1 passed`
 
@@ -107,5 +111,16 @@ blocker rather than ticking a box.
 
 ## 5. History
 
+- 2026-12-09 — R4 landed: the sidecar attaches `capture_image.for_model(path)`, which
+  resamples a frame over the 1568 px budget through macOS' `sips` (no package can be added)
+  and never writes the stored file; a failure logs and hands the original over.
+- 2026-12-09 — R3 landed: the region rect is on the record (`Selection`, `sel_x..sel_h`, with
+  a migration for indexes written before it) and `thumbnail_png` crops the stored frame back
+  to it, so the timeline row is the box the user dragged instead of the dimmed whole display.
+- 2026-12-09 — R2 landed: `mark_selection` draws the overlay's own look on the stored frame
+  — `{colors.primary}` outline, `{colors.overlay-dim}` outside — and `region_marked_png` is
+  what `commit` stores.
+- 2026-12-09 — R1 landed: `overlay.rs` stores the whole frame through `region_frame_png`;
+  `crop_rect` now only rejects a stray click and anchors the panel.
 - 2026-12-08 — PRD written from the crop at `overlay.rs:251-255` and the un-downscaled handoff
   at `server.py:550-557`.

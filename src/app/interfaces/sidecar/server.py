@@ -21,6 +21,7 @@ import time
 import uuid
 from typing import Any, Iterable, TextIO
 
+from app.interfaces.sidecar.capture_image import for_model as capture_image_for_model
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
     ScriptedLLMClient,
@@ -649,9 +650,11 @@ class SidecarServer:
             if record:
                 records.append(record)
             path = str(record.get("abs_path") or "") if record else ""
-            if path and os.path.isfile(path):
-                with open(path, "rb") as handle:
-                    encoded = base64.b64encode(handle.read()).decode("ascii")
+            # RFC-0003 §4.5: the model reads a scaled copy, the stored capture is
+            # never rewritten (``capture_image.for_model`` does the resample).
+            image = capture_image_for_model(path) if path else None
+            if image is not None:
+                encoded = base64.b64encode(image).decode("ascii")
                 content.append(
                     {
                         "type": "image_url",

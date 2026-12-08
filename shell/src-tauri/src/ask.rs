@@ -432,6 +432,7 @@ mod tests {
             sha256: "deadbeef".to_string(),
             retention: "default".to_string(),
             auto: false,
+            selection: None,
         }
     }
 

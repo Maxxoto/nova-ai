@@ -16,6 +16,15 @@ pub const OVERLAY_LABEL: &str = "overlay";
 /// not a region.
 const MIN_SELECTION_LOGICAL: f64 = 8.0;
 
+/// How the selection is marked on the stored frame, copied from the overlay the
+/// user dragged (DESIGN.md `capture-overlay`): `1.5px solid {colors.primary}`
+/// and the `{colors.overlay-dim}` wash outside it.
+const OUTLINE_LOGICAL_PX: f64 = 1.5;
+const OUTLINE_MIN_PX: u32 = 3;
+const SELECTION_OUTLINE_RGBA: [u8; 4] = [0x2b, 0x64, 0xc9, 0xff];
+const DIM_RGB: [f64; 3] = [15.0, 22.0, 34.0];
+const DIM_ALPHA: f64 = 0.40;
+
 /// The display the overlay was opened on. `w_logical`/`h_logical` are the
 /// window's viewport in logical points; `scale` converts those to the native
 /// pixels that `capture_image()` returns.
@@ -95,6 +104,98 @@ pub fn crop_rect(
         return None;
     }
     Some((left as u32, top as u32, cw, ch))
+}
+
+/// The bytes a region capture stores: the whole display frame, not the
+/// selection crop. The model reads the frame around the box instead of the box
+/// alone (RFC-0003 §4.5), and nothing here depends on a display.
+pub fn region_frame_png(image: &xcap::image::RgbaImage) -> Result<(Vec<u8>, u32, u32), String> {
+    let (w, h) = (image.width(), image.height());
+    let png = crate::capture::encode_png(image.as_raw(), w, h).map_err(|e| e.to_string())?;
+    Ok((png, w, h))
+}
+
+/// The bytes a region capture stores once its selection is marked: the whole
+/// display frame with the selection outlined and everything else dimmed, so the
+/// model can tell which part of the screen the user pointed at.
+pub fn region_marked_png(
+    image: &xcap::image::RgbaImage,
+    selection: (u32, u32, u32, u32),
+    scale: f64,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    region_frame_png(&mark_selection(image, selection, scale))
+}
+
+/// Draws the capture overlay's own look onto the frame it stores (DESIGN.md
+/// `capture-overlay`): the selection left at full brightness and outlined in
+/// `{colors.primary}`, everything else dimmed by `{colors.overlay-dim}`. The
+/// model then reads the whole screen *and* which part of it was boxed.
+///
+/// `selection` is `(x, y, w, h)` in physical bitmap pixels, as [`crop_rect`]
+/// returns it; `scale` is the display's backing-store factor, used to keep the
+/// outline the same physical width the user saw.
+pub fn mark_selection(
+    image: &xcap::image::RgbaImage,
+    selection: (u32, u32, u32, u32),
+    scale: f64,
+) -> xcap::image::RgbaImage {
+    let (w, h) = (image.width(), image.height());
+    let mut marked = image.clone();
+
+    let (x, y, sw, sh) = selection;
+    let left = x.min(w);
+    let top = y.min(h);
+    let right = x.saturating_add(sw).min(w);
+    let bottom = y.saturating_add(sh).min(h);
+    if right <= left || bottom <= top {
+        return marked;
+    }
+
+    // The outline hugs the outside of the rectangle, so no selected pixel is
+    // covered by it, and its width is the 1.5 logical px the overlay draws.
+    let border = selection_outline_px(scale);
+    let outer_left = left.saturating_sub(border);
+    let outer_top = top.saturating_sub(border);
+    let outer_right = right.saturating_add(border).min(w);
+    let outer_bottom = bottom.saturating_add(border).min(h);
+
+    for (px, py, pixel) in marked.enumerate_pixels_mut() {
+        if px >= left && px < right && py >= top && py < bottom {
+            continue;
+        }
+        if px >= outer_left && px < outer_right && py >= outer_top && py < outer_bottom {
+            *pixel = xcap::image::Rgba(SELECTION_OUTLINE_RGBA);
+        } else {
+            *pixel = xcap::image::Rgba([
+                dim_channel(pixel[0], DIM_RGB[0]),
+                dim_channel(pixel[1], DIM_RGB[1]),
+                dim_channel(pixel[2], DIM_RGB[2]),
+                pixel[3],
+            ]);
+        }
+    }
+    marked
+}
+
+/// The outline width a display at `scale` gets, in physical pixels. It is the
+/// overlay's 1.5 logical px, floored at [`OUTLINE_MIN_PX`]: RFC-0003 §4.5
+/// downscales the frame to a 1568 px edge before the model sees it, and a
+/// thinner line resamples away there.
+pub fn selection_outline_px(scale: f64) -> u32 {
+    let scaled = (OUTLINE_LOGICAL_PX * scale).round();
+    if scaled.is_finite() && scaled >= OUTLINE_MIN_PX as f64 {
+        scaled as u32
+    } else {
+        OUTLINE_MIN_PX
+    }
+}
+
+/// `{colors.overlay-dim}` — `rgba(15, 22, 34, 0.40)` — composited onto a pixel
+/// of the frame. The alpha is already baked into the image, so only the colour
+/// channels move.
+fn dim_channel(value: u8, base: f64) -> u8 {
+    let kept = 1.0 - DIM_ALPHA;
+    (value as f64 * kept + base * DIM_ALPHA).round() as u8
 }
 
 /// Opens the overlay on the display under the cursor, falling back to focusing
@@ -190,8 +291,8 @@ pub fn start_region_capture(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 /// Commits a drag: the overlay is hidden first, then the display is captured at
-/// native resolution and cropped to the logical rect, stored, and surfaced in
-/// the panel. Any failure still leaves no overlay behind.
+/// native resolution, stored whole, and surfaced in the panel. Any failure still
+/// leaves no overlay behind.
 #[cfg(target_os = "macos")]
 #[tauri::command]
 pub async fn capture_region_commit(
@@ -248,12 +349,17 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
         .capture_image()
         .map_err(|e| format!("overlay: capture failed: {e}"))?;
 
-    let (cx, cy, cw, ch) = crop_rect(x, y, w, h, target.scale, image.width(), image.height())
+    // The selection still decides whether this was a real drag (a stray click
+    // is rejected here) and where the panel anchors; what is stored is the
+    // whole frame with that selection marked, so the model keeps the context
+    // around the box and knows what was boxed (RFC-0003 §4.5).
+    let (sx, sy, sw, sh) = crop_rect(x, y, w, h, target.scale, image.width(), image.height())
         .ok_or_else(|| "overlay: selection too small or off-display".to_string())?;
 
-    let cropped = xcap::image::imageops::crop_imm(&image, cx, cy, cw, ch).to_image();
-    let png =
-        crate::capture::encode_png(cropped.as_raw(), cw, ch).map_err(|e| e.to_string())?;
+    let (png, w_px, h_px) = region_marked_png(&image, (sx, sy, sw, sh), target.scale)?;
+    eprintln!(
+        "ruoxi: region {sw}x{sh} at {sx},{sy} marked on the whole display {w_px}x{h_px}"
+    );
 
     // The selection is CSS px in the overlay viewport, and the overlay window
     // sits at the monitor's CG origin sized to the monitor — so viewport
@@ -266,14 +372,23 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
     let captured = crate::capture::Captured {
         scope: crate::capture_store::Scope::Region,
         png,
-        w_px: cw,
-        h_px: ch,
+        w_px,
+        h_px,
         scale: target.scale as f32,
         app: None,
         title: None,
         display_id: Some(target.monitor_id),
         origin_x: origin.0,
         origin_y: origin.1,
+        // The stored image is the whole display, so the rect is the only
+        // record of what the user boxed (RFC-0003 §4.5); the timeline
+        // thumbnail crops back to it.
+        selection: Some(crate::capture_store::Selection {
+            x: i64::from(sx),
+            y: i64::from(sy),
+            w: i64::from(sw),
+            h: i64::from(sh),
+        }),
     };
 
     let data_dir = app
@@ -322,6 +437,82 @@ fn monitor_by_id(id: u32) -> Option<xcap::Monitor> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Decodes an encoded frame back into `(width, height, rgba)` so a test can
+    /// read the pixels the store would have written.
+    fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<u8>) {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .expect("png header");
+        let mut buf = vec![0; reader.output_buffer_size().expect("png frame size")];
+        let info = reader.next_frame(&mut buf).expect("png frame");
+        buf.truncate(info.buffer_size());
+        (info.width, info.height, buf)
+    }
+
+    #[test]
+    fn region_keeps_the_whole_display() {
+        // A 40x30 display whose selection would be 10x8 at (5,5): cropping it
+        // would drop both marked corners, so they prove the frame survived.
+        let dark = xcap::image::Rgba([30, 30, 30, 255]);
+        let mut image = xcap::image::RgbaImage::from_pixel(40, 30, dark);
+        image.put_pixel(0, 0, xcap::image::Rgba([255, 0, 0, 255]));
+        image.put_pixel(39, 29, xcap::image::Rgba([0, 255, 0, 255]));
+        assert!(crop_rect(5.0, 5.0, 10.0, 8.0, 1.0, 40, 30).is_some());
+
+        let (png, w, h) = region_frame_png(&image).expect("the frame encodes");
+        assert_eq!((w, h), (40, 30));
+
+        let (decoded_w, decoded_h, rgba) = decode_rgba(&png);
+        assert_eq!((decoded_w, decoded_h), (40, 30));
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255], "top-left corner kept");
+        let bottom_right = ((29 * 40 + 39) * 4) as usize;
+        assert_eq!(
+            &rgba[bottom_right..bottom_right + 4],
+            &[0, 255, 0, 255],
+            "bottom-right corner kept"
+        );
+    }
+
+    #[test]
+    fn selection_is_marked_and_the_rest_dimmed() {
+        // A flat 40x30 display with a 20x10 selection at (10,10). The outline
+        // sits outside the rectangle, so the selected pixels keep their colour.
+        let flat = xcap::image::Rgba([200, 200, 200, 255]);
+        let image = xcap::image::RgbaImage::from_pixel(40, 30, flat);
+        let selection = (10, 10, 20, 10);
+
+        let (png, w, h) = region_marked_png(&image, selection, 1.0).expect("the frame encodes");
+        assert_eq!((w, h), (40, 30), "the whole frame is still stored");
+
+        let (dw, dh, rgba) = decode_rgba(&png);
+        assert_eq!((dw, dh), (40, 30));
+        let at = |x: u32, y: u32| -> [u8; 4] {
+            let i = ((y * dw + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+
+        // The selection itself is untouched: the user's pixels stay readable.
+        assert_eq!(at(20, 15), [200, 200, 200, 255], "inside the selection");
+        assert_eq!(at(10, 15), [200, 200, 200, 255], "the selection's first column");
+
+        // Its edge is outlined on all four sides, in the design system's
+        // selection colour (DESIGN.md capture-overlay), and the outline is
+        // thicker than one pixel so the RFC-0003 §4.5 downscale keeps it.
+        let border = [0x2b, 0x64, 0xc9, 0xff];
+        assert_eq!(at(9, 15), border, "left edge outlined");
+        assert_eq!(at(30, 15), border, "right edge outlined");
+        assert_eq!(at(20, 9), border, "top edge outlined");
+        assert_eq!(at(20, 20), border, "bottom edge outlined");
+        assert_eq!(at(7, 15), border, "the outline is three pixels wide");
+
+        // Everything outside is dimmed, uniformly, and stays opaque.
+        let dimmed = at(0, 0);
+        assert_eq!(dimmed, at(39, 29), "the dim is uniform");
+        assert!(dimmed[0] < 190, "the outside field is darker: {dimmed:?}");
+        assert_eq!(dimmed[3], 255, "the frame stays opaque");
+        assert_eq!(at(6, 15), dimmed, "just past the outline the field is dim");
+    }
 
     #[test]
     fn crop_scales_logical_to_physical() {

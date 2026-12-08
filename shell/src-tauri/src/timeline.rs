@@ -11,7 +11,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::capture_store::{CaptureRecord, CaptureStore, Scope, TimelineFilter};
+use crate::capture_store::{CaptureRecord, CaptureStore, Scope, Selection, TimelineFilter};
 
 pub const TIMELINE_LABEL: &str = "timeline";
 
@@ -114,9 +114,60 @@ pub fn clamp_thumb_px(max_px: u32) -> u32 {
 /// Decodes a capture PNG, downsizes so its longest edge is at most `max_px`
 /// (never upscaling), and re-encodes as PNG.
 fn resized_png(bytes: &[u8], max_px: u32) -> Result<Vec<u8>, String> {
+    let image = decode_png(bytes)?;
+    resized_image_png(image, max_px)
+}
+
+/// The thumbnail the timeline and the panel render: a region capture's stored
+/// frame is the whole display with the selection marked (RFC-0003 §4.5), so it
+/// is cropped back to the box the user dragged before it is resized. Without
+/// that crop every region row would be a wall of dimmed full screenshots.
+fn thumbnail_png(
+    bytes: &[u8],
+    selection: Option<Selection>,
+    max_px: u32,
+) -> Result<Vec<u8>, String> {
+    let image = decode_png(bytes)?;
+    let image = match selection {
+        Some(selection) => crop_to_selection(image, selection),
+        None => image,
+    };
+    resized_image_png(image, max_px)
+}
+
+fn decode_png(bytes: &[u8]) -> Result<xcap::image::DynamicImage, String> {
+    xcap::image::load_from_memory(bytes).map_err(|e| format!("decode image: {e}"))
+}
+
+/// Crops to `selection`, clamped to the image; a rect entirely off the frame
+/// (a rebuilt index with a stale rect) leaves the image whole rather than
+/// producing an empty thumbnail.
+fn crop_to_selection(
+    image: xcap::image::DynamicImage,
+    selection: Selection,
+) -> xcap::image::DynamicImage {
+    use xcap::image::GenericImageView;
+
+    let (width, height) = image.dimensions();
+    let (w, h) = (i64::from(width), i64::from(height));
+    let left = selection.x.clamp(0, w);
+    let top = selection.y.clamp(0, h);
+    let right = (selection.x + selection.w).clamp(left, w);
+    let bottom = (selection.y + selection.h).clamp(top, h);
+    if right <= left || bottom <= top {
+        return image;
+    }
+    image.crop_imm(left as u32, top as u32, (right - left) as u32, (bottom - top) as u32)
+}
+
+/// Downsizes `image` so its longest edge is at most `max_px` (never upscaling)
+/// and re-encodes as PNG.
+fn resized_image_png(
+    image: xcap::image::DynamicImage,
+    max_px: u32,
+) -> Result<Vec<u8>, String> {
     use xcap::image::{imageops::FilterType, GenericImageView};
 
-    let image = xcap::image::load_from_memory(bytes).map_err(|e| format!("decode image: {e}"))?;
     let (width, height) = image.dimensions();
     let longest = width.max(height);
     let image = if longest > max_px {
@@ -226,7 +277,7 @@ pub fn capture_thumbnail(
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "capture not found".to_string())?;
     let bytes = fs::read(root.join(&record.path)).map_err(|e| format!("read capture: {e}"))?;
-    let png = resized_png(&bytes, clamp_thumb_px(max_px))?;
+    let png = thumbnail_png(&bytes, record.selection, clamp_thumb_px(max_px))?;
     Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
 }
 
@@ -250,6 +301,7 @@ mod tests {
             sha256: capture_id.to_string(),
             retention: "default".to_string(),
             auto: false,
+            selection: None,
         }
     }
 
@@ -347,6 +399,41 @@ mod tests {
         let png = crate::capture::encode_png(&rgba, 8, 4).expect("encode");
         let out = resized_png(&png, 4).expect("resize");
         assert_eq!(crate::capture::png_dimensions(&out), Some((4, 2)));
+    }
+
+    /// The frame `overlay::mark_selection` stores for a region capture: the
+    /// whole display dimmed, the user's box left at full brightness.
+    fn marked_frame_png() -> Vec<u8> {
+        const DIM: [u8; 4] = [15, 22, 34, 255];
+        const BRIGHT: [u8; 4] = [200, 200, 200, 255];
+        let mut rgba = Vec::with_capacity(40 * 30 * 4);
+        for y in 0..30u32 {
+            for x in 0..40u32 {
+                let inside = (5..15).contains(&x) && (5..13).contains(&y);
+                rgba.extend_from_slice(if inside { &BRIGHT } else { &DIM });
+            }
+        }
+        crate::capture::encode_png(&rgba, 40, 30).expect("encode")
+    }
+
+    #[test]
+    fn region_thumbnail_shows_the_selection() {
+        let frame = marked_frame_png();
+        let out = thumbnail_png(&frame, Some(Selection { x: 5, y: 5, w: 10, h: 8 }), 1024)
+            .expect("thumbnail");
+        assert_eq!(
+            crate::capture::png_dimensions(&out),
+            Some((10, 8)),
+            "the thumbnail is the box the user dragged, not the whole display"
+        );
+        let thumb = xcap::image::load_from_memory(&out)
+            .expect("decode thumb")
+            .to_rgba8();
+        assert_eq!(
+            thumb.get_pixel(0, 0),
+            &xcap::image::Rgba([200, 200, 200, 255]),
+            "the boxed pixels, not the dimmed field around them"
+        );
     }
 
     #[test]
