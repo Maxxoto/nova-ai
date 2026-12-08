@@ -94,11 +94,12 @@ record an abort marker instead of an answer, which is never restored as context.
 
 ## 3. Requirements
 
-- [ ] R1 — When a turn completes, the sidecar shall append it to the workspace session file,
+- [x] R1 — When a turn completes, the sidecar shall append it to the workspace session file,
   carrying the question, the answer, the capture ids and the memory ids the answer was
   allowed to cite.
   - Serves: a finished turn leaving no trace in the workspace (`files left behind: (none)`).
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k turn_is_written` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R1.md
 - [ ] R2 — When the sidecar starts, it shall load the turns from that session file, so the
   next ask's context carries what the previous process finished.
   - Serves: the follow-up after a restart having no antecedent (`process B context block: ''`).
@@ -129,3 +130,7 @@ prints `GATE: PASS`.
 
 - 2026-12-08 — PRD written from the two-process probe above: one completed turn leaves no
   file in the workspace, and the next process starts with an empty episodic block.
+- 2026-12-09 — R1 landed: the sidecar owns `sessions/panel_desktop.json` in the workspace
+  (`key: panel:desktop`) and appends every finished turn to it with its `capture_ids` and
+  `memory_refs`, from all four completion paths; `Message`/`add_message` grew those two
+  optional fields (RFC-0007 §4.9). Gate: `73 passed`, `GATE: PASS`.

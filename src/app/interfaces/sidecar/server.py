@@ -19,7 +19,7 @@ import re
 import sys
 import time
 import uuid
-from typing import Any, TextIO
+from typing import Any, Iterable, TextIO
 
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
@@ -27,6 +27,7 @@ from app.interfaces.sidecar.llm_clients import (
     build_byok_clients,
 )
 from app.application.services.tool_loop import run_tool_loop
+from app.infrastructure.session.manager import SessionManager
 from app.interfaces.sidecar.envelopes import (
     PROTO_VER,
     AskParams,
@@ -55,6 +56,10 @@ _CAPTURE_ID_RE = r"\bcap_[A-Za-z0-9]+"
 # The digest is the always-load layer of facts about the user, one fact per
 # line, and RFC-0007 §4.2 caps it at roughly 400 tokens (1600 characters).
 _DIGEST_CAP_CHARS = 1600
+
+# RFC-0007 §4.9: the panel is one JSON-file session, kept in the workspace the
+# shell already hands the sidecar, so a respawned brain resumes the same thread.
+_SESSION_KEY = "panel:desktop"
 
 
 def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
@@ -96,6 +101,7 @@ class SidecarServer:
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._upstream_seq = 0
         self._turns: deque[dict[str, str]] = deque(maxlen=6)
+        self._sessions: SessionManager | None = None
         self._script_cursor = 0
         self._latencies: deque[float] = deque(maxlen=200)
         self._ask_started = 0.0
@@ -231,6 +237,52 @@ class SidecarServer:
         workspace = Path(raw).expanduser() if raw else Path.home() / ".nova"
         workspace.mkdir(parents=True, exist_ok=True)
         return workspace
+
+    def _session_store(self) -> SessionManager:
+        """The panel's JSON session store, in the workspace the shell already hands us."""
+        if self._sessions is None:
+            self._sessions = SessionManager(self._workspace())
+        return self._sessions
+
+    @staticmethod
+    def _memory_refs(*hit_sets: Iterable[dict[str, object]]) -> list[str]:
+        """The memory ids an answer was allowed to cite, in a stable order."""
+        refs: set[str] = set()
+        for hits in hit_sets:
+            for hit in hits:
+                found = str(hit.get("id") or "")
+                if found.startswith("mem_"):
+                    refs.add(found)
+        return sorted(refs)
+
+    def _record_turn(
+        self,
+        params: AskParams,
+        answer: str,
+        memory_refs: list[str] | None = None,
+    ) -> None:
+        """Append a finished turn to the workspace session file (RFC-0007 §4.9).
+
+        The thread is the one thing a restart must not take: the next process
+        reads this file at startup, so a follow-up keeps its antecedent. A turn
+        the user stopped is not a finished turn and is never written. A write
+        that fails is reported, never silent, and never eats an answer that has
+        already been streamed.
+        """
+        if self._abort.is_set():
+            return
+        if not params.transcript.strip() or not answer.strip():
+            return
+        try:
+            store = self._session_store()
+            session = store.get_or_create(_SESSION_KEY)
+            session.add_message(
+                "user", params.transcript, capture_ids=list(params.capture_ids)
+            )
+            session.add_message("assistant", answer, memory_refs=memory_refs or [])
+            store.save(session)
+        except Exception as exc:  # noqa: BLE001 — the answer already streamed
+            LOG.warning("turn not written to %s: %s", _SESSION_KEY, exc)
 
     def _build_registry(self, tracker: dict[str, float]) -> Any:
         """Shell tools + the repo's file/web/shell tools, sandboxed to a workspace.
@@ -553,6 +605,7 @@ class SidecarServer:
                     "Retry when online (Settings → toggle offline off)."
                 )
             await self._stream_text(answer_id, text)
+            self._record_turn(params, text, self._memory_refs(hits))
             return None if self._abort.is_set() else text
         if mock:
             LOG.info("ask %s | mock mode", answer_id)
@@ -561,6 +614,7 @@ class SidecarServer:
                 f"{len(params.capture_ids)} capture(s)."
             )
             await self._stream_text(answer_id, text)
+            self._record_turn(params, text)
             return None if self._abort.is_set() else text
         base_url = os.environ.get("RUOXI_LLM_BASE_URL", "").strip()
         api_key = os.environ.get("RUOXI_LLM_API_KEY", "").strip()
@@ -572,6 +626,7 @@ class SidecarServer:
                 "in Settings → Brain (LLM)."
             )
             await self._stream_text(answer_id, text)
+            self._record_turn(params, text)
             return None if self._abort.is_set() else text
         retrieval_t0 = time.monotonic()
         memory_hits = await self._memory_hits(params.transcript)
@@ -628,6 +683,9 @@ class SidecarServer:
             # returned, so the append itself is what checks it.
             if not self._abort.is_set():
                 self._turns.append({"q": params.transcript, "a": text})
+                self._record_turn(
+                    params, text, self._memory_refs(memory_hits, tool_hits)
+                )
             total = (time.monotonic() - self._ask_started) * 1000
             self._latencies.append(total)
             t = self._timing
