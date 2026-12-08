@@ -135,10 +135,11 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
   - Serves: the cross-language target dying silently on a stale call.
   - Gate: `cd shell/src-tauri && cargo test --test sidecar_integration --no-run` →
     `Finished` with no `error[E0061]`
-- [ ] R3 — When packaging is asked to run without a staged frozen brain,
+- [x] R3 — When packaging is asked to run without a staged frozen brain,
   `scripts/package-shell.sh` shall exit non-zero naming the missing path; when the brain is
   staged, it shall report ready and bundle it via `tauri.bundle.conf.json`. The development
-  config shall declare no `bundle.resources`.
+  config shall declare no `bundle.resources`. · evidence:
+  docs/evidence/2026-12-09/restore-the-shell-build/R3.md
   - Serves: the advertised DMG command failing (or silently shipping no brain) depending on
     an undocumented hand-made directory.
   - Gate: `bash scripts/package-shell.sh --check; echo "exit=$?"` → `package: missing
@@ -172,6 +173,12 @@ above as well; R3's script is bash and needs no build.
 
 ## 5. History
 
+- 2026-12-09 — R3 landed: `scripts/package-shell.sh` checks the frozen brain before it
+  does anything (`package: missing shell/src-tauri/resources/brain/brain`, exit 1, or
+  `package: ready`, exit 0) and bundles with `tauri.bundle.conf.json`, the only config that
+  carries the `resources/brain → brain` mapping. `make shell-package` and the shell README
+  point at the script, so the advertised DMG command is one command that names its real
+  prerequisite.
 - 2026-12-09 — R2 landed: `tests/sidecar_integration.rs` spells
   `SidecarProcess::spawn(&settings, workspace)` and owns the workspace as a temp directory
   per spawn, so the target compiles (`--no-run`, exit 0) and its 3 cross-language tests
