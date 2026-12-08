@@ -89,10 +89,11 @@ answer, the returned answer is identical, and a genuinely invented id is still d
   - Serves: the panel and the transcript disagreeing (defect 2).
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k stream_matches_answer` → `1 passed`
   · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R2.md
-- [ ] R3 — When the answer cites an id that no lookup returned, the guard shall still
+- [x] R3 — When the answer cites an id that no lookup returned, the guard shall still
   remove it.
   - Serves: the guard must stay a guard; a fix that whitens everything is not a fix.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k invented_citation_is_stripped` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R3.md
 
 ### Baseline gate
 
@@ -121,3 +122,6 @@ prints `GATE: PASS`.
   so the tokens the panel receives, the `answer` in the result and the transcript entry are
   one string; `tests/unit/test_sidecar.py::test_stream_matches_answer` fails on the pre-R2
   tree (stream carries `[mem_FAKE]`, result does not) and passes now.
+- 2026-12-08 — R3 done: `test_invented_citation_is_stripped` pins the guard end to end
+  (`[mem_FAKE]` removed, `[mem_COLD]` kept) and fails on the pre-fix tree, so the run added
+  no production code — the pin is the deliverable, and the guard stayed a guard.

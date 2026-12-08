@@ -509,6 +509,56 @@ def test_stream_matches_answer(tmp_path: Path) -> None:
         sidecar.close()
 
 
+def test_invented_citation_is_stripped(tmp_path: Path) -> None:
+    """R3: a fix that keeps every marker is not a fix.
+
+    The model cites one id the tool returned and one it made up. The earned id
+    survives, the invented one is removed: the guard still guards.
+    """
+    script = _script_file(tmp_path, [
+        {"content": "", "tool_calls": [
+            {"id": "c1", "name": "memory_search", "arguments": "{\"query\": \"krebs cycle\"}"}
+        ]},
+        {"content": "Krebs happens in the mitochondria [mem_COLD] [mem_FAKE].",
+         "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do I know about krebs", "capture_ids": []},
+        })
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.search":
+                query = str(msg["params"].get("query"))
+                hit = "mem_COLD" if "cycle" in query else "mem_WARM"
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"id": hit, "kind": "semantic", "snippet": "krebs",
+                     "score": 0.9, "source_refs": []}
+                ]})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert final is not None
+        answer = str(final["result"]["answer"])
+        assert "[mem_FAKE]" not in answer, "an id no lookup returned must be removed"
+        assert "[mem_COLD]" in answer, "the id the tool returned must survive"
+    finally:
+        sidecar.close()
+
+
 def test_agent_loop_caps_tool_budget(tmp_path: Path) -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as td:
