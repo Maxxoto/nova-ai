@@ -43,6 +43,10 @@ class SessionManager:
         safe_key = key.replace(":", "_").replace("/", "_")
         return self.sessions_dir / f"{safe_key}.json"
 
+    def path_for(self, key: str) -> Path:
+        """Where a session lives, without creating the file or the directory."""
+        return self._get_session_path(key)
+
     def get_or_create(self, key: str) -> Session:
         """Get existing session or create new one.
 

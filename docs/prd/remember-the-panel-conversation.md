@@ -100,10 +100,11 @@ record an abort marker instead of an answer, which is never restored as context.
   - Serves: a finished turn leaving no trace in the workspace (`files left behind: (none)`).
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k turn_is_written` → `1 passed`
   - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R1.md
-- [ ] R2 — When the sidecar starts, it shall load the turns from that session file, so the
+- [x] R2 — When the sidecar starts, it shall load the turns from that session file, so the
   next ask's context carries what the previous process finished.
   - Serves: the follow-up after a restart having no antecedent (`process B context block: ''`).
   - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k restart_keeps_the_thread` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R2.md
 - [ ] R3 — The episodic window shall be bounded by characters, keeping the newest whole turns
   and dropping older ones entire, and shall never hand the model a truncated answer.
   - Serves: a window whose size is unbounded by tokens and whose answers stop mid-sentence.
@@ -134,3 +135,9 @@ prints `GATE: PASS`.
   (`key: panel:desktop`) and appends every finished turn to it with its `capture_ids` and
   `memory_refs`, from all four completion paths; `Message`/`add_message` grew those two
   optional fields (RFC-0007 §4.9). Gate: `73 passed`, `GATE: PASS`.
+- 2026-12-09 — R2 landed: startup rebuilds the episodic window from that file
+  (`_restore_turns`, pairing each question with the answer that followed it), so the process
+  the shell respawns mid-use has the thread the previous one finished; `SessionManager.path_for`
+  lets the restore check existence without creating anything. R2 also exposed that two sidecar
+  tests ran against the developer's real `~/.nova`; both now own a `RUOXI_WORKSPACE`. Gate:
+  `74 passed`, `GATE: PASS`.

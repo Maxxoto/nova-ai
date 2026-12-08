@@ -105,3 +105,35 @@ def test_turn_is_written(tmp_path: Path, monkeypatch) -> None:
         "each turn carries its own captures, not the previous turn's"
     )
     assert messages[3]["memory_refs"] == ["mem_01H", "mem_02H"]
+
+
+def test_restart_keeps_the_thread(tmp_path: Path, monkeypatch) -> None:
+    """R2: the next process starts with the turn the previous one finished."""
+    first = _server(tmp_path, monkeypatch)
+    answer = asyncio.run(_ask(first, "my exam is on Friday", ["cap_a1"], "ans_1"))
+    assert answer, "the offline answer must exist before the restart can keep it"
+    assert (tmp_path / "sessions" / "panel_desktop.json").exists(), (
+        "R1 must have written the turn the restart is supposed to read"
+    )
+
+    # The shell respawns the brain: a new process over the same workspace.
+    restarted = _server(tmp_path, monkeypatch)
+
+    block = restarted._episodic_block()
+    assert "Recent conversation (context only):" in block, (
+        f"the restarted sidecar offered no thread: {block!r}"
+    )
+    assert "User: my exam is on Friday" in block
+    assert f"Ruoxi: {answer}" in block, (
+        "the restored turn lost the answer the previous process finished"
+    )
+
+    # The thread has to reach the model, not only the block helper.
+    system = asyncio.run(
+        restarted._build_messages(
+            AskParams(transcript="and what about Thursday?", capture_ids=[])
+        )
+    )[0]["content"]
+    assert "my exam is on Friday" in str(system), (
+        "the restored thread never reached the next ask's system prompt"
+    )

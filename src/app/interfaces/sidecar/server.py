@@ -106,6 +106,9 @@ class SidecarServer:
         self._latencies: deque[float] = deque(maxlen=200)
         self._ask_started = 0.0
         self._timing: dict[str, float] = {}
+        # The shell respawns this process mid-use; the thread the user was in
+        # has to be here before the first ask builds its prompt.
+        self._restore_turns()
 
     async def _send(self, message: RpcResponse | RpcNotification) -> None:
         line = message.model_dump_json(exclude_none=True)
@@ -254,6 +257,35 @@ class SidecarServer:
                 if found.startswith("mem_"):
                     refs.add(found)
         return sorted(refs)
+
+    def _restore_turns(self) -> None:
+        """Load the turns the previous process finished into the episodic window.
+
+        ``_turns`` used to start empty in every process, so the first ask after
+        the shell respawned the brain had no antecedent: ``process B`` saw ``''``
+        while the turn sat in the workspace file. Startup is a read — nothing is
+        created here — and a file that will not parse costs the thread, never the
+        panel.
+        """
+        try:
+            store = self._session_store()
+            if not store.path_for(_SESSION_KEY).exists():
+                return
+            session = store.get_or_create(_SESSION_KEY)
+        except Exception as exc:  # noqa: BLE001 — a bad file must not stop the panel
+            LOG.warning("thread not restored from %s: %s", _SESSION_KEY, exc)
+            return
+        question: str | None = None
+        for message in session.messages:
+            if message.role == "user":
+                question = message.content
+            elif message.role == "assistant" and question is not None:
+                self._turns.append({"q": question, "a": message.content})
+                question = None
+        if self._turns:
+            LOG.info(
+                "thread | restored %d turn(s) from %s", len(self._turns), _SESSION_KEY
+            )
 
     def _record_turn(
         self,
