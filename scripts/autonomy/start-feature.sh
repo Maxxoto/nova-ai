@@ -68,6 +68,11 @@ fi
 git fetch --quiet --prune origin || exit 3
 git_for_fork fetch --quiet --prune fork || echo "start-feature: fork fetch failed, continuing" >&2
 
+# The backlog may live on its own branch, and a feature branch cut from the base
+# will not carry these scripts. Resolve the ref now, while the worktree still has
+# features.py, so step 4 can carry it after the switch.
+backlog_ref="$(python3 "$SCRIPT_DIR/features.py" backlog-ref)" || backlog_ref=""
+
 # ---------------------------------------------------------------------------
 # 4. Resume the branch if it exists anywhere, otherwise cut it from the base.
 if git show-ref --verify --quiet "refs/heads/$branch"; then
@@ -85,7 +90,6 @@ fi
 # It may still live on the backlog branch: carry that branch instead of waiting
 # for its pull request to merge, so no run is ever parked on a review.
 if [ ! -f "docs/prd/$slug.md" ]; then
-	backlog_ref="$(python3 "$SCRIPT_DIR/features.py" backlog-ref)" || backlog_ref=""
 	if [ -z "$backlog_ref" ]; then
 		echo "start-feature: docs/prd/$slug.md is not on $branch and no ref carries the backlog" >&2
 		echo "start-feature: set BACKLOG_BRANCH in docs/autonomy/config.env or merge the backlog PR into $base" >&2
