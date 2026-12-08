@@ -102,7 +102,7 @@ aborted turn appends nothing to the session history.
 
 ### Baseline gate
 
-Every requirement also satisfies the repository gate: `bash scripts/autonomy/gate.sh`
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
 prints `GATE: PASS`.
 
 ## 4. Out of scope

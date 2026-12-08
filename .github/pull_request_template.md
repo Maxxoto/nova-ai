@@ -7,7 +7,7 @@
 <!-- Paste the real output, not a description of it. -->
 
 ```
-$ bash scripts/autonomy/gate.sh
+$ bash ~/.orca/automations/nova-ai-loop/gate.sh
 GATE: PASS
 ```
 
@@ -25,7 +25,7 @@ none
 # Checklist
 
 - [ ] Branch cut from `origin/stage`; nothing committed on `stage` or `main`
-- [ ] `bash scripts/autonomy/gate.sh` printed `GATE: PASS` on this branch
+- [ ] `bash ~/.orca/automations/nova-ai-loop/gate.sh` printed `GATE: PASS` on this branch
 - [ ] Every ticked PRD box has its `docs/evidence/...` file with the command and its output
 - [ ] New behaviour has a test that fails without the change (red, then green)
 - [ ] Commit carries the problem, the proof and `Owner: Maxxoto`

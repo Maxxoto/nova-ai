@@ -89,7 +89,7 @@ RFC-0003 budget so the wider frame does not become a wider bill.
 
 ### Baseline gate
 
-Every requirement also satisfies the repository gate: `bash scripts/autonomy/gate.sh`
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
 prints `GATE: PASS`.
 
 R1–R3 are Rust and the baseline gate does not build the shell, so the `cargo test` line above

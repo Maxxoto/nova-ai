@@ -84,7 +84,7 @@ are untouched, and a second clear still reports success.
 
 ### Baseline gate
 
-`bash scripts/autonomy/gate.sh` must print `GATE: PASS` before any box above is ticked.
+`bash ~/.orca/automations/nova-ai-loop/gate.sh` must print `GATE: PASS` before any box above is ticked.
 
 ## 4. Out of scope
 

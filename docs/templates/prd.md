@@ -46,8 +46,8 @@ expected result, not a sentence.
 
 ### Baseline gate
 
-Every requirement also satisfies the repository gate: `bash scripts/autonomy/gate.sh`
-prints `GATE: PASS`. A requirement that touches a surface the baseline gate does not
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
+prints `GATE: PASS` (the same commands are in `AGENTS.md` §4, runnable without the harness). A requirement that touches a surface the baseline gate does not
 cover (Rust, the UI, packaging) names its own build command above as well.
 
 ## 4. Out of scope

@@ -15,7 +15,7 @@ depends: []
   (the same path, ignored) · `shell/src-tauri/tests/sidecar_integration.rs:59` (stale `spawn`
   call) · `shell/src-tauri/src/supervisor.rs:410` (the two-argument signature) ·
   `Makefile:35-36` (`shell-test`) · `shell/README.md:43` (the advertised packaging
-  command) · `scripts/autonomy/gate.sh` (no Rust step)
+  command) · `~/.orca/automations/nova-ai-loop/gate.sh` (no Rust step)
 
 ## 1. Problem
 
@@ -150,14 +150,14 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
 - [x] R4 — When the repository gate runs, it shall run the shell's Rust library suite and
   report its result, so a `shell` requirement is never ticked against a crate that does not
   compile. · evidence: docs/evidence/2026-12-09/restore-the-shell-build/R4.md
-  - Serves: `scripts/autonomy/gate.sh` printing `GATE: PASS` while the Rust crate is
+  - Serves: `~/.orca/automations/nova-ai-loop/gate.sh` printing `GATE: PASS` while the Rust crate is
     unbuildable.
-  - Gate: `bash scripts/autonomy/gate.sh` → a `rust: 120 passed` line followed by
+  - Gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh` → a `rust: 120 passed` line followed by
     `GATE: PASS`
 
 ### Baseline gate
 
-Every requirement also satisfies the repository gate: `bash scripts/autonomy/gate.sh`
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
 prints `GATE: PASS`. R1, R2 and R4 are Rust, so they name `make shell-test` / `cargo test`
 above as well; R3's script is bash and needs no build.
 
@@ -173,7 +173,7 @@ above as well; R3's script is bash and needs no build.
 
 ## 5. History
 
-- 2026-12-09 — R4 landed: `scripts/autonomy/rust-gate.sh` runs `cargo test --lib` in
+- 2026-12-09 — R4 landed: `~/.orca/automations/nova-ai-loop/rust-gate.sh` runs `cargo test --lib` in
   `shell/src-tauri` and prints `rust: 120 passed`, and `gate.sh` calls it before
   `GATE: PASS`, so a compile error, a failing test or a missing toolchain now fails the
   repository gate instead of hiding behind it. `$CARGO` overrides the binary, which is how

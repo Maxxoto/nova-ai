@@ -1,7 +1,7 @@
 # PRDs
 
 One feature per file, named for the feature: `docs/prd/<feature>.md`. The file *is* the
-work item — `scripts/autonomy/features.py` reads it and decides what the automation does
+work item — `~/.orca/automations/nova-ai-loop/features.py` reads it and decides what the automation does
 next. New PRDs start from [`docs/templates/prd.md`](../templates/prd.md).
 
 ## What the loop reads
@@ -22,7 +22,7 @@ depends: []
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `feature` | the filename | Feature slug used in evidence paths |
-| `surface` | — (required) | The desktop surface the work serves: `shell`, `ui`, `sidecar` or `harness`. A PRD naming anything else is refused by `prd-check` and never queued — see *Scope* in [`docs/autonomy/LOOP.md`](../autonomy/LOOP.md) |
+| `surface` | — (required) | The desktop surface the work serves: `shell`, `ui`, `sidecar` or `harness`. A PRD naming anything else is refused by `prd-check` and never queued — see *Scope* in `~/.orca/automations/nova-ai-loop/LOOP.md` |
 | `branch` | `feat/<filename>` | The branch the loop works on |
 | `base` | `stage` | The branch the feature branch is cut from, and the PR target |
 | `order` | `0` | Lower runs first |
@@ -61,7 +61,7 @@ researches one gap and writes a new PRD for review.
 Two ways, both reviewed before anything is built.
 
 **By hand.** Write the PRD on a `prd/<slug>` branch, open a PR to `stage`. The loop reads
-the PRDs from the ref that carries the backlog (`scripts/autonomy/features.py
+the PRDs from the ref that carries the backlog (`~/.orca/automations/nova-ai-loop/features.py
 backlog-ref`), so a PRD is work as soon as its branch exists — a merge is not a
 precondition for the loop to see it.
 
