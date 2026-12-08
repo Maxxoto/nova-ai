@@ -76,9 +76,10 @@ are untouched, and a second clear still reports success.
   - Serves: clearing must not destroy unrelated context.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k isolates_other_threads` → `1 passed`
   · evidence: docs/evidence/2026-12-08/restore-memory-port/R4.md
-- [ ] R5 — When a thread is cleared twice, the adapter shall return `True` both times.
+- [x] R5 — When a thread is cleared twice, the adapter shall return `True` both times.
   - Serves: idempotence, so a retry after a crash cannot fail the caller.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k is_idempotent` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R5.md
 
 ### Baseline gate
 
@@ -108,3 +109,8 @@ are untouched, and a second clear still reports success.
   threads, clears one and asserts the other still reads back its own messages. The
   adapter needed no change (`InMemorySaver.delete_thread` is per-thread); the requirement
   pins it, and the gate command exits 5 on the tree without the test.
+- 2026-12-08 — R5 done: `test_clear_conversation_memory_is_idempotent` clears one thread
+  twice and asserts `True` both times. The adapter needed no change
+  (`InMemorySaver.delete_thread` accepts an already-dropped thread, verified for a thread
+  that never existed), so the requirement pins it; the test fails against a
+  non-idempotent adapter, which was demonstrated by a temporary mutation and reverted.

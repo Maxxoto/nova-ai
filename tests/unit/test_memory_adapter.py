@@ -81,3 +81,15 @@ async def test_clear_conversation_memory_isolates_other_threads():
 
     assert await adapter.get_conversation_history("thread-to-clear") is None
     assert await adapter.get_conversation_history("thread-to-keep") == other_messages
+
+
+async def test_clear_conversation_memory_is_idempotent():
+    """Clearing twice must succeed both times, so a caller's retry cannot fail."""
+    adapter, saver = build_adapter()
+    seed_thread(saver, "thread-to-clear", MESSAGES)
+
+    assert await adapter.clear_conversation_memory("thread-to-clear") is True
+    assert await adapter.get_conversation_history("thread-to-clear") is None
+
+    assert await adapter.clear_conversation_memory("thread-to-clear") is True
+    assert await adapter.get_conversation_history("thread-to-clear") is None
