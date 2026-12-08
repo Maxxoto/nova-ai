@@ -582,7 +582,8 @@ class SidecarServer:
         )
         self._timing["steps"] = float(len(tools_used))
         if text:
-            await self._stream_text(answer_id, text)
+            # Clean before streaming: the panel watched these tokens arrive, so
+            # they must be the answer the shell receives and the transcript keeps.
             text, bogus = self._strip_bogus_citations(
                 text, [*memory_hits, *tool_hits], params.capture_ids
             )
@@ -590,6 +591,7 @@ class SidecarServer:
                 logging.getLogger(__name__).warning(
                     "stripped %d bogus citation(s) from answer", bogus
                 )
+            await self._stream_text(answer_id, text)
             self._turns.append({"q": params.transcript, "a": text})
             total = (time.monotonic() - self._ask_started) * 1000
             self._latencies.append(total)

@@ -84,10 +84,11 @@ answer, the returned answer is identical, and a genuinely invented id is still d
   - Serves: the tool's own instruction is undone by the guard (defect 1).
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k tool_found_citation_survives` → `1 passed`
   · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R1.md
-- [ ] R2 — When an answer is streamed, the tokens the shell received shall equal the
+- [x] R2 — When an answer is streamed, the tokens the shell received shall equal the
   `answer` in the final result.
   - Serves: the panel and the transcript disagreeing (defect 2).
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k stream_matches_answer` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R2.md
 - [ ] R3 — When the answer cites an id that no lookup returned, the guard shall still
   remove it.
   - Serves: the guard must stay a guard; a fix that whitens everything is not a fix.
@@ -116,3 +117,7 @@ prints `GATE: PASS`.
   actually shown; `tests/unit/test_sidecar.py::test_tool_found_citation_survives` fails on
   the pre-change tree and passes now. The guard itself is unchanged — an invented id is
   still deleted, and R2 still owns the stream/final ordering.
+- 2026-12-08 — R2 done: `_agent_answer` runs `_strip_bogus_citations` before `_stream_text`,
+  so the tokens the panel receives, the `answer` in the result and the transcript entry are
+  one string; `tests/unit/test_sidecar.py::test_stream_matches_answer` fails on the pre-R2
+  tree (stream carries `[mem_FAKE]`, result does not) and passes now.

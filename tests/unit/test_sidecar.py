@@ -458,6 +458,57 @@ def test_tool_found_citation_survives(tmp_path: Path) -> None:
         sidecar.close()
 
 
+def test_stream_matches_answer(tmp_path: Path) -> None:
+    """R2: what the panel watched arrive is the answer the shell receives.
+
+    The model cites an id no lookup returned, so the guard deletes it. Cleaning
+    after streaming shipped the marker to the panel and a different string in
+    the result; the two must be the same answer.
+    """
+    script = _script_file(tmp_path, [
+        {"content": "Krebs makes ATP [mem_FAKE] in the matrix.", "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do I know about krebs", "capture_ids": []},
+        })
+        tokens: list[str] = []
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "agent.token":
+                tokens.append(str(msg["params"]["delta"]))
+            elif msg.get("method") == "memory.search":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"id": "mem_WARM", "kind": "semantic", "snippet": "krebs",
+                     "score": 0.9, "source_refs": []}
+                ]})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert final is not None
+        streamed = "".join(tokens)
+        answer = str(final["result"]["answer"])
+        assert "[mem_FAKE]" not in answer, "the guard still removes an invented id"
+        assert streamed.rstrip() == answer, (
+            f"streamed {streamed!r} != answer {answer!r}"
+        )
+    finally:
+        sidecar.close()
+
+
 def test_agent_loop_caps_tool_budget(tmp_path: Path) -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as td:
