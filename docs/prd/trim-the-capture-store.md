@@ -1,0 +1,178 @@
+---
+feature: trim-the-capture-store
+branch: feat/trim-the-capture-store
+base: stage
+surface: shell
+order: 60
+depends: []
+---
+
+# Trim the capture store to a quota
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** `shell/src-tauri/src/capture_store.rs:194` (`insert`), `:302-308`
+  (the only deletes), `:310-335` (`delete_where`), `:444` (the `retention`
+  column), `:539` (`stats_from`) · `shell/src-tauri/src/settings.rs:143-193`
+  (the settings the store never reads) · `shell/ui/src/components/settings/SettingsWindow.tsx:304-308`
+  (the size the user is shown) · RFC-0003 §4.7 lines 128-136 ·
+  RFC-0009 §4.5 lines 96-99, §5 line 153
+
+## 1. Problem
+
+Both RFCs promise a cap, in the same words, and neither is implemented:
+
+> - Quota: soft cap (default 5 GB, configurable) → oldest unpinned auto-first
+>   LRU cleanup, tray notification when trimming.
+> - User controls: delete-all, delete-day, pause captures (tray), pin/unpin.
+> — RFC-0003:132-134
+
+> - Defaults and controls per RFC-0003 §4.7 (manual-delete default, optional
+>   auto-delete window, quota + LRU trim, pin, pause).
+> - `PrivacySettings {offline, retention_days|null, quota_gb, allowlist[],
+>   auto_capture_apps[]}`.
+> — RFC-0009:98-99, 153
+
+Nothing in the tree reads those keys, and nothing reads the `retention` column
+the store already carries:
+
+```
+$ grep -rn "retention_days\|quota" --include=*.rs --include=*.py --include=*.ts --include=*.tsx \
+    shell/src-tauri/src shell/ui/src src/app | wc -l
+       0
+$ grep -rn "retention" --include=*.rs shell/src-tauri/src | grep -v capture_store.rs
+shell/src-tauri/src/ask.rs:433:            retention: "default".to_string(),
+shell/src-tauri/src/timeline.rs:302:            retention: "default".to_string(),
+```
+
+`insert` (`capture_store.rs:194`) writes the image, its JSON sidecar and the
+index row, then returns `(record, created)`. It never looks at how much the
+store already holds; the one size calculation in the module, `stats_from`
+(`:539`), is only ever called by the Settings window. The only deletions are
+the two a person clicks — `delete_all` and `delete_day` (`:302-308`) — so the
+store grows until the disk decides otherwise. A `retention` column exists
+(`:444`) and is written as `"default"` on every insert (`:225`), but no code
+path can ever set it to `pinned`: the string appears nowhere.
+
+**What that costs today is visible in the live store**, measured on this
+machine's app data dir (`~/Library/Application Support/com.ruoxi.shell`):
+
+```
+$ find captures -name '*.png' -exec stat -f '%z %N' {} + | awk '{s+=$1; n++} END {printf "%.1f MB over %d files, mean %.2f MB\n", s/1048576, n, s/n/1048576}'
+39.1 MB over 11 files, mean 3.56 MB
+$ sqlite3 capture_index.sqlite "select retention, count(*) from captures group by retention;"
+default|11
+$ sqlite3 capture_index.sqlite "select datetime(ts/1000,'unixepoch') from captures order by ts asc limit 1;"
+2026-09-30 17:24:59
+```
+
+Eleven captures already hold 39.1 MB, the largest is a 6.7 MB full-screen
+frame, and the oldest is from 2026-09-30 — it has outlived every reason it was
+taken and there is no mechanism that will ever remove it. The Settings window
+prints exactly this number with no control next to it:
+
+```
+return `${formatBytes(stats.bytes)} across ${captures} · encrypted at rest.`;   // SettingsWindow.tsx:307
+```
+
+**Projection, not observation:** at the measured mean of 3.56 MB the promised
+5 GB soft cap is about 1,400 captures, and full-screen frames at 6.7 MB reach
+it in roughly 800. Ten captures a day gets there in about five months. The
+disk-full event itself has not been observed here; what is observed is that
+every input to it is real and nothing bounds it.
+
+**Cost:** a screen recorder that never forgets is the surveillance shape
+RFC-0009 exists to rule out — the user is shown a growing total and told the
+store is encrypted, when the honest statement is that it is unbounded. This
+PRD was split out of `mark-deleted-capture-refs`, which fixes what a delete
+does and deliberately left *when* one happens alone (`docs/prd/mark-deleted-capture-refs.md`,
+§4 Out of scope).
+
+## 2. Solution
+
+One planner and one trim. `RetentionPolicy { window_days: Option<u32>,
+quota_bytes: u64 }` is read from settings keys `retention_days` (absent =
+`null` = keep everything) and `quota_gb` (absent = 5, read as
+5 * 1024³ = 5 368 709 120 bytes, which is what RFC-0003's "default 5 GB"
+means in a store whose sizes are reported in GiB by `formatBytes`). A pure
+`plan_trim(records, sizes, policy, now_ms) -> Vec<String>` returns the capture
+ids to delete: captures older than the window first (if a window is set), then
+the oldest unpinned captures until the remaining bytes fit the quota, never a
+capture whose `retention` is `pinned`, never the same id twice. The store then
+grows one method, `trim`, which deletes the planned captures through the
+existing delete path — image, sidecar, index row — and returns the ids it
+removed, so a later shell change can raise the tray notice RFC-0003:133 asks
+for and the sweep in `mark-deleted-capture-refs` can mark their memory refs.
+`insert` calls `trim` with the store's policy before it returns, so the store
+is never above its quota by more than the one capture that was just written.
+
+| Rejected | Reason |
+| --- | --- |
+| Trim on a timer from the supervisor | Needs a clock of its own and can fire between asks, deleting the capture the panel is about to ask about; the store already knows its size at write time, and write time is the only moment a person is not mid-question |
+| Delete a whole `delete_day` when over quota | A day is not a size: it would throw away this morning's screenshots to pay for last month's, and on a busy day deleting "the day" deletes everything |
+| Hard-code 5 GB with no setting | RFC-0009 §5 names `retention_days` and `quota_gb`; a 256 GB Mac needs a smaller cap than a 2 TB one, and a user who wants everything kept must be able to say so |
+| Make the quota opt-in, default off | RFC-0003:132 makes the soft cap the default and the *auto-delete window* the opt-in part. Shipping "off" repeats the bug with a setting next to it |
+| Refuse the new capture when the store is full | Punishes the capture the user just took instead of the oldest one nobody has looked at since September; it also turns an insert into an error path the capture flow has to explain |
+| Trim from the Settings window | The cap has to hold when nobody opens Settings, which is all but a few minutes a day |
+
+## 3. Requirements
+
+- [ ] R1 — When `settings.json` carries no retention keys, the loaded settings
+  shall present `retention_days: null` and a quota of 5 368 709 120 bytes, and
+  a file written before these keys existed shall load with those defaults
+  rather than fail.
+  - Serves: the cap that exists only in an RFC.
+  - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::retention_defaults_keep_everything_under_a_five_gib_cap` → `1 passed`
+- [ ] R2 — When a retention window is configured, the planner shall select
+  every capture older than that window and no capture inside it, and shall
+  never select a capture whose `retention` is `pinned`.
+  - Serves: the capture from 2026-09-30 that no mechanism will ever remove.
+  - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_retention_window_selects_only_older_unpinned_captures` → `1 passed`
+- [ ] R3 — When the store's bytes exceed the quota, the planner shall select
+  the oldest unpinned captures until the remaining bytes fit under the quota
+  and no further, and shall select nothing when the store already fits.
+  - Serves: the unbounded store behind the Settings window's growing total.
+  - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::the_planner_trims_the_oldest_until_the_store_fits` → `1 passed`
+- [ ] R4 — When `trim` runs, it shall delete the image file, the JSON sidecar
+  and the index row of every capture the plan names, leave every other capture
+  and its file in place, and return the ids it removed.
+  - Serves: a trim that reports what it took, so a notice and the memory-ref sweep can follow it.
+  - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids` → `1 passed`
+- [ ] R5 — When a capture is inserted and the store is over its policy, the
+  insert shall trim before it returns, keeping the capture just written, so the
+  store never holds a whole capture more than the quota allows.
+  - Serves: a cap that only holds if something remembers to run.
+  - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_trims_what_the_policy_selects` → `1 passed`
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
+prints `GATE: PASS`. These requirements are Rust, and that gate does run the
+shell's library suite (`cargo test --lib`), so each requirement's own command
+above is a narrower run of the same suite.
+
+## 4. Out of scope
+
+- Pin/unpin (RFC-0003:134). The planner honours `retention == "pinned"`, but no
+  command or control sets it yet; adding one is its own feature, and until then
+  every capture is unpinned, which is what the default already says.
+- The tray notice when trimming (RFC-0003:133). `trim` returns the ids so the
+  next shell change can raise it; nothing shows it in this PRD, and trimming
+  silently is a smaller harm than a store that never stops growing. This is a
+  promise the RFC makes that stays unbuilt, named here so it is not lost.
+- A Settings-window control for the two keys. They are honoured from
+  `settings.json` and `set_settings`, which round-trips whatever the UI sends;
+  the window has no test runner in this repo, so a control there would arrive
+  without a gate.
+- Trimming at app start, on a schedule, or when the panel hides — R5 trims at
+  the only moment the store changes size.
+- The memory store's own size: this is the capture store only.
+- Sweeping the memory refs of a trimmed capture: `mark-deleted-capture-refs`
+  owns the marker, and the ids `trim` returns are its input, not its
+  implementation.
+
+## 5. History
+
+- 2026-12-09 — PRD written: the 5 GB soft cap in RFC-0003 §4.7 has no code,
+  measured against a live store that already holds 39.1 MB across 11 captures
+  and reaches back to 2026-09-30.
