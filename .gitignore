@@ -224,3 +224,6 @@ dist/
 .omo/
 tmp/
 shell/src-tauri/resources/brain/
+
+# Autonomy loop run lock (docs/autonomy/LOOP.md)
+docs/autonomy/.lock/
