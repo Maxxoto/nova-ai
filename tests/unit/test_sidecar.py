@@ -968,3 +968,20 @@ def test_parse_reflection_json_tolerates_garbage() -> None:
     )
     assert len(parsed["facts"]) == 1
     assert parsed["review"] == []
+
+
+def test_digest_under_cap_unchanged() -> None:
+    """R3: trimming never edits facts it does not have to drop."""
+    import asyncio
+
+    digest = (
+        "- 2026-12-01 — User's sister is named Anisa; call her on Sundays.\n"
+        "- 2026-12-02 — User ships on Fridays."
+    )
+    exact = "- 2026-12-01 — " + "x" * (1600 - len("- 2026-12-01 — "))
+    assert len(exact) == 1600
+
+    for fixture in (digest, exact):
+        got = asyncio.run(_server_with_digest(fixture)._memory_digest())
+        assert got == fixture, f"a digest that fits must be byte-identical: {len(fixture)} chars"
+        assert "truncated" not in got

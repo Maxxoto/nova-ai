@@ -82,10 +82,11 @@ byte-identical, so trimming can never edit a fact it did not have to drop.
   - Serves: the silent drop of every fact past the boundary.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_marks_what_it_dropped` → `1 passed`
   · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R2.md
-- [ ] R3 — When the digest fits the cap, the block shall be byte-identical to what
+- [x] R3 — When the digest fits the cap, the block shall be byte-identical to what
   `memory.digest` returned.
   - Serves: trimming must not edit facts it does not have to drop.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_under_cap_unchanged` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R3.md
 
 ### Baseline gate
 
@@ -114,3 +115,6 @@ prints `GATE: PASS`.
   never read as a fact. `test_digest_marks_what_it_dropped` fails on the R1 tree (silent
   trim) and passes now; R1's test measures the facts part of the block, which is where its
   guarantee lives.
+- 2026-12-08 — R3 done: `test_digest_under_cap_unchanged` pins a short digest and one at
+  exactly 1600 characters as byte-identical, and fails against a trimmer that marks a digest
+  it did not have to touch. No production code changed; the pin is the deliverable.
