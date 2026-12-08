@@ -289,6 +289,43 @@ def test_memory_block_lists_hits_and_citation_rules() -> None:
     assert SidecarServer._memory_block([]) == ""
 
 
+def _server_with_digest(digest: str):
+    import io
+
+    from app.interfaces.sidecar.server import SidecarServer
+
+    server = SidecarServer(io.StringIO(), io.StringIO())
+
+    async def fake_upstream(method: str, params: dict[str, object]) -> dict[str, object]:
+        assert method == "memory.digest"
+        return {"result": {"digest": digest}}
+
+    server._request_upstream = fake_upstream  # type: ignore[method-assign]
+    return server
+
+
+def test_digest_ends_at_a_line_boundary() -> None:
+    """R1: the always-load facts are cut between facts, never inside one."""
+    import asyncio
+
+    work = "- 2026-11-30 — " + "work notes; " * 16 + "..."
+    sister = "- 2026-12-01 — User's sister is named Anisa; call her on Sundays."
+    digest = "\n".join([work] * 8 + [sister])
+    assert len(digest) > 1600, "the fixture must overflow the cap"
+
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+
+    assert digest.startswith(got), "trimming may only drop a tail, never edit facts"
+    at_boundary = got.endswith("\n") or (
+        len(got) < len(digest) and digest[len(got)] == "\n"
+    )
+    assert got == digest or at_boundary, (
+        "digest was cut inside a fact: "
+        + repr(digest[max(0, len(got) - 20):len(got) + 20])
+    )
+    assert "named An" not in got, "the model must never see half a fact"
+
+
 def test_strip_bogus_citations_keeps_valid_ids() -> None:
     from app.interfaces.sidecar.server import SidecarServer
 
