@@ -113,11 +113,12 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
   - Serves: the memory note that keeps pointing at a capture the user deleted.
   - Gate: `cd shell/src-tauri && cargo test --lib memory::tests::deleting_a_capture_marks_its_ref` → `1 passed`
   - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R1.md
-- [ ] R2 — When that rewrite happens, the entry shall be written through the store, so
+- [x] R2 — When that rewrite happens, the entry shall be written through the store, so
   the Markdown file, the rebuilt index and `memory.search` all serve the marker after
   a reopen, not only the copy held in memory.
   - Serves: a marker that exists only until the next restart.
   - Gate: `cd shell/src-tauri && cargo test --lib memory::tests::a_marked_ref_survives_reopen` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R2.md
 - [ ] R3 — When the capture store deletes rows, it shall return the capture ids it
   removed alongside the count, so the sweep never has to infer an id from a file path.
   - Serves: a sweep that cannot know what it is sweeping.
@@ -154,3 +155,8 @@ build, so each names its own `cargo test` command above as well.
 - 2026-12-09 — R1 built: `MemoryStore::mark_deleted_captures` rewrites a deleted capture's
   refs to `[deleted-capture]` and writes the entry back through the store. The delete path
   does not call it yet — R3 reports the removed ids and R4 wires the sweep.
+- 2026-12-09 — R2 built: the marker did not survive a reopen. `from_markdown` parsed the
+  front-matter list with `trim_matches(['[', ']'])`, which ate the brackets of a ref that is
+  itself bracketed, so a rebuilt index served `[deleted-capture` — or a bare
+  `deleted-capture` when it was the only ref. It now strips exactly one outer pair, and the
+  test rebuilds from the files and reads the marker back through `lookup` and `search`.

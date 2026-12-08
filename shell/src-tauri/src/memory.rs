@@ -109,8 +109,16 @@ impl MemoryEntry {
             fields
                 .get(key)
                 .map(|raw| {
-                    raw.trim_matches(['[', ']'])
-                        .split(',')
+                    // Exactly one outer bracket pair: `trim_matches` ate the
+                    // brackets of a ref that is itself bracketed, so a
+                    // `[deleted-capture]` ref came back as `[deleted-capture`
+                    // (or bare `deleted-capture` when it was the only ref) as
+                    // soon as the index was rebuilt from the file.
+                    let raw = raw
+                        .strip_prefix('[')
+                        .and_then(|inner| inner.strip_suffix(']'))
+                        .unwrap_or(raw);
+                    raw.split(',')
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
@@ -1389,6 +1397,67 @@ mod tests {
         assert_eq!(
             after.body, note.body,
             "the note body is the user's, only its ref changes"
+        );
+    }
+
+    #[test]
+    fn a_marked_ref_survives_reopen() {
+        let dir = std::env::temp_dir().join(format!(
+            "ruoxi-mem-test-reopen-{}",
+            Ulid::generate()
+        ));
+        let (id, lone_id) = {
+            let store = MemoryStore::open(&dir).expect("open");
+            let mut note = MemoryEntry::new(
+                MemoryType::Semantic,
+                "# Krebs cycle\nA fact learned from a capture.".to_string(),
+            );
+            note.origin = "user-save".to_string();
+            note.source_refs = vec!["cap_kept".to_string(), "cap_deleted".to_string()];
+            store.write(&note).expect("write");
+            // The worst case: the marker is the only ref, so the file line is
+            // `source_refs: [[deleted-capture]]` and both bracket pairs matter.
+            let mut lone = MemoryEntry::new(
+                MemoryType::Semantic,
+                "# Krebs cycle\nA lone citation of the same capture.".to_string(),
+            );
+            lone.origin = "user-save".to_string();
+            lone.source_refs = vec!["cap_deleted".to_string()];
+            store.write(&lone).expect("write");
+            store
+                .mark_deleted_captures(&["cap_deleted".to_string()])
+                .expect("mark");
+            (note.id, lone.id)
+        };
+        // Files are the source of truth: open the same directory again and
+        // rebuild the index from the Markdown, as a restart with a lost index
+        // would. The marker has to come back whole, not as a broken half.
+        let reopened = MemoryStore::open(&dir).expect("reopen");
+        reopened.rebuild().expect("rebuild");
+        let entry = reopened.lookup(&id).expect("lookup").expect("entry");
+        assert_eq!(
+            entry.source_refs,
+            vec!["cap_kept".to_string(), DELETED_CAPTURE_REF.to_string()],
+            "the marker written to the file must survive the index rebuild"
+        );
+        let lone = reopened
+            .lookup(&lone_id)
+            .expect("lookup")
+            .expect("lone entry");
+        assert_eq!(
+            lone.source_refs,
+            vec![DELETED_CAPTURE_REF.to_string()],
+            "a note whose only ref was the deleted capture keeps the whole marker"
+        );
+        let hits = reopened.search("krebs", None, 5).expect("search");
+        let hit = hits
+            .iter()
+            .find(|h| h.id == id)
+            .expect("the note is still searchable after the reopen");
+        assert_eq!(
+            hit.source_refs,
+            vec!["cap_kept".to_string(), DELETED_CAPTURE_REF.to_string()],
+            "memory.search serves the marker after a reopen"
         );
     }
 
