@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 logger = logging.getLogger(__name__)
 
 ProgressCallback = Callable[[str], Awaitable[None]]
+ToolResultCallback = Callable[[str, str], Awaitable[None]]
 
 
 def _parse_arguments(raw: Any) -> Dict[str, Any]:
@@ -44,14 +45,17 @@ async def run_tool_loop(
     messages: List[Dict[str, Any]],
     max_iterations: int = 10,
     on_progress: Optional[ProgressCallback] = None,
+    on_tool_result: Optional[ToolResultCallback] = None,
     wrap_up_on_exhaustion: bool = False,
 ) -> Tuple[Optional[str], List[str]]:
     """Run the tool-calling loop and return (final_content, tools_used).
 
     `on_progress` fires with each executed tool name (the desktop sidecar maps
-    it to `agent.tool_step`). With `wrap_up_on_exhaustion`, an exhausted budget
-    gets one final tools-disabled turn asking the model to answer from what it
-    has, instead of the canned apology.
+    it to `agent.tool_step`). `on_tool_result` fires with the tool name and its
+    result string, so a consumer can record what a lookup actually returned
+    (the sidecar guards citations from it). With `wrap_up_on_exhaustion`, an
+    exhausted budget gets one final tools-disabled turn asking the model to
+    answer from what it has, instead of the canned apology.
     """
     iteration = 0
     tools_used: List[str] = []
@@ -138,6 +142,12 @@ async def run_tool_loop(
             except Exception as e:
                 tool_result = f"Error executing {tool_name}: {str(e)}"
                 logger.error(tool_result)
+
+            if on_tool_result is not None:
+                try:
+                    await on_tool_result(tool_name, tool_result)
+                except Exception as exc:  # recording must never break the loop
+                    logger.warning(f"on_tool_result failed for {tool_name}: {exc}")
 
             messages.append(
                 {

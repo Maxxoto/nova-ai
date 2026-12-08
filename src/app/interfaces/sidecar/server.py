@@ -45,6 +45,13 @@ def offline_mode() -> bool:
 _TOKEN_PAUSE_S = 0.02
 _UPSTREAM_TIMEOUT_S = float(os.environ.get("RUOXI_UPSTREAM_TIMEOUT_S", "5.0"))
 
+# Tools whose result payload carries memory ids the answer may cite, and the
+# shapes those ids take. `run_tool_loop` hands each result back through
+# `on_tool_result`, so the citation guard sees what the model was shown.
+_MEMORY_ID_TOOLS = frozenset({"memory_search", "memory_lookup"})
+_MEMORY_ID_RE = r"\bmem_[A-Za-z0-9]+"
+_CAPTURE_ID_RE = r"\bcap_[A-Za-z0-9]+"
+
 
 class SidecarServer:
     """JSON-RPC peer over stdio: serves the shell's requests and issues
@@ -545,6 +552,21 @@ class SidecarServer:
             return None
 
         registry = self._build_registry(self._timing)
+        # Every id a lookup returned during the loop is a citation the model was
+        # allowed to use: the tool's own description tells it to cite what it
+        # finds. The guard sees the pre-retrieval hits plus these.
+        tool_hits: list[dict[str, object]] = []
+
+        async def _record_tool_result(tool_name: str, tool_result: str) -> None:
+            if tool_name in _MEMORY_ID_TOOLS:
+                tool_hits.extend(
+                    {"id": found} for found in re.findall(_MEMORY_ID_RE, tool_result)
+                )
+            elif tool_name == "capture_lookup":
+                tool_hits.extend(
+                    {"id": found} for found in re.findall(_CAPTURE_ID_RE, tool_result)
+                )
+
         loop_started = time.monotonic()
         text, tools_used = await run_tool_loop(
             llm_client=self._llm_client(),
@@ -552,6 +574,7 @@ class SidecarServer:
             messages=list(messages),
             max_iterations=self._MAX_TOOL_STEPS,
             on_progress=self._progress_callback(answer_id),
+            on_tool_result=_record_tool_result,
             wrap_up_on_exhaustion=True,
         )
         self._timing["llm"] = max(
@@ -559,12 +582,16 @@ class SidecarServer:
         )
         self._timing["steps"] = float(len(tools_used))
         if text:
-            await self._stream_text(answer_id, text)
-            text, bogus = self._strip_bogus_citations(text, memory_hits, params.capture_ids)
+            # Clean before streaming: the panel watched these tokens arrive, so
+            # they must be the answer the shell receives and the transcript keeps.
+            text, bogus = self._strip_bogus_citations(
+                text, [*memory_hits, *tool_hits], params.capture_ids
+            )
             if bogus:
                 logging.getLogger(__name__).warning(
                     "stripped %d bogus citation(s) from answer", bogus
                 )
+            await self._stream_text(answer_id, text)
             self._turns.append({"q": params.transcript, "a": text})
             total = (time.monotonic() - self._ask_started) * 1000
             self._latencies.append(total)

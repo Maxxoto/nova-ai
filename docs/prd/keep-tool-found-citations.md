@@ -79,18 +79,21 @@ answer, the returned answer is identical, and a genuinely invented id is still d
 
 ## 3. Requirements
 
-- [ ] R1 — When a `memory_search` during the ask returns a hit, an answer citing that hit's
+- [x] R1 — When a `memory_search` during the ask returns a hit, an answer citing that hit's
   id shall keep the marker.
   - Serves: the tool's own instruction is undone by the guard (defect 1).
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k tool_found_citation_survives` → `1 passed`
-- [ ] R2 — When an answer is streamed, the tokens the shell received shall equal the
+  · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R1.md
+- [x] R2 — When an answer is streamed, the tokens the shell received shall equal the
   `answer` in the final result.
   - Serves: the panel and the transcript disagreeing (defect 2).
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k stream_matches_answer` → `1 passed`
-- [ ] R3 — When the answer cites an id that no lookup returned, the guard shall still
+  · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R2.md
+- [x] R3 — When the answer cites an id that no lookup returned, the guard shall still
   remove it.
   - Serves: the guard must stay a guard; a fix that whitens everything is not a fix.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k invented_citation_is_stripped` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/keep-tool-found-citations/R3.md
 
 ### Baseline gate
 
@@ -109,3 +112,16 @@ prints `GATE: PASS`.
 
 - 2026-12-08 — PRD written from the reproduction above; the desktop-scoped replacement for
   the withdrawn Telegram consolidation proposal (PR #10).
+- 2026-12-08 — R1 done: `run_tool_loop` gained an optional `on_tool_result(name, result)`
+  seam and the sidecar collects `mem_*` ids from every `memory_search`/`memory_lookup` and
+  `cap_*` ids from `capture_lookup`, so the guard validates against what the model was
+  actually shown; `tests/unit/test_sidecar.py::test_tool_found_citation_survives` fails on
+  the pre-change tree and passes now. The guard itself is unchanged — an invented id is
+  still deleted, and R2 still owns the stream/final ordering.
+- 2026-12-08 — R2 done: `_agent_answer` runs `_strip_bogus_citations` before `_stream_text`,
+  so the tokens the panel receives, the `answer` in the result and the transcript entry are
+  one string; `tests/unit/test_sidecar.py::test_stream_matches_answer` fails on the pre-R2
+  tree (stream carries `[mem_FAKE]`, result does not) and passes now.
+- 2026-12-08 — R3 done: `test_invented_citation_is_stripped` pins the guard end to end
+  (`[mem_FAKE]` removed, `[mem_COLD]` kept) and fails on the pre-fix tree, so the run added
+  no production code — the pin is the deliverable, and the guard stayed a guard.
