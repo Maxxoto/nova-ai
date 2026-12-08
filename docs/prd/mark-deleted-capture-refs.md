@@ -107,11 +107,12 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
 
 ## 3. Requirements
 
-- [ ] R1 — When a capture is deleted, every memory entry whose `source_refs` names it
+- [x] R1 — When a capture is deleted, every memory entry whose `source_refs` names it
   shall have that ref replaced by `[deleted-capture]`, leaving the note body and its
   other refs unchanged.
   - Serves: the memory note that keeps pointing at a capture the user deleted.
   - Gate: `cd shell/src-tauri && cargo test --lib memory::tests::deleting_a_capture_marks_its_ref` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/mark-deleted-capture-refs/R1.md
 - [ ] R2 — When that rewrite happens, the entry shall be written through the store, so
   the Markdown file, the rebuilt index and `memory.search` all serve the marker after
   a reopen, not only the copy held in memory.
@@ -150,3 +151,6 @@ build, so each names its own `cargo test` command above as well.
 
 - 2026-12-09 — PRD written after reproducing the orphaned `cap_` ref with a failing
   cargo test and finding zero occurrences of the promised marker in the tree.
+- 2026-12-09 — R1 built: `MemoryStore::mark_deleted_captures` rewrites a deleted capture's
+  refs to `[deleted-capture]` and writes the entry back through the store. The delete path
+  does not call it yet — R3 reports the removed ids and R4 wires the sweep.

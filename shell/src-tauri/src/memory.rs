@@ -228,6 +228,12 @@ fn age_ms_from_iso(iso: &str) -> u64 {
     now_days.saturating_sub(file_days) as u64 * 86_400_000
 }
 
+/// What a `source_refs` entry becomes once its capture is deleted
+/// (RFC-0003 §4.7). Hyphenated on purpose: the index joins refs with spaces
+/// and splits them back on whitespace, so a literal `[deleted capture]` would
+/// come back as two refs, `[deleted` and `capture]`.
+pub const DELETED_CAPTURE_REF: &str = "[deleted-capture]";
+
 pub struct MemoryStore {
     conn: std::sync::Mutex<Connection>,
     root: PathBuf,
@@ -459,6 +465,55 @@ impl MemoryStore {
     /// at most 3 of one type in the top-k (RFC-0006 §4.4).
     /// RFC-0011 D1 dedupe: an identical saved body returns the existing note
     /// so the UI can say "already saved" instead of writing a copy.
+    /// RFC-0003 §4.7 / RFC-0009 §4.5: a note derived from a capture keeps its
+    /// body when that capture is deleted, but its ref must stop naming a file
+    /// that is gone. Each ref naming a deleted capture becomes
+    /// [`DELETED_CAPTURE_REF`], and the entry goes back through `write`, so the
+    /// Markdown file, the rebuilt index and the digest all carry the marker.
+    /// Returns how many entries changed.
+    pub fn mark_deleted_captures(&self, capture_ids: &[String]) -> Result<usize, String> {
+        let gone: Vec<String> = capture_ids
+            .iter()
+            .map(|id| id.trim().to_string())
+            .filter(|id| !id.is_empty())
+            .collect();
+        if gone.is_empty() {
+            return Ok(0);
+        }
+        let paths: Vec<String> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT path FROM memory")
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        let mut marked = 0;
+        for rel in paths {
+            let path = self.root.join(&rel);
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(mut entry) = MemoryEntry::from_markdown(&text, &path) else {
+                continue;
+            };
+            let mut changed = false;
+            for reference in entry.source_refs.iter_mut() {
+                if gone.iter().any(|id| id.as_str() == reference.as_str()) {
+                    *reference = DELETED_CAPTURE_REF.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
+                self.write(&entry)?;
+                marked += 1;
+            }
+        }
+        Ok(marked)
+    }
+
     pub fn find_identical(&self, body: &str) -> Result<Option<String>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.query_row(
@@ -1307,6 +1362,34 @@ mod tests {
         store.rebuild().expect("rebuild");
         assert!(!store.search("krebs", None, 5).unwrap().is_empty());
         assert!(store.root.join("digest/MEMORY.md").exists());
+    }
+
+    #[test]
+    fn deleting_a_capture_marks_its_ref() {
+        let store = temp_store("deleted-capture");
+        let mut note = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Krebs cycle\nA fact learned from a capture.".to_string(),
+        );
+        note.origin = "user-save".to_string();
+        note.source_refs = vec!["cap_kept".to_string(), "cap_deleted".to_string()];
+        store.write(&note).expect("write");
+
+        let marked = store
+            .mark_deleted_captures(&["cap_deleted".to_string()])
+            .expect("mark");
+        assert_eq!(marked, 1);
+
+        let after = store.lookup(&note.id).expect("lookup").expect("entry");
+        assert_eq!(
+            after.source_refs,
+            vec!["cap_kept".to_string(), DELETED_CAPTURE_REF.to_string()],
+            "only the deleted capture's ref becomes the marker"
+        );
+        assert_eq!(
+            after.body, note.body,
+            "the note body is the user's, only its ref changes"
+        );
     }
 
     #[test]
