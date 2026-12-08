@@ -19,7 +19,7 @@ import re
 import sys
 import time
 import uuid
-from typing import Any, TextIO
+from typing import Any, Iterable, TextIO
 
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
@@ -27,6 +27,7 @@ from app.interfaces.sidecar.llm_clients import (
     build_byok_clients,
 )
 from app.application.services.tool_loop import run_tool_loop
+from app.infrastructure.session.manager import SessionManager
 from app.interfaces.sidecar.envelopes import (
     PROTO_VER,
     AskParams,
@@ -55,6 +56,22 @@ _CAPTURE_ID_RE = r"\bcap_[A-Za-z0-9]+"
 # The digest is the always-load layer of facts about the user, one fact per
 # line, and RFC-0007 §4.2 caps it at roughly 400 tokens (1600 characters).
 _DIGEST_CAP_CHARS = 1600
+
+# RFC-0007 §4.9: the panel is one JSON-file session, kept in the workspace the
+# shell already hands the sidecar, so a respawned brain resumes the same thread.
+_SESSION_KEY = "panel:desktop"
+
+# A turn the user stopped is still a turn: it is recorded so the file says what
+# happened, but its answer was rejected, so the record is this marker and never
+# the answer text. Restoring skips it (`aborted`), because context the user
+# stopped must not shape the next answer.
+_ABORT_MARKER = "[aborted by user: no answer]"
+_ABORT_MARKERS = frozenset({_ABORT_MARKER})
+
+# RFC-0007 §4.2 layer 4 gives the episodic window a soft cap of ~1200 tokens;
+# at roughly four characters per token that is 4800 characters. The cap is soft:
+# the newest turn is always kept, and a turn is kept whole or dropped whole.
+_EPISODIC_CAP_CHARS = 4800
 
 
 def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
@@ -96,10 +113,17 @@ class SidecarServer:
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._upstream_seq = 0
         self._turns: deque[dict[str, str]] = deque(maxlen=6)
+        self._sessions: SessionManager | None = None
+        # One turn is recorded once: a finished answer or an abort marker, never
+        # both, however many abort paths (stream, tool loop, cancellation) fire.
+        self._turn_recorded = False
         self._script_cursor = 0
         self._latencies: deque[float] = deque(maxlen=200)
         self._ask_started = 0.0
         self._timing: dict[str, float] = {}
+        # The shell respawns this process mid-use; the thread the user was in
+        # has to be here before the first ask builds its prompt.
+        self._restore_turns()
 
     async def _send(self, message: RpcResponse | RpcNotification) -> None:
         line = message.model_dump_json(exclude_none=True)
@@ -231,6 +255,110 @@ class SidecarServer:
         workspace = Path(raw).expanduser() if raw else Path.home() / ".nova"
         workspace.mkdir(parents=True, exist_ok=True)
         return workspace
+
+    def _session_store(self) -> SessionManager:
+        """The panel's JSON session store, in the workspace the shell already hands us."""
+        if self._sessions is None:
+            self._sessions = SessionManager(self._workspace())
+        return self._sessions
+
+    @staticmethod
+    def _memory_refs(*hit_sets: Iterable[dict[str, object]]) -> list[str]:
+        """The memory ids an answer was allowed to cite, in a stable order."""
+        refs: set[str] = set()
+        for hits in hit_sets:
+            for hit in hits:
+                found = str(hit.get("id") or "")
+                if found.startswith("mem_"):
+                    refs.add(found)
+        return sorted(refs)
+
+    def _restore_turns(self) -> None:
+        """Load the turns the previous process finished into the episodic window.
+
+        ``_turns`` used to start empty in every process, so the first ask after
+        the shell respawned the brain had no antecedent: ``process B`` saw ``''``
+        while the turn sat in the workspace file. Startup is a read — nothing is
+        created here — and a file that will not parse costs the thread, never the
+        panel.
+        """
+        try:
+            store = self._session_store()
+            if not store.path_for(_SESSION_KEY).exists():
+                return
+            session = store.get_or_create(_SESSION_KEY)
+        except Exception as exc:  # noqa: BLE001 — a bad file must not stop the panel
+            LOG.warning("thread not restored from %s: %s", _SESSION_KEY, exc)
+            return
+        question: str | None = None
+        for message in session.messages:
+            if message.role == "user":
+                question = message.content
+            elif message.role == "assistant" and question is not None:
+                if not message.aborted and message.content not in _ABORT_MARKERS:
+                    self._turns.append({"q": question, "a": message.content})
+                question = None
+        if self._turns:
+            LOG.info(
+                "thread | restored %d turn(s) from %s", len(self._turns), _SESSION_KEY
+            )
+
+    def _record_turn(
+        self,
+        params: AskParams,
+        answer: str,
+        memory_refs: list[str] | None = None,
+    ) -> None:
+        """Append a finished turn to the workspace session file (RFC-0007 §4.9).
+
+        The thread is the one thing a restart must not take: the next process
+        reads this file at startup, so a follow-up keeps its antecedent. A turn
+        the user stopped is not a finished turn: it is recorded as an abort
+        marker instead, with no answer text. A write that fails is reported,
+        never silent, and never eats an answer that has already been streamed.
+        """
+        if self._abort.is_set():
+            # Esc reached us before this turn settled: the answer is rejected,
+            # so the session says so and keeps none of its text.
+            self._record_abort(params)
+            return
+        if not params.transcript.strip() or not answer.strip():
+            return
+        try:
+            store = self._session_store()
+            session = store.get_or_create(_SESSION_KEY)
+            session.add_message(
+                "user", params.transcript, capture_ids=list(params.capture_ids)
+            )
+            session.add_message("assistant", answer, memory_refs=memory_refs or [])
+            store.save(session)
+            self._turn_recorded = True
+        except Exception as exc:  # noqa: BLE001 — the answer already streamed
+            LOG.warning("turn not written to %s: %s", _SESSION_KEY, exc)
+
+    def _record_abort(self, params: AskParams) -> None:
+        """Record a turn the user stopped, as a marker and never as an answer.
+
+        Esc is a rejection, not an absence: without a record the file cannot say
+        the turn happened at all, and a partial answer written before the abort
+        landed would be restored as finished context. The question and its
+        captures are kept, the answer is not, and ``aborted`` tells the next
+        process to leave the turn out of the thread. At most one record per
+        turn: a turn that already settled is left alone.
+        """
+        if self._turn_recorded or not params.transcript.strip():
+            return
+        try:
+            store = self._session_store()
+            session = store.get_or_create(_SESSION_KEY)
+            session.add_message(
+                "user", params.transcript, capture_ids=list(params.capture_ids)
+            )
+            session.add_message("assistant", _ABORT_MARKER, aborted=True)
+            store.save(session)
+            self._turn_recorded = True
+        except Exception as exc:  # noqa: BLE001 — the turn already settled for the user
+            LOG.warning("abort not written to %s: %s", _SESSION_KEY, exc)
 
     def _build_registry(self, tracker: dict[str, float]) -> Any:
         """Shell tools + the repo's file/web/shell tools, sandboxed to a workspace.
@@ -454,12 +582,37 @@ class SidecarServer:
         return "\n".join(lines)
 
     def _episodic_block(self) -> str:
+        """The newest whole turns, bounded to RFC-0007 §4.2's episodic cap.
+
+        The window used to be bounded by the turn count only (``deque(maxlen=6)``)
+        while each answer was cut with ``[:400]``: six long answers could sit far
+        over the layer's ~1200-token cap, and the model read a sentence that
+        stopped mid-word as a finished answer. A turn is now measured whole and
+        dropped whole, newest first, so what reaches the prompt is only turns the
+        user actually finished. Like ``_trim_digest`` the cap is soft — a single
+        turn larger than it is still kept, because a partial answer is worse than
+        an overflow — and dropped turns are counted, so a missing thread is never
+        read as an empty one.
+        """
         if not self._turns:
             return ""
-        lines = ["", "Recent conversation (context only):"]
-        for turn in self._turns:
-            lines.append(f"User: {turn['q']}")
-            lines.append(f"Ruoxi: {turn['a'][:400]}")
+        kept: list[str] = []
+        used = 0
+        dropped = 0
+        for turn in reversed(self._turns):
+            entry = f"User: {turn['q']}\nRuoxi: {turn['a']}"
+            cost = len(entry) + 1  # the newline that joins it to the block
+            if kept and used + cost > _EPISODIC_CAP_CHARS:
+                dropped += 1
+                continue
+            kept.append(entry)
+            used += cost
+        kept.reverse()
+        lines = ["", "Recent conversation (context only):", *kept]
+        if dropped:
+            lines.append(
+                f"[episodic window truncated: {dropped} older turn(s) did not fit]"
+            )
         return "\n".join(lines)
 
     @staticmethod
@@ -528,6 +681,7 @@ class SidecarServer:
 
     async def _agent_answer(self, params: AskParams, answer_id: str) -> str | None:
         self._ask_started = time.monotonic()
+        self._turn_recorded = False
         self._timing = {"retrieval": 0.0, "tools": 0.0, "llm": 0.0, "steps": 0.0}
         LOG.info(
             "ask %s | transcript=%r captures=%d",
@@ -553,6 +707,7 @@ class SidecarServer:
                     "Retry when online (Settings → toggle offline off)."
                 )
             await self._stream_text(answer_id, text)
+            self._record_turn(params, text, self._memory_refs(hits))
             return None if self._abort.is_set() else text
         if mock:
             LOG.info("ask %s | mock mode", answer_id)
@@ -561,6 +716,7 @@ class SidecarServer:
                 f"{len(params.capture_ids)} capture(s)."
             )
             await self._stream_text(answer_id, text)
+            self._record_turn(params, text)
             return None if self._abort.is_set() else text
         base_url = os.environ.get("RUOXI_LLM_BASE_URL", "").strip()
         api_key = os.environ.get("RUOXI_LLM_API_KEY", "").strip()
@@ -572,12 +728,16 @@ class SidecarServer:
                 "in Settings → Brain (LLM)."
             )
             await self._stream_text(answer_id, text)
+            self._record_turn(params, text)
             return None if self._abort.is_set() else text
         retrieval_t0 = time.monotonic()
         memory_hits = await self._memory_hits(params.transcript)
         messages = await self._build_messages(params, memory_hits)
         self._timing["retrieval"] = (time.monotonic() - retrieval_t0) * 1000
         if self._abort.is_set():
+            # Esc before the loop started: nothing streamed, but the turn still
+            # happened and the session records that it was stopped.
+            self._record_abort(params)
             return None
 
         registry = self._build_registry(self._timing)
@@ -628,6 +788,9 @@ class SidecarServer:
             # returned, so the append itself is what checks it.
             if not self._abort.is_set():
                 self._turns.append({"q": params.transcript, "a": text})
+                self._record_turn(
+                    params, text, self._memory_refs(memory_hits, tool_hits)
+                )
             total = (time.monotonic() - self._ask_started) * 1000
             self._latencies.append(total)
             t = self._timing
@@ -637,7 +800,12 @@ class SidecarServer:
             )
             if len(self._latencies) % 10 == 0:
                 self._log_latency_summary()
-        return None if self._abort.is_set() else text
+        if self._abort.is_set():
+            # Esc after the loop returned, or a loop that stopped with no text:
+            # the turn is settled as stopped, and its text is never the answer.
+            self._record_abort(params)
+            return None
+        return text
 
     def _log_latency_summary(self) -> None:
         def pct(values: list[float], p: float) -> float:
@@ -738,6 +906,9 @@ class SidecarServer:
                 return
             answer = await self._agent_answer(params, answer_id)
             if answer is None:
+                # `_agent_answer` records the abort for the paths it owns; this
+                # covers the abort that lands between its record and its return.
+                self._record_abort(params)
                 await self._send_aborted(request_id)
                 return
             await self._send(
@@ -755,7 +926,9 @@ class SidecarServer:
             # Esc cancels this task inside an await (an LLM call, an upstream
             # reply): the shell still holds the request id, so it is answered
             # here. Shielded, because this reply must survive the cancellation
-            # that is unwinding the rest of the turn.
+            # that is unwinding the rest of the turn. The turn is recorded as
+            # aborted first, so the stopped ask is not lost with its text.
+            self._record_abort(params)
             await asyncio.shield(self._send_aborted(request_id))
             raise
         except Exception as exc:
