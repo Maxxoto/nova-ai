@@ -71,10 +71,11 @@ are untouched, and a second clear still reports success.
   - Serves: "cleared" must mean cleared.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k clears_thread` → `1 passed`
   · evidence: docs/evidence/2026-12-08/restore-memory-port/R3.md
-- [ ] R4 — When one thread is cleared, the adapter shall not change any other thread's
+- [x] R4 — When one thread is cleared, the adapter shall not change any other thread's
   history.
   - Serves: clearing must not destroy unrelated context.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k isolates_other_threads` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/restore-memory-port/R4.md
 - [ ] R5 — When a thread is cleared twice, the adapter shall return `True` both times.
   - Serves: idempotence, so a retry after a crash cannot fail the caller.
   - Gate: `uv run pytest tests/unit/test_memory_adapter.py -q -k is_idempotent` → `1 passed`
@@ -103,3 +104,7 @@ are untouched, and a second clear still reports success.
   `get_conversation_history` now resolves `channel_values["messages"]` — the read that the
   checkpointer actually returns — so a cleared thread is observable instead of always
   `None`.
+- 2026-12-08 — R4 done: `test_clear_conversation_memory_isolates_other_threads` seeds two
+  threads, clears one and asserts the other still reads back its own messages. The
+  adapter needed no change (`InMemorySaver.delete_thread` is per-thread); the requirement
+  pins it, and the gate command exits 5 on the tree without the test.

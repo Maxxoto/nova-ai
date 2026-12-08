@@ -68,3 +68,16 @@ async def test_clear_conversation_memory_clears_thread():
 
     assert await adapter.clear_conversation_memory("thread-to-clear") is True
     assert await adapter.get_conversation_history("thread-to-clear") is None
+
+
+async def test_clear_conversation_memory_isolates_other_threads():
+    """Clearing one thread must leave every other thread's history intact."""
+    adapter, saver = build_adapter()
+    other_messages = [{"role": "user", "content": "keep this thread"}]
+    seed_thread(saver, "thread-to-clear", MESSAGES)
+    seed_thread(saver, "thread-to-keep", other_messages)
+
+    assert await adapter.clear_conversation_memory("thread-to-clear") is True
+
+    assert await adapter.get_conversation_history("thread-to-clear") is None
+    assert await adapter.get_conversation_history("thread-to-keep") == other_messages
