@@ -1,0 +1,111 @@
+---
+feature: keep-tool-found-citations
+branch: feat/keep-tool-found-citations
+base: stage
+surface: sidecar
+order: 15
+depends: []
+---
+
+# Keep the citations the memory tool found
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** `src/app/interfaces/sidecar/server.py:541`, `:562-563`, `:430-451` ·
+  `src/app/infrastructure/tools/desktop.py:63-68` · RFC-0006 (citation guard),
+  RFC-0011 F-10 (`memory_search`)
+
+## 1. Problem
+
+The sidecar hands the model a `memory_search` tool whose own description tells it to cite
+what it finds (`tools/desktop.py:66-68`):
+
+```
+"Search the user's local memory (saved notes, facts, past Q/A). "
+"Cite results as [mem_id] in the answer."
+```
+
+When the answer comes back, the citation guard marks every id that was not in the **one**
+pre-retrieval (`server.py:541`, `k=5`) as fabricated and deletes it (`server.py:563`,
+`:439-451`). Ids the tool returned during the loop — the ids the prompt told it to use — are
+exactly the ids the guard does not know:
+
+```python
+memory_hits = await self._memory_hits(params.transcript)   # :541  only source of valid ids
+...
+await self._stream_text(answer_id, text)                   # :562  already sent to the panel
+text, bogus = self._strip_bogus_citations(text, memory_hits, params.capture_ids)  # :563
+```
+
+Reproduced against the live tree with the sidecar's scripted client — the pre-retrieval
+returns `mem_WARM`, the tool returns `mem_COLD`, the model cites `[mem_COLD]`:
+
+```
+$ PYTHONPATH=. uv run python /tmp/repro_citations.py
+searches: 2
+citation in the LLM answer: [mem_COLD]
+streamed to the panel  : 'Krebs happens in the mitochondria [mem_COLD]. '
+final answer returned  : 'Krebs happens in the mitochondria .'
+citation survived      : False
+stream == final answer : False
+```
+
+Two defects in one breath, both on the desktop ask path:
+
+1. a citation the assistant earned is deleted, so the panel's grounding looks weaker than
+   it is — and the stripped answer is what the transcript keeps (`server.py:568`), so the
+   model's own history no longer matches what it wrote;
+2. the tokens the user watched arrive are not the answer the shell receives — the panel
+   shows `[mem_COLD]` and the final result string has no marker at all.
+
+**Cost:** the user is shown a source and then not given it. On a privacy-first companion
+whose promise is "cited to the capture", a citation that vanishes after it renders reads as
+the app inventing sources, and the memory the user saved stops being reachable from an
+answer.
+
+## 2. Solution
+
+Make the guard see every id the answer was allowed to use: collect the hits from each
+`memory_search` (and `capture.lookup`) result the loop executes, add them to the
+pre-retrieval hits, and run the guard **before** streaming — the panel gets the cleaned
+answer, the returned answer is identical, and a genuinely invented id is still deleted.
+
+| Rejected | Reason |
+| --- | --- |
+| Accept any id that looks like `mem_*` | That is the guard removed: the point is to catch an id the model made up |
+| Strip only when the id is in no hit at all, checked after streaming | The stream is what the user sees; cleaning after it leaves the two answers disagreeing, which is defect 2 |
+| Tell the model not to cite tool results | Removes the best grounding signal the product has, to satisfy a bug |
+| Widen the pre-retrieval `k` instead | The tool exists because the top-5 is not enough; a bigger `k` changes latency and prompt size for every ask |
+
+## 3. Requirements
+
+- [ ] R1 — When a `memory_search` during the ask returns a hit, an answer citing that hit's
+  id shall keep the marker.
+  - Serves: the tool's own instruction is undone by the guard (defect 1).
+  - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k tool_found_citation_survives` → `1 passed`
+- [ ] R2 — When an answer is streamed, the tokens the shell received shall equal the
+  `answer` in the final result.
+  - Serves: the panel and the transcript disagreeing (defect 2).
+  - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k stream_matches_answer` → `1 passed`
+- [ ] R3 — When the answer cites an id that no lookup returned, the guard shall still
+  remove it.
+  - Serves: the guard must stay a guard; a fix that whitens everything is not a fix.
+  - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k invented_citation_is_stripped` → `1 passed`
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate: `bash scripts/autonomy/gate.sh`
+prints `GATE: PASS`.
+
+## 4. Out of scope
+
+- The 3-step tool budget (`server.py:169`) and its `agent.tool_step` progress counter.
+- `session.abort` not cancelling an in-flight LLM turn.
+- The 1600-character cut on the memory digest (`server.py:263`).
+- The shell's rendering of citation chips (`shell/ui`); this PRD changes what the sidecar
+  sends, not how the panel draws it.
+
+## 5. History
+
+- 2026-12-08 — PRD written from the reproduction above; the desktop-scoped replacement for
+  the withdrawn Telegram consolidation proposal (PR #10).
