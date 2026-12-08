@@ -353,6 +353,47 @@ impl CaptureStore {
     }
 }
 
+/// RFC-0003 §4.7 / RFC-0009 §5: what the store is allowed to keep, in the
+/// units the store works in. Built from the two settings keys `Settings`
+/// already carries — `retention_days` and `quota_gb`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    /// `retention_days`: forget a capture once it is older than this many days.
+    /// `None` keeps everything, which is RFC-0003's manual-delete default and
+    /// the reason the oldest capture in the store is still there.
+    pub window_days: Option<u32>,
+    /// `quota_gb` as bytes: the soft cap on how much the store holds.
+    pub quota_bytes: u64,
+}
+
+const DAY_MS: u64 = 86_400_000;
+const PINNED: &str = "pinned";
+
+/// The captures a policy says the store must forget, oldest first.
+///
+/// Pure: `records` is the timeline and `now_ms` is the clock the caller read,
+/// so the same store always produces the same plan and a test can hand in a
+/// fixed clock. Only the retention window is decided here so far; the quota
+/// pass lands with the rest of the planner, so no caller may read this as
+/// enforcing `quota_bytes` yet — it deliberately selects nothing on size.
+pub fn plan_trim(records: &[CaptureRecord], policy: RetentionPolicy, now_ms: u64) -> Vec<String> {
+    let Some(days) = policy.window_days else {
+        return Vec::new();
+    };
+    // A capture exactly at the edge is still inside the window: it goes only
+    // once it is older than `window_days`, not on the day it reaches them.
+    let cutoff = now_ms.saturating_sub(u64::from(days).saturating_mul(DAY_MS));
+    let mut expired: Vec<&CaptureRecord> = records
+        .iter()
+        .filter(|record| record.retention != PINNED && record.ts < cutoff)
+        .collect();
+    expired.sort_by_key(|record| record.ts);
+    expired
+        .into_iter()
+        .map(|record| record.capture_id.clone())
+        .collect()
+}
+
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
     let sel = match (
         row.get::<_, Option<i64>>(14)?,
@@ -820,6 +861,62 @@ mod tests {
             "the deleted capture's ref becomes the marker, the other ref is untouched"
         );
         assert_eq!(after.body, note.body, "the body is still the user's");
+    }
+
+    #[test]
+    fn a_retention_window_selects_only_older_unpinned_captures() {
+        let now: u64 = 1_765_000_000_000;
+        let day: u64 = 86_400_000;
+        let record = |id: &str, ts: u64, retention: &str| CaptureRecord {
+            capture_id: id.to_string(),
+            ts,
+            day: "2025-12-08".to_string(),
+            scope: "window".to_string(),
+            display_id: "1".to_string(),
+            app: None,
+            window_title: None,
+            path: format!("captures/{id}.png"),
+            w_px: 1,
+            h_px: 1,
+            scale: 1.0,
+            sha256: id.to_string(),
+            retention: retention.to_string(),
+            auto: false,
+            selection: None,
+        };
+        // The store that motivated this: captures from months ago next to the
+        // one just taken, and a pinned capture the window must not touch.
+        let records = vec![
+            record("cap_pinned", now - 90 * day, "pinned"),
+            record("cap_oldest", now - 90 * day, "default"),
+            record("cap_old", now - 30 * day, "default"),
+            record("cap_edge", now - 7 * day, "default"),
+            record("cap_inside", now - 6 * day, "default"),
+            record("cap_fresh", now, "default"),
+        ];
+
+        let week = RetentionPolicy {
+            window_days: Some(7),
+            quota_bytes: u64::MAX,
+        };
+        assert_eq!(
+            plan_trim(&records, week, now),
+            vec!["cap_oldest".to_string(), "cap_old".to_string()],
+            "a capture older than the window goes, oldest first; one exactly at \
+             the edge is still inside it, one inside it stays, and the pinned \
+             one outlives the window"
+        );
+
+        // RFC-0003 §4.7: the auto-delete window is the opt-in part. No window
+        // configured has to mean nothing is selected, not everything.
+        let keep_everything = RetentionPolicy {
+            window_days: None,
+            quota_bytes: u64::MAX,
+        };
+        assert!(
+            plan_trim(&records, keep_everything, now).is_empty(),
+            "without a window the planner selects nothing"
+        );
     }
 
     #[test]

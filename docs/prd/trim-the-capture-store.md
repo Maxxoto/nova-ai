@@ -123,9 +123,9 @@ is never above its quota by more than the one capture that was just written.
   rather than fail. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R1.md
   - Serves: the cap that exists only in an RFC.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::retention_defaults_keep_everything_under_a_five_gib_cap` → `1 passed`
-- [ ] R2 — When a retention window is configured, the planner shall select
+- [x] R2 — When a retention window is configured, the planner shall select
   every capture older than that window and no capture inside it, and shall
-  never select a capture whose `retention` is `pinned`.
+  never select a capture whose `retention` is `pinned`. · evidence: docs/evidence/2026-12-09/trim-the-capture-store/R2.md
   - Serves: the capture from 2026-09-30 that no mechanism will ever remove.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_retention_window_selects_only_older_unpinned_captures` → `1 passed`
 - [ ] R3 — When the store's bytes exceed the quota, the planner shall select
@@ -173,6 +173,11 @@ above is a narrower run of the same suite.
 
 ## 5. History
 
+- 2026-12-09 — R2 landed: `RetentionPolicy { window_days, quota_bytes }` and a pure
+  `plan_trim(records, policy, now_ms)` that returns the captures older than
+  `window_days`, oldest first, never one inside the window and never one whose
+  `retention` is `pinned`; `window_days: None` selects nothing. The quota pass is
+  R3, so the function documents that it does not enforce `quota_bytes` yet.
 - 2026-12-09 — R1 landed: `Settings` carries `retention_days` (absent = `null`) and
   `quota_gb` (absent = 5), with `quota_bytes()` reading the cap as 5 368 709 120
   bytes and a zero/NaN quota normalizing to it; a `settings.json` without the keys
