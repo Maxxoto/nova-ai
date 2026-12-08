@@ -28,6 +28,7 @@ GOOD_PRD = """---
 feature: demo
 branch: feat/demo
 base: stage
+surface: harness
 depends: []
 ---
 
@@ -48,6 +49,7 @@ def feature(**overrides):
     base = {
         "slug": "demo",
         "feature": "demo",
+        "surface": "harness",
         "branch": "feat/demo",
         "base": "stage",
         "depends": [],
@@ -102,7 +104,7 @@ def test_prd_check_rejects_a_prd_without_requirements():
 
 def test_prd_check_lets_a_blocked_requirement_wait_without_a_gate():
     text = (
-        "---\nfeature: demo\nbase: stage\n---\n\n# Demo\n\n"
+        "---\nfeature: demo\nbase: stage\nsurface: shell\n---\n\n# Demo\n\n"
         "- [ ] R1 — Signs the build. (blocked: needs a paid certificate)\n"
         "- [ ] R2 — Fails loudly without one.\n"
         "  - Serves: an unsigned artifact shipped\n"
@@ -113,11 +115,23 @@ def test_prd_check_lets_a_blocked_requirement_wait_without_a_gate():
 
 def test_prd_check_rejects_a_prd_where_every_requirement_is_blocked():
     text = (
-        "---\nfeature: demo\nbase: stage\n---\n\n# Demo\n\n"
+        "---\nfeature: demo\nbase: stage\nsurface: harness\n---\n\n# Demo\n\n"
         "- [ ] R1 — Signs the build. (blocked: needs a paid certificate)\n"
     )
     problems = features.prd_check(text)
     assert any("queues no work" in problem for problem in problems)
+
+
+def test_prd_check_requires_the_surface_it_serves():
+    text = GOOD_PRD.replace("surface: harness\n", "")
+    problems = features.prd_check(text)
+    assert any("missing `surface:`" in problem for problem in problems)
+
+
+def test_prd_check_rejects_a_surface_outside_the_desktop_app():
+    text = GOOD_PRD.replace("surface: harness", "surface: telegram")
+    problems = features.prd_check(text)
+    assert any("outside the desktop app" in problem for problem in problems)
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +175,31 @@ def test_choose_never_waits_for_a_feature_whose_pr_is_open(no_pull_requests):
     job = features.choose([waiting, next_one])
     assert job["slug"] == "later"
     assert job["job"] == "work"
+
+
+def test_choose_never_works_a_prd_outside_the_desktop_app(no_pull_requests):
+    telegram = feature(slug="telegram-memory", branch="feat/telegram-memory", surface="telegram")
+    job = features.choose([telegram])
+    assert job["job"] == "propose"
+    assert "surface" not in job
+
+
+def test_choose_skips_a_prd_that_names_no_surface(no_pull_requests):
+    unnamed = feature(slug="unscoped", branch="feat/unscoped", surface="")
+    job = features.choose([unnamed])
+    assert job["job"] == "propose"
+
+
+def test_choose_never_publishes_a_prd_outside_the_desktop_app(no_pull_requests):
+    finished = feature(
+        slug="telegram-memory",
+        branch="feat/telegram-memory",
+        surface="telegram",
+        checked=["R1"],
+        unchecked=[],
+    )
+    job = features.choose([finished])
+    assert job["job"] == "propose"
 
 
 def test_choose_proposes_a_prd_when_nothing_is_left(no_pull_requests):

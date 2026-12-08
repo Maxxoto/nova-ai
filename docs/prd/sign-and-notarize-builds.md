@@ -2,6 +2,7 @@
 feature: sign-and-notarize-builds
 branch: feat/sign-and-notarize-builds
 base: stage
+surface: shell
 order: 20
 depends: []
 ---

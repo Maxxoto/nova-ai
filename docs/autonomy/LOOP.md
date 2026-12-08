@@ -45,6 +45,25 @@ rewritten to SSH, and GitHub refuses it (`Permission ... denied to dani-tyrads`)
 HTTPS and the `gh` credential helper answers with the active account. Never push the fork
 with plain `git push`.
 
+## Scope
+
+The loop builds one product: the macOS desktop companion and the brain it talks to.
+Every PRD names the surface it serves in `surface:`, and `features.py prd-check` refuses
+a PRD that names anything else, so a fire is never spent on a front door nobody runs.
+
+| `surface:` | Where it lives | What belongs there |
+| --- | --- | --- |
+| `shell` | `shell/src-tauri/src/` | the Tauri host: tray, hotkeys, capture, panel, supervisor, Rust memory store, packaging |
+| `ui` | `shell/ui/src/` | the React views: panel, onboarding, settings, timeline, overlay |
+| `sidecar` | `src/app/interfaces/sidecar/` | the stdio JSON-RPC server the shell spawns: ask path, streaming, tool loop, citations |
+| `harness` | `src/app/{application,domain,infrastructure,adapters}/` | the agent loop, tools, skills, memory and session — what the sidecar runs on |
+
+Out of scope, and not queued even when a PRD exists for it: the Telegram daemon
+(`src/app/main.py` + `AgentLoop`), the CLI (`src/app/interfaces/cli/`), `legacy/` and the
+Docs. A run that finds only out-of-scope PRDs answers `propose` and researches a desktop
+gap instead. Widening the scope is an edit to `SCOPE_SURFACES` in
+`scripts/autonomy/features.py` plus this table — a decision for `Maxxoto`, never a run.
+
 ## Branches and pull requests
 
 | | |
@@ -156,9 +175,12 @@ eligible** — the dependency is written first.
     1. `bash scripts/autonomy/start-prd.sh <slug>` cuts `prd/<slug>` from the backlog ref.
     2. Research: read the code, the RFCs in `docs/rfc/`, and `docs/ARCHITECTURE_SUMMARY.md`
        for a real gap with written evidence — a `file:line`, a command and its output, a
-       document line. A gap nobody has observed is not a PRD.
-    3. Write `docs/prd/<slug>.md` from `docs/templates/prd.md`. Every requirement names a
-       runnable `Gate:` command and the problem it `Serves:`. No version numbers.
+       document line. A gap nobody has observed is not a PRD. The gap must be on one of
+       the in-scope surfaces (`shell`, `ui`, `sidecar`, `harness`); another front door
+       answers `propose` again rather than becoming work.
+    3. Write `docs/prd/<slug>.md` from `docs/templates/prd.md`, with `surface:` naming the
+       surface it serves. Every requirement names a runnable `Gate:` command and the
+       problem it `Serves:`. No version numbers.
     4. `python3 scripts/autonomy/features.py prd-check docs/prd/<slug>.md` must print
        `is queueable`; a proposal the loop cannot parse is not reviewable.
     5. `bash scripts/autonomy/publish-prd.sh <slug>` pushes the branch and opens the PR to

@@ -2,6 +2,7 @@
 feature: restore-memory-port
 branch: feat/restore-memory-port
 base: stage
+surface: harness
 order: 10
 depends: []
 ---

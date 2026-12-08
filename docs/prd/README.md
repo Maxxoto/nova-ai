@@ -13,6 +13,7 @@ The frontmatter, then the checkbox lines.
 feature: restore-memory-port
 branch: feat/restore-memory-port
 base: stage
+surface: harness
 order: 10
 depends: []
 ---
@@ -21,6 +22,7 @@ depends: []
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `feature` | the filename | Feature slug used in evidence paths |
+| `surface` | — (required) | The desktop surface the work serves: `shell`, `ui`, `sidecar` or `harness`. A PRD naming anything else is refused by `prd-check` and never queued — see *Scope* in [`docs/autonomy/LOOP.md`](../autonomy/LOOP.md) |
 | `branch` | `feat/<filename>` | The branch the loop works on |
 | `base` | `stage` | The branch the feature branch is cut from, and the PR target |
 | `order` | `0` | Lower runs first |
@@ -42,6 +44,10 @@ researches one gap and writes a new PRD for review.
 
 ## Rules a PRD must satisfy
 
+- Every PRD names the desktop surface it serves in `surface:`, and only the desktop app is
+  in scope (`shell`, `ui`, `sidecar`, `harness`). A PRD for another front door — the
+  Telegram daemon, the CLI, `legacy/` — is not queueable: the run proposes desktop work
+  instead of spending the fire on it.
 - Every requirement has a `Gate:` line with a command and an expected result. If you
   cannot write the command, the requirement is not ready.
 - Every requirement cites the problem it removes (`Serves:`).

@@ -14,7 +14,8 @@ with frontmatter the loop reads:
 
 ``branch`` and ``base`` are optional; they default to ``feat/<filename>`` and the
 ``FEATURE_BASE`` value in ``docs/autonomy/config.env``. ``depends`` lists other
-feature slugs.
+feature slugs. ``surface`` is required and must name one of ``SCOPE_SURFACES``:
+the loop only queues work for the desktop app (shell, ui, sidecar, harness).
 
 Requirements are checkbox lines. ``- [ ] R2 ...`` is open work, ``- [x] R2 ...``
 is done, and ``- [ ] R2 ... (blocked: why)`` waits for a human.
@@ -23,7 +24,7 @@ Subcommands::
 
     list --rev <ref>     every feature and its state, as JSON
     next --rev <ref>     the next job as JSON, exit 1 only for job "idle"
-    get <slug> <key>     one frontmatter value (feature|branch|base|title)
+    get <slug> <key>     one frontmatter value (feature|surface|branch|base|title)
     deps <slug>          the dependency slugs, one per line
     backlog-ref          the git ref that carries docs/prd/, or nothing
     prd-check <path>     validate a PRD a run wrote before it is published
@@ -51,6 +52,14 @@ PRD_DIR = "docs/prd"
 CONFIG = ROOT / "docs" / "autonomy" / "config.env"
 UPSTREAM = "Maxxoto/nova-ai"
 FORK_OWNER = "nova-ruoxi"
+
+# The desktop companion is the only thing this loop builds: the Tauri shell, its
+# React UI, the Python brain sidecar that answers the panel, and the harness that
+# sidecar runs on. A PRD names the surface it serves in `surface:`, and anything
+# else — the Telegram daemon, the CLI, `legacy/` — is not queued, so a run cannot
+# spend the seat on a front door the owner does not use. Widening this tuple is
+# the only way to widen the loop's scope; see docs/autonomy/LOOP.md “Scope”.
+SCOPE_SURFACES = ("shell", "ui", "sidecar", "harness")
 
 FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
 REQUIREMENT = re.compile(r"^- \[( |x|X)\] (R[A-Za-z0-9_.-]+)")
@@ -227,6 +236,18 @@ def prd_check(text: str) -> list[str]:
         for key in ("feature", "base"):
             if not str(meta.get(key) or "").strip():
                 problems.append(f"frontmatter is missing `{key}:`")
+        surface = str(meta.get("surface") or "").strip()
+        if not surface:
+            problems.append(
+                "frontmatter is missing `surface:` (one of "
+                + ", ".join(SCOPE_SURFACES)
+                + ")"
+            )
+        elif surface not in SCOPE_SURFACES:
+            problems.append(
+                f"surface `{surface}` is outside the desktop app; the loop queues "
+                + ", ".join(SCOPE_SURFACES)
+            )
     body = FRONTMATTER.sub("", text, count=1)
     if not HEADING.search(body):
         problems.append("no `# <Feature name>` heading")
@@ -265,6 +286,7 @@ def load(rev: str | None) -> list[dict[str, object]]:
             {
                 "slug": slug,
                 "feature": str(meta.get("feature") or slug),
+                "surface": str(meta.get("surface") or ""),
                 "branch": str(meta.get("branch") or f"feat/{slug}"),
                 "base": str(meta.get("base") or settings["FEATURE_BASE"]),
                 "depends": [str(dep) for dep in depends],
@@ -415,6 +437,15 @@ def choose(features: list[dict[str, object]]) -> dict[str, object]:
     proposes a new PRD instead of idling.
     """
     settings = config()
+
+    # Only the desktop app is in scope. A PRD for another surface is never worked
+    # and never published, whatever its checkboxes say, and one that cannot name
+    # a surface fails closed.
+    features = [
+        feature
+        for feature in features
+        if str(feature.get("surface") or "") in SCOPE_SURFACES
+    ]
 
     # 1. A feature whose requirements are all done but which has no pull request
     #    yet must be published before anything new starts.
