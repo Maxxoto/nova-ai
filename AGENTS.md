@@ -1,0 +1,139 @@
+# AGENTS.md
+
+Instructions for an agent working in this repo. Adapted from the `ruo-harness` contract so
+both repos commit and open pull requests the same way.
+
+For anything the autonomy loop does — one run, one requirement, branches, evidence, PRDs —
+[`docs/autonomy/LOOP.md`](docs/autonomy/LOOP.md) is the binding contract and this file does
+not override it. This file governs hand work and the shape of what gets committed and
+reviewed. Where the two disagree about the loop, `LOOP.md` wins and this file is fixed in the
+same PR.
+
+The one rule that explains the rest: **a change is not done because the code runs, it is done
+because a command proved it.** Every section below exists to keep that provable.
+
+## 1. Land on `stage`, never on `main`
+
+```bash
+git fetch origin
+git switch -c chore/<name> origin/stage   # or feat/, fix/, docs/, prd/
+```
+
+`stage` is the integration branch: features merge there, and it is the base every feature
+branch is cut from (`FEATURE_BASE` in `docs/autonomy/config.env`). `main` is the release
+line and sits far behind `stage`; it moves only by a `stage → main` pull request after the
+change has lived on `stage` and been exercised. Never commit on `stage` or `main`; if you are
+on either, stop and branch.
+
+| Prefix | Use |
+| --- | --- |
+| `feat/` | a capability from a PRD |
+| `fix/` | a defect, with the reproduction that proves it |
+| `docs/` | documents only |
+| `chore/` | tooling, dependencies, the autonomy loop itself |
+| `prd/` | a proposed PRD awaiting review — nothing implemented on it |
+
+A merged branch is never reused. The loop cuts and reuses its own `feat/<slug>` and
+`prd/<slug>` branches; do not touch them by hand while a run holds the lock
+(`docs/autonomy/.lock`).
+
+## 2. Commit message
+
+Conventional Commits, a required scope, and the repo's trailers. One logical change per
+commit.
+
+```
+type(scope): imperative subject, lowercase, no full stop
+
+The problem this removes, in two or three sentences: what broke, what it cost,
+where it was found. Not a file list.
+
+- path/or/thing: the change, where the reason is not obvious
+- tests/unit/test_thing.py: the assertion that fails without this commit
+
+Req: R2
+Gate: bash scripts/autonomy/gate.sh (PASS)
+Owner: Maxxoto
+```
+
+| Part | Rule |
+| --- | --- |
+| type | `feat` `fix` `docs` `test` `chore` `refactor` `perf` `build` `ci` `revert` |
+| scope | required, lowercase kebab: `sidecar`, `autonomy`, `memory`, `shell`, `ui` |
+| subject | under 72 characters, imperative, lowercase after the colon, no full stop |
+| body | the problem, then the mechanism, then the proof |
+| proof | `Req: R<n>` + `Gate: <command> (<result>)` for a PRD requirement; `Proof:` + the commands and their counts for hand work |
+| trailer | `Owner: Maxxoto` — on every commit, no exceptions |
+
+Never write `wip`, `update stuff`, `fixes`, or a subject that lists files. If you cannot say
+in two sentences which problem the commit removes, the change is not one commit yet.
+
+## 3. Pull request
+
+The PR title is the commit subject, with no PR number — GitHub appends `(#n)`.
+
+```bash
+git push upstream HEAD:refs/heads/<branch>     # the repo itself, as nova-ruoxi
+gh pr create --repo Maxxoto/nova-ai --base stage --head Maxxoto:<branch> \
+  --title "<commit subject>" --body-file <body> --reviewer Maxxoto
+```
+
+- **Author:** `nova-ruoxi`, always — never the work account, never `Maxxoto`. It has write
+  access, so branches are pushed to this repository; there is no fork and no
+  cross-repository pull request. Use `scripts/autonomy/publish.sh` / `publish-prd.sh` when
+  the change came from the loop, and `scripts/autonomy/gh-account.sh` to switch back after.
+- **Reviewer:** `Maxxoto`. The standing global rule asks review from `nova-ruoxi`, but
+  `nova-ruoxi` is the author here and GitHub refuses to add the author as its own reviewer —
+  the request goes to the owner, and the PR says so.
+- **Merging:** the owner merges. An agent never merges its own PR, and the loop never merges
+  at all.
+- **Body:** [`.github/pull_request_template.md`](.github/pull_request_template.md), section
+  for section, with real output pasted under `## Proof`.
+
+## 4. Gates
+
+Run these on the branch before pushing, and paste the real output — not a memory of it.
+
+| Gate | Command | Expected |
+| --- | --- | --- |
+| Repository | `bash scripts/autonomy/gate.sh` | `GATE: PASS` (pytest, sidecar import, `verify_design_md`) |
+| Requirement | the PRD's own `Gate:` line | the stated result, e.g. `1 passed` |
+| PRD shape | `python3 scripts/autonomy/features.py prd-check docs/prd/<slug>.md` | `is queueable` |
+| Evidence | `docs/evidence/<date>/<slug>/<R-id>.md` exists for every ticked box | present, with the command and its output |
+
+A requirement is never ticked on a red gate, and a gate is never weakened to go green. If the
+gate itself is wrong, that is a separate `fix/` PR naming the gate and why.
+
+## 5. Red lines
+
+- Do not weaken a gate to make it pass — no skipped test, no loosened assertion, no raised
+  budget, no deleted check.
+- Do not tick a PRD box without its evidence file, and do not write evidence for a command
+  you did not run.
+- Do not edit a merged PRD's scope; tick boxes and append to `### History` only.
+- No version numbering anywhere in a PRD — filename, title, status or changelog. `### History`
+  carries the story. New PRDs start from `docs/templates/prd.md`.
+- Never commit `.venv/`, `node_modules/`, `target/`, a credential, a token or a capture. The
+  LLM key lives in settings or the environment, never in the tree.
+- Never force-push a shared branch, never rebase `stage` or `main`, never rewrite history
+  another agent runs on. `--force-with-lease` is only for the loop's own branches.
+- Do not push as any account other than `nova-ruoxi`, and never commit on `stage` or `main`.
+- Do not touch `docs/autonomy/STOP`, the lock, or a run's branch while a run is in flight.
+
+## 6. Definition of done
+
+A task is finished when every line is true, and the report names the command that proved it:
+
+- [ ] The change is on a `feat/` `fix/` `docs/` `chore/` or `prd/` branch cut from `origin/stage`
+- [ ] `bash scripts/autonomy/gate.sh` printed `GATE: PASS` on this branch, and the output is pasted
+- [ ] New behaviour has a test that fails without the change (red, then green)
+- [ ] Every ticked PRD box has its `docs/evidence/...` file
+- [ ] The commit carries the problem, the proof and `Owner: Maxxoto`
+- [ ] The PR body names what this does not do and which rules got weaker
+- [ ] The PR is authored as `nova-ruoxi` and requests review from `Maxxoto`
+
+## 7. History
+
+- 2026-12-08 — adopted from `ruo-harness`'s contract so both repos use the same commit and
+  pull-request conventions; adapted to `stage` as the integration branch, the loop's
+  `Req:`/`Gate:` trailers, and the same-repository PR flow `nova-ruoxi` now uses.
