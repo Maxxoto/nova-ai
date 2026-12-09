@@ -13,6 +13,7 @@ pub mod capture_store;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
+pub mod insert;
 pub mod llm;
 pub mod login_item;
 pub mod models;
@@ -80,6 +81,10 @@ pub fn run() {
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
+            insert::insert_answer,
+            insert::undo_insertion,
+            insert::panel_write_affordance,
+            insert::copy_answer,
             memory::memory_save_semantic,
             memory::memory_list,
             memory::memory_archive,

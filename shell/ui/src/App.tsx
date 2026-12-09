@@ -546,6 +546,43 @@ export default function App() {
                 }
               : undefined
           }
+          onInsert={
+            isTauri
+              ? (text) => {
+                  /* The shell addresses the write from the capture it holds, so
+                     a refusal (no captured pid, no focused field) arrives here
+                     as a reason object instead of an exception. R3–R7 give it
+                     a visible home in the panel. */
+                  invokeTauriAsync("insert_answer", { text })?.catch((error) =>
+                    console.warn("ruoxi: insert refused", error),
+                  );
+                }
+              : undefined
+          }
+          onCopy={
+            isTauri
+              ? (text) => {
+                  /* R7: the primary action when Accessibility is not granted.
+                     The shell owns the pasteboard, so the answer lands there
+                     even if the webview has no clipboard permission. */
+                  invokeTauriAsync("copy_answer", { text })?.catch((error) =>
+                    console.warn("ruoxi: copy failed", error),
+                  );
+                }
+              : undefined
+          }
+          onUndo={
+            isTauri
+              ? () => {
+                  /* ⌘Z puts back what the last insertion replaced, over the span
+                     the shell recorded when it wrote. Nothing to undo is a
+                     refusal like any other, not an exception to hide. */
+                  invokeTauriAsync("undo_insertion")?.catch((error) =>
+                    console.warn("ruoxi: nothing to undo", error),
+                  );
+                }
+              : undefined
+          }
           onDismiss={
             isTauri
               ? () => {

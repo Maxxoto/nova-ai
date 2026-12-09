@@ -84,6 +84,28 @@ pub struct Selection {
     pub h: i64,
 }
 
+/// Where an answer written from a capture landed (R8 of
+/// `docs/prd/write-the-answer-in-place.md`): the application the capture came
+/// from, and which write path carried the text. Kept on the capture's own
+/// record, so the timeline row that names a capture can also say where its
+/// answer went.
+///
+/// The capture id is the record this hangs off — the row key and the sidecar's
+/// `capture_id` — so it is not repeated here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsertionRecord {
+    /// The captured window's application name, as the capture recorded it.
+    /// `None` for a record that never learned one; an insertion only happens
+    /// for a capture that carried a pid, which is the window path, which also
+    /// carries the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_app: Option<String>,
+    /// `accessibility` or `clipboard` — the same words
+    /// `insert::InsertMethod` serializes to, so the panel and the store do not
+    /// drift.
+    pub method: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewCapture {
     pub scope: Scope,
@@ -100,6 +122,10 @@ pub struct NewCapture {
     /// `Some` for a region capture: the box the user dragged, kept on the
     /// record so the thumbnail can show it again.
     pub selection: Option<Selection>,
+    /// The process id of the window this capture came from, when the capture
+    /// path knew one — the address a write path inserts into. Region,
+    /// fullscreen and system-picker captures never learn it and store `None`.
+    pub target_pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +148,16 @@ pub struct CaptureRecord {
     /// and for sidecars written before it was recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<Selection>,
+    /// The captured window's process id — the one field that addresses the
+    /// application an answer would be written back into. Absent for the paths
+    /// that never learn it and for captures taken before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_pid: Option<u32>,
+    /// Where an answer was written from this capture, once one was (R8).
+    /// Absent until a ⌘⏎ lands, and absent forever for a capture nothing was
+    /// written into.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub insertion: Option<InsertionRecord>,
 }
 
 impl CaptureRecord {
@@ -207,8 +243,8 @@ impl CaptureStore {
             let text = fs::read_to_string(&path)?;
             let record: CaptureRecord = serde_json::from_str(&text)?;
             conn.execute(
-                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     record.capture_id,
                     record.ts as i64,
@@ -228,6 +264,9 @@ impl CaptureStore {
                     record.selection.map(|s| s.y),
                     record.selection.map(|s| s.w),
                     record.selection.map(|s| s.h),
+                    record.target_pid.map(|pid| pid as i64),
+                    record.insertion.as_ref().and_then(|i| i.target_app.clone()),
+                    record.insertion.as_ref().map(|i| i.method.clone()),
                 ],
             )?;
         }
@@ -245,7 +284,7 @@ impl CaptureStore {
         let conn = self.conn.lock().unwrap();
         let existing: Option<CaptureRecord> = conn
             .query_row(
-                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
                  FROM captures WHERE sha256 = ?1",
                 params![sha],
                 row_to_record,
@@ -278,6 +317,8 @@ impl CaptureStore {
             retention: "default".to_string(),
             auto: new.auto,
             selection: new.selection,
+            target_pid: new.target_pid,
+            insertion: None,
         };
 
         let abs = self.root.join(&rel_path);
@@ -288,8 +329,8 @@ impl CaptureStore {
         let sidecar = abs.with_extension("json");
         fs::write(&sidecar, serde_json::to_string(&record)?)?;
         conn.execute(
-            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
             params![
                 record.capture_id,
                 record.ts as i64,
@@ -309,6 +350,9 @@ impl CaptureStore {
                 record.selection.map(|s| s.y),
                 record.selection.map(|s| s.w),
                 record.selection.map(|s| s.h),
+                record.target_pid.map(|pid| pid as i64),
+                record.insertion.as_ref().and_then(|i| i.target_app.clone()),
+                record.insertion.as_ref().map(|i| i.method.clone()),
             ],
         )?;
         // The store changes size here and nowhere else, so this is the one
@@ -362,6 +406,43 @@ impl CaptureStore {
         Ok(Some(record))
     }
 
+    /// Records where an answer from `capture_id` went (R8): the app the
+    /// capture named and the path that carried the text. Written to the
+    /// sidecar first, then the index, for the reason `set_pinned` gives — the
+    /// sidecars are the source of truth and `rebuild_index` re-reads them, so a
+    /// record that only reached the index would vanish at the next rebuild. The
+    /// timestamp of the insertion is the capture's own: what the row says is
+    /// *that* capture's answer, not when ⌘⏎ was pressed.
+    ///
+    /// An id the store does not hold answers `None` and writes nothing; the
+    /// write itself already happened, so a cache that lost the capture is not
+    /// an error the panel can act on.
+    pub fn record_insertion(
+        &self,
+        capture_id: &str,
+        method: &str,
+    ) -> Result<Option<CaptureRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let Some(mut record) = lookup_locked(&conn, capture_id)? else {
+            return Ok(None);
+        };
+        record.insertion = Some(InsertionRecord {
+            target_app: record.app.clone(),
+            method: method.to_string(),
+        });
+        let sidecar = self.root.join(&record.path).with_extension("json");
+        fs::write(&sidecar, serde_json::to_string(&record)?)?;
+        conn.execute(
+            "UPDATE captures SET inserted_app = ?1, inserted_method = ?2 WHERE capture_id = ?3",
+            params![
+                record.insertion.as_ref().and_then(|i| i.target_app.clone()),
+                method,
+                record.capture_id,
+            ],
+        )?;
+        Ok(Some(record))
+    }
+
     pub fn timeline(&self, filter: &TimelineFilter) -> Result<Vec<CaptureRecord>> {
         let day = filter.day.clone();
         let app = filter.app.clone();
@@ -371,7 +452,7 @@ impl CaptureStore {
 
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
              FROM captures
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
@@ -486,7 +567,7 @@ impl CaptureStore {
         // a caller wants to report: the captures that outlived their reason go
         // first.
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
              FROM captures ORDER BY ts ASC",
         )?;
         let rows = stmt.query_map([], row_to_record)?;
@@ -566,7 +647,7 @@ const PINNED: &str = "pinned";
 fn lookup_locked(conn: &Connection, capture_id: &str) -> Result<Option<CaptureRecord>> {
     let record = conn
         .query_row(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
              FROM captures WHERE capture_id = ?1",
             params![capture_id],
             row_to_record,
@@ -655,7 +736,17 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
         (Some(x), Some(y), Some(w), Some(h)) => Some(Selection { x, y, w, h }),
         _ => None,
     };
+    // A method without an app name is still an insertion (a capture that never
+    // learned one); a row with no method has nothing recorded yet.
+    let insertion = row.get::<_, Option<String>>(20)?.map(|method| InsertionRecord {
+        target_app: row.get::<_, Option<String>>(19).ok().flatten(),
+        method,
+    });
     Ok(CaptureRecord {
+        target_pid: row
+            .get::<_, Option<i64>>(18)?
+            .map(|pid| pid.clamp(0, u32::MAX as i64) as u32),
+        insertion,
         capture_id: row.get(0)?,
         ts: row.get::<_, i64>(1)? as u64,
         day: row.get(2)?,
@@ -688,7 +779,15 @@ fn migrate_index(conn: &Connection) {
             })
             .unwrap_or(false)
     };
-    for col in ["sel_x", "sel_y", "sel_w", "sel_h"] {
+    for col in [
+        "sel_x",
+        "sel_y",
+        "sel_w",
+        "sel_h",
+        "target_pid",
+        "inserted_app",
+        "inserted_method",
+    ] {
         if !has(col) {
             let _ = conn.execute(&format!("ALTER TABLE captures ADD COLUMN {col} INTEGER"), []);
         }
@@ -755,6 +854,9 @@ CREATE TABLE IF NOT EXISTS captures (
     sha256 TEXT NOT NULL UNIQUE,
     retention TEXT NOT NULL DEFAULT 'default',
     auto INTEGER NOT NULL DEFAULT 0,
+    target_pid INTEGER,
+    inserted_app TEXT,
+    inserted_method TEXT,
     sel_x INTEGER,
     sel_y INTEGER,
     sel_w INTEGER,
@@ -990,6 +1092,7 @@ mod tests {
             ext: "png".to_string(),
             auto: false,
             selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
+            target_pid: None,
         };
         let InsertOutcome {
             record, created, ..
@@ -1013,6 +1116,82 @@ mod tests {
     }
 
     #[test]
+    fn target_pid_survives_the_capture_record() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let InsertOutcome {
+            record, created, ..
+        } = store
+            .insert(&NewCapture {
+                scope: Scope::Window,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: Some("Terminal".to_string()),
+                window_title: Some("zsh".to_string()),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"the answer goes back here".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: Some(4321),
+            })
+            .expect("insert");
+        assert!(created);
+        assert_eq!(
+            record.target_pid,
+            Some(4321),
+            "the insert hands back the pid it stored with the record"
+        );
+
+        // A lookup reads the index, so the pid has to be a column and not just
+        // a field the writer remembered.
+        let found = store
+            .lookup(&record.capture_id)
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(
+            found.target_pid,
+            Some(4321),
+            "a lookup resolves the pid an ask will address"
+        );
+
+        // The index is derived data: the sidecar has to carry the pid too, or a
+        // rebuild would leave every capture unaddressable.
+        let rebuilt = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        let again = rebuilt
+            .lookup(&record.capture_id)
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(again.target_pid, Some(4321));
+
+        // A path that never learned a pid (region, fullscreen, the system
+        // picker) stores `None` instead of a guess.
+        let InsertOutcome { record, .. } = store
+            .insert(&NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_758_211_354_000,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"no window behind this one".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: Some(Selection { x: 1, y: 1, w: 4, h: 4 }),
+                target_pid: None,
+            })
+            .expect("insert");
+        assert_eq!(
+            record.target_pid, None,
+            "a capture with no window behind it names no target"
+        );
+    }
+
+    #[test]
     fn a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
@@ -1032,6 +1211,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             })
             .expect("insert");
         assert!(created);
@@ -1113,6 +1293,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             })
             .expect("insert");
         assert!(created);
@@ -1184,6 +1365,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             })
             .expect("insert");
         assert!(created);
@@ -1283,6 +1465,8 @@ mod tests {
             retention: "default".to_string(),
             auto: false,
             selection: None,
+            target_pid: None,
+            insertion: None,
         };
         let records = vec![record("a.png", 200), record("b.png", 100)];
         let stats = stats_from(&records, root);
@@ -1313,6 +1497,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             };
             store.insert(&new).expect("insert").record
         };
@@ -1383,6 +1568,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             };
             store.insert(&new).expect("insert").record
         };
@@ -1438,6 +1624,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             };
             store.insert(&new).expect("insert").record
         };
@@ -1477,6 +1664,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             })
             .expect("insert");
 
@@ -1528,6 +1716,8 @@ mod tests {
             retention: retention.to_string(),
             auto: false,
             selection: None,
+            target_pid: None,
+            insertion: None,
         };
         // The store that motivated this: captures from months ago next to the
         // one just taken, and a pinned capture the window must not touch.
@@ -1586,6 +1776,8 @@ mod tests {
             retention: retention.to_string(),
             auto: false,
             selection: None,
+            target_pid: None,
+            insertion: None,
         };
 
         let records = vec![
@@ -1688,6 +1880,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             };
             store.insert(&new).expect("insert").record
         };
@@ -1772,6 +1965,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             };
             store.insert(&new).expect("insert")
         };
@@ -1845,6 +2039,7 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: None,
+                target_pid: None,
             };
             store.insert(&new).expect("insert").record
         };
