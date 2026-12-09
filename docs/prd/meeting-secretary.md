@@ -104,11 +104,12 @@ already uses).
   - Serves: a meeting that was not written down did not happen.
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_session_writes_audio_and_transcript` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R4.md
-- [ ] R5 — When the user picks an Obsidian vault in Settings, the path shall
+- [x] R5 — When the user picks an Obsidian vault in Settings, the path shall
   round-trip through `Settings` as an absolute path, be rejected if it does not
   exist or is not a directory, and be shown in the row that set it.
   - Serves: "there is nowhere to put the notes".
   - Gate: `cd shell/src-tauri && cargo test --lib vault_path_must_be_an_existing_directory` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R5.md
 - [ ] R6 — When a meeting ends and a vault is configured, the notes shall be
   rendered as one markdown document with front-matter (date, duration, rule that
   matched) and the sections Summary, Decisions, Action items, each citing the
@@ -178,3 +179,10 @@ and R5 land.
   `rule_ended` or `user_stopped` in an atomically written manifest, and `MeetingSessionStore`
   reads meetings back from the disk — a session that never closed reads as `recording` and can
   be resumed (`docs/evidence/2026-12-10/meeting-secretary/R4.md`).
+- 2026-12-10 — R5 done: `settings::validate_vault_path` refuses a relative path, a folder that
+  is not there and a file, and returns the canonical absolute folder; `Settings.vault_path`
+  stores it (`None` keeps no vault) and `set_vault_path` validates before it saves, so the
+  Settings → Meetings row shows the path it actually stored and the reason under it when it
+  refuses (`docs/evidence/2026-12-10/meeting-secretary/R5.md`). The row takes a typed or
+  pasted path — a native folder picker needs a dependency the owner has to approve
+  (`NEEDS-INPUT.md`).

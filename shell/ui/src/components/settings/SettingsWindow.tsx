@@ -66,6 +66,8 @@ type Settings = {
   sidecar_command: string;
   sidecar_args: string[];
   ping_interval_secs: number;
+  /** R5 — the Obsidian vault a meeting note is written into; `null` = none. */
+  vault_path: string | null;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -85,6 +87,7 @@ const DEFAULT_SETTINGS: Settings = {
   sidecar_command: "python3",
   sidecar_args: ["-m", "app.interfaces.sidecar"],
   ping_interval_secs: 5,
+  vault_path: null,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -226,6 +229,125 @@ function hotkeyErrorMessage(error: unknown): string {
   return "That hotkey can't be used — try another.";
 }
 
+function vaultErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim().length > 0) return error;
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  return "that path can't be read.";
+}
+
+/**
+ * R5 — the vault row. The shell validates the folder (absolute, exists, is a
+ * directory) and stores the absolute path it resolved, so a wrong path comes
+ * back to this row with the shell's reason instead of landing in
+ * `settings.json` — and the row then shows the path that was actually saved.
+ */
+function VaultRow({
+  vaultPath,
+  onSaved,
+}: {
+  vaultPath: string | null;
+  onSaved: (next: Settings) => void;
+}) {
+  const [draft, setDraft] = useState(vaultPath ?? "");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ tone: "muted" | "error"; text: string } | null>(null);
+  const inputId = useId();
+
+  useEffect(() => {
+    setDraft(vaultPath ?? "");
+  }, [vaultPath]);
+
+  const commit = async (path: string | null) => {
+    const write = invokeTauriAsync("set_vault_path", { path });
+    if (!write) {
+      setNote({
+        tone: "muted",
+        text: "Choosing a vault needs the desktop app — this preview can't save one.",
+      });
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = normalizeSettings(await write);
+      onSaved(saved);
+      setDraft(saved.vault_path ?? "");
+      setNote(null);
+    } catch (error) {
+      setNote({ tone: "error", text: `That folder can't hold the notes — ${vaultErrorMessage(error)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Row
+        label="Obsidian vault"
+        help="The folder meeting notes are written into. A real folder on this Mac; pasting a path outside your vault would put the notes somewhere you would not look."
+        side={
+          vaultPath ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void commit(null)}
+              className={CHANGE_BUTTON}
+            >
+              Clear
+            </button>
+          ) : (
+            <Tag>{busy ? "Checking…" : "Not set"}</Tag>
+          )
+        }
+      />
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={inputId} className="font-ui text-[12px] text-muted-foreground">
+          Vault path
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <input
+            id={inputId}
+            value={draft}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="/Users/you/Obsidian/Brain"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !busy && draft.trim().length > 0) void commit(draft.trim());
+            }}
+            className={`min-w-0 flex-1 rounded border border-border bg-card px-3 py-2 font-mono text-[12px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+          />
+          <button
+            type="button"
+            disabled={busy || draft.trim().length === 0}
+            onClick={() => void commit(draft.trim())}
+            className={PRIMARY_BUTTON_SM}
+          >
+            {busy ? "Checking…" : "Use this vault"}
+          </button>
+        </div>
+        {note ? (
+          <p
+            role={note.tone === "error" ? "alert" : undefined}
+            className={`font-ui text-[12px] leading-[1.5] ${
+              note.tone === "error" ? "text-destructive" : "text-muted-foreground"
+            }`}
+          >
+            {note.text}
+          </p>
+        ) : vaultPath ? (
+          <p className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground" title={vaultPath}>
+            {vaultPath}
+          </p>
+        ) : (
+          <p className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
+            No vault yet — a meeting's transcript stays in the capture store and no note is written.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function normalizeSettings(raw: unknown): Settings {
   if (!raw || typeof raw !== "object") return DEFAULT_SETTINGS;
   const record = raw as Record<string, unknown>;
@@ -262,6 +384,10 @@ function normalizeSettings(raw: unknown): Settings {
       typeof record.ping_interval_secs === "number"
         ? record.ping_interval_secs
         : DEFAULT_SETTINGS.ping_interval_secs,
+    vault_path:
+      typeof record.vault_path === "string" && record.vault_path.trim().length > 0
+        ? record.vault_path
+        : null,
   };
 }
 
@@ -1083,6 +1209,14 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
         onTurnOffOffline={() => setField({ offline: false })}
       />
       <MemorySection />
+
+      <Section
+        id="notes"
+        title="Meetings"
+        description="A meeting is transcribed on this Mac. What it writes down goes into your own Obsidian vault."
+      >
+        <VaultRow vaultPath={settings.vault_path} onSaved={apply} />
+      </Section>
 
       <Section id="displays" title="Displays">
         <div className="flex flex-col gap-3">

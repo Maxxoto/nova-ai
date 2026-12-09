@@ -213,6 +213,12 @@ pub struct Settings {
     /// RFC-0009 §5 `quota_gb`: the soft cap on the capture store's bytes.
     #[serde(default = "default_quota_gb")]
     pub quota_gb: f64,
+    /// R5: the Obsidian vault a meeting note is written into. `None` means no
+    /// vault is configured, so nothing is written outside the capture store.
+    /// Set only through `set_vault_path`, which stores the absolute path it
+    /// validated — never re-derived from a relative string at write time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_path: Option<PathBuf>,
 }
 
 impl Settings {
@@ -297,8 +303,31 @@ impl Default for Settings {
             llm: default_llm(),
             retention_days: None,
             quota_gb: default_quota_gb(),
+            vault_path: None,
         }
     }
+}
+
+/// R5 — a picked vault is a folder that already exists on this Mac, named by an
+/// absolute path. Checked where it is picked so a stale or wrong path is
+/// refused while the person is looking at the row that set it, instead of at
+/// write time, when the meeting is over and the transcript is already on disk.
+/// Returns the canonical absolute path the note writer should use.
+pub fn validate_vault_path(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!(
+            "vault path must be absolute, got {}",
+            path.display()
+        ));
+    }
+    if !path.exists() {
+        return Err(format!("vault does not exist: {}", path.display()));
+    }
+    if !path.is_dir() {
+        return Err(format!("vault is not a directory: {}", path.display()));
+    }
+    path.canonicalize()
+        .map_err(|e| format!("vault path is unreadable: {} ({e})", path.display()))
 }
 
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -334,6 +363,24 @@ pub fn save(app: &tauri::AppHandle, settings: &Settings) -> Result<(), String> {
 #[tauri::command]
 pub fn get_settings(app: tauri::AppHandle) -> Result<Settings, String> {
     Ok(load(&app))
+}
+
+/// R5 — the vault row in Settings. The picked folder is validated before it is
+/// saved, so a folder that is gone or a file that is not a folder comes back to
+/// the row that picked it, and the stored value is the absolute path the note
+/// writer will use. `None` (or an empty string, which is what an emptied field
+/// sends) clears the vault.
+#[tauri::command]
+pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Settings, String> {
+    let mut settings = load(&app);
+    settings.vault_path = match path.as_deref().map(str::trim) {
+        Some(picked) if !picked.is_empty() => Some(validate_vault_path(Path::new(picked))?),
+        _ => None,
+    };
+    save(&app, &settings)?;
+    use tauri::Emitter;
+    let _ = app.emit("settings:changed", &settings);
+    Ok(settings)
 }
 
 /// Whether a settings change moves where a visible panel sits (and so
@@ -552,6 +599,10 @@ mod tests {
         assert_eq!(settings.fullscreen_display_id, None);
         assert_eq!(settings.ptt_hotkey, "Alt+Shift+V");
         assert_eq!(settings.tts.rate, 1.0);
+        assert_eq!(
+            settings.vault_path, None,
+            "a fresh profile has no vault until the person picks one"
+        );
     }
 
     #[test]
@@ -593,6 +644,7 @@ mod tests {
             },
             retention_days: Some(14),
             quota_gb: 2.5,
+            vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
         };
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
@@ -621,6 +673,11 @@ mod tests {
         assert!(back.llm.api_key_set);
         assert_eq!(back.retention_days, Some(14));
         assert_eq!(back.quota_bytes(), 2_684_354_560);
+        assert_eq!(
+            back.vault_path.as_deref(),
+            Some(Path::new("/Users/me/Obsidian/Brain")),
+            "the vault row's path survives the round-trip as an absolute path"
+        );
         // The store trims to these two keys, so the bridge has to carry both.
         assert_eq!(
             back.retention_policy(),
@@ -816,5 +873,56 @@ mod tests {
             error.contains("com.ruoxi.shell"),
             "the error must name the login item, got {error:?}"
         );
+    }
+
+    /// R5: the vault a meeting note lands in. A picked folder has to survive
+    /// `settings.json` as the absolute path it really is, and anything that is
+    /// not a folder on this Mac has to be refused where it was picked — not at
+    /// write time, when the meeting is over and the notes are already
+    /// transcribed.
+    #[test]
+    fn vault_path_must_be_an_existing_directory() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let vault = home.path().join("Obsidian/Brain");
+        fs::create_dir_all(&vault).expect("create the vault");
+
+        // A directory is a vault, stored as the absolute path it resolves to.
+        let accepted = validate_vault_path(&vault).expect("a directory is a vault");
+        assert!(accepted.is_absolute());
+        assert_eq!(accepted, vault.canonicalize().expect("canonical vault"));
+
+        // ...and it comes back out of `settings.json` exactly as it went in.
+        let settings = Settings {
+            vault_path: Some(accepted.clone()),
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&settings).expect("serialize");
+        let back: Settings = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(back.vault_path.as_deref(), Some(accepted.as_path()));
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .expect("an empty profile")
+                .vault_path,
+            None,
+            "a profile written before the vault existed has no vault"
+        );
+
+        // A folder that is not there is refused, and the message says why.
+        let missing = home.path().join("Obsidian/NotThere");
+        let error = validate_vault_path(&missing).expect_err("a missing folder is not a vault");
+        assert!(error.contains("does not exist"), "got {error:?}");
+
+        // A file is not a folder — a notebook marked down as a vault would put
+        // the note on top of the user's own file.
+        let file = home.path().join("notes.md");
+        fs::write(&file, b"# notes").expect("write the file");
+        let error = validate_vault_path(&file).expect_err("a file is not a vault");
+        assert!(error.contains("not a directory"), "got {error:?}");
+
+        // A relative path is refused before the filesystem is consulted: it
+        // would mean a different folder in every process that opened it.
+        let error = validate_vault_path(Path::new("Obsidian/Brain"))
+            .expect_err("a relative path is not a vault");
+        assert!(error.contains("absolute"), "got {error:?}");
     }
 }
