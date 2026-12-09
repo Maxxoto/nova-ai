@@ -126,9 +126,9 @@ already never selects a pinned capture and already counts its bytes.
   every row and file untouched, and report no error. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R1.md
   - Serves: every capture born `default` with no writer that can change it.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone` → `1 passed`
-- [ ] R2 — When the index is rebuilt from the sidecars after a pin, the rebuilt
+- [x] R2 — When the index is rebuilt from the sidecars after a pin, the rebuilt
   store shall still report that capture as `pinned`; an unpin shall survive the
-  same rebuild as `default`.
+  same rebuild as `default`. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R2.md
   - Serves: a pin that lives only in derived data and vanishes on rebuild.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_pin_survives_a_rebuild_from_the_sidecars` → `1 passed`
 - [ ] R3 — When the timeline lists a capture whose retention is `pinned`, the
@@ -186,3 +186,7 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   the JSON sidecar as well as the index row so a rebuild keeps the pin. R2–R5
   (rebuild survival, the timeline row, the command, the insert-time trim) are
   still open.
+- 2026-12-09 — R2 done: `a_pin_survives_a_rebuild_from_the_sidecars` deletes the
+  index and rebuilds it from the sidecars, and the rebuilt store still reports
+  `pinned`, then `default` after an unpin. R3–R5 (the timeline row, the command,
+  the insert-time trim) are still open.

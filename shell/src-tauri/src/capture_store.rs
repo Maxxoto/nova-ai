@@ -961,6 +961,72 @@ mod tests {
     }
 
     #[test]
+    fn a_pin_survives_a_rebuild_from_the_sidecars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let (record, created) = store
+            .insert(&NewCapture {
+                scope: Scope::Window,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: Some("Finder".to_string()),
+                window_title: Some("Receipt".to_string()),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"a receipt the trim must spare".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+        assert!(created);
+
+        store
+            .set_pinned(&record.capture_id, true)
+            .expect("pin is not an error")
+            .expect("the store holds this capture");
+        drop(store);
+
+        // The index is deleted and re-inserted from the sidecars, so a pin that
+        // only reached the index is gone here.
+        let rebuilt = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        let after_rebuild = rebuilt
+            .lookup(&record.capture_id)
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(
+            after_rebuild.retention, "pinned",
+            "the sidecar carries the pin, so the rebuild reports it"
+        );
+        let rows = rebuilt
+            .timeline(&TimelineFilter {
+                limit: 50,
+                ..TimelineFilter::default()
+            })
+            .expect("timeline");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].retention, "pinned", "the rebuilt row is pinned too");
+
+        rebuilt
+            .set_pinned(&record.capture_id, false)
+            .expect("unpin is not an error")
+            .expect("the rebuilt store holds this capture");
+        drop(rebuilt);
+
+        let rebuilt_again = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        assert_eq!(
+            rebuilt_again
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "default",
+            "an unpin survives the same rebuild as `default`"
+        );
+    }
+
+    #[test]
     fn an_index_written_before_the_selection_columns_still_opens() {
         let dir = tempfile::tempdir().expect("tempdir");
         fs::create_dir_all(dir.path().join("captures")).expect("captures dir");
