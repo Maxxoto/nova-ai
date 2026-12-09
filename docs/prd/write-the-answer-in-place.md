@@ -105,8 +105,9 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R4.md
   - Serves: the retype, for transforms rather than greenfield text.
   - Gate: `cd shell/src-tauri && cargo test --lib transform_replaces_the_selected_range_only` → `1 passed`
-- [ ] R5 — While secure event input is enabled (password fields), the shell shall
+- [x] R5 — While secure event input is enabled (password fields), the shell shall
   refuse insertion and say so in the panel, and shall not read a selection.
+  · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R5.md
   - Serves: a write path that never types into a credential field.
   - Gate: `cd shell/src-tauri && cargo test --lib insertion_refuses_secure_input` → `1 passed`
 - [ ] R6 — When the user presses ⌘Z in the panel, the shell shall revert the last
@@ -179,3 +180,9 @@ runs `cd shell/ui && pnpm build`.
   caret or an app with no selection inserts as before; a range that can no longer
   be addressed refuses instead of pasting beside it, and neither a dismissed
   panel nor another capture's answer can reuse a stale range.
+- 2026-12-10 — R5 done: while macOS reports secure event input
+  (`IsSecureEventInputEnabled`, read once per ⌘⏎ and once per ask) the shell
+  refuses with `SecureInput` naming the capture and the pid, and reads no
+  selection at all — neither Accessibility nor the clipboard fallback borrows a
+  password field, and the pasteboard is left exactly as the user had it. The
+  guard sits in `insert_text_with`, the shape the command runs.

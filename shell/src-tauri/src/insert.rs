@@ -10,10 +10,11 @@
 //! This rung (R2 of `docs/prd/write-the-answer-in-place.md`) writes through the
 //! Accessibility API and refuses when it cannot; R3 adds the clipboard fallback
 //! for the apps where that API is thin; R4 adds the rewrite: the text selected
-//! when the ask went out is read, sent with the ask, and replaced in place. The
-//! secure-input refusal R5, undo R6, the degrade without permission R7 and the
-//! recorded insertion R8 follow. A refusal is a sentence the panel can show,
-//! never a silent no-op.
+//! when the ask went out is read, sent with the ask, and replaced in place; R5
+//! refuses everything while macOS reports secure event input, so a password
+//! field is neither written into nor read. Undo R6, the degrade without
+//! permission R7 and the recorded insertion R8 follow. A refusal is a sentence
+//! the panel can show, never a silent no-op.
 //!
 //! The write itself lives behind [`AxWriter`] and the fallback behind
 //! [`ClipboardPaste`] so the addressing rule — the one thing a test can pin
@@ -117,6 +118,11 @@ pub enum InsertRefusal {
         pid: u32,
         detail: String,
     },
+    /// macOS has secure event input on: a password field (or any app that asked
+    /// for it) owns the keyboard. The answer is not written there and the
+    /// selection is not read out of it — a credential field is the one target
+    /// this feature must never touch.
+    SecureInput { capture_id: String, pid: u32 },
 }
 
 impl InsertRefusal {
@@ -143,6 +149,9 @@ impl InsertRefusal {
             ),
             Self::TransformTargetLost { pid, .. } => format!(
                 "The text you selected in the app that was captured (pid {pid}) is no longer editable, so the rewrite was not written. Select it again and press ⌘⏎."
+            ),
+            Self::SecureInput { pid, .. } => format!(
+                "A password field has the keyboard in the app that was captured (pid {pid}), so Ruoxi did not write there. Click into a normal text field and press ⌘⏎ again."
             ),
         }
     }
@@ -221,6 +230,14 @@ impl ClipboardSnapshot {
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
+}
+
+/// Whether macOS is in secure event input mode — set by a password field, or by
+/// any app that asked for it system-wide. A trait for the same reason the other
+/// two are: no unit test can focus a real password field, so the gate is a
+/// switch a test flips and a single platform call in the shipping build.
+pub trait SecureInput {
+    fn is_enabled(&self) -> bool;
 }
 
 /// The clipboard half of the fallback: borrow the pasteboard for one paste, then
@@ -395,16 +412,27 @@ fn take_pending_selection(capture_id: &str) -> Option<Selection> {
 /// A read that fails is not an ask failure: the ask goes out without context and
 /// ⌘⏎ inserts rather than rewrites. Every ask clears what the previous one
 /// recorded first, so a stale range can never be replaced by a later answer.
+///
+/// R5: while secure event input is on (a password field has the keyboard) the
+/// selection is not read at all, so no credential ever rides an ask as context.
 pub fn read_selection_for_ask(capture: &CurrentCapture) -> Option<Selection> {
-    read_selection_for_ask_with(&platform::Writer, capture)
+    read_selection_for_ask_with(&platform::Writer, &platform::SecureKeyboard, capture)
 }
 
 fn read_selection_for_ask_with(
     writer: &dyn AxWriter,
+    secure: &dyn SecureInput,
     capture: &CurrentCapture,
 ) -> Option<Selection> {
     clear_pending_selection();
     let target = InsertTarget::from_capture(capture).ok()?;
+    if secure.is_enabled() {
+        eprintln!(
+            "ruoxi: not reading a selection in pid {}: a password field has the keyboard",
+            target.pid
+        );
+        return None;
+    }
     match writer.read_selection(target.pid) {
         Ok(Some(selection)) if !selection.text.trim().is_empty() => {
             remember_selection(target.capture_id(), selection.clone());
@@ -427,17 +455,47 @@ fn read_selection_for_ask_with(
 /// selection, that range is what the answer replaces.
 #[tauri::command]
 pub fn insert_answer(text: String) -> Result<Insertion, InsertRefusal> {
-    let capture = crate::ask::current_capture().ok_or(InsertRefusal::NoCapture)?;
+    insert_text_with(
+        &platform::Writer,
+        &platform::Clipboard,
+        &platform::SecureKeyboard,
+        crate::ask::current_capture(),
+        &text,
+    )
+}
+
+/// The whole ⌘⏎ path, with the platform passed in so this shape is testable:
+/// secure input first, then the target the capture recorded, then the rewrite or
+/// the insertion.
+fn insert_text_with(
+    writer: &dyn AxWriter,
+    clipboard: &dyn ClipboardPaste,
+    secure: &dyn SecureInput,
+    capture: Option<CurrentCapture>,
+    text: &str,
+) -> Result<Insertion, InsertRefusal> {
+    let capture = capture.ok_or(InsertRefusal::NoCapture)?;
     let target = InsertTarget::from_capture(&capture)?;
+    // R5: while a password field owns the keyboard there is no write and no
+    // rewrite — not through Accessibility, and not through the clipboard, whose
+    // ⌘V would land in the same credential field.
+    if secure.is_enabled() {
+        return Err(InsertRefusal::SecureInput {
+            capture_id: target.capture_id.clone(),
+            pid: target.pid,
+        });
+    }
     match take_pending_selection(target.capture_id()) {
-        Some(selection) => rewrite_selection(&platform::Writer, &target, &text, &selection),
-        None => write_answer(&platform::Writer, &platform::Clipboard, &target, &text),
+        Some(selection) => rewrite_selection(writer, &target, text, &selection),
+        None => write_answer(writer, clipboard, &target, text),
     }
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, Selection};
+    use super::{
+        AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, SecureInput, Selection,
+    };
     use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::event::{CGEvent, CGEventFlags};
@@ -587,6 +645,23 @@ mod platform {
 
     /// The real writer. `pid` is the captured app and the only address used.
     pub struct Writer;
+
+    #[link(name = "Carbon", kind = "framework")]
+    extern "C" {
+        /// HIToolbox's secure event input flag — the one macOS switch a password
+        /// field (or any app that asked for it) sets for the whole session. It
+        /// returns a `Boolean`, which is an `unsigned char`, not a Rust `bool`.
+        fn IsSecureEventInputEnabled() -> u8;
+    }
+
+    /// Whether a password field owns the keyboard right now.
+    pub struct SecureKeyboard;
+
+    impl SecureInput for SecureKeyboard {
+        fn is_enabled(&self) -> bool {
+            unsafe { IsSecureEventInputEnabled() != 0 }
+        }
+    }
 
     impl AxWriter for Writer {
         fn write_focused_text(&self, pid: u32, text: &str) -> Result<(), AxFailure> {
@@ -809,9 +884,19 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, Selection};
+    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, SecureInput, Selection};
 
     pub struct Writer;
+
+    /// No insertion path exists off macOS (`Writer` refuses every write), so
+    /// there is no password field to protect and the flag is never on.
+    pub struct SecureKeyboard;
+
+    impl SecureInput for SecureKeyboard {
+        fn is_enabled(&self) -> bool {
+            false
+        }
+    }
 
     impl AxWriter for Writer {
         fn write_focused_text(&self, _pid: u32, _text: &str) -> Result<(), AxFailure> {
@@ -947,6 +1032,31 @@ mod tests {
                 .expect("selections")
                 .push((pid, location, length));
             Ok(())
+        }
+    }
+
+    /// macOS's own answer to "does a password field own the keyboard right
+    /// now" — `IsSecureEventInputEnabled` at runtime, a switch in a test.
+    #[derive(Default)]
+    struct FakeSecureInput {
+        enabled: Mutex<bool>,
+    }
+
+    impl FakeSecureInput {
+        fn enabled() -> Self {
+            let secure = Self::default();
+            *secure.enabled.lock().expect("enabled") = true;
+            secure
+        }
+
+        fn disabled() -> Self {
+            Self::default()
+        }
+    }
+
+    impl SecureInput for FakeSecureInput {
+        fn is_enabled(&self) -> bool {
+            *self.enabled.lock().expect("enabled")
         }
     }
 
@@ -1169,7 +1279,7 @@ mod tests {
 
         // 1. The ask reads what is selected in the app the capture recorded —
         // not in the app that happens to be frontmost (@FRONTMOST_NOW).
-        let read = read_selection_for_ask_with(&writer, &capture)
+        let read = read_selection_for_ask_with(&writer, &FakeSecureInput::disabled(), &capture)
             .expect("a selected range is the rewrite's context");
         assert_eq!(read, selected);
         assert_eq!(writer.reads(), vec![CAPTURED]);
@@ -1221,9 +1331,15 @@ mod tests {
             location: 7,
             length: 0,
         });
-        assert_eq!(read_selection_for_ask_with(&writer, &capture), None);
+        assert_eq!(
+            read_selection_for_ask_with(&writer, &FakeSecureInput::disabled(), &capture),
+            None
+        );
         let writer = RecordingAxWriter::default();
-        assert_eq!(read_selection_for_ask_with(&writer, &capture), None);
+        assert_eq!(
+            read_selection_for_ask_with(&writer, &FakeSecureInput::disabled(), &capture),
+            None
+        );
 
         // 4. When the recorded range can no longer be put back — the field lost
         // focus, the document closed — the rewrite refuses and writes nothing.
@@ -1244,5 +1360,77 @@ mod tests {
             "the clipboard is never borrowed for a rewrite"
         );
         assert_eq!(clip.text(), EARLIER);
+    }
+
+    #[test]
+    fn insertion_refuses_secure_input() {
+        const CAPTURED: u32 = 4321;
+        const EARLIER: &str = "something the user copied earlier";
+
+        let capture = capture("cap-1", Some(CAPTURED));
+        // A password field has focus and holds text — the one buffer the panel
+        // must neither write into nor read out of.
+        let writer = RecordingAxWriter::selecting(Selection {
+            text: "correct horse battery staple".to_string(),
+            location: 0,
+            length: 28,
+        });
+        let clip = FakeClipboard::with_text(EARLIER);
+        let secure = FakeSecureInput::enabled();
+
+        match insert_text_with(&writer, &clip, &secure, Some(capture.clone()), "the answer") {
+            Err(InsertRefusal::SecureInput { capture_id, pid }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+            }
+            other => panic!("expected a secure-input refusal, got {other:?}"),
+        }
+        assert!(
+            writer.writes().is_empty(),
+            "nothing is written while a password field owns the keyboard"
+        );
+        assert!(
+            clip.pastes().is_empty(),
+            "the clipboard is not borrowed for a paste that would land in a password field"
+        );
+        assert_eq!(clip.text(), EARLIER);
+
+        // The refusal is a sentence the panel can show, and it names the reason
+        // the user can act on: the field, not an anonymous failure.
+        let message = InsertRefusal::SecureInput {
+            capture_id: "cap-1".to_string(),
+            pid: CAPTURED,
+        }
+        .message();
+        assert!(
+            message.to_lowercase().contains("password"),
+            "the panel is told a password field is focused: {message}"
+        );
+
+        // A selection in a password field is not read either: nothing about it
+        // rides the ask as context.
+        assert_eq!(read_selection_for_ask_with(&writer, &secure, &capture), None);
+        assert!(
+            writer.reads().is_empty(),
+            "a credential field is never read, even with text selected in it"
+        );
+
+        // The guard is secure input, not the app: with it off the same capture
+        // writes and reads exactly as R2–R4 describe.
+        let writer = RecordingAxWriter::default();
+        insert_text_with(
+            &writer,
+            &FakeClipboard::with_text(EARLIER),
+            &FakeSecureInput::disabled(),
+            Some(capture.clone()),
+            "the answer",
+        )
+        .expect("an app with no password field focused takes the write");
+        assert_eq!(writer.writes(), vec![(CAPTURED, "the answer".to_string())]);
+        assert!(
+            read_selection_for_ask_with(&writer, &FakeSecureInput::disabled(), &capture).is_none(),
+            "the plain writer records no selection, and the read is attempted"
+        );
+        assert_eq!(writer.reads(), vec![CAPTURED], "the read happened here");
     }
 }
