@@ -1322,6 +1322,61 @@ mod tests {
     }
 
     #[test]
+    fn trim_reports_the_removed_ids_oldest_first() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert").record
+        };
+        let oldest = insert(1_000, b"one");
+        let middle = insert(2_000, b"twoo");
+        let newest = insert(3_000, b"three");
+
+        // 12 bytes held against a 6 byte cap: the two oldest pay for it in the
+        // order they were written, and the newest — the capture the store
+        // cannot do without — stays.
+        let quota = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 6,
+        };
+        // The type is half the contract: `trim` hands back ids, not the
+        // `Trimmed` report an insert collects for the tray.
+        let removed: Vec<String> = store.trim(quota, 4_000).expect("trim");
+        assert_eq!(
+            removed,
+            vec![oldest.capture_id.clone(), middle.capture_id.clone()],
+            "the ids come back oldest first: every capture the plan named, and no other"
+        );
+
+        let timeline = store
+            .timeline(&TimelineFilter {
+                limit: 50,
+                ..TimelineFilter::default()
+            })
+            .expect("timeline");
+        assert_eq!(
+            timeline.len(),
+            1,
+            "the view the manual delete reads keeps exactly what the plan spared"
+        );
+        assert_eq!(timeline[0].capture_id, newest.capture_id);
+    }
+
+    #[test]
     fn delete_all_reports_the_ids_it_removed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");

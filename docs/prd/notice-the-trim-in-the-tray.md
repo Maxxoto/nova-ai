@@ -178,9 +178,9 @@ commit, so the design lists the item the menu builds.
   exact duplicate, the report shall be empty. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R1.md
   - Serves: the report the insert computes and drops.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_reports_what_its_trim_removed` → `1 passed`
-- [ ] R2 — `CaptureStore::trim` shall keep returning the ids it removed, oldest
+- [x] R2 — `CaptureStore::trim` shall keep returning the ids it removed, oldest
   first, so the manual delete and the memory sweep keep reading the contract
-  they read today.
+  they read today. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R2.md
   - Serves: a report added to the insert path must not change the delete path.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids` → `1 passed`
 - [ ] R3 — The shell shall render a trim report as one menu line: `No captures
@@ -221,6 +221,10 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 
 ## 5. History
 
+- 2026-12-09 — R2 ticked: `trim` keeps its `Vec<String>`, oldest first, and
+  `trim_reports_the_removed_ids_oldest_first` pins the order and the type, which
+  the single-id gate test could not; a reversed plan fails it. Nothing on the
+  delete path changed.
 - 2026-12-09 — R1 ticked: `insert` returns `InsertOutcome { record, created, trimmed }`
   and `trim_locked` returns `Trimmed { capture_ids, bytes }`, summed from the sizes
   the plan already read; `trim` maps the report back to `Vec<String>` so the delete
