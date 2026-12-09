@@ -79,9 +79,10 @@ The research note ranks three alternatives and rejects them for this iteration
 
 ## 3. Requirements
 
-- [ ] R1 — When a capture is taken, the record shall carry the captured window's
+- [x] R1 — When a capture is taken, the record shall carry the captured window's
   process id through `Captured` → `NewCapture` → `CaptureRecord` →
   `CurrentCapture`, so an ask knows its target without guessing.
+  · evidence: docs/evidence/2026-12-09/write-the-answer-in-place/R1.md
   - Serves: "the target is already known and thrown away".
   - Gate: `cd shell/src-tauri && cargo test --lib target_pid_survives_the_capture_record` → `1 passed`
 - [ ] R2 — When the user presses ⌘⏎ on a finished answer, the shell shall write
@@ -152,3 +153,7 @@ runs `cd shell/ui && pnpm build`.
 
 - 2026-12-09 — PRD written from `docs/research/next-iteration/act-in-place.md`
   (Tavily research + repo recon); proposed for review, nothing implemented.
+- 2026-12-09 — R1 done: the window's pid rides `Captured` → `NewCapture` →
+  `CaptureRecord` → `CurrentCapture`, indexed and rebuilt from the sidecar, with a
+  migration for indexes written before it; a path that never learns a pid stores
+  `None` instead of guessing.

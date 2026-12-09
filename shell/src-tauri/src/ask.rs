@@ -36,6 +36,10 @@ pub struct CurrentCapture {
     /// `width / scale` — see [`CurrentCapture::cg_rect`].
     pub scale: f64,
     pub display_id: String,
+    /// The captured window's process id — the application this ask's answer
+    /// would be written back into. `None` when the capture path never learned
+    /// one (region, fullscreen, the system picker) or the record predates it.
+    pub target_pid: Option<u32>,
 }
 
 impl CurrentCapture {
@@ -187,6 +191,7 @@ pub fn set_current_capture(record: &CaptureRecord, origin: (f64, f64)) {
         origin_y: origin.1,
         scale: record.scale,
         display_id: record.display_id.clone(),
+        target_pid: record.target_pid,
     });
 }
 
@@ -433,6 +438,7 @@ mod tests {
             retention: "default".to_string(),
             auto: false,
             selection: None,
+            target_pid: None,
         }
     }
 
@@ -475,6 +481,28 @@ mod tests {
         clear_current_capture();
         assert!(current_capture().is_none());
         assert_eq!(ask_params("hi")["capture_ids"], json!([]));
+    }
+
+    #[test]
+    fn current_capture_carries_the_target_pid() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+
+        let mut window = record("window", 100, 50);
+        window.target_pid = Some(777);
+        set_current_capture(&window, (0.0, 0.0));
+        assert_eq!(
+            current_capture().expect("capture is set").target_pid,
+            Some(777),
+            "an ask addresses the pid the capture recorded"
+        );
+
+        // A capture with no window behind it keeps `None` all the way here, so
+        // the write path has to refuse instead of falling back to frontmost.
+        set_current_capture(&record("region", 1, 1), (0.0, 0.0));
+        assert_eq!(current_capture().expect("capture is set").target_pid, None);
+
+        clear_current_capture();
     }
 
     #[test]

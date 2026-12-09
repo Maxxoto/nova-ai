@@ -305,6 +305,7 @@ mod tests {
             retention: "default".to_string(),
             auto: false,
             selection: None,
+            target_pid: None,
         }
     }
 

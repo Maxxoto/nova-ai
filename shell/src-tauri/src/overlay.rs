@@ -389,6 +389,9 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
             w: i64::from(sw),
             h: i64::from(sh),
         }),
+        // The overlay boxes a rect out of a display frame; there is no single
+        // window behind it, so it has no pid to address.
+        target_pid: None,
     };
 
     let data_dir = app
