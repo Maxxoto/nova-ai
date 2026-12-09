@@ -97,12 +97,13 @@ already uses).
   - Serves: nothing accumulates across an ask.
   - Gate: `uv run pytest -q tests/unit/test_meeting_chunker.py -k emits_contiguous_chunks` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R3.md
-- [ ] R4 — When a meeting ends (the rule stops matching, or the user stops it),
+- [x] R4 — When a meeting ends (the rule stops matching, or the user stops it),
   the session shall be closed with its audio and `transcript.jsonl` on disk under
   the capture store's root, and shall survive a restart so a half-noted meeting
   can still be written.
   - Serves: a meeting that was not written down did not happen.
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_session_writes_audio_and_transcript` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R4.md
 - [ ] R5 — When the user picks an Obsidian vault in Settings, the path shall
   round-trip through `Settings` as an absolute path, be rejected if it does not
   exist or is not a directory, and be shown in the row that set it.
@@ -171,3 +172,9 @@ and R5 land.
   and hands each loud window to a `transcribe` seam; `MeetingTranscriber` drops a window the
   model hears nothing in, and `flush()` keeps the tail of a call that stops mid-window
   (`docs/evidence/2026-12-10/meeting-secretary/R3.md`).
+- 2026-12-10 — R4 done: `meeting_session::MeetingSession` appends the mixed timeline to
+  `meetings/<ulid>/audio.wav` (16 kHz mono int16-le PCM, header finished on close) and the
+  heard chunks to `transcript.jsonl` under the capture store's root; `close` records
+  `rule_ended` or `user_stopped` in an atomically written manifest, and `MeetingSessionStore`
+  reads meetings back from the disk — a session that never closed reads as `recording` and can
+  be resumed (`docs/evidence/2026-12-10/meeting-secretary/R4.md`).
