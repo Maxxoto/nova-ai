@@ -65,9 +65,25 @@ Owner: Maxxoto
 | body | the problem, then the mechanism, then the proof |
 | proof | `Req: R<n>` + `Gate: <command> (<result>)` for a PRD requirement; `Proof:` + the commands and their counts for hand work |
 | trailer | `Owner: Maxxoto` — on every commit, no exceptions |
+| author | `nova-ruoxi <nova-ruoxi@users.noreply.github.com>` — author and committer, on every commit |
 
 Never write `wip`, `update stuff`, `fixes`, or a subject that lists files. If you cannot say
 in two sentences which problem the commit removes, the change is not one commit yet.
+
+The commit and its pull request carry the **same** identity: `nova-ruoxi`, never `Maxxoto` and
+never the work account. They come from different tools — `gh` sets the pull request's author and
+`git` sets the commit's — so a commit made without saying who made it lands under whatever
+`user.name` the checkout carries, which puts a `Maxxoto` commit under a `nova-ruoxi` pull
+request. Check before the first commit, and read it back after:
+
+```bash
+git config user.name                 # nova-ruoxi
+git log -1 --format='%an <%ae>'      # nova-ruoxi <nova-ruoxi@users.noreply.github.com>
+```
+
+The wrong author is fixed with `git commit --amend --reset-author` **before** the commit is
+pushed. A commit already merged into `stage` is reported in the pull request, never rewritten:
+re-authoring it would rewrite shared history.
 
 ## 3. Pull request
 
@@ -79,7 +95,8 @@ gh pr create --repo Maxxoto/nova-ai --base stage --head Maxxoto:<branch> \
   --title "<commit subject>" --body-file <body> --reviewer Maxxoto
 ```
 
-- **Author:** `nova-ruoxi`, always — never the work account, never `Maxxoto`. It has write
+- **Author:** `nova-ruoxi`, always — never the work account, never `Maxxoto`, and on the
+  commit as well as the pull request (§2). It has write
   access, so branches are pushed to this repository; there is no fork and no
   cross-repository pull request. Use `~/.orca/automations/nova-ai-loop/publish.sh` / `publish-prd.sh` when
   the change came from the loop, and `~/.orca/automations/nova-ai-loop/gh-account.sh` to switch back after.
@@ -139,7 +156,7 @@ A task is finished when every line is true, and the report names the command tha
 - [ ] Every ticked PRD box has its `docs/evidence/...` file
 - [ ] The commit carries the problem, the proof and `Owner: Maxxoto`
 - [ ] The PR body names what this does not do and which rules got weaker
-- [ ] The PR is authored as `nova-ruoxi` and requests review from `Maxxoto`
+- [ ] The commit is authored `nova-ruoxi`, the PR is authored as `nova-ruoxi`, and review is requested from `Maxxoto`
 
 ## 7. History
 
