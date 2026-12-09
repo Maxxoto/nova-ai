@@ -157,10 +157,11 @@ because that is a broken item the person would have to remove by hand.
   · evidence: docs/evidence/2026-12-09/launch-at-login/R2.md
   - Serves: a switch that would otherwise register `target/debug/nova-shell`.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::a_dev_binary_is_never_registered` → `1 passed`
-- [ ] R3 — The written agent shall be a property list naming label
+- [x] R3 — The written agent shall be a property list naming label
   `com.ruoxi.shell`, the executable as its single program argument, `RunAtLoad`
   true and `LimitLoadToSessionType` `Aqua`, and a path containing `&`, `<` or a
   space shall appear XML-escaped so the file stays parseable.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R3.md
   - Serves: an agent that must load in the user's GUI session, at the app that
     is actually installed.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_agent_names_this_app_and_runs_at_load` → `1 passed`
@@ -217,3 +218,7 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   return `Skip { reason }` for any path without a `Contents/MacOS` component,
   so `target/debug/nova-shell` is never registered; R1's test moved to the new
   arity with its assertions unchanged.
+- 2026-12-09 — R3 done: `agent_plist(exe)` writes the four keys the requirement
+  names and XML-escapes the path, and `Plan::Write` carries the contents so R4
+  has a file to apply; the escaping is proved by `plutil` reading the path
+  back, not by a substring of our own output.
