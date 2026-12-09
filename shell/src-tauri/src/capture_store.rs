@@ -124,6 +124,15 @@ pub struct CaptureRecord {
     pub selection: Option<Selection>,
 }
 
+impl CaptureRecord {
+    /// Whether the trim will spare this capture (RFC-0003 §4.7's pin). The
+    /// timeline reports it so a row can show the state `plan_trim` honours,
+    /// and no reader has to compare the raw `retention` string itself.
+    pub fn is_pinned(&self) -> bool {
+        self.retention == PINNED
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct TimelineFilter {
     pub day: Option<String>,

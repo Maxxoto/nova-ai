@@ -131,9 +131,9 @@ already never selects a pinned capture and already counts its bytes.
   same rebuild as `default`. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R2.md
   - Serves: a pin that lives only in derived data and vanishes on rebuild.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_pin_survives_a_rebuild_from_the_sidecars` → `1 passed`
-- [ ] R3 — When the timeline lists a capture whose retention is `pinned`, the
+- [x] R3 — When the timeline lists a capture whose retention is `pinned`, the
   row shall carry `pinned: true`, and `false` for one whose retention is
-  `default`.
+  `default`. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R3.md
   - Serves: the timeline that cannot show which captures the trim will spare.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::a_row_reports_whether_its_capture_is_pinned` → `1 passed`
 - [ ] R4 — When the UI invokes `capture_set_pinned` with a capture id and a
@@ -190,3 +190,6 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   index and rebuilds it from the sidecars, and the rebuilt store still reports
   `pinned`, then `default` after an unpin. R3–R5 (the timeline row, the command,
   the insert-time trim) are still open.
+- 2026-12-09 — R3 done: `TimelineRow` carries `pinned`, filled through
+  `CaptureRecord::is_pinned()`, so the timeline can show which captures the trim
+  spares. R4–R5 (the shell command, the insert-time trim) are still open.
