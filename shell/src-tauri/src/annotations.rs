@@ -1,5 +1,5 @@
 //! Draw operations resolved onto the display the capture came from (R3 of
-//! `docs/prd/annotate-the-screen.md`).
+//! `docs/prd/annotate-the-screen.md`), and the style they are drawn in (R5).
 //!
 //! The sidecar hands the shell `draw_ops`: typed shapes whose points are
 //! normalised 0..1 against the capture the model was shown
@@ -43,16 +43,215 @@ pub const LABEL_ADVANCE_RATIO: f64 = 0.58;
 /// shell's own floor so a stale sidecar cannot push a shape it has never seen.
 pub const SHAPES: [&str; 6] = ["line", "arrow", "circle", "rect", "label", "spotlight"];
 
+/// The colour token the sidecar's parser fills in when the model does not
+/// choose one (`annotations.py` `DrawOp.color`). It is therefore also the
+/// token that means "no choice", which is what R5's configured colour replaces.
+pub const DEFAULT_COLOR_TOKEN: &str = "red";
+
+/// The width token the parser fills in — `DrawOp.width` in `annotations.py`.
+pub const DEFAULT_WIDTH_TOKEN: &str = "medium";
+
+/// The lifetime the parser fills in, and the same bounds it enforces: a copy
+/// of `annotations.py`'s `DEFAULT_TTL_MS` / `MIN_TTL_MS` / `MAX_TTL_MS`, so the
+/// shell's settings can never ask for a lifetime the sidecar refuses.
+pub const DEFAULT_TTL_MS: u64 = 6000;
+pub const MIN_TTL_MS: u64 = 500;
+pub const MAX_TTL_MS: u64 = 30_000;
+
 fn default_color() -> String {
-    "red".to_string()
+    DEFAULT_COLOR_TOKEN.to_string()
 }
 
 fn default_width() -> String {
-    "medium".to_string()
+    DEFAULT_WIDTH_TOKEN.to_string()
 }
 
 fn default_ttl_ms() -> u64 {
-    6000
+    DEFAULT_TTL_MS
+}
+
+/// One colour from the fixed palette, in NSColor's own 0..1 channels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AnnotationColor {
+    pub red: f64,
+    pub green: f64,
+    pub blue: f64,
+}
+
+impl AnnotationColor {
+    /// The same colour as a CSS `rgb(...)` string — what the layer's own page
+    /// paints with, so a token resolves to one value for both renderers.
+    pub fn css(&self) -> String {
+        let channel = |value: f64| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!(
+            "rgb({}, {}, {})",
+            channel(self.red),
+            channel(self.green),
+            channel(self.blue)
+        )
+    }
+}
+
+/// R1's five colour tokens and the only colours the layer draws (R5). A token
+/// this table does not hold is refused rather than approximated, so nothing
+/// outside it — no hex string, no picked RGB — can reach the screen.
+pub const PALETTE: [(&str, AnnotationColor); 5] = [
+    (
+        "red",
+        AnnotationColor {
+            red: 0.902,
+            green: 0.200,
+            blue: 0.188,
+        },
+    ),
+    (
+        "amber",
+        AnnotationColor {
+            red: 0.980,
+            green: 0.694,
+            blue: 0.125,
+        },
+    ),
+    (
+        "green",
+        AnnotationColor {
+            red: 0.220,
+            green: 0.780,
+            blue: 0.361,
+        },
+    ),
+    (
+        "blue",
+        AnnotationColor {
+            red: 0.196,
+            green: 0.541,
+            blue: 0.980,
+        },
+    ),
+    (
+        "white",
+        AnnotationColor {
+            red: 1.0,
+            green: 1.0,
+            blue: 1.0,
+        },
+    ),
+];
+
+/// R1's three width tokens and the stroke they draw, in points. Thin enough to
+/// underline, thick enough to see from a chair: the vocabulary stays at three
+/// so a width is a choice and not a number the model invents.
+pub const STROKE_WIDTHS: [(&str, f64); 3] = [("thin", 1.5), ("medium", 3.0), ("thick", 5.5)];
+
+/// The palette entry for `token`, or `None` when the token is not in it.
+pub fn palette_color(token: &str) -> Option<AnnotationColor> {
+    PALETTE
+        .iter()
+        .find(|(name, _)| *name == token)
+        .map(|(_, colour)| *colour)
+}
+
+/// The stroke width for `token`, or `None` when it is not one of the three.
+pub fn stroke_width_pt(token: &str) -> Option<f64> {
+    STROKE_WIDTHS
+        .iter()
+        .find(|(name, _)| *name == token)
+        .map(|(_, width)| *width)
+}
+
+/// One op's style resolved against the person's settings: what the layer
+/// actually paints, instead of the tokens the model asked in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedStyle {
+    pub color: AnnotationColor,
+    pub width_pt: f64,
+    pub ttl_ms: u64,
+}
+
+/// The annotation style the person configured — `annotation` in
+/// `settings.json` (R5 of `docs/prd/annotate-the-screen.md`).
+///
+/// R1 lets the model name a colour, a width and a lifetime, and the parser
+/// fills in `red` / `medium` / 6000 ms when it does not. Those three defaults
+/// are the tokens that mean "no choice", so they are exactly what the person's
+/// settings replace: an answer that draws in the default red draws in the
+/// configured colour instead, which is the fix for a red line nobody can see
+/// on their own editor theme. A token the model did choose is honoured.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AnnotationSettings {
+    /// A colour token from [`PALETTE`]; anything else reads as the default.
+    #[serde(default = "default_color")]
+    pub color: String,
+    /// A width token from [`STROKE_WIDTHS`]; anything else reads as the
+    /// default.
+    #[serde(default = "default_width")]
+    pub width: String,
+    /// How long a drawing stays, in ms, kept inside the sidecar's own bounds.
+    #[serde(default = "default_ttl_ms")]
+    pub ttl_ms: u64,
+}
+
+impl Default for AnnotationSettings {
+    fn default() -> Self {
+        Self {
+            color: default_color(),
+            width: default_width(),
+            ttl_ms: default_ttl_ms(),
+        }
+    }
+}
+
+impl AnnotationSettings {
+    /// Resets a token that is not in the palette/width table to its default
+    /// and keeps the lifetime inside the bounds the sidecar enforces, so a
+    /// hand-edited `settings.json` cannot configure a colour that does not
+    /// exist or a drawing that never expires.
+    pub fn normalize(&mut self) {
+        if palette_color(&self.color).is_none() {
+            self.color = default_color();
+        }
+        if stroke_width_pt(&self.width).is_none() {
+            self.width = default_width();
+        }
+        self.ttl_ms = self.ttl_ms.clamp(MIN_TTL_MS, MAX_TTL_MS);
+    }
+
+    /// The style one op is drawn in: the person's colour, width and lifetime
+    /// where the op carries the parser's default token, the model's own choice
+    /// where it named one, and the default palette entry for a token the
+    /// palette cannot resolve.
+    pub fn resolve(&self, op: &DrawOp) -> ResolvedStyle {
+        let colour_token = if op.color == DEFAULT_COLOR_TOKEN {
+            &self.color
+        } else {
+            &op.color
+        };
+        let color = palette_color(colour_token)
+            .or_else(|| palette_color(&self.color))
+            .unwrap_or(PALETTE[0].1);
+
+        let width_token = if op.width == DEFAULT_WIDTH_TOKEN {
+            &self.width
+        } else {
+            &op.width
+        };
+        let width_pt = stroke_width_pt(width_token)
+            .or_else(|| stroke_width_pt(&self.width))
+            .unwrap_or(STROKE_WIDTHS[1].1);
+
+        let ttl_ms = if op.ttl_ms == DEFAULT_TTL_MS {
+            self.ttl_ms
+        } else {
+            op.ttl_ms
+        }
+        .clamp(MIN_TTL_MS, MAX_TTL_MS);
+
+        ResolvedStyle {
+            color,
+            width_pt,
+            ttl_ms,
+        }
+    }
 }
 
 /// One op exactly as the sidecar emits it. These fields are the wire shape, not
@@ -710,5 +909,150 @@ mod tests {
         assert_eq!(style.label, ANNOTATION_LABEL);
         assert_ne!(style.label, crate::overlay::OVERLAY_LABEL);
         assert_ne!(style.label, crate::panel::PANEL_LABEL);
+    }
+
+    /// R5: the person chooses the colour, the stroke width and the lifetime;
+    /// they survive a trip through `settings.json`; and every token R1 can emit
+    /// map to a real value. A line the user cannot see against their own theme
+    /// is a line that is not there.
+    #[test]
+    fn annotation_style_round_trips_through_settings() {
+        use crate::settings::Settings;
+
+        // Defaults: red, medium, six seconds — the same three values the
+        // sidecar's parser fills in, so an unconfigured profile draws exactly
+        // what the model asked for.
+        let defaults = Settings::default();
+        assert_eq!(
+            defaults.annotation,
+            AnnotationSettings {
+                color: "red".to_string(),
+                width: "medium".to_string(),
+                ttl_ms: 6_000,
+            }
+        );
+        assert_eq!(defaults.annotation.color, DEFAULT_COLOR_TOKEN);
+        assert_eq!(defaults.annotation.width, DEFAULT_WIDTH_TOKEN);
+        assert_eq!(defaults.annotation.ttl_ms, DEFAULT_TTL_MS);
+
+        // What the settings window wrote comes back unchanged.
+        let mut configured = Settings::default();
+        configured.annotation = AnnotationSettings {
+            color: "amber".to_string(),
+            width: "thick".to_string(),
+            ttl_ms: 9_000,
+        };
+        let text = serde_json::to_string(&configured).unwrap();
+        assert!(
+            text.contains("\"annotation\""),
+            "the style is persisted: {text}"
+        );
+        let mut back: Settings = serde_json::from_str(&text).unwrap();
+        back.normalize();
+        assert_eq!(back.annotation, configured.annotation);
+
+        // A settings.json written before the key existed loads with the
+        // defaults, not as `Settings::default()` that loses every other
+        // choice.
+        let legacy: Settings =
+            serde_json::from_str(r#"{"theme":"night","read_aloud":true}"#).unwrap();
+        assert_eq!(legacy.theme, "night");
+        assert!(legacy.read_aloud);
+        assert_eq!(legacy.annotation, AnnotationSettings::default());
+
+        // A token that is not in the palette, or a width that is not one of
+        // three, reads as the default instead of a colour the layer cannot
+        // paint; a lifetime outside the sidecar's bounds is clamped, not kept.
+        let mut nonsense = Settings::default();
+        nonsense.annotation = AnnotationSettings {
+            color: "chartreuse".to_string(),
+            width: "hairline".to_string(),
+            ttl_ms: 5,
+        };
+        nonsense.normalize();
+        assert_eq!(nonsense.annotation.color, "red");
+        assert_eq!(nonsense.annotation.width, "medium");
+        assert_eq!(nonsense.annotation.ttl_ms, MIN_TTL_MS);
+        nonsense.annotation.ttl_ms = u64::MAX;
+        nonsense.normalize();
+        assert_eq!(nonsense.annotation.ttl_ms, MAX_TTL_MS);
+
+        // Every colour token R1 can emit maps to a real colour, and the
+        // palette is closed: nothing outside it resolves.
+        for token in ["red", "amber", "green", "blue", "white"] {
+            let colour = palette_color(token).expect("a token R1 emits is in the palette");
+            assert!((0.0..=1.0).contains(&colour.red), "{token} red is in range");
+            assert!((0.0..=1.0).contains(&colour.green), "{token} green is in range");
+            assert!((0.0..=1.0).contains(&colour.blue), "{token} blue is in range");
+            assert!(colour.css().starts_with("rgb("), "{token} paints as CSS");
+        }
+        assert_eq!(palette_color("red").unwrap().css(), "rgb(230, 51, 48)");
+        assert_eq!(palette_color("chartreuse"), None);
+        assert_eq!(palette_color(""), None);
+        assert_eq!(stroke_width_pt("thin"), Some(1.5));
+        assert_eq!(stroke_width_pt("medium"), Some(3.0));
+        assert_eq!(stroke_width_pt("thick"), Some(5.5));
+        assert_eq!(stroke_width_pt("hairline"), None);
+
+        // An op carrying the parser's defaults is drawn in the person's
+        // style — that is what makes the setting do anything at all.
+        let style = AnnotationSettings {
+            color: "amber".to_string(),
+            width: "thick".to_string(),
+            ttl_ms: 9_000,
+        };
+        let default_op = arrow([0.1, 0.2], [0.8, 0.9]);
+        assert_eq!(
+            style.resolve(&default_op),
+            ResolvedStyle {
+                color: palette_color("amber").unwrap(),
+                width_pt: 5.5,
+                ttl_ms: 9_000,
+            }
+        );
+
+        // A token the model did choose is honoured as asked.
+        let chosen = DrawOp {
+            color: "blue".to_string(),
+            width: "thin".to_string(),
+            ttl_ms: 4_000,
+            ..arrow([0.1, 0.2], [0.8, 0.9])
+        };
+        assert_eq!(
+            style.resolve(&chosen),
+            ResolvedStyle {
+                color: palette_color("blue").unwrap(),
+                width_pt: 1.5,
+                ttl_ms: 4_000,
+            }
+        );
+
+        // An unconfigured profile draws the op exactly as it asked.
+        assert_eq!(
+            defaults.annotation.resolve(&default_op),
+            ResolvedStyle {
+                color: palette_color("red").unwrap(),
+                width_pt: 3.0,
+                ttl_ms: 6_000,
+            }
+        );
+
+        // A stale sidecar's unknown token is the configured style, not a
+        // drawing the layer cannot paint, and an out-of-bounds lifetime is
+        // clamped to the bound the parser would have enforced.
+        let stale = DrawOp {
+            color: "magenta".to_string(),
+            width: "fat".to_string(),
+            ttl_ms: 1,
+            ..arrow([0.1, 0.2], [0.8, 0.9])
+        };
+        assert_eq!(
+            style.resolve(&stale),
+            ResolvedStyle {
+                color: palette_color("amber").unwrap(),
+                width_pt: 5.5,
+                ttl_ms: MIN_TTL_MS,
+            }
+        );
     }
 }

@@ -204,6 +204,12 @@ pub struct Settings {
     pub tts: TtsSettings,
     #[serde(default = "default_llm")]
     pub llm: LlmSettings,
+    /// How the answer's drawings are painted — colour, stroke width and
+    /// lifetime (R5 of `docs/prd/annotate-the-screen.md`). Absent from an
+    /// older `settings.json` reads as the built-in defaults: red, medium,
+    /// six seconds.
+    #[serde(default)]
+    pub annotation: crate::annotations::AnnotationSettings,
     /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
     /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
     /// window" is the opt-in part); absent from an older `settings.json` reads
@@ -246,6 +252,7 @@ impl Settings {
         if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
             self.quota_gb = default_quota_gb();
         }
+        self.annotation.normalize();
     }
 
     /// The soft cap the capture store trims to, in bytes.
@@ -295,6 +302,7 @@ impl Default for Settings {
             stt: default_stt(),
             tts: default_tts(),
             llm: default_llm(),
+            annotation: crate::annotations::AnnotationSettings::default(),
             retention_days: None,
             quota_gb: default_quota_gb(),
         }
@@ -590,6 +598,11 @@ mod tests {
                 model: "gpt-test".to_string(),
                 vision_model: "vision-test".to_string(),
                 api_key_set: true,
+            },
+            annotation: crate::annotations::AnnotationSettings {
+                color: "amber".to_string(),
+                width: "thick".to_string(),
+                ttl_ms: 9_000,
             },
             retention_days: Some(14),
             quota_gb: 2.5,

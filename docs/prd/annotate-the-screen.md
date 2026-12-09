@@ -97,11 +97,12 @@ second label for it, a shape renderer, and an op schema the model can produce.
   - Serves: `README.md:48` "never takes keyboard focus from what you are doing".
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_layer_is_click_through` → `1 passed`
   - evidence: docs/evidence/2026-12-10/annotate-the-screen/R4.md
-- [ ] R5 — The annotation colour (default red), stroke width and lifetime shall be
+- [x] R5 — The annotation colour (default red), stroke width and lifetime shall be
   settings, round-tripped through `Settings`, with the colour chosen from a fixed
   palette so the tokens in R1 map to real values.
   - Serves: a line the user cannot see against their own editor theme.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_style_round_trips_through_settings` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/annotate-the-screen/R5.md
 - [ ] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
   itself entirely when nothing is left; ⌥⇧D shall clear immediately.
   - Serves: a permanent scrawl over the user's screen.
@@ -155,3 +156,8 @@ the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
   app, every Space, non-activating, mouse events ignored, built unfocused — so a
   press reaches the app the drawing is over and a keystroke is never routed to
   it. See `docs/evidence/2026-12-10/annotate-the-screen/R4.md`.
+- 2026-12-10 — R5 landed: `annotation` on `Settings` carries colour, stroke width and
+  lifetime; the fixed palette maps R1's five colour tokens to real NSColor values and
+  CSS strings, the three width tokens to 1.5/3.0/5.5 pt, and `AnnotationSettings::resolve`
+  puts the person's style on an op that carried the parser's defaults. See
+  `docs/evidence/2026-12-10/annotate-the-screen/R5.md`.
