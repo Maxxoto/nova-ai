@@ -812,6 +812,40 @@ pub fn capture_store_stats(
     Ok(stats_from(&records, &data_dir))
 }
 
+/// RFC-0003:134's pin/unpin entry point: the UI sends a capture id and a
+/// boolean, and the store root is the one every other capture command opens.
+/// An id the store does not hold is an error here rather than `None`, because
+/// the two windows can only report what they are told: a command that answered
+/// success for a missing capture would print "Pinned" over a capture the trim
+/// will never see.
+#[tauri::command]
+pub fn capture_set_pinned(
+    app: tauri::AppHandle,
+    capture_id: String,
+    pinned: bool,
+) -> std::result::Result<CaptureRecord, String> {
+    use tauri::Manager;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir unavailable: {e}"))?;
+    set_pinned_at(&data_dir, &capture_id, pinned)
+}
+
+/// The testable half of `capture_set_pinned`, the same split
+/// `clear_local_store` / `capture_delete_all` uses: no `AppHandle`, just a root.
+pub fn set_pinned_at(
+    root: &Path,
+    capture_id: &str,
+    pinned: bool,
+) -> std::result::Result<CaptureRecord, String> {
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    match store.set_pinned(capture_id, pinned).map_err(|e| e.to_string())? {
+        Some(record) => Ok(record),
+        None => Err(format!("capture not found: {capture_id}")),
+    }
+}
+
 #[tauri::command]
 pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<(), String> {
     use tauri::Manager;
@@ -966,6 +1000,75 @@ mod tests {
             written(&sidecar).retention,
             "default",
             "the unknown id did not rewrite this capture's sidecar"
+        );
+    }
+
+    #[test]
+    fn the_pin_command_answers_an_unknown_capture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let (record, created) = store
+            .insert(&NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"a receipt the command must spare".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+        assert!(created);
+        drop(store);
+
+        // The command's inner half opens the store at the same root the other
+        // capture commands use, so a pin it writes is the one the timeline and
+        // the trim read afterwards.
+        let pinned = set_pinned_at(dir.path(), &record.capture_id, true).expect("pin");
+        assert_eq!(pinned.retention, "pinned");
+        assert!(pinned.is_pinned());
+        let reopened = CaptureStore::open(dir.path()).expect("reopen");
+        assert_eq!(
+            reopened
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "pinned",
+            "the command wrote through the index the windows read"
+        );
+        assert_eq!(
+            set_pinned_at(dir.path(), &record.capture_id, false)
+                .expect("unpin")
+                .retention,
+            "default",
+            "the same command unpins"
+        );
+
+        // An id the store does not hold answers an error string, never a silent
+        // success: a window that printed "Pinned" for a missing capture would
+        // be showing a state the trim does not honour.
+        let error = set_pinned_at(dir.path(), "cap_never_taken", true)
+            .expect_err("an unknown id is an error");
+        assert!(
+            error.contains("cap_never_taken"),
+            "the error names the capture it could not find: {error}"
+        );
+        assert_eq!(
+            reopened
+                .timeline(&TimelineFilter {
+                    limit: 50,
+                    ..TimelineFilter::default()
+                })
+                .expect("timeline")
+                .len(),
+            1,
+            "the unknown id created no row"
         );
     }
 

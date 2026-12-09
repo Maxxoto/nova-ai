@@ -136,11 +136,11 @@ already never selects a pinned capture and already counts its bytes.
   `default`. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R3.md
   - Serves: the timeline that cannot show which captures the trim will spare.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::a_row_reports_whether_its_capture_is_pinned` → `1 passed`
-- [ ] R4 — When the UI invokes `capture_set_pinned` with a capture id and a
+- [x] R4 — When the UI invokes `capture_set_pinned` with a capture id and a
   boolean, the shell shall pin or unpin through the store root the other capture
   commands use, and shall answer an unknown capture id with an error string
   rather than a silent success; the command shall be registered in the invoke
-  handler.
+  handler. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R4.md
   - Serves: RFC-0003:134's pin/unpin control, which has no entry point today.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::the_pin_command_answers_an_unknown_capture && grep -c 'capture_store::capture_set_pinned' src/lib.rs` → `1 passed` and `1`
 - [ ] R5 — While the store is over its quota, an insert shall take the unpinned
@@ -193,3 +193,7 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 - 2026-12-09 — R3 done: `TimelineRow` carries `pinned`, filled through
   `CaptureRecord::is_pinned()`, so the timeline can show which captures the trim
   spares. R4–R5 (the shell command, the insert-time trim) are still open.
+- 2026-12-09 — R4 done: `capture_set_pinned` is registered in the invoke handler
+  over `set_pinned_at(root, capture_id, pinned)`, so the UI has the entry point
+  RFC-0003:134 asks for and an unknown id answers an error naming the capture
+  instead of a silent success. R5 (the insert-time trim) is still open.
