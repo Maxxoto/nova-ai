@@ -92,10 +92,11 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-09/write-the-answer-in-place/R2.md
   - Serves: the retype.
   - Gate: `cd shell/src-tauri && cargo test --lib insert_targets_the_captured_pid_not_the_frontmost_app` → `1 passed`
-- [ ] R3 — When the Accessibility path cannot write (no focused element, no
+- [x] R3 — When the Accessibility path cannot write (no focused element, no
   writable attribute), the shell shall fall back to clipboard + a synthesized ⌘V
   and restore the previous clipboard contents afterwards; when that also fails it
   shall return a refusal reason instead of typing.
+  · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R3.md
   - Serves: a write path that works in apps where AX is thin (browsers, Electron).
   - Gate: `cd shell/src-tauri && cargo test --lib insert_falls_back_to_clipboard_and_restores_it` → `1 passed`
 - [ ] R4 — When the user presses ⌘⏎ with a text selection in the target app, the
@@ -162,3 +163,10 @@ runs `cd shell/ui && pnpm build`.
   of the pid the capture recorded, through `AXSelectedText`, released through a
   `Drop`-wrapped `AXUIElementRef`; a capture with no pid is refused, never
   resolved from the frontmost application, and an empty answer is never written.
+- 2026-12-10 — R3 done: when Accessibility will not take the write (no focused
+  element, no settable attribute) the answer goes through the pasteboard — the
+  previous contents snapshotted as type/byte pairs and given back after a ⌘V
+  posted to the captured pid, never to the frontmost app. A refusal to paste is
+  a `ClipboardRefused` reason, not synthesized keystrokes; Accessibility itself
+  being unavailable does not borrow the clipboard, because posting ⌘V needs the
+  same trust.
