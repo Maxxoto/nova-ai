@@ -130,9 +130,10 @@ already uses).
   - Serves: a background recorder that cannot be seen or stopped is a spy.
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_a_meeting_keeps_the_partial_transcript` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R8.md
-- [ ] R9 — The PRD shall show the meeting state and the vault row.
+- [x] R9 — The PRD shall show the meeting state and the vault row.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/meeting-secretary/ui-meeting-indicator.png` → exit 0
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R9.md
 
 ### Baseline gate
 
@@ -211,3 +212,10 @@ and R5 land.
   when nothing was recording, so the shortcut keeps its RFC-0011 meaning. Drawing those words
   in the tray and the panel is R9; the capture loop that starts a recording waits on R2's
   audio-tap decision in `NEEDS-INPUT.md` (`docs/evidence/2026-12-10/meeting-secretary/R8.md`).
+- 2026-12-10 — R9 done: the panel carries the meeting it is recording — `MeetingState` is the
+  indicator flattened plus the shell's own `label`, `meeting_indicator` reads it on show and
+  every 5 s, and `meeting_stop` is the stop control, answering the state after the stop. The
+  band shows `Recording — Meet with Andi`, the call's clock and `Stop · ⌥⇧D`, and hides when
+  nothing is recording. `shell/ui/scripts/capture-design-screens.mjs` renders the shipping
+  build and composes the PRD's image from it — the panel in the dawn and the night theme
+  beside the Settings vault row (`docs/evidence/2026-12-10/meeting-secretary/R9.md`).

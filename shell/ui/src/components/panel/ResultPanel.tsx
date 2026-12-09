@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import { invokeTauriAsync } from "../../tauri";
 import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
+import MeetingBanner from "./MeetingBanner";
+import type { MeetingState } from "./meeting";
 import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
@@ -64,6 +66,10 @@ export type ResultPanelProps = {
   capture?: CaptureInfo;
   hotkeyLabel?: string;
   reducedMotion?: boolean;
+  /** R9: the meeting recording now, or nothing. The band hides when idle. */
+  meeting?: MeetingState;
+  meetingNow?: number;
+  onStopMeeting?: () => void;
   onDismiss?: () => void;
   onEscape?: () => boolean;
   onCollapse?: () => void;
@@ -85,6 +91,9 @@ export default function ResultPanel({
   capture,
   hotkeyLabel,
   reducedMotion,
+  meeting,
+  meetingNow,
+  onStopMeeting,
   onDismiss,
   onEscape,
   onCollapse,
@@ -301,6 +310,7 @@ export default function ResultPanel({
       }${leaving ? " is-leaving" : ""}${reducedMotion ? " reduced-motion" : ""}`}
     >
       <PanelHeader state={state} net={net} inflight={inflight} onCollapse={onCollapse} />
+      {meeting ? <MeetingBanner meeting={meeting} now={meetingNow} onStop={onStopMeeting} /> : null}
       <div
         data-tauri-drag-region="deep"
         onMouseDown={beginDragIfNotControl}

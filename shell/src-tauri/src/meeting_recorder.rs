@@ -111,6 +111,15 @@ impl MeetingIndicator {
     }
 }
 
+/// The panel's view of the meeting on this Mac (R9): the indicator's own fields,
+/// flattened so the view reads one object, and the label it shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MeetingState {
+    #[serde(flatten)]
+    pub indicator: MeetingIndicator,
+    pub label: String,
+}
+
 /// One meeting being recorded, and the audio not yet in a window.
 pub struct MeetingRecorder {
     session: MeetingSession,
@@ -303,6 +312,46 @@ pub fn stop_active(ended_ms: u64) -> Option<Result<SessionRecord>> {
 #[cfg(test)]
 pub fn take_active() -> Option<MeetingRecorder> {
     active_slot().take()
+}
+
+/// What the panel draws: the indicator, flattened into one object, plus the
+/// line the surfaces say it in. The words come from `MeetingIndicator::label`,
+/// never from the view, so the tray and the panel cannot drift apart.
+pub fn state_of(indicator: &MeetingIndicator) -> MeetingState {
+    MeetingState {
+        indicator: indicator.clone(),
+        label: indicator.label(),
+    }
+}
+
+/// R9 of `docs/prd/meeting-secretary.md` — the panel asks this on show and
+/// while a call runs. Nothing is invented here: an idle shell answers
+/// `Not recording`.
+#[tauri::command]
+pub fn meeting_indicator() -> MeetingState {
+    state_of(&indicator())
+}
+
+/// R9 — the panel's stop control, the same stop the ⌥⇧D shortcut performs. It
+/// answers the state after the stop (an idle one when nothing was recording),
+/// so the panel redraws from the shell instead of guessing.
+#[tauri::command]
+pub fn meeting_stop(now_ms: Option<u64>) -> std::result::Result<MeetingState, String> {
+    let ended_ms = now_ms.unwrap_or_else(epoch_ms);
+    match stop_active(ended_ms) {
+        Some(Err(reason)) => Err(reason),
+        // A stop that closed the meeting and a stop with nothing running
+        // both leave an idle shell; the panel redraws from the same answer.
+        Some(Ok(_)) => Ok(state_of(&indicator())),
+        None => Ok(state_of(&indicator())),
+    }
+}
+
+fn epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn window_samples() -> usize {
@@ -598,5 +647,39 @@ mod tests {
             "the shortcut falls through when nothing was recording"
         );
         assert!(take_active().is_none());
+    }
+
+    #[test]
+    fn the_panel_reads_the_meeting_as_one_flat_object() {
+        let idle = state_of(&MeetingIndicator::idle());
+        assert!(!idle.indicator.active);
+        assert_eq!(idle.label, "Not recording");
+
+        let running = MeetingIndicator {
+            active: true,
+            id: "01J0MEETING".to_string(),
+            title: "Meet with Andi".to_string(),
+            rule: "Zoom Meeting".to_string(),
+            started_ms: 1_700_000_000_000,
+            ended_ms: None,
+            transcript_chunks: 0,
+        };
+
+        // What the panel draws is what the tray says: one label, from the value
+        // both surfaces read.
+        let state = state_of(&running);
+        assert_eq!(state.label, "Recording — Meet with Andi");
+        assert_eq!(state.label, running.label());
+
+        // Flattened, because the view reads one object, not a nested one.
+        let json = serde_json::to_value(&state).expect("json");
+        assert_eq!(json["active"], true);
+        assert_eq!(json["title"], "Meet with Andi");
+        assert_eq!(json["started_ms"], 1_700_000_000_000_u64);
+        assert_eq!(json["label"], "Recording — Meet with Andi");
+        assert!(
+            json.get("indicator").is_none(),
+            "the panel's fields are the indicator's, not a wrapper's: {json}"
+        );
     }
 }

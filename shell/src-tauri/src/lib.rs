@@ -130,7 +130,9 @@ pub fn run() {
             displays::list_displays,
             overlay::overlay_cancel,
             overlay::start_region_capture,
-            overlay::capture_region_commit
+            overlay::capture_region_commit,
+            meeting_recorder::meeting_indicator,
+            meeting_recorder::meeting_stop
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

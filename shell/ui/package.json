@@ -8,7 +8,8 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test:motion": "playwright test",
-    "export:tray-icons": "node scripts/export-tray-icons.mjs"
+    "export:tray-icons": "node scripts/export-tray-icons.mjs",
+    "capture:screens": "node scripts/capture-design-screens.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",

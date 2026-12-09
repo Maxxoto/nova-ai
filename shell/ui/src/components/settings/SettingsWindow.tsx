@@ -857,10 +857,21 @@ function HotkeyRow({
   );
 }
 
-export default function SettingsWindow({ reducedMotion = false }: { reducedMotion?: boolean }) {
-  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+export default function SettingsWindow({
+  reducedMotion = false,
+  initialVaultPath = null,
+}: {
+  reducedMotion?: boolean;
+  /** Dev QA (`?vault=<path>`): the harness has no shell to read settings from,
+   *  so a capture can show the row as it stands once a vault is picked. The app
+   *  never passes this — the shell's `get_settings` does. */
+  initialVaultPath?: string | null;
+}) {
+  const [settings, setSettings] = useState<Settings>(() =>
+    initialVaultPath ? { ...DEFAULT_SETTINGS, vault_path: initialVaultPath } : DEFAULT_SETTINGS,
+  );
   /** Latest settings for event handlers, so writes never race a re-render. */
-  const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
+  const settingsRef = useRef<Settings>(settings);
   const [stats, setStats] = useState<CaptureStats | null>(null);
   const [displays, setDisplays] = useState<Display[] | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);

@@ -8,6 +8,8 @@ import { parseRitualStep } from "./components/onboarding/types";
 import type { RitualStep } from "./components/onboarding/types";
 import CaptureOverlay from "./components/overlay/CaptureOverlay";
 import type { OverlaySelection } from "./components/overlay/CaptureOverlay";
+import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
+import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
 import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
@@ -136,6 +138,12 @@ const DEMO_CAPTURE: CaptureInfo = {
 
 const DEMO_TRANSCRIPT = "explain this simply";
 
+/** Dev QA (`?meeting=<title>`): the panel with a call recording. In the app the
+ *  shell sends the words — `MeetingIndicator::label` — and this constant is the
+ *  harness's stand-in, like `DEMO_ANSWER`. The start is fixed so a capture shows
+ *  one moment instead of racing the wall clock. */
+const DEMO_MEETING_STARTED_MS = 1_700_000_000_000;
+
 const GALLERY: { state: PanelState; net: NetState }[] = [
   { state: "thinking", net: "local_only" },
   { state: "streaming", net: "online" },
@@ -243,6 +251,7 @@ export default function App() {
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
+  const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
@@ -254,6 +263,21 @@ export default function App() {
   const timelineView = params.get("view") === "timeline";
   const timelineDemo = timelineView && params.get("demo") === "1";
   const overlaySelection = parseOverlaySelection(params.get("sel"));
+  const meetingTitle = params.get("meeting");
+  const meetingNowParam = params.get("meeting_at");
+  const panelViewMeeting: MeetingState | undefined = meetingTitle
+    ? {
+        ...IDLE_MEETING,
+        active: true,
+        id: "meeting-preview",
+        title: meetingTitle,
+        rule: "Google Meet",
+        started_ms: parseDimension(params.get("meeting_started"), DEMO_MEETING_STARTED_MS),
+        label: `Recording — ${meetingTitle}`,
+      }
+    : undefined;
+  const panelViewMeetingNow = meetingNowParam ? parseDimension(meetingNowParam, Date.now()) : undefined;
+  const vaultParam = params.get("vault");
   const rawStep = params.get("step");
   const onboardingStep: RitualStep = parseRitualStep(rawStep);
   const rawState = params.get("state");
@@ -346,6 +370,7 @@ export default function App() {
     if (!panelView || !isTauri) return;
     let cancelled = false;
     const unlisteners: TauriUnlisten[] = [];
+    let meetingTimer: number | null = null;
     const track = (off: TauriUnlisten) => {
       if (cancelled) off();
       else unlisteners.push(off);
@@ -427,12 +452,29 @@ export default function App() {
           setMode(readPanelMode(p?.mode ?? null));
         }),
       );
+
+      /* R9: the panel shows the meeting the shell is recording. It is read on
+         show and refreshed on the interval a call's clock needs — the shell
+         owns the state, the panel only renders it. */
+      const readMeeting = () => {
+        const pending = invokeTauriAsync("meeting_indicator");
+        pending?.then(
+          (raw) => {
+            if (!cancelled) setLiveMeeting(normalizeMeeting(raw));
+          },
+          () => undefined,
+        );
+      };
+      if (panelView) readMeeting();
+      if (panelView && !meetingTimer) meetingTimer = window.setInterval(readMeeting, 5000);
     };
     void start();
     return () => {
       cancelled = true;
       for (const off of unlisteners) off();
       unlisteners.length = 0;
+      if (meetingTimer !== null) window.clearInterval(meetingTimer);
+      meetingTimer = null;
     };
   }, [panelView, isTauri]);
 
@@ -447,6 +489,16 @@ export default function App() {
   const pttCancel = () => {
     pttHeldRef.current = false;
     invokeTauriAsync("voice_ask_cancel");
+  };
+
+  /* R9: the panel's stop control, the same stop ⌥⇧D performs. The answer is the
+     state after the stop, so the band redraws from the shell, not from a guess. */
+  const stopMeeting = () => {
+    const pending = invokeTauriAsync("meeting_stop");
+    pending?.then(
+      (raw) => setLiveMeeting(normalizeMeeting(raw)),
+      (error) => console.warn("ruoxi: meeting stop refused", error),
+    );
   };
 
   /* Adopt the mode locally first (so the disc swaps instantly), then ask the
@@ -520,6 +572,9 @@ export default function App() {
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
+          meeting={isTauri ? liveMeeting : panelViewMeeting}
+          meetingNow={isTauri ? undefined : panelViewMeetingNow}
+          onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}
           onPttStop={isTauri ? pttStop : undefined}
@@ -609,7 +664,7 @@ export default function App() {
   if (settingsView) {
     return (
       <div className="min-h-screen bg-background">
-        <SettingsWindow reducedMotion={reducedMotion} />
+        <SettingsWindow reducedMotion={reducedMotion} initialVaultPath={vaultParam} />
       </div>
     );
   }
