@@ -23,6 +23,7 @@ depends: []
 | --- | --- | --- |
 | `feature` | the filename | Feature slug used in evidence paths |
 | `surface` | — (required) | The desktop surface the work serves: `shell`, `ui`, `sidecar` or `harness`. A PRD naming anything else is refused by `prd-check` and never queued — see *Scope* in `~/.orca/automations/nova-ai-loop/LOOP.md` |
+| `visual` | on for `surface: ui`, off otherwise | Whether the PRD has to carry an image of the change: a `## Visual` section embedding a picture under `docs/`, plus one requirement whose `Gate:` asserts that file (`test -s`). `prd-check` refuses a visual PRD without both |
 | `branch` | `feat/<filename>` | The branch the loop works on |
 | `base` | `stage` | The branch the feature branch is cut from, and the PR target |
 | `order` | `0` | Lower runs first |
@@ -53,6 +54,10 @@ researches one gap and writes a new PRD for review.
 - Every requirement cites the problem it removes (`Serves:`).
 - The problem quotes evidence — a `file:line`, a command and its output, or a document
   line. A problem nobody has observed is an assumption, and it says so.
+- A PRD for a change the user can see carries an image of it. `surface: ui` is visual by
+  default; another surface opts in with `visual: true`. The image is embedded in
+  `## Visual` from `docs/`, and a requirement's `Gate:` asserts the file, so the change is
+  shown and not described. `prd-check` refuses a visual PRD that has neither.
 - No version numbers. Use `### History` bullets.
 - One feature per document. If the solution needs "and also", split the file.
 
