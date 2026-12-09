@@ -60,8 +60,15 @@ class ErrorCode(IntEnum):
 
 
 class AskParams(BaseModel):
-    """Params for ``session.ask``."""
+    """Params for ``session.ask``.
+
+    ``selection`` is the text the user had selected in the app they captured,
+    read by the shell when the ask went out (R4 of
+    ``docs/prd/write-the-answer-in-place.md``). It is the text the answer
+    rewrites, so it travels as context, not as part of the question.
+    """
 
     transcript: str = Field(min_length=1)
     capture_ids: list[str] = Field(default_factory=list)
     mode: Literal["ask", "save"] = "ask"
+    selection: str | None = None

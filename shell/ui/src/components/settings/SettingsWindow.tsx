@@ -521,7 +521,10 @@ const PERMISSION_ROWS: { kind: PermissionKind; name: string; help: string }[] = 
   {
     kind: "accessibility",
     name: "Accessibility",
-    help: "Global hotkeys only. Ruoxi never clicks or types.",
+    /* The write path (R2–R7) puts answers back into the captured app, so the
+       row says that instead of the old "hotkeys only" line — the permission's
+       real cost is the one thing this row has to be honest about. */
+    help: "Writes answers back into the app you captured, and global hotkeys.",
   },
 ];
 

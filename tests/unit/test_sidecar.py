@@ -1344,3 +1344,47 @@ def test_digest_under_cap_unchanged() -> None:
         got = asyncio.run(_server_with_digest(fixture)._memory_digest())
         assert got == fixture, f"a digest that fits must be byte-identical: {len(fixture)} chars"
         assert "truncated" not in got
+
+
+def test_selection_reaches_the_model_as_rewrite_context() -> None:
+    """R4: the text the shell read from the user's selection is ask context.
+
+    The shell sends it beside the transcript on ``session.ask``
+    (``ask_params``); the brain has to put it in front of the model, or the
+    answer cannot be the rewrite the shell is about to write back.
+    """
+    import asyncio
+
+    from app.interfaces.sidecar.envelopes import AskParams
+    from app.interfaces.sidecar.server import SidecarServer
+
+    server = SidecarServer.__new__(SidecarServer)
+    server._turns = []
+
+    async def digest() -> str:
+        return ""
+
+    server._memory_digest = digest  # type: ignore[method-assign]
+
+    messages = asyncio.run(
+        server._build_messages(
+            AskParams(transcript="make this a doc comment", selection="let x = 1;")
+        )
+    )
+    parts = [
+        part for part in messages[1]["content"]  # type: ignore[index]
+        if part.get("type") == "text"
+    ]
+    assert parts[0] == {"type": "text", "text": "make this a doc comment"}, (
+        "the question itself is unchanged"
+    )
+    assert len(parts) == 2, f"the selection travels beside the question, got {parts}"
+    assert "let x = 1;" in str(parts[1]["text"])
+
+    # An ask without a selection adds nothing: no empty context block.
+    plain = asyncio.run(server._build_messages(AskParams(transcript="what is this")))
+    plain_parts = [
+        part for part in plain[1]["content"]  # type: ignore[index]
+        if part.get("type") == "text"
+    ]
+    assert plain_parts == [{"type": "text", "text": "what is this"}]

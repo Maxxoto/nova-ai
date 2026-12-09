@@ -36,6 +36,10 @@ pub struct CurrentCapture {
     /// `width / scale` — see [`CurrentCapture::cg_rect`].
     pub scale: f64,
     pub display_id: String,
+    /// The captured window's process id — the application this ask's answer
+    /// would be written back into. `None` when the capture path never learned
+    /// one (region, fullscreen, the system picker) or the record predates it.
+    pub target_pid: Option<u32>,
 }
 
 impl CurrentCapture {
@@ -187,10 +191,16 @@ pub fn set_current_capture(record: &CaptureRecord, origin: (f64, f64)) {
         origin_y: origin.1,
         scale: record.scale,
         display_id: record.display_id.clone(),
+        target_pid: record.target_pid,
     });
 }
 
 pub fn clear_current_capture() {
+    // The selection a rewrite would replace belongs to this capture; a
+    // dismissed panel must not leave a range for the next answer to overwrite,
+    // and the span ⌘Z would select belongs to it just as much.
+    crate::insert::clear_pending_selection();
+    crate::insert::clear_undo_point();
     *capture_slot() = None;
 }
 
@@ -201,8 +211,27 @@ pub fn current_capture() -> Option<CurrentCapture> {
 /// `session.ask` params: the current capture id when one is set, `[]` when
 /// the panel has none (RFC-0002: an unscoped ask is still a valid ask).
 pub fn ask_params(transcript: &str) -> Value {
+    // R4: what the user has selected in the captured app is this ask's context,
+    // and the range the answer will replace. A read that fails costs the
+    // rewrite, not the ask.
+    let selection = current_capture()
+        .as_ref()
+        .and_then(crate::insert::read_selection_for_ask);
+    ask_params_with_selection(
+        transcript,
+        selection.as_ref().map(|selected| selected.text.as_str()),
+    )
+}
+
+/// The same params with the selection passed in, so the shape is pinned without
+/// a second application on screen.
+pub fn ask_params_with_selection(transcript: &str, selection: Option<&str>) -> Value {
     let capture_ids: Vec<String> = current_capture().map(|c| vec![c.id]).unwrap_or_default();
-    json!({ "transcript": transcript, "capture_ids": capture_ids })
+    let mut params = json!({ "transcript": transcript, "capture_ids": capture_ids });
+    if let Some(selection) = selection {
+        params["selection"] = json!(selection);
+    }
+    params
 }
 
 fn recorder_slot() -> std::sync::MutexGuard<'static, Option<crate::voice::Recording>> {
@@ -433,6 +462,8 @@ mod tests {
             retention: "default".to_string(),
             auto: false,
             selection: None,
+            target_pid: None,
+            insertion: None,
         }
     }
 
@@ -475,6 +506,28 @@ mod tests {
         clear_current_capture();
         assert!(current_capture().is_none());
         assert_eq!(ask_params("hi")["capture_ids"], json!([]));
+    }
+
+    #[test]
+    fn current_capture_carries_the_target_pid() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+
+        let mut window = record("window", 100, 50);
+        window.target_pid = Some(777);
+        set_current_capture(&window, (0.0, 0.0));
+        assert_eq!(
+            current_capture().expect("capture is set").target_pid,
+            Some(777),
+            "an ask addresses the pid the capture recorded"
+        );
+
+        // A capture with no window behind it keeps `None` all the way here, so
+        // the write path has to refuse instead of falling back to frontmost.
+        set_current_capture(&record("region", 1, 1), (0.0, 0.0));
+        assert_eq!(current_capture().expect("capture is set").target_pid, None);
+
+        clear_current_capture();
     }
 
     #[test]

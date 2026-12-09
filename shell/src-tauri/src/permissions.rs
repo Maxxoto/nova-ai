@@ -32,6 +32,14 @@ pub fn pane_for(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether this process is trusted for Accessibility right now. The write path
+/// asks this instead of letting the panel guess, and the answer decides whether
+/// the panel offers Insert or Copy (R7 of
+/// `docs/prd/write-the-answer-in-place.md`).
+pub fn accessibility_granted() -> bool {
+    platform::status().accessibility
+}
+
 #[tauri::command]
 pub fn open_privacy_pane(kind: String) -> Result<(), String> {
     let pane = pane_for(&kind).ok_or_else(|| format!("unknown privacy pane kind: {kind}"))?;

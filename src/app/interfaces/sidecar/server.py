@@ -644,6 +644,19 @@ class SidecarServer:
         self, params: AskParams, memory_hits: list[dict[str, object]] | None = None
     ) -> list[dict[str, object]]:
         content: list[dict[str, object]] = [{"type": "text", "text": params.transcript}]
+        # A rewrite ask carries the text the shell read from the user's
+        # selection: the model has to see it to answer with its replacement.
+        if params.selection and params.selection.strip():
+            content.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "The user selected this text in the app they are looking at. "
+                        "Answer with the replacement text only, ready to be written "
+                        "over the selection:\n\n" + params.selection
+                    ),
+                }
+            )
         records: list[dict[str, object]] = []
         for capture_id in params.capture_ids:
             record = await self._lookup_capture_record(capture_id)
