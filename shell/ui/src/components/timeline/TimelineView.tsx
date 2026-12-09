@@ -18,8 +18,13 @@ import type { CaptureRow, CaptureStats } from "./format";
 
 /* ── wire commands (backend contract; every call is guarded by tauri.ts) ── */
 const LOAD_LIMIT = 1000;
-const THUMB_LIMIT = 40;
+/* Only the newest few cards get pixels; each one is a multi-megabyte PNG the
+   backend has to decode, so a burst of forty used to stall the window. */
+const THUMB_LIMIT = 12;
 const THUMB_MAX_PX = 480;
+/* Cards mounted at once. A thousand captures in the DOM took seconds to lay
+   out; the rest arrive on request. */
+const RENDER_STEP = 60;
 
 /** Focus-visible ring per DESIGN.md — 2px primary, offset 2. */
 const FOCUS_RING =
@@ -240,6 +245,7 @@ export default function TimelineView({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [shown, setShown] = useState(RENDER_STEP);
   const requestedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -299,7 +305,12 @@ export default function TimelineView({
     });
   }, [rows, trimmed]);
 
-  const groups = useMemo(() => groupByDay(filtered), [filtered]);
+  useEffect(() => {
+    setShown(RENDER_STEP);
+  }, [query, reloadKey]);
+
+  const visible = useMemo(() => filtered.slice(0, shown), [filtered, shown]);
+  const groups = useMemo(() => groupByDay(visible), [visible]);
 
   /* Thumbnails: only the newest THUMB_LIMIT matching cards ever fetch pixels;
      the rest keep the placeholder, and the line below says so plainly. */
@@ -307,20 +318,31 @@ export default function TimelineView({
   const thumbSignature = thumbTargets.join(",");
   useEffect(() => {
     if (demo || !isTauri) return;
-    for (const id of thumbTargets) {
-      if (requestedRef.current.has(id)) continue;
-      requestedRef.current.add(id);
-      const pending = invokeTauriAsync("capture_thumbnail", { captureId: id, maxPx: THUMB_MAX_PX });
-      if (!pending) continue;
-      pending.then(
-        (raw) => {
+    let active = true;
+    const wanted = thumbTargets.filter((id) => !requestedRef.current.has(id));
+    if (wanted.length === 0) return;
+    /* One at a time: twelve decodes in parallel saturated every core and made
+       the window stutter worse than the wait. */
+    (async () => {
+      for (const id of wanted) {
+        if (!active) return;
+        requestedRef.current.add(id);
+        const pending = invokeTauriAsync("capture_thumbnail", { captureId: id, maxPx: THUMB_MAX_PX });
+        if (!pending) continue;
+        try {
+          const raw = await pending;
+          if (!active) return;
           if (typeof raw === "string" && raw.startsWith("data:image/")) {
             setThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: raw }));
           }
-        },
-        () => undefined,
-      );
-    }
+        } catch {
+          /* a deleted capture or a failed decode keeps the placeholder */
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [thumbTargets, thumbSignature, demo, isTauri]);
 
   const handleConfirmDelete = () => {
@@ -441,6 +463,15 @@ export default function TimelineView({
                 </div>
               </section>
             ))}
+            {filtered.length > visible.length ? (
+              <button
+                type="button"
+                onClick={() => setShown((n) => n + RENDER_STEP)}
+                className={`${SECONDARY_BUTTON} self-center`}
+              >
+                Show {Math.min(RENDER_STEP, filtered.length - visible.length)} more of {filtered.length}
+              </button>
+            ) : null}
           </>
         )}
       </div>
