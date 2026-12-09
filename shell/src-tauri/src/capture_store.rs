@@ -152,6 +152,29 @@ pub struct DeletedCaptures {
     pub removed: usize,
 }
 
+/// What a trim removed: the ids it deleted, oldest first, and the bytes their
+/// images held before they went. Summed from the sizes the plan already reads,
+/// so a caller can say what a trim took without touching the store again.
+///
+/// Empty means a trim that selected nothing: a store still under its cap, or an
+/// insert that wrote nothing because the image was already there.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Trimmed {
+    pub capture_ids: Vec<String>,
+    pub bytes: u64,
+}
+
+/// What one insert did: the record it stored (or the duplicate it found),
+/// whether the store gained a capture, and what the trim that ran on the way
+/// removed — RFC-0003 §4.7's "tray notification when trimming", handed to the
+/// caller that can raise it.
+#[derive(Debug, Clone)]
+pub struct InsertOutcome {
+    pub record: CaptureRecord,
+    pub created: bool,
+    pub trimmed: Trimmed,
+}
+
 pub struct CaptureStore {
     conn: Mutex<Connection>,
     root: PathBuf,
@@ -213,8 +236,11 @@ impl CaptureStore {
     }
 
     /// Stores the image + sidecar; exact-sha256 duplicates return the existing
-    /// record with `created = false` (RFC-0003 §4.8).
-    pub fn insert(&self, new: &NewCapture) -> Result<(CaptureRecord, bool)> {
+    /// record with `created = false` and an empty trim report (RFC-0003 §4.8).
+    /// A new capture trims to the retention policy on the way in and reports
+    /// what that trim removed beside the record — the insert is the only moment
+    /// a trim can run, so it is the only caller that can say a trim happened.
+    pub fn insert(&self, new: &NewCapture) -> Result<InsertOutcome> {
         let sha = hash_hex(&new.image);
         let conn = self.conn.lock().unwrap();
         let existing: Option<CaptureRecord> = conn
@@ -226,7 +252,11 @@ impl CaptureStore {
             )
             .optional()?;
         if let Some(record) = existing {
-            return Ok((record, false));
+            return Ok(InsertOutcome {
+                record,
+                created: false,
+                trimmed: Trimmed::default(),
+            });
         }
 
         let capture_id = format!("cap_{}", Ulid::generate());
@@ -285,8 +315,12 @@ impl CaptureStore {
         // moment a trim cannot race a question about a capture: everything the
         // policy selects goes now, and the capture just written never does.
         let policy = self.policy();
-        self.trim_locked(&conn, policy, record.ts, Some(&record.capture_id))?;
-        Ok((record, true))
+        let trimmed = self.trim_locked(&conn, policy, record.ts, Some(&record.capture_id))?;
+        Ok(InsertOutcome {
+            record,
+            created: true,
+            trimmed,
+        })
     }
 
     /// The policy this store trims to on every insert.
@@ -405,7 +439,8 @@ impl CaptureStore {
     /// agree on what "old" means; the quota pass needs no clock at all.
     pub fn trim(&self, policy: RetentionPolicy, now_ms: u64) -> Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
-        self.trim_locked(&conn, policy, now_ms, None)
+        let trimmed = self.trim_locked(&conn, policy, now_ms, None)?;
+        Ok(trimmed.capture_ids)
     }
 
     /// `keep` is the capture that must survive the plan — the one `insert` just
@@ -416,7 +451,7 @@ impl CaptureStore {
         policy: RetentionPolicy,
         now_ms: u64,
         keep: Option<&str>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Trimmed> {
         // Oldest first, so the plan `plan_trim` returns is already in the order
         // a caller wants to report: the captures that outlived their reason go
         // first.
@@ -445,15 +480,22 @@ impl CaptureStore {
             .filter(|id| keep != Some(id.as_str()))
             .collect();
 
+        let mut removed = Trimmed::default();
+
         for id in &plan {
-            if let Some(record) = records.iter().find(|record| &record.capture_id == id) {
-                let abs = self.root.join(&record.path);
+            // The plan is built from `records`, so the size that paid for this
+            // deletion is already in hand: the report costs no extra read, and
+            // it is taken before the file goes.
+            if let Some(index) = records.iter().position(|record| &record.capture_id == id) {
+                let abs = self.root.join(&records[index].path);
+                removed.bytes += sizes[index];
                 let _ = fs::remove_file(abs.with_extension("json"));
                 let _ = fs::remove_file(&abs);
             }
             conn.execute("DELETE FROM captures WHERE capture_id = ?1", params![id])?;
+            removed.capture_ids.push(id.clone());
         }
-        Ok(plan)
+        Ok(removed)
     }
 }
 
@@ -905,7 +947,9 @@ mod tests {
             auto: false,
             selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
         };
-        let (record, created) = store.insert(&new).expect("insert");
+        let InsertOutcome {
+            record, created, ..
+        } = store.insert(&new).expect("insert");
         assert!(created);
 
         let found = store
@@ -928,7 +972,9 @@ mod tests {
     fn a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
-        let (record, created) = store
+        let InsertOutcome {
+            record, created, ..
+        } = store
             .insert(&NewCapture {
                 scope: Scope::Region,
                 ts_ms: 1_758_211_353_000,
@@ -1007,7 +1053,9 @@ mod tests {
     fn the_pin_command_answers_an_unknown_capture() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
-        let (record, created) = store
+        let InsertOutcome {
+            record, created, ..
+        } = store
             .insert(&NewCapture {
                 scope: Scope::Region,
                 ts_ms: 1_758_211_353_000,
@@ -1076,7 +1124,9 @@ mod tests {
     fn a_pin_survives_a_rebuild_from_the_sidecars() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
-        let (record, created) = store
+        let InsertOutcome {
+            record, created, ..
+        } = store
             .insert(&NewCapture {
                 scope: Scope::Window,
                 ts_ms: 1_758_211_353_000,
@@ -1220,7 +1270,7 @@ mod tests {
                 auto: false,
                 selection: None,
             };
-            store.insert(&new).expect("insert").0
+            store.insert(&new).expect("insert").record
         };
         let oldest = insert(1_000, b"one");
         let middle = insert(2_000, b"twoo");
@@ -1290,7 +1340,7 @@ mod tests {
                 auto: false,
                 selection: None,
             };
-            store.insert(&new).expect("insert").0
+            store.insert(&new).expect("insert").record
         };
         let first = insert(1_000, b"one");
         let second = insert(2_000, b"two");
@@ -1314,7 +1364,7 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let captures = CaptureStore::open(dir.path()).expect("open");
-        let (record, _) = captures
+        let InsertOutcome { record, .. } = captures
             .insert(&NewCapture {
                 scope: Scope::Region,
                 ts_ms: 1_758_211_353_000,
@@ -1540,7 +1590,7 @@ mod tests {
                 auto: false,
                 selection: None,
             };
-            store.insert(&new).expect("insert").0
+            store.insert(&new).expect("insert").record
         };
 
         // Ten bytes in, ten bytes more, against a fifteen byte cap: the insert
@@ -1606,6 +1656,79 @@ mod tests {
     }
 
     #[test]
+    fn an_insert_reports_what_its_trim_removed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert")
+        };
+
+        // Ten bytes in against a fifteen byte cap fits, so the first insert
+        // deletes nothing and says so.
+        store.set_policy(RetentionPolicy {
+            window_days: None,
+            quota_bytes: 15,
+        });
+        let first = insert(1_000, b"0123456789");
+        assert!(first.created, "the first capture is new");
+        assert_eq!(
+            first.trimmed,
+            Trimmed::default(),
+            "an insert whose trim selects nothing reports nothing"
+        );
+
+        // The second takes the store over the cap, so the first pays for it:
+        // the insert that deleted it is the one that can report it, and it must.
+        let second = insert(2_000, b"abcdefghij");
+        assert_eq!(
+            second.trimmed.capture_ids,
+            vec![first.record.capture_id.clone()],
+            "the ids the trim removed come back beside the record, oldest first"
+        );
+        assert_eq!(
+            second.trimmed.bytes, 10,
+            "and the bytes those images held, so the report can be read without the store"
+        );
+
+        // The same image again is a duplicate: nothing is written, no trim runs,
+        // and the report is empty rather than stale.
+        let duplicate = insert(3_000, b"abcdefghij");
+        assert!(!duplicate.created, "an exact duplicate is not a new capture");
+        assert_eq!(
+            duplicate.trimmed,
+            Trimmed::default(),
+            "a duplicate insert trims nothing and reports nothing"
+        );
+
+        // Room to spare: the insert trims nothing, and still reports the record.
+        store.set_policy(RetentionPolicy {
+            window_days: None,
+            quota_bytes: u64::MAX,
+        });
+        let third = insert(4_000, b"one more");
+        assert!(third.created, "a new image is a new capture");
+        assert_eq!(
+            third.trimmed,
+            Trimmed::default(),
+            "a store under its cap reports an empty trim, not the last one"
+        );
+    }
+
+    #[test]
     fn an_insert_time_trim_keeps_the_pinned_capture() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
@@ -1624,7 +1747,7 @@ mod tests {
                 auto: false,
                 selection: None,
             };
-            store.insert(&new).expect("insert").0
+            store.insert(&new).expect("insert").record
         };
         let image = |record: &CaptureRecord| dir.path().join(&record.path);
         let holds = |record: &CaptureRecord| {

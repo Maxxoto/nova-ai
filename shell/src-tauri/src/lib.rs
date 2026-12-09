@@ -405,7 +405,7 @@ fn capture_worker(
                 // store schema has no x/y): CG top-left points for placement.
                 let origin = (cap.origin_x, cap.origin_y);
                 match store.insert(&capture::to_new_capture(cap)) {
-                    Ok((record, created)) => {
+                    Ok(capture_store::InsertOutcome { record, created, .. }) => {
                         // Scope the panel to this capture before the raise reads it
                         // (the raise is async; show-before-set raced the placement).
                         ask::set_current_capture(&record, origin);

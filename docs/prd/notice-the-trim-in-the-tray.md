@@ -172,10 +172,10 @@ commit, so the design lists the item the menu builds.
 
 ## 3. Requirements
 
-- [ ] R1 — When an insert's trim removes captures, `CaptureStore::insert` shall
+- [x] R1 — When an insert's trim removes captures, `CaptureStore::insert` shall
   return them beside the record and `created` — the ids oldest first and the
   bytes their images held; when the policy selects nothing, or the insert is an
-  exact duplicate, the report shall be empty.
+  exact duplicate, the report shall be empty. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R1.md
   - Serves: the report the insert computes and drops.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_reports_what_its_trim_removed` → `1 passed`
 - [ ] R2 — `CaptureStore::trim` shall keep returning the ids it removed, oldest
@@ -221,6 +221,11 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 
 ## 5. History
 
+- 2026-12-09 — R1 ticked: `insert` returns `InsertOutcome { record, created, trimmed }`
+  and `trim_locked` returns `Trimmed { capture_ids, bytes }`, summed from the sizes
+  the plan already read; `trim` maps the report back to `Vec<String>` so the delete
+  path is unchanged. Both capture routes read the outcome's fields only — nothing
+  raises the report until R4.
 - 2026-12-09 — PRD written: RFC-0003:133's "tray notification when trimming"
   is the last unbuilt clause of §4.7, deferred by `trim-the-capture-store` and
   again by `pin-a-capture-against-the-trim`; `insert` computes the report and

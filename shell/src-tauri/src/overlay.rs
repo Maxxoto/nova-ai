@@ -399,7 +399,7 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
     // A region capture is an insert like any other: it trims to the retention
     // policy the person configured, read now rather than at app start.
     store.set_policy(crate::settings::load(app).retention_policy());
-    let (record, _created) = store
+    let crate::capture_store::InsertOutcome { record, .. } = store
         .insert(&crate::capture::to_new_capture(captured))
         .map_err(|e| e.to_string())?;
 
