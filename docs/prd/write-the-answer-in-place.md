@@ -85,10 +85,11 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-09/write-the-answer-in-place/R1.md
   - Serves: "the target is already known and thrown away".
   - Gate: `cd shell/src-tauri && cargo test --lib target_pid_survives_the_capture_record` → `1 passed`
-- [ ] R2 — When the user presses ⌘⏎ on a finished answer, the shell shall write
+- [x] R2 — When the user presses ⌘⏎ on a finished answer, the shell shall write
   the answer into the focused text element of the pid captured at `begin_ask`,
   and shall never resolve the target from the frontmost application at insert
   time.
+  · evidence: docs/evidence/2026-12-09/write-the-answer-in-place/R2.md
   - Serves: the retype.
   - Gate: `cd shell/src-tauri && cargo test --lib insert_targets_the_captured_pid_not_the_frontmost_app` → `1 passed`
 - [ ] R3 — When the Accessibility path cannot write (no focused element, no
@@ -157,3 +158,7 @@ runs `cd shell/ui && pnpm build`.
   `CaptureRecord` → `CurrentCapture`, indexed and rebuilt from the sidecar, with a
   migration for indexes written before it; a path that never learns a pid stores
   `None` instead of guessing.
+- 2026-12-09 — R2 done: ⌘⏎ writes the finished answer into the focused text element
+  of the pid the capture recorded, through `AXSelectedText`, released through a
+  `Drop`-wrapped `AXUIElementRef`; a capture with no pid is refused, never
+  resolved from the frontmost application, and an empty answer is never written.

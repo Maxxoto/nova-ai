@@ -20,6 +20,7 @@ export type ResultPanelProps = {
   onEscape?: () => boolean;
   onCollapse?: () => void;
   onRetry?: () => void;
+  onInsert?: (answer: string) => void;
   onPttStart?: () => void;
   onPttStop?: () => void;
   onPttCancel?: () => void;
@@ -38,6 +39,7 @@ export default function ResultPanel({
   onEscape,
   onCollapse,
   onRetry,
+  onInsert,
   onPttStart,
   onPttStop,
   onPttCancel,
@@ -122,6 +124,21 @@ export default function ResultPanel({
     },
     [],
   );
+
+  /* ⌘⏎ writes the finished answer back into the app the capture came from.
+     The shell resolves the target from the capture it holds — never from what
+     is frontmost — so the panel only says "this text, now". */
+  useEffect(() => {
+    if (!onInsert) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
+      if (state !== "complete" || !answer || !answer.trim()) return;
+      e.preventDefault();
+      onInsert(answer);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onInsert, state, answer]);
 
   /* The whole card is a drag surface; controls inside (buttons, the pill)
      must keep their clicks, so the drag only begins off-controls. */

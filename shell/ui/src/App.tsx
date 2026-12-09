@@ -546,6 +546,19 @@ export default function App() {
                 }
               : undefined
           }
+          onInsert={
+            isTauri
+              ? (text) => {
+                  /* The shell addresses the write from the capture it holds, so
+                     a refusal (no captured pid, no focused field) arrives here
+                     as a reason object instead of an exception. R3–R7 give it
+                     a visible home in the panel. */
+                  invokeTauriAsync("insert_answer", { text })?.catch((error) =>
+                    console.warn("ruoxi: insert refused", error),
+                  );
+                }
+              : undefined
+          }
           onDismiss={
             isTauri
               ? () => {
