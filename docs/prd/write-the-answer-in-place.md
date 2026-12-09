@@ -129,9 +129,10 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R8.md
   - Serves: provenance — every other answer in this product cites its capture.
   - Gate: `cd shell/src-tauri && cargo test --lib insertion_records_capture_target_and_method` → `1 passed`
-- [ ] R9 — While the panel is moving text, it shall not activate itself or alter
+- [x] R9 — While the panel is moving text, it shall not activate itself or alter
   any other window: after an insertion the frontmost application and the focused
   element shall be unchanged from before it.
+  · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R9.md
   - Serves: `README.md:48` — "never takes keyboard focus from what you are doing".
   - Gate: `cd shell/src-tauri && cargo test --lib insertion_does_not_activate_the_panel` → `1 passed`
 
@@ -221,3 +222,15 @@ runs `cd shell/ui && pnpm build`.
   records after the write and logs a failure rather than turning a write that
   happened into a refusal; the timeline row now carries `inserted`, so the
   timeline's own read path can say where a capture's answer went.
+- 2026-12-10 — R9 done: the ⌘⏎ path reads the user's focus before the first
+  platform call and again before it returns, over every outcome — the rewrite,
+  the Accessibility write, the clipboard fallback and every refusal. `FocusState`
+  holds the two facts a stolen focus changes: the frontmost application's pid and
+  the pid that owns the focused element (our own when the panel's non-activating
+  window carries the keyboard), both read from the system-wide element without
+  raising anything. `keep_focus` compares them; an unchanged pair asks the window
+  server for nothing, a changed pair is repaired through `FocusAnchor::restore_focus`
+  (`AXFrontmost` on the app that owned the focus) and the repair is read back
+  before it is called done, and a repair that cannot run is a log — never a
+  refusal for text that landed. A session that cannot report its focus restores
+  nothing on a guess.

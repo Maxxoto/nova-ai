@@ -351,6 +351,39 @@ pub trait ClipboardPaste {
     fn restore(&self, previous: ClipboardSnapshot) -> Result<(), String>;
 }
 
+/// Where the user's focus was when an insertion started (R9): the frontmost
+/// application, and the process the focused element belongs to.
+///
+/// Two pids, not one element reference: Accessibility publishes no identity for
+/// a focused element that survives two reads, but it does publish who owns it —
+/// and that is the half a write path can change without the user touching
+/// anything. When the panel raised itself the frontmost app becomes this
+/// process; when it took the keyboard through its non-activating window only
+/// the owner of the focused element moves. Both are visible here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FocusState {
+    /// The application macOS says is frontmost.
+    pub app: u32,
+    /// The application the focused element belongs to — our own pid when the
+    /// panel's webview holds the keyboard.
+    pub focus_owner: u32,
+}
+
+/// Reading and restoring the user's focus without ever taking it (R9). A trait
+/// for the same reason [`AxWriter`] is one: the panel's promise — the frontmost
+/// application and the focused element are where they were after ⌘⏎ — is only
+/// provable if a test can put the focus somewhere and watch the move leave it
+/// there, or put it back.
+pub trait FocusAnchor {
+    /// What has focus right now, in a read that activates nothing. `<None>` when
+    /// the system will not say (no Accessibility trust, no session).
+    fn focus_state(&self) -> Option<FocusState>;
+    /// Give `state` its focus back: raise that application and let it restore
+    /// its own focused element. Only called when an insertion displaced it — the
+    /// panel never asks for its own window to be raised.
+    fn restore_focus(&self, state: &FocusState) -> Result<(), String>;
+}
+
 /// Write `answer` into `target`: Accessibility first, the clipboard when the
 /// app will not take a programmatic write, and a refusal when neither lands.
 /// The target is passed in, never looked up.
@@ -612,6 +645,7 @@ pub fn insert_answer(
         &platform::Writer,
         &platform::Clipboard,
         &platform::SecureKeyboard,
+        &platform::Focus,
         crate::ask::current_capture(),
         &text,
     )?;
@@ -665,6 +699,7 @@ fn insert_text_with(
     writer: &dyn AxWriter,
     clipboard: &dyn ClipboardPaste,
     secure: &dyn SecureInput,
+    focus: &dyn FocusAnchor,
     capture: Option<CurrentCapture>,
     text: &str,
 ) -> Result<Insertion, InsertRefusal> {
@@ -674,6 +709,7 @@ fn insert_text_with(
         writer,
         clipboard,
         secure,
+        focus,
         capture,
         text,
         &mut pending,
@@ -683,7 +719,29 @@ fn insert_text_with(
 
 /// The same shape with the two slots passed in, so a test drives the rewrite and
 /// the undo it records without sharing the module's statics with another test.
+///
+/// The focus is read here, before the first platform call, and checked again
+/// before this returns (R9): the panel moves text, never the user's focus.
 fn insert_text_recording(
+    writer: &dyn AxWriter,
+    clipboard: &dyn ClipboardPaste,
+    secure: &dyn SecureInput,
+    focus: &dyn FocusAnchor,
+    capture: Option<CurrentCapture>,
+    text: &str,
+    pending: &mut Option<PendingTransform>,
+    undo: &mut Option<UndoPoint>,
+) -> Result<Insertion, InsertRefusal> {
+    let focus_before = focus.focus_state();
+    let outcome = insert_text_holding_focus(writer, clipboard, secure, capture, text, pending, undo);
+    keep_focus(focus, focus_before);
+    outcome
+}
+
+/// The write itself: the ask's selection, the target, and the two paths that
+/// carry the text. Split from [`insert_text_recording`] so the focus guard wraps
+/// every outcome — a refusal moves no focus either.
+fn insert_text_holding_focus(
     writer: &dyn AxWriter,
     clipboard: &dyn ClipboardPaste,
     secure: &dyn SecureInput,
@@ -722,6 +780,35 @@ fn insert_text_recording(
                 .map(|landing| undo_point(&insertion, landing, text));
             Ok(insertion)
         }
+    }
+}
+
+/// The panel's promise while it moves text (R9): the frontmost application and
+/// the element that had the user's focus are exactly where they were before the
+/// insertion. Read before the write and again after it — including after a
+/// refusal, which moves nothing either.
+///
+/// A change is repaired by giving the focus back. A repair that cannot run is
+/// logged, never turned into a refusal: the text landed, and the honest thing to
+/// report about a repair is the repair, not the write.
+fn keep_focus(focus: &dyn FocusAnchor, before: Option<FocusState>) {
+    let (Some(before), Some(after)) = (before, focus.focus_state()) else {
+        // A machine that cannot report its focus (no trust, no session) is not
+        // evidence that focus moved, so nothing is put back on a guess.
+        return;
+    };
+    if after == before {
+        return;
+    }
+    eprintln!(
+        "ruoxi: the insertion moved focus from pid {} (element owned by {}) to pid {} (element owned by {}), putting it back",
+        before.app, before.focus_owner, after.app, after.focus_owner
+    );
+    if let Err(detail) = focus.restore_focus(&before) {
+        eprintln!(
+            "ruoxi: could not give pid {} its focus back after an insertion: {detail}",
+            before.app
+        );
     }
 }
 
@@ -799,9 +886,11 @@ fn undo_with(
 #[cfg(target_os = "macos")]
 mod platform {
     use super::{
-        AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, SecureInput, Selection,
+        AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, FocusAnchor, FocusState,
+        SecureInput, Selection,
     };
     use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+    use core_foundation::boolean::CFBoolean;
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::event::{CGEvent, CGEventFlags};
     use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
@@ -837,6 +926,10 @@ mod platform {
         fn AXValueCreate(the_type: u32, value: *const c_void) -> CFTypeRef;
         fn AXValueGetType(value: CFTypeRef) -> u32;
         fn AXValueGetValue(value: CFTypeRef, the_type: u32, value: *mut c_void) -> bool;
+        /// The system-wide element: the one handle that can answer what has
+        /// focus outside this process.
+        fn AXUIElementCreateSystemWide() -> AxUiElementRef;
+        fn AXUIElementGetPid(element: AxUiElementRef, pid: *mut libc::pid_t) -> i32;
     }
 
     const AX_ERROR_SUCCESS: i32 = 0;
@@ -852,6 +945,11 @@ mod platform {
     const AX_SELECTED_TEXT: &str = "AXSelectedText";
     const AX_SELECTED_TEXT_RANGE: &str = "AXSelectedTextRange";
     const AX_FOCUSED_UI_ELEMENT: &str = "AXFocusedUIElement";
+    /// The frontmost application, read from the system-wide element — the one
+    /// attribute that reports whose menu bar is up without asking our own window.
+    const AX_FOCUSED_APPLICATION: &str = "AXFocusedApplication";
+    /// What raises an application again when an insertion displaced it (R9).
+    const AX_FRONTMOST: &str = "AXFrontmost";
     /// `kAXValueCFRangeType` — the type `AXSelectedTextRange` is wrapped in.
     const AX_VALUE_CF_RANGE: u32 = 4;
 
@@ -961,6 +1059,59 @@ mod platform {
 
     /// Whether a password field owns the keyboard right now.
     pub struct SecureKeyboard;
+
+    /// The user's focus, read and — only when an insertion moved it — restored.
+    pub struct Focus;
+
+    impl FocusAnchor for Focus {
+        fn focus_state(&self) -> Option<FocusState> {
+            let system = AxElement(unsafe { AXUIElementCreateSystemWide() });
+            if system.0.is_null() {
+                return None;
+            }
+            let frontmost = copy_element(&system, AX_FOCUSED_APPLICATION).ok()?;
+            let app = owned_pid(&frontmost)?;
+            // The focused element is read from the system-wide element as well,
+            // so it answers even when the panel's own webview carries it — that
+            // is the half of the state a write path steals without activating.
+            let focus_owner = copy_element(&system, AX_FOCUSED_UI_ELEMENT)
+                .ok()
+                .and_then(|element| owned_pid(&element))
+                .unwrap_or(app);
+            Some(FocusState { app, focus_owner })
+        }
+
+        fn restore_focus(&self, state: &FocusState) -> Result<(), String> {
+            let app = app_element(state.focus_owner).map_err(|failure| failure.detail())?;
+            let name = CFString::new(AX_FRONTMOST);
+            let value = CFBoolean::true_value();
+            let status = unsafe {
+                AXUIElementSetAttributeValue(
+                    app.0,
+                    name.as_concrete_TypeRef(),
+                    value.as_CFTypeRef(),
+                )
+            };
+            if status != AX_ERROR_SUCCESS {
+                return Err(format!("AXFrontmost failed with AX error {status}"));
+            }
+            match self.focus_state() {
+                Some(after) if after.focus_owner == state.focus_owner => Ok(()),
+                Some(after) => Err(format!(
+                    "pid {} still owns the focus after it was raised",
+                    after.focus_owner
+                )),
+                None => Err("the focus could not be read back".to_string()),
+            }
+        }
+    }
+
+    /// The pid an element belongs to, or `<None>` when it will not say.
+    fn owned_pid(element: &AxElement) -> Option<u32> {
+        let mut pid: libc::pid_t = 0;
+        let status = unsafe { AXUIElementGetPid(element.0, &mut pid) };
+        (status == AX_ERROR_SUCCESS && pid > 0).then_some(pid as u32)
+    }
 
     impl SecureInput for SecureKeyboard {
         fn is_enabled(&self) -> bool {
@@ -1198,13 +1349,31 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, SecureInput, Selection};
+    use super::{
+        AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, FocusAnchor, FocusState,
+        SecureInput, Selection,
+    };
 
     pub struct Writer;
 
     /// No insertion path exists off macOS (`Writer` refuses every write), so
     /// there is no password field to protect and the flag is never on.
     pub struct SecureKeyboard;
+
+    /// Nothing can be written here, so nothing can move the focus either. A read
+    /// that cannot see the session's focus is `<None>` — never a guess that
+    /// makes the guard raise an application.
+    pub struct Focus;
+
+    impl FocusAnchor for Focus {
+        fn focus_state(&self) -> Option<FocusState> {
+            None
+        }
+
+        fn restore_focus(&self, _state: &FocusState) -> Result<(), String> {
+            Err("restoring the focus to another app is macOS-only".to_string())
+        }
+    }
 
     impl SecureInput for SecureKeyboard {
         fn is_enabled(&self) -> bool {
@@ -1716,7 +1885,18 @@ mod tests {
         let clip = FakeClipboard::with_text(EARLIER);
         let secure = FakeSecureInput::enabled();
 
-        match insert_text_with(&writer, &clip, &secure, Some(capture.clone()), "the answer") {
+        let focus = FakeFocus::holding(FocusState {
+            app: CAPTURED,
+            focus_owner: CAPTURED,
+        });
+        match insert_text_with(
+            &writer,
+            &clip,
+            &secure,
+            &focus,
+            Some(capture.clone()),
+            "the answer",
+        ) {
             Err(InsertRefusal::SecureInput { capture_id, pid }) => {
                 assert_eq!(capture_id, "cap-1");
                 assert_eq!(pid, CAPTURED);
@@ -1760,6 +1940,10 @@ mod tests {
             &writer,
             &FakeClipboard::with_text(EARLIER),
             &FakeSecureInput::disabled(),
+            &FakeFocus::holding(FocusState {
+                app: CAPTURED,
+                focus_owner: CAPTURED,
+            }),
             Some(capture.clone()),
             "the answer",
         )
@@ -1794,6 +1978,10 @@ mod tests {
             &writer,
             &FakeClipboard::with_text(EARLIER),
             &secure_off,
+            &FakeFocus::holding(FocusState {
+                app: CAPTURED,
+                focus_owner: CAPTURED,
+            }),
             Some(cap.clone()),
             "the answer",
             &mut pending,
@@ -1857,6 +2045,10 @@ mod tests {
             &writer,
             &FakeClipboard::with_text(EARLIER),
             &secure_off,
+            &FakeFocus::holding(FocusState {
+                app: CAPTURED,
+                focus_owner: CAPTURED,
+            }),
             Some(cap.clone()),
             answer,
             &mut pending,
@@ -1894,6 +2086,10 @@ mod tests {
             &writer,
             &FakeClipboard::with_text(EARLIER),
             &secure_off,
+            &FakeFocus::holding(FocusState {
+                app: CAPTURED,
+                focus_owner: CAPTURED,
+            }),
             Some(cap.clone()),
             "the answer",
             &mut pending,
@@ -2111,6 +2307,188 @@ mod tests {
                 target_app: Some("Safari".to_string()),
                 method: "clipboard".to_string(),
             })
+        );
+    }
+
+    /// The user's focus as the shell reads it around an insertion (R9): the
+    /// frontmost application, and the process the focused element belongs to.
+    /// A test world it can move, and watch being put back.
+    #[derive(Debug, Default)]
+    struct FakeFocus {
+        /// What the world looked like when the insertion started.
+        before: Mutex<Option<FocusState>>,
+        /// What it looks like now. Differs from `before` only when the test is
+        /// simulating a write path that raised the panel.
+        now: Mutex<Option<FocusState>>,
+        /// How many times the focus was read: once before the write, once after.
+        reads: Mutex<usize>,
+        restores: Mutex<Vec<FocusState>>,
+        refuse_restore: Mutex<bool>,
+    }
+
+    impl FakeFocus {
+        /// Nothing moves: the state the insertion starts in is the state it
+        /// ends in.
+        fn holding(state: FocusState) -> Self {
+            let focus = Self::default();
+            *focus.before.lock().expect("before") = Some(state);
+            *focus.now.lock().expect("now") = Some(state);
+            focus
+        }
+
+        /// The world the insertion starts in, and the world a write path that
+        /// raised the panel would leave behind.
+        fn moving(from: FocusState, to: FocusState) -> Self {
+            let focus = Self::holding(from);
+            *focus.now.lock().expect("now") = Some(to);
+            focus
+        }
+
+        fn state(&self) -> Option<FocusState> {
+            *self.now.lock().expect("now")
+        }
+
+        fn reads(&self) -> usize {
+            *self.reads.lock().expect("reads")
+        }
+
+        fn restores(&self) -> Vec<FocusState> {
+            self.restores.lock().expect("restores").clone()
+        }
+    }
+
+    impl FocusAnchor for FakeFocus {
+        fn focus_state(&self) -> Option<FocusState> {
+            let mut reads = self.reads.lock().expect("reads");
+            *reads += 1;
+            // The first read is the snapshot the insertion starts from; every
+            // read after it is the world the write left, which a write path
+            // that raised the panel has already moved.
+            if *reads == 1 {
+                *self.before.lock().expect("before")
+            } else {
+                *self.now.lock().expect("now")
+            }
+        }
+
+        fn restore_focus(&self, state: &FocusState) -> Result<(), String> {
+            if *self.refuse_restore.lock().expect("refuse_restore") {
+                return Err("accessibility permission is not granted".to_string());
+            }
+            self.restores.lock().expect("restores").push(*state);
+            *self.now.lock().expect("now") = Some(*state);
+            Ok(())
+        }
+    }
+
+    /// R9: while the panel is moving text it moves nothing else. The window the
+    /// user was in, and the element that had their focus, are where they were
+    /// after ⌘⏎ — the panel's own window is non-activating and the write path
+    /// never makes it the frontmost application. A write path that did raise it
+    /// is repaired: the focus goes back, and a repair that cannot run is a log,
+    /// not a refusal for text that already landed.
+    #[test]
+    fn insertion_does_not_activate_the_panel() {
+        const CAPTURED: u32 = 4321;
+        const PANEL: u32 = 777;
+
+        // The user is in the captured app: it is frontmost, and the element
+        // that has their focus belongs to it.
+        let user = FocusState {
+            app: CAPTURED,
+            focus_owner: CAPTURED,
+        };
+        // What a panel that activated itself would leave behind.
+        let stolen = FocusState {
+            app: PANEL,
+            focus_owner: PANEL,
+        };
+
+        // 1. The plain path moves no focus: the guard reads it, finds it
+        // unchanged, and asks nothing of the window server.
+        let writer = RecordingAxWriter::default();
+        let clip = FakeClipboard::with_text("earlier");
+        let secure = FakeSecureInput::disabled();
+        let capture = self::capture("cap-1", Some(CAPTURED));
+        let focus = FakeFocus::holding(user);
+
+        insert_text_with(
+            &writer,
+            &clip,
+            &secure,
+            &focus,
+            Some(capture.clone()),
+            "the answer",
+        )
+        .expect("an accessible app takes the write");
+        assert_eq!(
+            focus.reads(),
+            2,
+            "the focus is read once before the write and once after it"
+        );
+        assert_eq!(
+            focus.state(),
+            Some(user),
+            "the frontmost application and the focused element are untouched"
+        );
+        assert!(
+            focus.restores().is_empty(),
+            "nothing moved, so nothing is put back"
+        );
+        assert_eq!(writer.writes(), vec![(CAPTURED, "the answer".to_string())]);
+
+        // 2. A write path that raised the panel does not get to keep the user's
+        // focus: the text still lands in the captured app, and it is given back.
+        let writer = RecordingAxWriter::default();
+        let focus = FakeFocus::moving(user, stolen);
+        let insertion = insert_text_with(
+            &writer,
+            &clip,
+            &secure,
+            &focus,
+            Some(capture.clone()),
+            "the answer",
+        )
+        .expect("the answer lands in the captured app");
+        assert_eq!(
+            insertion.target_pid, CAPTURED,
+            "the text went to the capture, never to the panel"
+        );
+        assert_eq!(writer.writes(), vec![(CAPTURED, "the answer".to_string())]);
+        assert_eq!(
+            focus.restores(),
+            vec![user],
+            "the focus the write displaced is put back where it was"
+        );
+        assert_eq!(
+            focus.state(),
+            Some(user),
+            "the panel is not left frontmost with the user's focus"
+        );
+        assert_ne!(
+            focus.state().map(|state| state.app),
+            Some(PANEL),
+            "the panel's own pid never ends up frontmost"
+        );
+
+        // 3. A repair that cannot run is reported, never turned into a refusal:
+        // the text is in the user's editor either way.
+        let focus = FakeFocus::moving(user, stolen);
+        *focus.refuse_restore.lock().expect("refuse_restore") = true;
+        let writer = RecordingAxWriter::default();
+        let insertion = insert_text_with(
+            &writer,
+            &clip,
+            &secure,
+            &focus,
+            Some(self::capture("cap-1", Some(CAPTURED))),
+            "the answer",
+        )
+        .expect("a write that landed is not a refusal because focus could not be repaired");
+        assert_eq!(insertion.target_pid, CAPTURED);
+        assert!(
+            focus.restores().is_empty(),
+            "a repair that refused is not recorded as one"
         );
     }
 }
