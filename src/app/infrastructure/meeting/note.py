@@ -14,7 +14,7 @@ it is where that line sits in the call.
 Rendering is pure and deterministic — the model is asked once (`MeetingNoteWriter`),
 the citations it answers with are checked against the transcript that exists, and a
 note citing a line nobody heard is refused rather than written. Where the note goes
-(the vault, the daily note, the append) belongs to the writer, which is R7.
+(the vault, the day's note, the append) is `meeting.writer.VaultNoteWriter`.
 """
 
 from __future__ import annotations

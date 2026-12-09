@@ -117,12 +117,13 @@ already uses).
   - Serves: notes a person reads instead of a wall of text.
   - Gate: `uv run pytest -q tests/unit/test_meeting_note.py -k renders_front_matter_and_citations` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R6.md
-- [ ] R7 — When the note lands in a vault that already has a note for that day,
+- [x] R7 — When the note lands in a vault that already has a note for that day,
   the writer shall append under a `## <meeting title>` heading and never
   overwrite an existing file: temp-then-rename, refusing a write outside the
   vault root.
   - Serves: a daily log the user already keeps, not a directory of strangers.
   - Gate: `uv run pytest -q tests/unit/test_meeting_note.py -k appends_to_existing_daily_note` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R7.md
 - [ ] R8 — While a meeting is recording, the tray and the panel shall show it,
   ⌥⇧D shall stop it, and stopping shall keep the partial transcript rather than
   discarding it.
@@ -193,3 +194,10 @@ and R5 land.
   citation to a line the meeting does not have is refused rather than written, and
   `MeetingNoteWriter` is the model seam that reads the transcript once
   (`docs/evidence/2026-12-10/meeting-secretary/R6.md`).
+- 2026-12-10 — R7 done: `meeting.writer.VaultNoteWriter` appends a rendered note into
+  `<vault>/<YYYY-MM-DD>.md` under `## <meeting title>`, leaving what the user wrote that day
+  as a verbatim prefix and contributing the meeting's front matter only to the note that
+  creates the day; the new note is assembled in full, `fsync`ed to a temp file in the vault
+  and `os.replace`d over the target, and a day path that resolves outside the vault or a
+  vault that is not a directory is refused instead of written
+  (`docs/evidence/2026-12-10/meeting-secretary/R7.md`).
