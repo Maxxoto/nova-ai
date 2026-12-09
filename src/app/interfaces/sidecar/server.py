@@ -21,6 +21,10 @@ import time
 import uuid
 from typing import Any, Iterable, TextIO
 
+from app.interfaces.sidecar.annotations import (
+    DRAW_OPS_INSTRUCTIONS,
+    parse_draw_ops,
+)
 from app.interfaces.sidecar.capture_image import for_model as capture_image_for_model
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
@@ -119,6 +123,9 @@ class SidecarServer:
         # both, however many abort paths (stream, tool loop, cancellation) fire.
         self._turn_recorded = False
         self._script_cursor = 0
+        # The draw operations of the turn in flight: the answer's second
+        # channel, emitted beside its text and never inside it.
+        self._draw_ops: list[dict[str, object]] = []
         self._latencies: deque[float] = deque(maxlen=200)
         self._ask_started = 0.0
         self._timing: dict[str, float] = {}
@@ -646,7 +653,8 @@ class SidecarServer:
         content: list[dict[str, object]] = [{"type": "text", "text": params.transcript}]
         # A rewrite ask carries the text the shell read from the user's
         # selection: the model has to see it to answer with its replacement.
-        if params.selection and params.selection.strip():
+        rewrite = bool(params.selection and params.selection.strip())
+        if rewrite:
             content.append(
                 {
                     "type": "text",
@@ -679,6 +687,11 @@ class SidecarServer:
             "Answer in the user's language; when a screenshot is attached, "
             "read it and answer about what matters in it."
         )
+        # The drawing channel is advertised to every answer except a rewrite:
+        # that one is text written back over a selection, so an op block there
+        # would land in the user's own words.
+        if not rewrite:
+            system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
             system = system + "\n\n" + capture_block
@@ -698,6 +711,7 @@ class SidecarServer:
     async def _agent_answer(self, params: AskParams, answer_id: str) -> str | None:
         self._ask_started = time.monotonic()
         self._turn_recorded = False
+        self._draw_ops = []
         self._timing = {"retrieval": 0.0, "tools": 0.0, "llm": 0.0, "steps": 0.0}
         LOG.info(
             "ask %s | transcript=%r captures=%d",
@@ -796,6 +810,17 @@ class SidecarServer:
             if bogus:
                 logging.getLogger(__name__).warning(
                     "stripped %d bogus citation(s) from answer", bogus
+                )
+            # Split the drawing off before the panel sees anything: the prose is
+            # the answer, the block is data for the overlay, and the panel must
+            # not print the JSON as if it were words.
+            drawn = parse_draw_ops(text)
+            text = drawn.text
+            self._draw_ops = [op.to_payload() for op in drawn.ops]
+            if drawn.ops or drawn.dropped:
+                LOG.info(
+                    "ask %s | draw ops=%d dropped=%d",
+                    answer_id, len(drawn.ops), drawn.dropped,
                 )
             await self._stream_text(answer_id, text)
             # Esc means the user rejected this answer: appending it would make
@@ -934,6 +959,8 @@ class SidecarServer:
                         "answer_id": answer_id,
                         "answer": answer,
                         "steps": [],
+                        # R1: the answer's second channel, beside its text.
+                        "draw_ops": self._draw_ops,
                         "aborted": False,
                     },
                 )

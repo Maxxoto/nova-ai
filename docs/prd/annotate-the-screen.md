@@ -72,10 +72,11 @@ second label for it, a shape renderer, and an op schema the model can produce.
 
 ## 3. Requirements
 
-- [ ] R1 — When the model answers with draw operations, the sidecar shall emit
+- [x] R1 — When the model answers with draw operations, the sidecar shall emit
   them as a `draw_ops` array of typed ops (`line`, `arrow`, `circle`, `rect`,
   `label`, `spotlight`) with normalised 0..1 coordinates, a colour token, a
   width token and a lifetime, and shall never emit raw SVG, HTML or pixels.
+  · evidence: docs/evidence/2026-12-10/annotate-the-screen/R1.md
   - Serves: the answer has no spatial channel.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k parses_the_draw_ops` → `1 passed`
 - [ ] R2 — When an op is malformed, out of the 0..1 range, or names a shape
@@ -135,5 +136,8 @@ app once R3 and R4 land.
 
 ## 6. History
 
+- 2026-12-10 — R1: the sidecar parses one `draw` block out of the answer and emits it beside
+the prose as `draw_ops`, six shapes against normalised coordinates; the system prompt advertises
+the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
 - 2026-12-10 — PRD written. Milestone 1.2: the answer gains a channel that can
   point.
