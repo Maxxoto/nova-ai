@@ -2137,6 +2137,8 @@ mod tests {
             ext: "png".to_string(),
             auto: false,
             selection: None,
+            // A thumbnail test writes no window, so there is no pid to write into.
+            target_pid: None,
         };
         let inserted = store.insert(&new).expect("insert").record;
         let thumbs = dir.path().join("thumbnails");
