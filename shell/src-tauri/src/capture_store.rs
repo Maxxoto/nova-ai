@@ -2208,6 +2208,7 @@ mod tests {
             ext: "png".to_string(),
             auto: false,
             selection: None,
+            target_pid: None,
         };
         let inserted = store.insert(&new).expect("insert").record;
         let thumbs = dir.path().join("thumbnails");
