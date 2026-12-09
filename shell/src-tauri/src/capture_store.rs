@@ -476,6 +476,50 @@ impl CaptureStore {
         self.delete_where(Some(day))
     }
 
+    /// Forgets every capture whose `ts` falls inside `day`'s half-open range —
+    /// image, sidecar, index row and cached thumbnails — and leaves every
+    /// capture outside the range exactly where it is, pinned or not.
+    ///
+    /// The `day` column cannot answer this: it is the *UTC* day, so in Jakarta
+    /// every capture taken before 07:00 local sits under the day before the one
+    /// the timeline shows, and a delete keyed on it takes the wrong rows and
+    /// spares the sensitive ones. `ts` is the instant the capture happened, and
+    /// `LocalDay` turns a local day into the range of instants that day holds.
+    pub fn delete_local_day(&self, day: &LocalDay) -> Result<DeletedCaptures> {
+        let conn = self.conn.lock().unwrap();
+        let rows: Vec<(String, String)> = {
+            let mut stmt =
+                conn.prepare("SELECT capture_id, path FROM captures WHERE ts >= ?1 AND ts < ?2")?;
+            let rows = stmt.query_map(params![day.start_ms, day.end_ms], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        self.remove_files(&rows);
+        // The mutex is held across the select and the delete, so no insert can
+        // land between them: the reported ids are exactly the removed rows, and
+        // a capture taken while this ran is not silently swept up.
+        let removed = conn.execute(
+            "DELETE FROM captures WHERE ts >= ?1 AND ts < ?2",
+            params![day.start_ms, day.end_ms],
+        )?;
+        Ok(self.finish_delete(rows, removed))
+    }
+
+    /// How many captures this store holds whose `ts` falls inside `day`'s
+    /// half-open range — the same selection `delete_local_day` removes, so a
+    /// line that says "Forget Today's 7 Captures" named the rows a click takes
+    /// and not a second, drifting count.
+    pub fn count_local_day(&self, day: &LocalDay) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM captures WHERE ts >= ?1 AND ts < ?2",
+            params![day.start_ms, day.end_ms],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     /// Removes the rendered thumbnails of captures that no longer exist.
     ///
     /// A thumbnail is cached by `(capture_id, max_px)` and served without a
@@ -522,23 +566,36 @@ impl CaptureStore {
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             }
         };
-        for (_, rel) in &rows {
-            let _ = fs::remove_file(self.root.join(rel).with_extension("json"));
-            let _ = fs::remove_file(self.root.join(rel));
-        }
+        self.remove_files(&rows);
         // The mutex is held across the select and the delete, so no insert can
         // land between them: the reported ids are exactly the removed rows.
         let removed = match day {
             Some(day) => conn.execute("DELETE FROM captures WHERE day = ?1", params![day])?,
             None => conn.execute("DELETE FROM captures", [])?,
         };
-        let capture_ids: Vec<String> =
-            rows.into_iter().map(|(capture_id, _)| capture_id).collect();
+        Ok(self.finish_delete(rows, removed))
+    }
+
+    /// Removes the image and the JSON sidecar of every row in `rows` before the
+    /// index rows go: a sidecar that outlived its row would come back at the
+    /// next `rebuild_index`, which reads the sidecars as the source of truth.
+    fn remove_files(&self, rows: &[(String, String)]) {
+        for (_, rel) in rows {
+            let _ = fs::remove_file(self.root.join(rel).with_extension("json"));
+            let _ = fs::remove_file(self.root.join(rel));
+        }
+    }
+
+    /// Wraps the ids of a removal and drops their cached thumbnails, so a
+    /// deleted capture leaves nothing a `(capture_id, max_px)` lookup could
+    /// still serve.
+    fn finish_delete(&self, rows: Vec<(String, String)>, removed: usize) -> DeletedCaptures {
+        let capture_ids: Vec<String> = rows.into_iter().map(|(capture_id, _)| capture_id).collect();
         self.remove_thumbnails(&capture_ids);
-        Ok(DeletedCaptures {
+        DeletedCaptures {
             capture_ids,
             removed,
-        })
+        }
     }
 
     /// Forgets every capture `policy` selects: each planned capture loses its
@@ -822,7 +879,99 @@ fn hash_hex(bytes: &[u8]) -> String {
 /// UTC "YYYY-MM-DD" from epoch milliseconds, via the civil-from-days
 /// algorithm (Howard Hinnant, chrono-free).
 fn day_string(ts_ms: u64) -> String {
-    let days = (ts_ms / 86_400_000) as i64;
+    day_string_from_days((ts_ms / 86_400_000) as i64)
+}
+
+/// The local calendar day one instant falls in, with the half-open millisecond
+/// range `[start_ms, end_ms)` that day covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalDay {
+    pub day: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+/// Maps `ts_ms` to the local day it falls in, given the machine's offset from
+/// UTC in seconds east of it (`+25_200` in Jakarta, `-18_000` in New York).
+///
+/// The offset is an argument rather than a clock read, so the answer depends on
+/// the numbers alone: a test and a caller cannot disagree about what "today"
+/// means. Selecting a day from this range is what keeps the delete on the day
+/// the person sees — the `day` column is the UTC day, which is a different day
+/// for every capture taken before the offset passes midnight.
+///
+/// Negative instants are representable (`0` in Jakarta starts at -07:00Z, so its
+/// range starts before the epoch), which is why the range is signed.
+pub fn local_day(ts_ms: u64, offset_secs: i64) -> LocalDay {
+    let offset_ms = offset_secs.saturating_mul(1_000);
+    let local_ms = (ts_ms as i64).saturating_add(offset_ms);
+    let day_index = local_ms.div_euclid(86_400_000);
+    let start_ms = day_index
+        .saturating_mul(86_400_000)
+        .saturating_sub(offset_ms);
+    LocalDay {
+        day: day_string_from_days(day_index),
+        start_ms,
+        end_ms: start_ms.saturating_add(86_400_000),
+    }
+}
+
+/// How many captures the store at `root` holds inside `day` — today's count
+/// for a surface that has no store handle of its own, opened the way every
+/// other control opens it.
+pub fn count_local_day(root: &Path, day: &LocalDay) -> std::result::Result<usize, String> {
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    store.count_local_day(day).map_err(|e| e.to_string())
+}
+
+/// How many captures today holds in the store at `root`, where today is the
+/// local day the machine's own clock and offset fall in — the number a tray
+/// line prints before its click removes it.
+pub fn today_count(root: &Path) -> std::result::Result<usize, String> {
+    let day = local_day(now_ms(), local_utc_offset_secs());
+    count_local_day(root, &day)
+}
+
+/// Epoch milliseconds now, the instant "today" is named from. A clock before
+/// 1970 answers `0` rather than panicking: the day it names is still a day.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The machine's offset from UTC in seconds east of it (`+25_200` in Jakarta),
+/// read through `localtime_r` on the same clock `local_day` is given.
+///
+/// `libc` is already a macOS dependency (RFC-0002's shell is macOS-first), so
+/// this answers the offset with one call and no calendar crate: `local_day`
+/// stays pure arithmetic, and the only untestable part — the system clock — is
+/// one line wide.
+#[cfg(target_os = "macos")]
+pub fn local_utc_offset_secs() -> i64 {
+    // SAFETY: `localtime_r` writes into the `tm` this frame owns and returns it,
+    // or a null pointer on failure, which leaves the zeroed `tm` untouched.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let now = libc::time(std::ptr::null_mut());
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64
+    }
+}
+
+/// Other targets read UTC as local. The shell ships for macOS (RFC-0002 §4.1),
+/// and a fabricated offset would be a second lie on top of the missing clock.
+#[cfg(not(target_os = "macos"))]
+pub fn local_utc_offset_secs() -> i64 {
+    0
+}
+
+/// The civil date of an epoch-day count, by the shift-the-era algorithm
+/// `day_string` has always used: no calendar crate, and the same answer.
+fn day_string_from_days(days: i64) -> String {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -1066,6 +1215,39 @@ pub fn clear_local_store(root: &Path) -> std::result::Result<ClearedStore, Strin
     let memory = crate::memory::MemoryStore::open(root)?;
     let marked_memory = memory.mark_deleted_captures(&deleted.capture_ids)?;
     Ok(ClearedStore {
+        captures: deleted,
+        marked_memory,
+    })
+}
+
+/// What forgetting one local day did: the captures that went, plus how many
+/// memory entries had a ref swept to `[deleted-capture]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForgottenDay {
+    pub captures: DeletedCaptures,
+    pub marked_memory: usize,
+}
+
+/// Forgets one local day and marks the memory refs that named its captures in
+/// one pass — the pair `clear_local_store` does for the whole store, so
+/// "Forgot 7 captures · 2 notes marked" is true when a surface prints it.
+///
+/// The day is the local one the person sees, not the UTC `day` column:
+/// `delete_local_day` selects by `ts` for that reason. The memory store is
+/// opened *after* the delete and only to sweep, and the ids come from the delete
+/// itself, never rebuilt from a file path — a note that named a capture outside
+/// the day is not touched.
+pub fn forget_local_day(
+    root: &Path,
+    day: &LocalDay,
+) -> std::result::Result<ForgottenDay, String> {
+    let captures = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let deleted = captures
+        .delete_local_day(day)
+        .map_err(|e| e.to_string())?;
+    let memory = crate::memory::MemoryStore::open(root)?;
+    let marked_memory = memory.mark_deleted_captures(&deleted.capture_ids)?;
+    Ok(ForgottenDay {
         captures: deleted,
         marked_memory,
     })
@@ -2120,6 +2302,277 @@ mod tests {
         assert_eq!(day_string(86_399_999), "1970-01-01");
         assert_eq!(day_string(86_400_000), "1970-01-02");
     }
+
+    #[test]
+    fn a_local_day_is_the_range_its_timestamps_fall_in() {
+        // 2025-09-17T18:00Z is 01:00 on the 18th in Jakarta: the UTC day the
+        // index stores is the one before the day the timeline shows.
+        const JAKARTA: i64 = 25_200;
+        let instant = 1_758_132_000_000;
+        let day = local_day(instant, JAKARTA);
+        assert_eq!(day.day, "2025-09-18");
+        assert_eq!(day_string(instant), "2025-09-17");
+        assert_eq!(day.start_ms, 1_758_128_400_000);
+        assert_eq!(day.end_ms, 1_758_214_800_000);
+
+        // Half-open: the day owns its first millisecond up to the last, and the
+        // next millisecond belongs to the next day.
+        assert_eq!(local_day(day.start_ms as u64, JAKARTA).day, "2025-09-18");
+        assert_eq!(local_day(day.end_ms as u64 - 1, JAKARTA).day, "2025-09-18");
+        assert_eq!(local_day(day.end_ms as u64, JAKARTA).day, "2025-09-19");
+        assert_eq!(local_day(day.start_ms as u64 - 1, JAKARTA).day, "2025-09-17");
+
+        // Zero offset is UTC, and a day whose local range starts before the
+        // epoch still has a key and a range that holds its instant.
+        assert_eq!(local_day(instant, 0).day, "2025-09-17");
+        let utc_day = local_day(instant, 0);
+        assert_eq!(utc_day.start_ms, 1_758_067_200_000);
+        assert!(utc_day.start_ms <= instant as i64 && (instant as i64) < utc_day.end_ms);
+        assert_eq!(local_day(0, 0).day, "1970-01-01");
+        let epoch_in_jakarta = local_day(0, JAKARTA);
+        assert_eq!(epoch_in_jakarta.day, "1970-01-01");
+        assert_eq!(epoch_in_jakarta.start_ms, -JAKARTA * 1_000);
+        assert!(epoch_in_jakarta.end_ms > 0);
+    }
+    #[test]
+    fn forgetting_a_local_day_spares_the_one_beside_it() {
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: None,
+            };
+            store.insert(&new).expect("insert").record
+        };
+
+        // 2025-09-18 local: 01:00 Jakarta, the day the timeline shows and the
+        // UTC day the index stores disagree about.
+        let day = local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(day.day, "2025-09-18");
+        let before = insert((day.start_ms - 1) as u64, b"yesterday evening");
+        let first = insert(day.start_ms as u64, b"the first minute");
+        let last = insert((day.end_ms - 1) as u64, b"the last minute");
+        let after = insert(day.end_ms as u64, b"tomorrow morning");
+        // A pin is a trim rule, not a shield: a manual delete takes a pinned
+        // capture inside the day, and leaves a pinned one outside it alone.
+        store.set_pinned(&before.capture_id, true).expect("pin outside");
+        store.set_pinned(&first.capture_id, true).expect("pin inside");
+        assert!(dir.path().join(&first.path).with_extension("json").exists());
+
+        let forgotten = store.delete_local_day(&day).expect("forget the day");
+
+        assert_eq!(forgotten.removed, 2, "exactly the day's two captures");
+        let mut reported = forgotten.capture_ids.clone();
+        reported.sort();
+        let mut expected = vec![first.capture_id.clone(), last.capture_id.clone()];
+        expected.sort();
+        assert_eq!(reported, expected, "the ids the call reports are the rows it took");
+
+        for gone in [&first, &last] {
+            assert!(
+                store.lookup(&gone.capture_id).expect("lookup").is_none(),
+                "a capture inside the day leaves no index row"
+            );
+            assert!(
+                !dir.path().join(&gone.path).exists(),
+                "a capture inside the day leaves no image"
+            );
+            assert!(
+                !dir.path().join(&gone.path).with_extension("json").exists(),
+                "a capture inside the day leaves no sidecar"
+            );
+        }
+        for kept in [&before, &after] {
+            assert!(
+                store.lookup(&kept.capture_id).expect("lookup").is_some(),
+                "a capture outside the day keeps its row, pinned or not"
+            );
+            assert!(
+                dir.path().join(&kept.path).exists(),
+                "a capture outside the day keeps its image"
+            );
+            assert!(
+                dir.path().join(&kept.path).with_extension("json").exists(),
+                "a capture outside the day keeps its sidecar"
+            );
+        }
+        let left = store
+            .timeline(&TimelineFilter {
+                limit: 50,
+                ..TimelineFilter::default()
+            })
+            .expect("timeline");
+        assert_eq!(left.len(), 2, "the timeline shows the two the day did not own");
+        assert!(
+            left.iter()
+                .all(|record| record.capture_id == before.capture_id
+                    || record.capture_id == after.capture_id),
+            "the two the day did not own are the two it left"
+        );
+    }
+
+    #[test]
+    fn counting_a_local_day_sees_the_same_rows_it_forgets() {
+        // The count a tray line prints and the rows its click removes have to be
+        // one selection: a count that read the UTC `day` column would promise
+        // three captures and take two.
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            store
+                .insert(&NewCapture {
+                    scope: Scope::Region,
+                    ts_ms: ts,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 40,
+                    h_px: 30,
+                    scale: 2.0,
+                    image: image.to_vec(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert")
+                .record
+        };
+
+        let day = local_day(1_758_132_000_000, JAKARTA);
+        insert((day.start_ms - 1) as u64, b"yesterday evening");
+        insert(day.start_ms as u64, b"the first minute");
+        insert((day.end_ms - 1) as u64, b"the last minute");
+        insert(day.end_ms as u64, b"tomorrow morning");
+
+        assert_eq!(
+            count_local_day(dir.path(), &day).expect("count the day"),
+            2,
+            "only the two instants inside the day are counted"
+        );
+        assert_eq!(
+            store.count_local_day(&day).expect("count from the handle"),
+            2,
+            "the root helper and the handle answer the same count"
+        );
+        let tomorrow = local_day(day.end_ms as u64, JAKARTA);
+        assert_eq!(
+            count_local_day(dir.path(), &tomorrow).expect("count tomorrow"),
+            1,
+            "the day after owns the instant that opens it"
+        );
+
+        store.delete_local_day(&day).expect("forget the day");
+
+        assert_eq!(
+            count_local_day(dir.path(), &day).expect("count after the forget"),
+            0,
+            "the count the line promised is the count the click removed"
+        );
+        assert_eq!(
+            count_local_day(dir.path(), &tomorrow).expect("count tomorrow again"),
+            1,
+            "forgetting today leaves tomorrow alone"
+        );
+    }
+
+    #[test]
+    fn forgetting_a_day_marks_its_memory_refs() {
+        use crate::memory::{MemoryEntry, MemoryStore, MemoryType, DELETED_CAPTURE_REF};
+
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            store
+                .insert(&NewCapture {
+                    scope: Scope::Region,
+                    ts_ms: ts,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 40,
+                    h_px: 30,
+                    scale: 2.0,
+                    image: image.to_vec(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert")
+                .record
+        };
+
+        // 2025-09-18 local in Jakarta, the day the timeline shows.
+        let day = local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(day.day, "2025-09-18");
+        let inside = insert(day.start_ms as u64, b"the bank statement");
+        let beside = insert(day.end_ms as u64, b"the next morning");
+
+        let memory = MemoryStore::open(dir.path()).expect("memory open");
+        let mut note = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# The account\nA fact learned from a capture.".to_string(),
+        );
+        note.origin = "user-save".to_string();
+        note.source_refs = vec![inside.capture_id.clone(), "cap_kept".to_string()];
+        memory.write(&note).expect("write note");
+        let mut other = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Tomorrow\nA fact learned from the day beside it.".to_string(),
+        );
+        other.origin = "user-save".to_string();
+        other.source_refs = vec![beside.capture_id.clone()];
+        memory.write(&other).expect("write other note");
+
+        let forgotten = forget_local_day(dir.path(), &day).expect("forget the day");
+
+        assert_eq!(forgotten.captures.removed, 1, "the day's one capture is gone");
+        assert_eq!(
+            forgotten.captures.capture_ids,
+            vec![inside.capture_id.clone()],
+            "the call reports the rows it took, so a surface can name them"
+        );
+        assert_eq!(
+            forgotten.marked_memory, 1,
+            "the note that cited the day's capture is marked in the same pass"
+        );
+        let after = memory
+            .lookup(&note.id)
+            .expect("lookup")
+            .expect("the note itself survives");
+        assert_eq!(
+            after.source_refs,
+            vec![DELETED_CAPTURE_REF.to_string(), "cap_kept".to_string()],
+            "the forgotten capture's ref becomes the marker, the other ref is untouched"
+        );
+        assert_eq!(after.body, note.body, "the body is still the user's");
+        let kept = memory
+            .lookup(&other.id)
+            .expect("lookup")
+            .expect("the note beside it survives");
+        assert_eq!(
+            kept.source_refs,
+            vec![beside.capture_id],
+            "a note citing a capture outside the day keeps the ref it had"
+        );
+    }
+
     #[test]
     fn delete_all_takes_cached_thumbnails_with_it() {
         let dir = tempfile::tempdir().expect("tempdir");

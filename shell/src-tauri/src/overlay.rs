@@ -408,6 +408,8 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
     // A region capture trims like any other insert, so it raises the same
     // last-trim line the worker does: one report, one place to say it.
     crate::tray::note_trim(app, &trimmed);
+    // And it grows today, so the forget line re-reads the count the same way.
+    crate::tray::refresh_forget_line(app);
 
     // Scope the panel to this capture before the raise reads it, mirroring the
     // capture worker: show-before-set raced the display placement.

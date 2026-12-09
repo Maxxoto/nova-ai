@@ -63,32 +63,37 @@ the tooltip says what went.
 
 ## 3. Requirements
 
-- [ ] R1 — For a given instant and the machine's UTC offset, the shell shall answer the local
+- [x] R1 — For a given instant and the machine's UTC offset, the shell shall answer the local
   day key and the half-open millisecond range that day covers, so a day is selected from the
   timestamps it holds and never from the UTC `day` column.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R1.md
   - Serves: a Jakarta capture saved at 01:00 local sitting under yesterday's UTC day while
     the timeline shows it under today.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_local_day_is_the_range_its_timestamps_fall_in` → `1 passed`
-- [ ] R2 — When the shell forgets a local day, it shall delete exactly the captures whose
+- [x] R2 — When the shell forgets a local day, it shall delete exactly the captures whose
   `ts` falls inside that range — image, sidecar and index row — and leave every capture
   outside the range, pinned or not, untouched.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R2.md
   - Serves: `delete_day`, which exists with a UTC key and no caller that can be trusted.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::forgetting_a_local_day_spares_the_one_beside_it` → `1 passed`
-- [ ] R3 — When a day is forgotten, every memory entry whose `source_refs` named one of its
+- [x] R3 — When a day is forgotten, every memory entry whose `source_refs` named one of its
   captures shall have that ref replaced by `[deleted-capture]` in the same pass, and the call
   shall return what it removed beside how many notes it marked, so the count a surface prints
   is true.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R3.md
   - Serves: a note that keeps citing a capture the person just forgot.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::forgetting_a_day_marks_its_memory_refs` → `1 passed`
-- [ ] R4 — The tray shall carry one line for this, `Forget Today's 7 Captures`, whose title
+- [x] R4 — The tray shall carry one line for this, `Forget Today's 7 Captures`, whose title
   names today's count, and the line shall be enabled only while today holds at least one
   capture, so a click states what it removes and an empty day cannot be forgotten.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R4.md
   - Serves: a tray with no delete-day control, and a delete that would have to guess what it
     takes.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::the_forget_line_names_the_count` → `1 passed`
-- [ ] R5 — When that line is clicked, the tray shall read the day back as empty and its
+- [x] R5 — When that line is clicked, the tray shall read the day back as empty and its
   tooltip shall say what went — `Ruoxi — forgot 7 captures · 2 notes marked` — so the result
   of the click is visible rather than assumed.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R5.md
   - Serves: a destructive click with no feedback, which is indistinguishable from a click
     that did nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::a_forget_reads_back_in_words` → `1 passed`
@@ -117,3 +122,20 @@ are developed against.
 ## 5. History
 
 - 2026-12-09 — PRD written.
+- 2026-12-10 — R1 landed: `local_day` answers the local day key and its half-open range from
+  an instant and an offset, with `day_string` factored onto the same civil-date arithmetic.
+- 2026-12-10 — R2 landed: `delete_local_day` takes exactly the captures whose `ts` falls in the
+  day's half-open range — image, sidecar, index row and thumbnail — and leaves the pinned and
+  unpinned captures outside it alone; the file pass and the thumbnail sweep are shared with
+  `delete_all` / `delete_day` so the three cannot drift.
+- 2026-12-10 — R3 landed: `forget_local_day` pairs the day's delete with the memory sweep
+  `clear_local_store` already ran for the whole store, and returns the removed ids beside how many
+  notes it marked, so a surface can print both counts.
+- 2026-12-10 — R4 landed: the tray carries `Forget Today's N Captures`, counted from the same
+  half-open range the delete selects and refreshed by both insert routes, disabled as
+  `No Captures Today` while the day holds nothing; `local_utc_offset_secs` reads the machine's
+offset once through `localtime_r`, so `local_day` stays pure arithmetic.
+- 2026-12-10 — R5 landed: a click on that line forgets the local day, writes what went on the
+tooltip (`Ruoxi — forgot 7 captures · 2 notes marked`, from `forget_local_day`'s own report) and
+re-reads the line from the store, so the day it just emptied reads `No Captures Today` and can no
+longer be pressed.
