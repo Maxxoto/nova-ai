@@ -1,0 +1,209 @@
+---
+feature: launch-at-login
+branch: feat/launch-at-login
+base: stage
+surface: shell
+order: 80
+depends: []
+---
+
+# Make the launch-at-login switch do what it says
+
+- **Owner:** Maxxoto
+- **Status:** Ready
+- **Refs:** `docs/rfc/RFC-0002-platform-shell.md:70-71` (the promise) and
+  `:121` (onboarding step 4) ·
+  `shell/ui/src/components/onboarding/PreferencesStep.tsx:93` ("All four are
+  also in Settings."), `:102-104` (the switch and its help line) ·
+  `shell/src-tauri/src/settings.rs:157` (the field), `:274` (its default),
+  `:589` (the round-trip assert), `:344` (`set_settings`) ·
+  `shell/src-tauri/src/lib.rs:124` (the setup hook) ·
+  `shell/src-tauri/tauri.conf.json:5` (`com.ruoxi.shell`), `:31`
+  (`minimumSystemVersion` 10.15)
+
+## 1. Problem
+
+RFC-0002 §4.2 promises the app starts with the user's session, and §4.5 makes
+turning that on the fourth step of onboarding:
+
+> - Launch at login: opt-in during onboarding, via the registered platform
+>   mechanism (login-items / Run-key equivalent).
+> — `docs/rfc/RFC-0002-platform-shell.md:70-71`
+
+> 4. Optional: launch at login.
+> — `docs/rfc/RFC-0002-platform-shell.md:121`
+
+Onboarding draws the switch and says what it buys:
+
+```
+$ sed -n '93p;102,104p' shell/ui/src/components/onboarding/PreferencesStep.tsx
+      <p className={`${BODY} mt-2 max-w-[50ch]`}>All four are also in Settings.</p>
+          label="Launch at login"
+          help="Ruoxi waits in the menu bar."
+          control={{ on: values.launch_at_login, onChange: (next) => onToggle("launch_at_login", next) }}
+```
+
+Nothing behind that switch registers anything. `launch_at_login` is a field the
+Rust side stores and never reads:
+
+```
+$ grep -rn "launch_at_login" shell/src-tauri/src/
+shell/src-tauri/src/settings.rs:157:    pub launch_at_login: bool,
+shell/src-tauri/src/settings.rs:274:            launch_at_login: false,
+shell/src-tauri/src/settings.rs:528:        assert!(!settings.launch_at_login);
+shell/src-tauri/src/settings.rs:548:            launch_at_login: true,
+shell/src-tauri/src/settings.rs:589:        assert!(back.launch_at_login && back.pause_captures);
+```
+
+Every other preference in that file has a consumer: `read_aloud` gates the
+answer read-aloud (`tts.rs:147`), `offline` and `pause_captures` are the two
+tray check items (`tray.rs:113`, `:121`, acted on at `:183` and `:192`),
+`quota_gb` and `retention_days` become the store's policy
+(`settings.rs:250-258`). This one has none, and no
+platform mechanism for it exists anywhere in the shell:
+
+```
+$ grep -rn "SMAppService\|LaunchAgents\|launchctl\|autostart\|login_item" \
+    shell/src-tauri/src shell/src-tauri/Cargo.toml shell/src-tauri/tauri.conf.json
+$ echo $?
+1
+```
+
+The only place the value is exercised is the serde round trip, which proves it
+is saved, not that it does anything:
+
+```
+$ cd shell/src-tauri && cargo test --lib settings::tests::settings_roundtrip_preserves_values
+running 1 test
+test settings::tests::settings_roundtrip_preserves_values ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 143 filtered out; finished in 0.00s
+```
+
+This machine's user agents carry everyone else's login items and not ours,
+which is what a switch that writes a JSON key and stops would predict:
+
+```
+$ ls "$HOME/Library/LaunchAgents" | wc -l
+       7
+$ ls "$HOME/Library/LaunchAgents" | grep -ci ruoxi
+       0
+```
+
+The second half of the problem is that the switch's own caption sends the
+person somewhere the switch does not exist. Onboarding says "All four are also
+in Settings", Settings parses the field —
+`SettingsWindow.tsx:239-240` reads `launch_at_login` into its state — and the
+Settings window renders twenty labelled controls, none of them this one:
+
+```
+$ grep -c 'label="' shell/ui/src/components/settings/SettingsWindow.tsx
+      20
+$ grep -in 'Launch at login' shell/ui/src/components/settings/SettingsWindow.tsx
+$ echo $?
+1
+```
+
+`SettingsWindow.tsx:55` and `:74` still declare it, so the value travels to the
+window and is never drawn.
+
+**What it costs.** The promise is the one a menu-bar app cannot keep in any
+other way: Ruoxi is an accessory app with no Dock icon (`lib.rs:126`), so
+"it is running" and "it is invisible" are the same fact, and a person who turns
+this on and logs back in finds an empty menu bar with no error anywhere — no
+tray line, no log a person reads, no clue that the switch is decorative. The
+same person who goes looking for it in Settings, as onboarding told them to,
+does not find it there either. RFC-0002 §4.2's lifecycle clause is the last one
+in that section with no builder.
+
+## 2. Solution
+
+Register the app through the mechanism macOS 10.15 can actually run: a
+per-user LoginWindow launch agent. `shell/src-tauri/src/login_item.rs` owns the
+whole decision as a pure function — `plan(enabled: bool, exe: &Path)` returns
+`Write { plist_path, contents }`, `Remove { plist_path }`, `Unchanged` or
+`Skip { reason }` — so every rule is a unit test rather than a login. The plan
+is applied at startup (`lib.rs:124`, beside `tray::install`) and again after
+`set_settings` saves (`settings.rs:344`), so flipping the switch in onboarding
+or Settings takes effect without a relaunch, and a failure comes back to the
+caller that saved the setting instead of vanishing. `Skip` is the honest answer
+for a binary that is not inside an `.app` bundle: `cargo tauri dev` and
+`cargo test` must never register `target/debug/nova-shell` to start at login,
+because that is a broken item the person would have to remove by hand.
+
+| Rejected | Reason |
+| --- | --- |
+| `SMAppService.mainApp` (the macOS 13+ API) | The bundle declares `minimumSystemVersion` 10.15 (`tauri.conf.json:31`); SMAppService does not exist below 13, and a 10.15 user would get a switch that silently does nothing — the exact defect this PRD removes |
+| `tauri-plugin-autostart` | A new dependency with its own macOS route (AppleScript login items), which cannot be unit-tested and would put the decision outside this repo's tests; the plist writer is ~60 lines and fully testable |
+| A system-wide `LaunchDaemon` under `/Library/LaunchDaemons` | Needs root, starts before a GUI session exists, and a menu-bar accessory app cannot draw a tray icon there |
+| Register from the UI (`invoke` a command on the switch's `onChange`) | The WebView stays presentational (RFC-0002:63-64) and a second write path would drift from onboarding, which saves through `set_settings` (`OnboardingRitual.tsx:125`) |
+| Start the agent with `launchctl bootstrap` when the switch is turned on | Turning the switch on should make the next login start the app, not start a second copy at the moment of the click; single-instance locking would hide the difference, which makes it worse |
+| Remember the resolved path in `settings.json` | The executable moves when the app is reinstalled or the volume is renamed; the plist is generated from the running binary each time and is the only record of the path |
+| Add the missing Settings toggle here | That is the `ui` surface (`shell/ui/src`), a separate PRD; the caption that points at it is named in §4 so it is not lost |
+
+## 3. Requirements
+
+- [ ] R1 — When the shell decides what the login item should be, the decision
+  shall follow the switch: `true` plans a write of the agent file, `false`
+  plans its removal, and the planner shall be pure — no filesystem access, no
+  OS call — so the same inputs always produce the same plan.
+  - Serves: a stored preference no code reads.
+  - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_plan_follows_the_switch` → `1 passed`
+- [ ] R2 — When the running executable is not inside a macOS app bundle (its
+  path has no `Contents/MacOS` component), the plan shall be `Skip` with a
+  reason, even with the switch on, so a development build is never registered
+  to start at login.
+  - Serves: a switch that would otherwise register `target/debug/nova-shell`.
+  - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::a_dev_binary_is_never_registered` → `1 passed`
+- [ ] R3 — The written agent shall be a property list naming label
+  `com.ruoxi.shell`, the executable as its single program argument, `RunAtLoad`
+  true and `LimitLoadToSessionType` `Aqua`, and a path containing `&`, `<` or a
+  space shall appear XML-escaped so the file stays parseable.
+  - Serves: an agent that must load in the user's GUI session, at the app that
+    is actually installed.
+  - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_agent_names_this_app_and_runs_at_load` → `1 passed`
+- [ ] R4 — Applying the plan shall write the agent file atomically (temporary
+  file in the same directory, then rename), remove it when the switch is off,
+  treat a missing file as success, and leave every other file in
+  `~/Library/LaunchAgents` untouched; `Unchanged` and `Skip` shall touch
+  nothing.
+  - Serves: a preference file that stays trusted — half-written agents and
+    deleted neighbouring agents are worse than a switch that does nothing.
+  - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::apply_writes_and_removes_only_our_agent` → `1 passed`
+- [ ] R5 — The shell shall apply the plan at startup and after `set_settings`
+  saves, and a failed apply shall return an error naming the login item to the
+  caller that saved the settings rather than being logged and dropped.
+  - Serves: a switch that only takes effect after someone finds and removes a
+    stale file by hand.
+  - Gate: `cd shell/src-tauri && grep -c 'login_item::' src/lib.rs src/settings.rs` → `src/lib.rs:1`, `src/settings.rs:2`
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
+prints `GATE: PASS` (the same commands are in `AGENTS.md` §4, runnable without the harness). Every
+requirement here touches the Rust shell, so it names its own `cargo test --lib` command above as well.
+
+## 4. Out of scope
+
+- The missing Settings toggle and the onboarding caption that promises it
+  (`PreferencesStep.tsx:93`): the `ui` surface, a separate PRD, and this PRD
+  does not change the caption so the two cannot disagree about which window
+  owns the control.
+- The Windows `Run` key equivalent: no Windows shell build exists yet, and the
+  planner returns `Skip` off macOS rather than pretending.
+- Migrating to `SMAppService` if the minimum system version ever moves to 13:
+  a separate decision that replaces the file, not a second mechanism beside it.
+- Removing the agent on uninstall: the app has no uninstaller, and `rm -rf
+  /Applications/Ruoxi.app` already leaves the plist orphaned the way every
+  other macOS app does.
+- Whether a launch-at-login start should be silent or show the onboarding
+  ritual first: onboarding already keys off `needs_onboarding` (`lib.rs:324`),
+  which is unchanged by how the app was started.
+- Any telemetry or log line about the login item: RFC-0009 keeps the shell
+  local, and the assert is the test, not a beacon.
+
+## 5. History
+
+- 2026-12-09 — PRD written: the last clause of RFC-0002 §4.2 without a builder,
+  found by grepping the one settings field with no consumer in
+  `shell/src-tauri/src/`.
