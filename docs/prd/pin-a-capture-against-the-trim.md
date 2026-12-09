@@ -119,11 +119,11 @@ already never selects a pinned capture and already counts its bytes.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell asks to pin a capture the store holds, it shall set
+- [x] R1 — When the shell asks to pin a capture the store holds, it shall set
   that capture's `retention` to `pinned`, write the same value into the
   capture's JSON sidecar, and return the updated record; unpinning shall return
   it to `default`, and an id the store does not hold shall return `None`, leave
-  every row and file untouched, and report no error.
+  every row and file untouched, and report no error. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R1.md
   - Serves: every capture born `default` with no writer that can change it.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone` → `1 passed`
 - [ ] R2 — When the index is rebuilt from the sidecars after a pin, the rebuilt
@@ -182,3 +182,7 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   with no writer, `retention` is written as `default` on every insert and never
   again, and the live store holds eleven captures all unpinned under a trim that
   now runs on every insert.
+- 2026-12-09 — R1 done: `CaptureStore::set_pinned` is the writer, and it rewrites
+  the JSON sidecar as well as the index row so a rebuild keeps the pin. R2–R5
+  (rebuild survival, the timeline row, the command, the insert-time trim) are
+  still open.

@@ -293,15 +293,30 @@ impl CaptureStore {
 
     pub fn lookup(&self, capture_id: &str) -> Result<Option<CaptureRecord>> {
         let conn = self.conn.lock().unwrap();
-        let record = conn
-            .query_row(
-                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
-                 FROM captures WHERE capture_id = ?1",
-                params![capture_id],
-                row_to_record,
-            )
-            .optional()?;
-        Ok(record)
+        lookup_locked(&conn, capture_id)
+    }
+
+    /// RFC-0003 §4.7's pin/unpin control: the one writer for the `retention`
+    /// column `plan_trim` already reads. A pin is written to the sidecar as
+    /// well as the index, because the sidecars are the source of truth and
+    /// `rebuild_index` re-reads them — a pin that only reached the index would
+    /// vanish at the next rebuild. An id the store does not hold answers
+    /// `None` and writes nothing; it is not an error.
+    pub fn set_pinned(&self, capture_id: &str, pinned: bool) -> Result<Option<CaptureRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let Some(mut record) = lookup_locked(&conn, capture_id)? else {
+            return Ok(None);
+        };
+        record.retention = if pinned { PINNED } else { DEFAULT_RETENTION }.to_string();
+        // The file first: if the index write fails afterwards, a rebuild reads
+        // the sidecar and lands on the same answer.
+        let sidecar = self.root.join(&record.path).with_extension("json");
+        fs::write(&sidecar, serde_json::to_string(&record)?)?;
+        conn.execute(
+            "UPDATE captures SET retention = ?1 WHERE capture_id = ?2",
+            params![record.retention, record.capture_id],
+        )?;
+        Ok(Some(record))
     }
 
     pub fn timeline(&self, filter: &TimelineFilter) -> Result<Vec<CaptureRecord>> {
@@ -459,7 +474,24 @@ impl Default for RetentionPolicy {
 }
 
 const DAY_MS: u64 = 86_400_000;
+const DEFAULT_RETENTION: &str = "default";
+/// `retention`'s other value: the trim never selects a capture carrying it, as
+/// long as its bytes still count against the quota.
 const PINNED: &str = "pinned";
+
+/// The one SELECT every reader of a single capture goes through, so `lookup`
+/// and `set_pinned` can share it while one of them already holds the mutex.
+fn lookup_locked(conn: &Connection, capture_id: &str) -> Result<Option<CaptureRecord>> {
+    let record = conn
+        .query_row(
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+             FROM captures WHERE capture_id = ?1",
+            params![capture_id],
+            row_to_record,
+        )
+        .optional()?;
+    Ok(record)
+}
 
 /// The captures a policy says the store must forget, oldest first.
 ///
@@ -847,6 +879,85 @@ mod tests {
             .expect("lookup")
             .expect("record");
         assert_eq!(again.selection, Some(Selection { x: 5, y: 5, w: 10, h: 8 }));
+    }
+
+    #[test]
+    fn a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let (record, created) = store
+            .insert(&NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"keep this receipt".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+        assert!(created);
+        assert_eq!(record.retention, "default", "every capture is born default");
+
+        let sidecar = dir.path().join(&record.path).with_extension("json");
+        let written = |path: &std::path::Path| -> CaptureRecord {
+            serde_json::from_str(&fs::read_to_string(path).expect("read sidecar"))
+                .expect("parse sidecar")
+        };
+
+        let pinned = store
+            .set_pinned(&record.capture_id, true)
+            .expect("pin is not an error")
+            .expect("the store holds this capture");
+        assert_eq!(pinned.retention, "pinned");
+        assert_eq!(
+            written(&sidecar).retention,
+            "pinned",
+            "the sidecar is the source of truth, so the file agrees with the index"
+        );
+        assert_eq!(
+            store
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "pinned"
+        );
+
+        let unpinned = store
+            .set_pinned(&record.capture_id, false)
+            .expect("unpin is not an error")
+            .expect("the store holds this capture");
+        assert_eq!(unpinned.retention, "default", "unpin returns it to default");
+        assert_eq!(written(&sidecar).retention, "default");
+
+        // An id the store does not hold answers `None`, writes nothing and is
+        // not an error: the capture that is there keeps the retention it had.
+        assert!(
+            store
+                .set_pinned("cap_never_taken", true)
+                .expect("an unknown id is not an error")
+                .is_none(),
+            "a capture the store does not hold cannot be pinned"
+        );
+        let rows = store
+            .timeline(&TimelineFilter {
+                limit: 50,
+                ..TimelineFilter::default()
+            })
+            .expect("timeline");
+        assert_eq!(rows.len(), 1, "no row was created for the unknown id");
+        assert_eq!(rows[0].retention, "default");
+        assert_eq!(
+            written(&sidecar).retention,
+            "default",
+            "the unknown id did not rewrite this capture's sidecar"
+        );
     }
 
     #[test]
