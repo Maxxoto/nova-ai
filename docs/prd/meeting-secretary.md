@@ -79,11 +79,12 @@ already uses).
 
 ## 3. Requirements
 
-- [ ] R1 — While a window matches a meeting rule, the shell shall treat a meeting
+- [x] R1 — While a window matches a meeting rule, the shell shall treat a meeting
   as active; matching shall be a pure function over `(app, title)` with built-in
   rules for Google Meet, Zoom and Teams and user rules taking precedence.
   - Serves: "nothing notices that a meeting started".
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_candidates_match_the_default_rules` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R1.md
 - [ ] R2 — When a meeting is active, the shell shall record the system audio and
   the microphone at the same time into one 16 kHz mono timeline, without
   clipping when both speak.
@@ -155,3 +156,6 @@ and R5 land.
 
 - 2026-12-10 — PRD written. Milestone 1 of the companion line: meetings become
   the second thing the app listens to, and the first that it writes down.
+- 2026-12-10 — R1 done: `meeting::window_is_a_meeting` answers from `(app, title)` with
+  Google Meet, Zoom and Teams defaults, user rules consulted first
+  (`docs/evidence/2026-12-10/meeting-secretary/R1.md`).
