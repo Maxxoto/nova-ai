@@ -395,6 +395,33 @@ impl CaptureStore {
         self.delete_where(Some(day))
     }
 
+    /// Removes the rendered thumbnails of captures that no longer exist.
+    ///
+    /// A thumbnail is cached by `(capture_id, max_px)` and served without a
+    /// store lookup (`timeline::thumbnail_data_url`), so a deleted capture has
+    /// to take its rendered copies with it or "Local store cleared" would leave
+    /// pixels behind.
+    fn remove_thumbnails(&self, ids: &[String]) {
+        if ids.is_empty() {
+            return;
+        }
+        let wanted: std::collections::HashSet<&str> =
+            ids.iter().map(String::as_str).collect();
+        let dir = self.root.join("thumbnails");
+        let Ok(entries) = fs::read_dir(&dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some(stem) = name.strip_suffix(".png") else { continue };
+            let Some((id, px)) = stem.rsplit_once('-') else { continue };
+            if px.chars().all(|c| c.is_ascii_digit()) && wanted.contains(id) {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+
     fn delete_where(&self, day: Option<&str>) -> Result<DeletedCaptures> {
         let conn = self.conn.lock().unwrap();
         let rows: Vec<(String, String)> = match day {
@@ -424,8 +451,11 @@ impl CaptureStore {
             Some(day) => conn.execute("DELETE FROM captures WHERE day = ?1", params![day])?,
             None => conn.execute("DELETE FROM captures", [])?,
         };
+        let capture_ids: Vec<String> =
+            rows.into_iter().map(|(capture_id, _)| capture_id).collect();
+        self.remove_thumbnails(&capture_ids);
         Ok(DeletedCaptures {
-            capture_ids: rows.into_iter().map(|(capture_id, _)| capture_id).collect(),
+            capture_ids,
             removed,
         })
     }
@@ -495,6 +525,7 @@ impl CaptureStore {
             conn.execute("DELETE FROM captures WHERE capture_id = ?1", params![id])?;
             removed.capture_ids.push(id.clone());
         }
+        self.remove_thumbnails(&plan);
         Ok(removed)
     }
 }
@@ -836,9 +867,22 @@ pub fn stats_from(records: &[CaptureRecord], root: &Path) -> CaptureStats {
     }
 }
 
+/// Summarizes the whole store off the main thread.
+///
+/// This reads every record and stats every capture file, so it grows with the
+/// store: a synchronous command ran it on the window's IPC thread and a large
+/// timeline opened with a visible stall before the first paint.
 #[tauri::command]
-pub fn capture_store_stats(
+pub async fn capture_store_stats(
     app: tauri::AppHandle,
+) -> std::result::Result<CaptureStats, String> {
+    tauri::async_runtime::spawn_blocking(move || capture_store_stats_blocking(&app))
+        .await
+        .map_err(|e| format!("stats task failed: {e}"))?
+}
+
+fn capture_store_stats_blocking(
+    app: &tauri::AppHandle,
 ) -> std::result::Result<CaptureStats, String> {
     use tauri::Manager;
     let data_dir = app
@@ -1881,4 +1925,36 @@ mod tests {
         assert_eq!(day_string(86_399_999), "1970-01-01");
         assert_eq!(day_string(86_400_000), "1970-01-02");
     }
+    #[test]
+    fn delete_all_takes_cached_thumbnails_with_it() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let new = NewCapture {
+            scope: Scope::Region,
+            ts_ms: 1_000,
+            display_id: "1".to_string(),
+            app: None,
+            window_title: None,
+            w_px: 40,
+            h_px: 30,
+            scale: 2.0,
+            image: b"one".to_vec(),
+            ext: "png".to_string(),
+            auto: false,
+            selection: None,
+        };
+        let inserted = store.insert(&new).expect("insert").record;
+        let thumbs = dir.path().join("thumbnails");
+        fs::create_dir_all(&thumbs).expect("thumb dir");
+        let mine = thumbs.join(format!("{}-480.png", inserted.capture_id));
+        let other = thumbs.join("cap_OTHERCAPTURE-480.png");
+        fs::write(&mine, b"thumb").expect("write");
+        fs::write(&other, b"thumb").expect("write");
+
+        store.delete_all().expect("delete all");
+
+        assert!(!mine.exists(), "the deleted capture's thumbnail goes too");
+        assert!(other.exists(), "an unrelated thumbnail is left alone");
+    }
+
 }

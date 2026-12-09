@@ -7,7 +7,7 @@
 //! matching [`crate::settings::show`].
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -267,21 +267,93 @@ pub fn timeline_list(
     Ok(rows_from(&records, &root))
 }
 
+/// Directory under the data root that holds rendered thumbnails.
+///
+/// A capture is immutable once written (its id is a ULID and its bytes never
+/// change), so a rendered thumbnail is a pure function of `(id, max_px)` and
+/// can be reused forever. Without this, every timeline open re-decoded every
+/// capture — 70-100 ms of the app's main thread per 3 MP frame in a release
+/// build, and far more on a 6 K display.
+const THUMB_CACHE_DIR: &str = "thumbnails";
+
+/// Path of the cached thumbnail for `(capture_id, max_px)`.
+pub fn thumb_cache_path(root: &Path, capture_id: &str, max_px: u32) -> Result<PathBuf, String> {
+    if capture_id.is_empty()
+        || !capture_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("invalid capture id".to_string());
+    }
+    Ok(root
+        .join(THUMB_CACHE_DIR)
+        .join(format!("{capture_id}-{max_px}.png")))
+}
+
+/// Returns the PNG thumbnail for a capture, from the cache when it exists.
+///
+/// `bytes` is only read when the cache misses, so a warm open never touches the
+/// (multi-megabyte) original. The write is atomic: a temp file in the same
+/// directory, then a rename, so a killed process cannot leave a truncated PNG
+/// that the next open would serve.
+pub fn thumbnail_cached(
+    root: &Path,
+    capture_id: &str,
+    bytes: &[u8],
+    selection: Option<Selection>,
+    max_px: u32,
+) -> Result<Vec<u8>, String> {
+    let max_px = clamp_thumb_px(max_px);
+    let path = thumb_cache_path(root, capture_id, max_px)?;
+    if let Ok(cached) = fs::read(&path) {
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+    }
+    let png = thumbnail_png(bytes, selection, max_px)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("thumbnail cache dir: {e}"))?;
+    }
+    let tmp = path.with_extension(format!("png.tmp-{}", std::process::id()));
+    fs::write(&tmp, &png).map_err(|e| format!("write thumbnail: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("install thumbnail: {e}"))?;
+    Ok(png)
+}
+
+/// Reads, caches and base64-encodes one thumbnail. Blocking work by design;
+/// the command that calls it runs it off the main thread.
+fn thumbnail_data_url(root: &Path, capture_id: &str, max_px: u32) -> Result<String, String> {
+    let max_px = clamp_thumb_px(max_px);
+    let path = thumb_cache_path(root, capture_id, max_px)?;
+    if let Ok(cached) = fs::read(&path) {
+        if !cached.is_empty() {
+            return Ok(format!("data:image/png;base64,{}", base64_encode(&cached)));
+        }
+    }
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let record = store
+        .lookup(capture_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "capture not found".to_string())?;
+    let bytes = fs::read(root.join(&record.path)).map_err(|e| format!("read capture: {e}"))?;
+    let png = thumbnail_cached(root, capture_id, &bytes, record.selection, max_px)?;
+    Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
+}
+
+/// Async on purpose: a synchronous `#[tauri::command]` runs inline on the
+/// window's IPC thread, so decoding forty captures there froze the timeline
+/// window for the whole render. `spawn_blocking` moves the work to the
+/// blocking pool and the window keeps painting.
 #[tauri::command]
-pub fn capture_thumbnail(
+pub async fn capture_thumbnail(
     app: tauri::AppHandle,
     capture_id: String,
     max_px: u32,
 ) -> Result<String, String> {
     let root = data_dir(&app)?;
-    let store = CaptureStore::open(&root).map_err(|e| e.to_string())?;
-    let record = store
-        .lookup(&capture_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "capture not found".to_string())?;
-    let bytes = fs::read(root.join(&record.path)).map_err(|e| format!("read capture: {e}"))?;
-    let png = thumbnail_png(&bytes, record.selection, clamp_thumb_px(max_px))?;
-    Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
+    tauri::async_runtime::spawn_blocking(move || thumbnail_data_url(&root, &capture_id, max_px))
+        .await
+        .map_err(|e| format!("thumbnail task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -460,5 +532,40 @@ mod tests {
         let png = crate::capture::encode_png(&rgba, 2, 2).expect("encode");
         let out = resized_png(&png, 64).expect("resize");
         assert_eq!(crate::capture::png_dimensions(&out), Some((2, 2)));
+    }
+    #[test]
+    fn cache_path_rejects_an_id_that_could_escape_the_directory() {
+        let root = Path::new("/tmp/root");
+        assert!(thumb_cache_path(root, "../../etc/passwd", 480).is_err());
+        assert!(thumb_cache_path(root, "", 480).is_err());
+        assert_eq!(
+            thumb_cache_path(root, "cap_01ABC", 480).unwrap(),
+            root.join("thumbnails").join("cap_01ABC-480.png")
+        );
+    }
+
+    #[test]
+    fn a_warm_thumbnail_comes_from_the_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let frame = marked_frame_png();
+        let first = thumbnail_cached(root, "cap_01AAA", &frame, None, 64).expect("first");
+        // The cache answers even when the source bytes are unreadable: a warm
+        // open must not touch the original capture at all.
+        let second = thumbnail_cached(root, "cap_01AAA", b"not a png", None, 64)
+            .expect("second from cache");
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn the_cache_is_scoped_by_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let frame = marked_frame_png();
+        let small = thumbnail_cached(root, "cap_01BBB", &frame, None, 10).expect("small");
+        let large = thumbnail_cached(root, "cap_01BBB", &frame, None, 20).expect("large");
+        assert_eq!(crate::capture::png_dimensions(&small), Some((10, 8)));
+        assert_eq!(crate::capture::png_dimensions(&large), Some((20, 15)));
+        assert_ne!(small, large);
     }
 }
