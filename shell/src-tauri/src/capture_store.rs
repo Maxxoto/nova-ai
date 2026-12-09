@@ -124,6 +124,15 @@ pub struct CaptureRecord {
     pub selection: Option<Selection>,
 }
 
+impl CaptureRecord {
+    /// Whether the trim will spare this capture (RFC-0003 §4.7's pin). The
+    /// timeline reports it so a row can show the state `plan_trim` honours,
+    /// and no reader has to compare the raw `retention` string itself.
+    pub fn is_pinned(&self) -> bool {
+        self.retention == PINNED
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct TimelineFilter {
     pub day: Option<String>,
@@ -293,15 +302,30 @@ impl CaptureStore {
 
     pub fn lookup(&self, capture_id: &str) -> Result<Option<CaptureRecord>> {
         let conn = self.conn.lock().unwrap();
-        let record = conn
-            .query_row(
-                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
-                 FROM captures WHERE capture_id = ?1",
-                params![capture_id],
-                row_to_record,
-            )
-            .optional()?;
-        Ok(record)
+        lookup_locked(&conn, capture_id)
+    }
+
+    /// RFC-0003 §4.7's pin/unpin control: the one writer for the `retention`
+    /// column `plan_trim` already reads. A pin is written to the sidecar as
+    /// well as the index, because the sidecars are the source of truth and
+    /// `rebuild_index` re-reads them — a pin that only reached the index would
+    /// vanish at the next rebuild. An id the store does not hold answers
+    /// `None` and writes nothing; it is not an error.
+    pub fn set_pinned(&self, capture_id: &str, pinned: bool) -> Result<Option<CaptureRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let Some(mut record) = lookup_locked(&conn, capture_id)? else {
+            return Ok(None);
+        };
+        record.retention = if pinned { PINNED } else { DEFAULT_RETENTION }.to_string();
+        // The file first: if the index write fails afterwards, a rebuild reads
+        // the sidecar and lands on the same answer.
+        let sidecar = self.root.join(&record.path).with_extension("json");
+        fs::write(&sidecar, serde_json::to_string(&record)?)?;
+        conn.execute(
+            "UPDATE captures SET retention = ?1 WHERE capture_id = ?2",
+            params![record.retention, record.capture_id],
+        )?;
+        Ok(Some(record))
     }
 
     pub fn timeline(&self, filter: &TimelineFilter) -> Result<Vec<CaptureRecord>> {
@@ -459,7 +483,24 @@ impl Default for RetentionPolicy {
 }
 
 const DAY_MS: u64 = 86_400_000;
+const DEFAULT_RETENTION: &str = "default";
+/// `retention`'s other value: the trim never selects a capture carrying it, as
+/// long as its bytes still count against the quota.
 const PINNED: &str = "pinned";
+
+/// The one SELECT every reader of a single capture goes through, so `lookup`
+/// and `set_pinned` can share it while one of them already holds the mutex.
+fn lookup_locked(conn: &Connection, capture_id: &str) -> Result<Option<CaptureRecord>> {
+    let record = conn
+        .query_row(
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h
+             FROM captures WHERE capture_id = ?1",
+            params![capture_id],
+            row_to_record,
+        )
+        .optional()?;
+    Ok(record)
+}
 
 /// The captures a policy says the store must forget, oldest first.
 ///
@@ -771,6 +812,40 @@ pub fn capture_store_stats(
     Ok(stats_from(&records, &data_dir))
 }
 
+/// RFC-0003:134's pin/unpin entry point: the UI sends a capture id and a
+/// boolean, and the store root is the one every other capture command opens.
+/// An id the store does not hold is an error here rather than `None`, because
+/// the two windows can only report what they are told: a command that answered
+/// success for a missing capture would print "Pinned" over a capture the trim
+/// will never see.
+#[tauri::command]
+pub fn capture_set_pinned(
+    app: tauri::AppHandle,
+    capture_id: String,
+    pinned: bool,
+) -> std::result::Result<CaptureRecord, String> {
+    use tauri::Manager;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir unavailable: {e}"))?;
+    set_pinned_at(&data_dir, &capture_id, pinned)
+}
+
+/// The testable half of `capture_set_pinned`, the same split
+/// `clear_local_store` / `capture_delete_all` uses: no `AppHandle`, just a root.
+pub fn set_pinned_at(
+    root: &Path,
+    capture_id: &str,
+    pinned: bool,
+) -> std::result::Result<CaptureRecord, String> {
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    match store.set_pinned(capture_id, pinned).map_err(|e| e.to_string())? {
+        Some(record) => Ok(record),
+        None => Err(format!("capture not found: {capture_id}")),
+    }
+}
+
 #[tauri::command]
 pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<(), String> {
     use tauri::Manager;
@@ -847,6 +922,220 @@ mod tests {
             .expect("lookup")
             .expect("record");
         assert_eq!(again.selection, Some(Selection { x: 5, y: 5, w: 10, h: 8 }));
+    }
+
+    #[test]
+    fn a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let (record, created) = store
+            .insert(&NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"keep this receipt".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+        assert!(created);
+        assert_eq!(record.retention, "default", "every capture is born default");
+
+        let sidecar = dir.path().join(&record.path).with_extension("json");
+        let written = |path: &std::path::Path| -> CaptureRecord {
+            serde_json::from_str(&fs::read_to_string(path).expect("read sidecar"))
+                .expect("parse sidecar")
+        };
+
+        let pinned = store
+            .set_pinned(&record.capture_id, true)
+            .expect("pin is not an error")
+            .expect("the store holds this capture");
+        assert_eq!(pinned.retention, "pinned");
+        assert_eq!(
+            written(&sidecar).retention,
+            "pinned",
+            "the sidecar is the source of truth, so the file agrees with the index"
+        );
+        assert_eq!(
+            store
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "pinned"
+        );
+
+        let unpinned = store
+            .set_pinned(&record.capture_id, false)
+            .expect("unpin is not an error")
+            .expect("the store holds this capture");
+        assert_eq!(unpinned.retention, "default", "unpin returns it to default");
+        assert_eq!(written(&sidecar).retention, "default");
+
+        // An id the store does not hold answers `None`, writes nothing and is
+        // not an error: the capture that is there keeps the retention it had.
+        assert!(
+            store
+                .set_pinned("cap_never_taken", true)
+                .expect("an unknown id is not an error")
+                .is_none(),
+            "a capture the store does not hold cannot be pinned"
+        );
+        let rows = store
+            .timeline(&TimelineFilter {
+                limit: 50,
+                ..TimelineFilter::default()
+            })
+            .expect("timeline");
+        assert_eq!(rows.len(), 1, "no row was created for the unknown id");
+        assert_eq!(rows[0].retention, "default");
+        assert_eq!(
+            written(&sidecar).retention,
+            "default",
+            "the unknown id did not rewrite this capture's sidecar"
+        );
+    }
+
+    #[test]
+    fn the_pin_command_answers_an_unknown_capture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let (record, created) = store
+            .insert(&NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"a receipt the command must spare".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+        assert!(created);
+        drop(store);
+
+        // The command's inner half opens the store at the same root the other
+        // capture commands use, so a pin it writes is the one the timeline and
+        // the trim read afterwards.
+        let pinned = set_pinned_at(dir.path(), &record.capture_id, true).expect("pin");
+        assert_eq!(pinned.retention, "pinned");
+        assert!(pinned.is_pinned());
+        let reopened = CaptureStore::open(dir.path()).expect("reopen");
+        assert_eq!(
+            reopened
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "pinned",
+            "the command wrote through the index the windows read"
+        );
+        assert_eq!(
+            set_pinned_at(dir.path(), &record.capture_id, false)
+                .expect("unpin")
+                .retention,
+            "default",
+            "the same command unpins"
+        );
+
+        // An id the store does not hold answers an error string, never a silent
+        // success: a window that printed "Pinned" for a missing capture would
+        // be showing a state the trim does not honour.
+        let error = set_pinned_at(dir.path(), "cap_never_taken", true)
+            .expect_err("an unknown id is an error");
+        assert!(
+            error.contains("cap_never_taken"),
+            "the error names the capture it could not find: {error}"
+        );
+        assert_eq!(
+            reopened
+                .timeline(&TimelineFilter {
+                    limit: 50,
+                    ..TimelineFilter::default()
+                })
+                .expect("timeline")
+                .len(),
+            1,
+            "the unknown id created no row"
+        );
+    }
+
+    #[test]
+    fn a_pin_survives_a_rebuild_from_the_sidecars() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let (record, created) = store
+            .insert(&NewCapture {
+                scope: Scope::Window,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: Some("Finder".to_string()),
+                window_title: Some("Receipt".to_string()),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"a receipt the trim must spare".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            })
+            .expect("insert");
+        assert!(created);
+
+        store
+            .set_pinned(&record.capture_id, true)
+            .expect("pin is not an error")
+            .expect("the store holds this capture");
+        drop(store);
+
+        // The index is deleted and re-inserted from the sidecars, so a pin that
+        // only reached the index is gone here.
+        let rebuilt = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        let after_rebuild = rebuilt
+            .lookup(&record.capture_id)
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(
+            after_rebuild.retention, "pinned",
+            "the sidecar carries the pin, so the rebuild reports it"
+        );
+        let rows = rebuilt
+            .timeline(&TimelineFilter {
+                limit: 50,
+                ..TimelineFilter::default()
+            })
+            .expect("timeline");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].retention, "pinned", "the rebuilt row is pinned too");
+
+        rebuilt
+            .set_pinned(&record.capture_id, false)
+            .expect("unpin is not an error")
+            .expect("the rebuilt store holds this capture");
+        drop(rebuilt);
+
+        let rebuilt_again = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        assert_eq!(
+            rebuilt_again
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "default",
+            "an unpin survives the same rebuild as `default`"
+        );
     }
 
     #[test]
@@ -1313,6 +1602,88 @@ mod tests {
         assert!(
             store.lookup(&after.capture_id).expect("lookup").is_some(),
             "and the capture just written stayed"
+        );
+    }
+
+    #[test]
+    fn an_insert_time_trim_keeps_the_pinned_capture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert").0
+        };
+        let image = |record: &CaptureRecord| dir.path().join(&record.path);
+        let holds = |record: &CaptureRecord| {
+            image(record).exists()
+                && image(record).with_extension("json").exists()
+                && store.lookup(&record.capture_id).expect("lookup").is_some()
+        };
+
+        // A 30 byte cap. The receipt is the oldest capture in the store and by
+        // far the largest, so the quota pass has to walk past it to fit: the
+        // one capture a person singled out cannot be the one the cap takes.
+        store.set_policy(RetentionPolicy {
+            window_days: None,
+            quota_bytes: 30,
+        });
+        let receipt = insert(1_000, b"the receipt nobody may delete");
+        store
+            .set_pinned(&receipt.capture_id, true)
+            .expect("pin is not an error")
+            .expect("the store holds this capture");
+
+        // 25 + 10 bytes against the 30 byte cap. The just-written capture pays
+        // for nothing, so nothing goes yet and the store is over its cap.
+        let wallpaper = insert(2_000, b"wallpaper!");
+        let frame = insert(3_000, b"a frame!!");
+
+        assert!(
+            holds(&receipt),
+            "the pinned capture is the oldest and the largest and still stays: \
+             image, sidecar and index row"
+        );
+        assert_eq!(
+            store
+                .lookup(&receipt.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "pinned",
+            "and it stays pinned, so the next trim spares it too"
+        );
+        assert!(
+            !holds(&wallpaper),
+            "the unpinned capture the plan selects went, oldest first"
+        );
+        assert!(
+            holds(&frame),
+            "the capture just written keeps its image, sidecar and row"
+        );
+
+        // Unpinning hands it back to the policy: the next insert's trim is free
+        // to take it, and does, because it is still the oldest capture there.
+        store
+            .set_pinned(&receipt.capture_id, false)
+            .expect("unpin is not an error")
+            .expect("the store holds this capture");
+        insert(4_000, b"one more!");
+        assert!(
+            !holds(&receipt),
+            "once unpinned the next trim takes it, oldest first"
         );
     }
 

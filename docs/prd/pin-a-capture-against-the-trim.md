@@ -119,34 +119,34 @@ already never selects a pinned capture and already counts its bytes.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell asks to pin a capture the store holds, it shall set
+- [x] R1 — When the shell asks to pin a capture the store holds, it shall set
   that capture's `retention` to `pinned`, write the same value into the
   capture's JSON sidecar, and return the updated record; unpinning shall return
   it to `default`, and an id the store does not hold shall return `None`, leave
-  every row and file untouched, and report no error.
+  every row and file untouched, and report no error. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R1.md
   - Serves: every capture born `default` with no writer that can change it.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone` → `1 passed`
-- [ ] R2 — When the index is rebuilt from the sidecars after a pin, the rebuilt
+- [x] R2 — When the index is rebuilt from the sidecars after a pin, the rebuilt
   store shall still report that capture as `pinned`; an unpin shall survive the
-  same rebuild as `default`.
+  same rebuild as `default`. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R2.md
   - Serves: a pin that lives only in derived data and vanishes on rebuild.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_pin_survives_a_rebuild_from_the_sidecars` → `1 passed`
-- [ ] R3 — When the timeline lists a capture whose retention is `pinned`, the
+- [x] R3 — When the timeline lists a capture whose retention is `pinned`, the
   row shall carry `pinned: true`, and `false` for one whose retention is
-  `default`.
+  `default`. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R3.md
   - Serves: the timeline that cannot show which captures the trim will spare.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::a_row_reports_whether_its_capture_is_pinned` → `1 passed`
-- [ ] R4 — When the UI invokes `capture_set_pinned` with a capture id and a
+- [x] R4 — When the UI invokes `capture_set_pinned` with a capture id and a
   boolean, the shell shall pin or unpin through the store root the other capture
   commands use, and shall answer an unknown capture id with an error string
   rather than a silent success; the command shall be registered in the invoke
-  handler.
+  handler. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R4.md
   - Serves: RFC-0003:134's pin/unpin control, which has no entry point today.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::the_pin_command_answers_an_unknown_capture && grep -c 'capture_store::capture_set_pinned' src/lib.rs` → `1 passed` and `1`
-- [ ] R5 — While the store is over its quota, an insert shall take the unpinned
+- [x] R5 — While the store is over its quota, an insert shall take the unpinned
   captures the plan selects and leave a pinned capture in place even when it is
   the oldest and the largest, and after that capture is unpinned the next trim
-  shall be free to take it.
+  shall be free to take it. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R5.md
   - Serves: the trim that spares a "pinned" capture nothing can ever be.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_time_trim_keeps_the_pinned_capture` → `1 passed`
 
@@ -182,3 +182,25 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   with no writer, `retention` is written as `default` on every insert and never
   again, and the live store holds eleven captures all unpinned under a trim that
   now runs on every insert.
+- 2026-12-09 — R1 done: `CaptureStore::set_pinned` is the writer, and it rewrites
+  the JSON sidecar as well as the index row so a rebuild keeps the pin. R2–R5
+  (rebuild survival, the timeline row, the command, the insert-time trim) are
+  still open.
+- 2026-12-09 — R2 done: `a_pin_survives_a_rebuild_from_the_sidecars` deletes the
+  index and rebuilds it from the sidecars, and the rebuilt store still reports
+  `pinned`, then `default` after an unpin. R3–R5 (the timeline row, the command,
+  the insert-time trim) are still open.
+- 2026-12-09 — R3 done: `TimelineRow` carries `pinned`, filled through
+  `CaptureRecord::is_pinned()`, so the timeline can show which captures the trim
+  spares. R4–R5 (the shell command, the insert-time trim) are still open.
+- 2026-12-09 — R4 done: `capture_set_pinned` is registered in the invoke handler
+  over `set_pinned_at(root, capture_id, pinned)`, so the UI has the entry point
+  RFC-0003:134 asks for and an unknown id answers an error naming the capture
+  instead of a silent success. R5 (the insert-time trim) is still open.
+- 2026-12-09 — R5 done: `an_insert_time_trim_keeps_the_pinned_capture` pins the
+  oldest and largest capture under a 30-byte cap, inserts over it, and asserts
+  the pin survives with image, sidecar and row while the unpinned capture the
+  plan selects goes, then unpins it and takes it on the next insert. No
+  production line changed — `plan_trim` already skips `pinned` — so the test was
+  proved non-vacuous by removing those two filters and watching it fail. Every
+  box is ticked; the feature is finished and goes to review.

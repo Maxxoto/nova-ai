@@ -45,6 +45,8 @@ pub struct TimelineRow {
     pub h_px: i64,
     pub scale: f64,
     pub bytes: u64,
+    /// `retention == "pinned"`: the captures the trim is told to spare.
+    pub pinned: bool,
 }
 
 fn scope_from_wire(raw: &str) -> Option<Scope> {
@@ -92,6 +94,7 @@ pub fn row_from_record(record: &CaptureRecord, root: &Path) -> TimelineRow {
         h_px: record.h_px,
         scale: record.scale,
         bytes,
+        pinned: record.is_pinned(),
     }
 }
 
@@ -384,6 +387,21 @@ mod tests {
         assert_eq!(rows[1].w_px, 800);
         assert_eq!(rows[1].h_px, 600);
         assert_eq!(rows[1].scale, 2.0);
+    }
+
+    #[test]
+    fn a_row_reports_whether_its_capture_is_pinned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut pinned = record("cap_pinned", 200, "pinned.png");
+        pinned.retention = "pinned".to_string();
+
+        let rows = rows_from(&[record("cap_plain", 100, "plain.png"), pinned], root);
+
+        assert_eq!(rows[0].capture_id, "cap_pinned");
+        assert!(rows[0].pinned, "a pinned retention must reach the row");
+        assert_eq!(rows[1].capture_id, "cap_plain");
+        assert!(!rows[1].pinned, "a default capture is not pinned");
     }
 
     #[test]
