@@ -2,9 +2,11 @@
 //! RFC-0002 §4.2 — tray lifecycle configuration surface.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::login_item;
 
 fn default_dismiss_hotkey() -> String {
     crate::hotkeys::DISMISS_ACCELERATOR.to_string()
@@ -346,12 +348,22 @@ pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), Str
     // placement comparison below needs the pre-change state.
     let previous = load(&app);
     save(&app, &settings)?;
+    // The switch takes effect now, not at the next launch. A failure comes
+    // back to the caller that saved instead of being logged and dropped: the
+    // person who flipped the switch is the one who can act on it.
+    login_item::sync(settings.launch_at_login)?;
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
         crate::panel::reposition(&app);
     }
     Ok(())
+}
+
+/// The same apply against an explicit executable and agents directory, so a
+/// test of the failure path needs neither a login nor a home directory.
+fn apply_login_item_at(settings: &Settings, exe: &Path, agents_dir: &Path) -> Result<(), String> {
+    login_item::sync_at(settings.launch_at_login, exe, agents_dir).map(|_| ())
 }
 
 pub const SETTINGS_LABEL: &str = "settings";
@@ -763,5 +775,46 @@ mod tests {
         };
         valid.normalize();
         assert_eq!(valid.ptt_hotkey, "Cmd+Shift+Space");
+    }
+
+    #[test]
+    fn a_failed_login_item_apply_comes_back_to_the_saver() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let agents = home.path().join("Library/LaunchAgents");
+        let installed = Path::new("/Applications/Ruoxi.app/Contents/MacOS/ruoxi-shell");
+        let agent = agents.join("com.ruoxi.shell.plist");
+
+        // Saving the switch on installs the agent as part of the save, so the
+        // setting takes effect without a relaunch.
+        let on = Settings {
+            launch_at_login: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            apply_login_item_at(&on, installed, &agents),
+            Ok(()),
+            "saving the switch on must install the login item"
+        );
+        assert!(agent.exists(), "the agent file must exist after the save");
+
+        // Saving it off removes it.
+        let off = Settings {
+            launch_at_login: false,
+            ..Settings::default()
+        };
+        assert_eq!(apply_login_item_at(&off, installed, &agents), Ok(()));
+        assert!(!agent.exists(), "the switch off must remove the agent");
+
+        // The failure reaches the caller instead of being logged and dropped,
+        // and it names the login item that did not happen so the person can
+        // act on the message rather than on a silent no-op.
+        let blocker = home.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").expect("write the blocking file");
+        let error = apply_login_item_at(&on, installed, &blocker.join("LaunchAgents"))
+            .expect_err("an apply that could not write must not report success");
+        assert!(
+            error.contains("com.ruoxi.shell"),
+            "the error must name the login item, got {error:?}"
+        );
     }
 }

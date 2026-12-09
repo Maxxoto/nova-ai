@@ -14,6 +14,7 @@ pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod llm;
+pub mod login_item;
 pub mod models;
 pub mod overlay;
 pub mod reflect;
@@ -127,6 +128,13 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+
+            // Apply the saved launch-at-login switch once, so a person who
+            // turned it on in an earlier session still has an agent after an
+            // upgrade moved the app. Nothing is reported here — there is no
+            // caller to report to, and RFC-0009 keeps the shell quiet — while
+            // a switch flipped now reports through `set_settings`.
+            let _ = login_item::sync(settings::load(app.handle()).launch_at_login);
 
             #[cfg(target_os = "macos")]
             {

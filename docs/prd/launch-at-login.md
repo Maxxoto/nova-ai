@@ -143,36 +143,41 @@ because that is a broken item the person would have to remove by hand.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell decides what the login item should be, the decision
+- [x] R1 — When the shell decides what the login item should be, the decision
   shall follow the switch: `true` plans a write of the agent file, `false`
   plans its removal, and the planner shall be pure — no filesystem access, no
   OS call — so the same inputs always produce the same plan.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R1.md
   - Serves: a stored preference no code reads.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_plan_follows_the_switch` → `1 passed`
-- [ ] R2 — When the running executable is not inside a macOS app bundle (its
+- [x] R2 — When the running executable is not inside a macOS app bundle (its
   path has no `Contents/MacOS` component), the plan shall be `Skip` with a
   reason, even with the switch on, so a development build is never registered
   to start at login.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R2.md
   - Serves: a switch that would otherwise register `target/debug/nova-shell`.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::a_dev_binary_is_never_registered` → `1 passed`
-- [ ] R3 — The written agent shall be a property list naming label
+- [x] R3 — The written agent shall be a property list naming label
   `com.ruoxi.shell`, the executable as its single program argument, `RunAtLoad`
   true and `LimitLoadToSessionType` `Aqua`, and a path containing `&`, `<` or a
   space shall appear XML-escaped so the file stays parseable.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R3.md
   - Serves: an agent that must load in the user's GUI session, at the app that
     is actually installed.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_agent_names_this_app_and_runs_at_load` → `1 passed`
-- [ ] R4 — Applying the plan shall write the agent file atomically (temporary
+- [x] R4 — Applying the plan shall write the agent file atomically (temporary
   file in the same directory, then rename), remove it when the switch is off,
   treat a missing file as success, and leave every other file in
   `~/Library/LaunchAgents` untouched; `Unchanged` and `Skip` shall touch
   nothing.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R4.md
   - Serves: a preference file that stays trusted — half-written agents and
     deleted neighbouring agents are worse than a switch that does nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::apply_writes_and_removes_only_our_agent` → `1 passed`
-- [ ] R5 — The shell shall apply the plan at startup and after `set_settings`
+- [x] R5 — The shell shall apply the plan at startup and after `set_settings`
   saves, and a failed apply shall return an error naming the login item to the
   caller that saved the settings rather than being logged and dropped.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R5.md
   - Serves: a switch that only takes effect after someone finds and removes a
     stale file by hand.
   - Gate: `cd shell/src-tauri && grep -c 'login_item::' src/lib.rs src/settings.rs` → `src/lib.rs:1`, `src/settings.rs:2`
@@ -207,3 +212,27 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 - 2026-12-09 — PRD written: the last clause of RFC-0002 §4.2 without a builder,
   found by grepping the one settings field with no consumer in
   `shell/src-tauri/src/`.
+- 2026-12-09 — R1 done: `login_item.rs` holds the label and a pure
+  `plan(enabled, agents_dir)` returning `Write`/`Remove`, declared from
+  `lib.rs`; the agent-file contents, the bundle check, the apply step and the
+  startup/`set_settings` callers are R2–R5.
+- 2026-12-09 — R2 done: `is_bundled` and `plan(enabled, exe, agents_dir)`
+  return `Skip { reason }` for any path without a `Contents/MacOS` component,
+  so `target/debug/nova-shell` is never registered; R1's test moved to the new
+  arity with its assertions unchanged.
+- 2026-12-09 — R3 done: `agent_plist(exe)` writes the four keys the requirement
+  names and XML-escapes the path, and `Plan::Write` carries the contents so R4
+  has a file to apply; the escaping is proved by `plutil` reading the path
+  back, not by a substring of our own output.
+- 2026-12-09 — R4 done: `apply(&Plan)` writes through
+  `.com.ruoxi.shell.plist.tmp-<pid>` in the same directory and renames it over
+  the agent, removes only `com.ruoxi.shell.plist`, and treats a missing file as
+  success; `Unchanged` is an `Applied` outcome rather than a plan, because R1
+  keeps the planner pure and only `apply` may look at the disk. A foreign login
+  item beside ours is byte-compared through every step.
+- 2026-12-09 — R5 done: `sync` resolves the running executable and
+  `$HOME/Library/LaunchAgents` and applies the plan, `lib.rs` calls it once at
+  startup, and `set_settings` calls it after saving and returns its error —
+  which names `com.ruoxi.shell` — to the caller that saved, instead of logging
+  and dropping it. An unset `HOME` or an unresolvable executable is an error,
+  never a guess, so the agent cannot land where `launchd` will not read it.
