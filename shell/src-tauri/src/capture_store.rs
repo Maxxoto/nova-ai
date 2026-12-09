@@ -1606,6 +1606,88 @@ mod tests {
     }
 
     #[test]
+    fn an_insert_time_trim_keeps_the_pinned_capture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+            };
+            store.insert(&new).expect("insert").0
+        };
+        let image = |record: &CaptureRecord| dir.path().join(&record.path);
+        let holds = |record: &CaptureRecord| {
+            image(record).exists()
+                && image(record).with_extension("json").exists()
+                && store.lookup(&record.capture_id).expect("lookup").is_some()
+        };
+
+        // A 30 byte cap. The receipt is the oldest capture in the store and by
+        // far the largest, so the quota pass has to walk past it to fit: the
+        // one capture a person singled out cannot be the one the cap takes.
+        store.set_policy(RetentionPolicy {
+            window_days: None,
+            quota_bytes: 30,
+        });
+        let receipt = insert(1_000, b"the receipt nobody may delete");
+        store
+            .set_pinned(&receipt.capture_id, true)
+            .expect("pin is not an error")
+            .expect("the store holds this capture");
+
+        // 25 + 10 bytes against the 30 byte cap. The just-written capture pays
+        // for nothing, so nothing goes yet and the store is over its cap.
+        let wallpaper = insert(2_000, b"wallpaper!");
+        let frame = insert(3_000, b"a frame!!");
+
+        assert!(
+            holds(&receipt),
+            "the pinned capture is the oldest and the largest and still stays: \
+             image, sidecar and index row"
+        );
+        assert_eq!(
+            store
+                .lookup(&receipt.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .retention,
+            "pinned",
+            "and it stays pinned, so the next trim spares it too"
+        );
+        assert!(
+            !holds(&wallpaper),
+            "the unpinned capture the plan selects went, oldest first"
+        );
+        assert!(
+            holds(&frame),
+            "the capture just written keeps its image, sidecar and row"
+        );
+
+        // Unpinning hands it back to the policy: the next insert's trim is free
+        // to take it, and does, because it is still the oldest capture there.
+        store
+            .set_pinned(&receipt.capture_id, false)
+            .expect("unpin is not an error")
+            .expect("the store holds this capture");
+        insert(4_000, b"one more!");
+        assert!(
+            !holds(&receipt),
+            "once unpinned the next trim takes it, oldest first"
+        );
+    }
+
+    #[test]
     fn stats_empty_is_zeroed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let stats = stats_from(&[], dir.path());

@@ -143,10 +143,10 @@ already never selects a pinned capture and already counts its bytes.
   handler. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R4.md
   - Serves: RFC-0003:134's pin/unpin control, which has no entry point today.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::the_pin_command_answers_an_unknown_capture && grep -c 'capture_store::capture_set_pinned' src/lib.rs` → `1 passed` and `1`
-- [ ] R5 — While the store is over its quota, an insert shall take the unpinned
+- [x] R5 — While the store is over its quota, an insert shall take the unpinned
   captures the plan selects and leave a pinned capture in place even when it is
   the oldest and the largest, and after that capture is unpinned the next trim
-  shall be free to take it.
+  shall be free to take it. · evidence: docs/evidence/2026-12-09/pin-a-capture-against-the-trim/R5.md
   - Serves: the trim that spares a "pinned" capture nothing can ever be.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_time_trim_keeps_the_pinned_capture` → `1 passed`
 
@@ -197,3 +197,10 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   over `set_pinned_at(root, capture_id, pinned)`, so the UI has the entry point
   RFC-0003:134 asks for and an unknown id answers an error naming the capture
   instead of a silent success. R5 (the insert-time trim) is still open.
+- 2026-12-09 — R5 done: `an_insert_time_trim_keeps_the_pinned_capture` pins the
+  oldest and largest capture under a 30-byte cap, inserts over it, and asserts
+  the pin survives with image, sidecar and row while the unpinned capture the
+  plan selects goes, then unpins it and takes it on the next insert. No
+  production line changed — `plan_trim` already skips `pinned` — so the test was
+  proved non-vacuous by removing those two filters and watching it fail. Every
+  box is ticked; the feature is finished and goes to review.
