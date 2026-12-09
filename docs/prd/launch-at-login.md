@@ -150,10 +150,11 @@ because that is a broken item the person would have to remove by hand.
   · evidence: docs/evidence/2026-12-09/launch-at-login/R1.md
   - Serves: a stored preference no code reads.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_plan_follows_the_switch` → `1 passed`
-- [ ] R2 — When the running executable is not inside a macOS app bundle (its
+- [x] R2 — When the running executable is not inside a macOS app bundle (its
   path has no `Contents/MacOS` component), the plan shall be `Skip` with a
   reason, even with the switch on, so a development build is never registered
   to start at login.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R2.md
   - Serves: a switch that would otherwise register `target/debug/nova-shell`.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::a_dev_binary_is_never_registered` → `1 passed`
 - [ ] R3 — The written agent shall be a property list naming label
@@ -212,3 +213,7 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   `plan(enabled, agents_dir)` returning `Write`/`Remove`, declared from
   `lib.rs`; the agent-file contents, the bundle check, the apply step and the
   startup/`set_settings` callers are R2–R5.
+- 2026-12-09 — R2 done: `is_bundled` and `plan(enabled, exe, agents_dir)`
+  return `Skip { reason }` for any path without a `Contents/MacOS` component,
+  so `target/debug/nova-shell` is never registered; R1's test moved to the new
+  arity with its assertions unchanged.
