@@ -14,6 +14,7 @@ pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod llm;
+pub mod login_item;
 pub mod models;
 pub mod overlay;
 pub mod reflect;

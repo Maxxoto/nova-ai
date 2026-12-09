@@ -143,10 +143,11 @@ because that is a broken item the person would have to remove by hand.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell decides what the login item should be, the decision
+- [x] R1 — When the shell decides what the login item should be, the decision
   shall follow the switch: `true` plans a write of the agent file, `false`
   plans its removal, and the planner shall be pure — no filesystem access, no
   OS call — so the same inputs always produce the same plan.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R1.md
   - Serves: a stored preference no code reads.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_plan_follows_the_switch` → `1 passed`
 - [ ] R2 — When the running executable is not inside a macOS app bundle (its
@@ -207,3 +208,7 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 - 2026-12-09 — PRD written: the last clause of RFC-0002 §4.2 without a builder,
   found by grepping the one settings field with no consumer in
   `shell/src-tauri/src/`.
+- 2026-12-09 — R1 done: `login_item.rs` holds the label and a pure
+  `plan(enabled, agents_dir)` returning `Write`/`Remove`, declared from
+  `lib.rs`; the agent-file contents, the bundle check, the apply step and the
+  startup/`set_settings` callers are R2–R5.
