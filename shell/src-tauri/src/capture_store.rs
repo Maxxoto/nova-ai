@@ -723,7 +723,46 @@ fn hash_hex(bytes: &[u8]) -> String {
 /// UTC "YYYY-MM-DD" from epoch milliseconds, via the civil-from-days
 /// algorithm (Howard Hinnant, chrono-free).
 fn day_string(ts_ms: u64) -> String {
-    let days = (ts_ms / 86_400_000) as i64;
+    day_string_from_days((ts_ms / 86_400_000) as i64)
+}
+
+/// The local calendar day one instant falls in, with the half-open millisecond
+/// range `[start_ms, end_ms)` that day covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalDay {
+    pub day: String,
+    pub start_ms: i64,
+    pub end_ms: i64,
+}
+
+/// Maps `ts_ms` to the local day it falls in, given the machine's offset from
+/// UTC in seconds east of it (`+25_200` in Jakarta, `-18_000` in New York).
+///
+/// The offset is an argument rather than a clock read, so the answer depends on
+/// the numbers alone: a test and a caller cannot disagree about what "today"
+/// means. Selecting a day from this range is what keeps the delete on the day
+/// the person sees — the `day` column is the UTC day, which is a different day
+/// for every capture taken before the offset passes midnight.
+///
+/// Negative instants are representable (`0` in Jakarta starts at -07:00Z, so its
+/// range starts before the epoch), which is why the range is signed.
+pub fn local_day(ts_ms: u64, offset_secs: i64) -> LocalDay {
+    let offset_ms = offset_secs.saturating_mul(1_000);
+    let local_ms = (ts_ms as i64).saturating_add(offset_ms);
+    let day_index = local_ms.div_euclid(86_400_000);
+    let start_ms = day_index
+        .saturating_mul(86_400_000)
+        .saturating_sub(offset_ms);
+    LocalDay {
+        day: day_string_from_days(day_index),
+        start_ms,
+        end_ms: start_ms.saturating_add(86_400_000),
+    }
+}
+
+/// The civil date of an epoch-day count, by the shift-the-era algorithm
+/// `day_string` has always used: no calendar crate, and the same answer.
+fn day_string_from_days(days: i64) -> String {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -1924,6 +1963,38 @@ mod tests {
         assert_eq!(day_string(1_758_211_353_000), "2025-09-18");
         assert_eq!(day_string(86_399_999), "1970-01-01");
         assert_eq!(day_string(86_400_000), "1970-01-02");
+    }
+
+    #[test]
+    fn a_local_day_is_the_range_its_timestamps_fall_in() {
+        // 2025-09-17T18:00Z is 01:00 on the 18th in Jakarta: the UTC day the
+        // index stores is the one before the day the timeline shows.
+        const JAKARTA: i64 = 25_200;
+        let instant = 1_758_132_000_000;
+        let day = local_day(instant, JAKARTA);
+        assert_eq!(day.day, "2025-09-18");
+        assert_eq!(day_string(instant), "2025-09-17");
+        assert_eq!(day.start_ms, 1_758_128_400_000);
+        assert_eq!(day.end_ms, 1_758_214_800_000);
+
+        // Half-open: the day owns its first millisecond up to the last, and the
+        // next millisecond belongs to the next day.
+        assert_eq!(local_day(day.start_ms as u64, JAKARTA).day, "2025-09-18");
+        assert_eq!(local_day(day.end_ms as u64 - 1, JAKARTA).day, "2025-09-18");
+        assert_eq!(local_day(day.end_ms as u64, JAKARTA).day, "2025-09-19");
+        assert_eq!(local_day(day.start_ms as u64 - 1, JAKARTA).day, "2025-09-17");
+
+        // Zero offset is UTC, and a day whose local range starts before the
+        // epoch still has a key and a range that holds its instant.
+        assert_eq!(local_day(instant, 0).day, "2025-09-17");
+        let utc_day = local_day(instant, 0);
+        assert_eq!(utc_day.start_ms, 1_758_067_200_000);
+        assert!(utc_day.start_ms <= instant as i64 && (instant as i64) < utc_day.end_ms);
+        assert_eq!(local_day(0, 0).day, "1970-01-01");
+        let epoch_in_jakarta = local_day(0, JAKARTA);
+        assert_eq!(epoch_in_jakarta.day, "1970-01-01");
+        assert_eq!(epoch_in_jakarta.start_ms, -JAKARTA * 1_000);
+        assert!(epoch_in_jakarta.end_ms > 0);
     }
     #[test]
     fn delete_all_takes_cached_thumbnails_with_it() {

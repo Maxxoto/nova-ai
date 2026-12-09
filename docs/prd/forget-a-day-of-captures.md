@@ -63,9 +63,10 @@ the tooltip says what went.
 
 ## 3. Requirements
 
-- [ ] R1 — For a given instant and the machine's UTC offset, the shell shall answer the local
+- [x] R1 — For a given instant and the machine's UTC offset, the shell shall answer the local
   day key and the half-open millisecond range that day covers, so a day is selected from the
   timestamps it holds and never from the UTC `day` column.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R1.md
   - Serves: a Jakarta capture saved at 01:00 local sitting under yesterday's UTC day while
     the timeline shows it under today.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_local_day_is_the_range_its_timestamps_fall_in` → `1 passed`
@@ -117,3 +118,5 @@ are developed against.
 ## 5. History
 
 - 2026-12-09 — PRD written.
+- 2026-12-10 — R1 landed: `local_day` answers the local day key and its half-open range from
+  an instant and an offset, with `day_string` factored onto the same civil-date arithmetic.
