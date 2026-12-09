@@ -165,11 +165,12 @@ because that is a broken item the person would have to remove by hand.
   - Serves: an agent that must load in the user's GUI session, at the app that
     is actually installed.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::the_agent_names_this_app_and_runs_at_load` → `1 passed`
-- [ ] R4 — Applying the plan shall write the agent file atomically (temporary
+- [x] R4 — Applying the plan shall write the agent file atomically (temporary
   file in the same directory, then rename), remove it when the switch is off,
   treat a missing file as success, and leave every other file in
   `~/Library/LaunchAgents` untouched; `Unchanged` and `Skip` shall touch
   nothing.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R4.md
   - Serves: a preference file that stays trusted — half-written agents and
     deleted neighbouring agents are worse than a switch that does nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::apply_writes_and_removes_only_our_agent` → `1 passed`
@@ -222,3 +223,9 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   names and XML-escapes the path, and `Plan::Write` carries the contents so R4
   has a file to apply; the escaping is proved by `plutil` reading the path
   back, not by a substring of our own output.
+- 2026-12-09 — R4 done: `apply(&Plan)` writes through
+  `.com.ruoxi.shell.plist.tmp-<pid>` in the same directory and renames it over
+  the agent, removes only `com.ruoxi.shell.plist`, and treats a missing file as
+  success; `Unchanged` is an `Applied` outcome rather than a plan, because R1
+  keeps the planner pure and only `apply` may look at the disk. A foreign login
+  item beside ours is byte-compared through every step.

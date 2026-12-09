@@ -143,6 +143,99 @@ pub fn plan(enabled: bool, exe: &Path, agents_dir: &Path) -> Plan {
     }
 }
 
+/// What applying a plan did.
+///
+/// `Unchanged` is an outcome rather than a plan: [`plan`] stays pure (R1), so
+/// it cannot know whether the file already says what it would write. Contrary
+/// to the plan, applying may look at the disk, and the honest answer when the
+/// agent file already holds these exact bytes is to leave it alone — rewriting
+/// an identical file would bump its mtime for no reason and race a login.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Applied {
+    /// The agent file was written and is now in place.
+    Wrote,
+    /// The agent file was there and is gone.
+    Removed,
+    /// Nothing needed changing: the file already said this, or was already
+    /// missing when it should be removed.
+    Unchanged,
+    /// The plan said to skip, so nothing was touched.
+    Skipped,
+}
+
+/// The temporary file the write goes through, inside `dir`.
+///
+/// Dot-prefixed and not ending in `.plist`, so a crash between the write and
+/// the rename leaves something `launchd` will not try to load, and the process
+/// id keeps two instances from writing over each other's half-written file.
+fn temp_path(dir: &Path) -> PathBuf {
+    dir.join(format!(".{LABEL}.plist.tmp-{}", std::process::id()))
+}
+
+/// Make the disk match `plan`.
+///
+/// The write is atomic — a temporary file in the same directory, then a rename
+/// over the agent — so a login that happens mid-write sees the previous agent
+/// or the next one, never a truncated file. Only `~/Library/LaunchAgents/
+/// <label>.plist` is ever created or removed: the directory holds every other
+/// app's login item, and one of those deleted is worse than the switch doing
+/// nothing. A removal of a file that is already gone is success, because the
+/// person logging in to no item is what the switch asked for.
+///
+/// The error names the login item and the path, because the caller that saved
+/// the setting is the one that shows it.
+pub fn apply(plan: &Plan) -> Result<Applied, String> {
+    match plan {
+        Plan::Skip { .. } => Ok(Applied::Skipped),
+        Plan::Write {
+            plist_path,
+            contents,
+        } => {
+            if std::fs::read_to_string(plist_path).is_ok_and(|existing| existing == *contents) {
+                return Ok(Applied::Unchanged);
+            }
+            let dir = plist_path.parent().ok_or_else(|| {
+                format!(
+                    "login item {LABEL}: {} has no parent directory",
+                    plist_path.display()
+                )
+            })?;
+            std::fs::create_dir_all(dir).map_err(|error| {
+                format!(
+                    "login item {LABEL}: cannot create {}: {error}",
+                    dir.display()
+                )
+            })?;
+
+            let temp = temp_path(dir);
+            std::fs::write(&temp, contents).map_err(|error| {
+                let _ = std::fs::remove_file(&temp);
+                format!(
+                    "login item {LABEL}: cannot write {}: {error}",
+                    temp.display()
+                )
+            })?;
+            std::fs::rename(&temp, plist_path).map_err(|error| {
+                let _ = std::fs::remove_file(&temp);
+                format!(
+                    "login item {LABEL}: cannot install {} at {}: {error}",
+                    temp.display(),
+                    plist_path.display()
+                )
+            })?;
+            Ok(Applied::Wrote)
+        }
+        Plan::Remove { plist_path } => match std::fs::remove_file(plist_path) {
+            Ok(()) => Ok(Applied::Removed),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Applied::Unchanged),
+            Err(error) => Err(format!(
+                "login item {LABEL}: cannot remove {}: {error}",
+                plist_path.display()
+            )),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -227,6 +320,120 @@ mod tests {
         assert!(!is_bundled(Path::new("target/debug/nova-shell")));
         assert!(agents.join("com.ruoxi.shell.plist").starts_with(agents));
         assert!(!agents.exists());
+    }
+
+    /// The entries of `dir`, sorted, so an unexpected temporary file shows up.
+    fn entries(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .expect("read the agents directory")
+            .map(|entry| {
+                entry
+                    .expect("read the directory entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn apply_writes_and_removes_only_our_agent() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let agents = home.path().join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).expect("create the agents directory");
+
+        // Another app's login item, which must survive every step below.
+        let theirs = agents.join("com.example.their-agent.plist");
+        std::fs::write(&theirs, "<?xml version=\"1.0\"?><plist/>").expect("write their agent");
+
+        let installed = Path::new(INSTALLED);
+        let agent = plist_path(&agents);
+        let on = plan(true, installed, &agents);
+
+        // On: the agent is written, with exactly the planned contents, and no
+        // half-written temporary file is left beside it.
+        assert_eq!(apply(&on), Ok(Applied::Wrote), "the switch on writes the agent");
+        assert_eq!(
+            std::fs::read_to_string(&agent).expect("read our agent"),
+            agent_plist(installed),
+            "the installed agent must be the planned property list"
+        );
+        assert_eq!(
+            entries(&agents),
+            vec![
+                "com.example.their-agent.plist".to_string(),
+                "com.ruoxi.shell.plist".to_string(),
+            ],
+            "writing our agent must leave their file alone and leave no temporary file"
+        );
+
+        // Applying the same plan again touches nothing: the file already says
+        // this, so it keeps its identity and its modification time.
+        let before = std::fs::metadata(&agent).expect("stat our agent");
+        let inode_before = {
+            use std::os::unix::fs::MetadataExt;
+            (before.ino(), before.mtime(), before.mtime_nsec())
+        };
+        assert_eq!(
+            apply(&on),
+            Ok(Applied::Unchanged),
+            "an identical agent file is not rewritten"
+        );
+        let after = std::fs::metadata(&agent).expect("stat our agent");
+        let inode_after = {
+            use std::os::unix::fs::MetadataExt;
+            (after.ino(), after.mtime(), after.mtime_nsec())
+        };
+        assert_eq!(
+            inode_before, inode_after,
+            "an unchanged agent must not be replaced"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&theirs).expect("read their agent"),
+            "<?xml version=\"1.0\"?><plist/>",
+            "re-applying must not touch their file"
+        );
+
+        // Skip touches nothing, whatever the switch says or the file holds.
+        let skipped = plan(true, Path::new("target/debug/nova-shell"), &agents);
+        assert_eq!(apply(&skipped), Ok(Applied::Skipped));
+        assert_eq!(
+            std::fs::read_to_string(&agent).expect("our agent survives a skip"),
+            agent_plist(installed)
+        );
+        assert_eq!(entries(&agents).len(), 2, "a skip leaves no new file");
+
+        // Off: our agent is removed, their file stays byte for byte.
+        assert_eq!(
+            apply(&plan(false, installed, &agents)),
+            Ok(Applied::Removed),
+            "the switch off removes the agent"
+        );
+        assert!(!agent.exists(), "the agent file must be gone");
+        assert_eq!(
+            entries(&agents),
+            vec!["com.example.their-agent.plist".to_string()],
+            "only our agent may be removed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&theirs).expect("read their agent"),
+            "<?xml version=\"1.0\"?><plist/>",
+            "removing ours must not rewrite theirs"
+        );
+
+        // Off again, with nothing to remove: already where the switch wants it.
+        assert_eq!(
+            apply(&plan(false, installed, &agents)),
+            Ok(Applied::Unchanged),
+            "a missing agent file is success, not an error"
+        );
+        assert_eq!(
+            entries(&agents),
+            vec!["com.example.their-agent.plist".to_string()],
+            "a removal of nothing removes nothing"
+        );
     }
 
     /// The `<array>` of `ProgramArguments`, without the other keys.
