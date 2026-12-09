@@ -1,11 +1,59 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { invokeTauriAsync } from "../../tauri";
+import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
 import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
 import type { CaptureInfo, NetState, PanelState } from "./types";
+
+/** What the shell may offer for a finished answer — `insert::WriteAffordance`
+    (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
+    whether this process may write into another app is the OS's verdict. */
+export type WriteAffordance = {
+  primary: "insert" | "copy";
+  label: string;
+  trust: string;
+  missing_permission?: string | null;
+  settings_pane?: string | null;
+};
+
+function InsertGlyph(): ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-3.5 w-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 4v12m0 0 4-4m-4 4-4-4" />
+      <path d="M5 20h14" />
+    </svg>
+  );
+}
+
+function CopyGlyph(): ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-3.5 w-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" />
+    </svg>
+  );
+}
 
 export type ResultPanelProps = {
   state: PanelState;
@@ -21,6 +69,7 @@ export type ResultPanelProps = {
   onCollapse?: () => void;
   onRetry?: () => void;
   onInsert?: (answer: string) => void;
+  onCopy?: (answer: string) => void;
   onUndo?: () => void;
   onPttStart?: () => void;
   onPttStop?: () => void;
@@ -41,6 +90,7 @@ export default function ResultPanel({
   onCollapse,
   onRetry,
   onInsert,
+  onCopy,
   onUndo,
   onPttStart,
   onPttStop,
@@ -127,20 +177,84 @@ export default function ResultPanel({
     [],
   );
 
-  /* ⌘⏎ writes the finished answer back into the app the capture came from.
-     The shell resolves the target from the capture it holds — never from what
-     is frontmost — so the panel only says "this text, now". */
+  /* ⌘⏎ performs the panel's primary action. Which one that is belongs to the
+     shell (R7): with Accessibility granted it writes the finished answer back
+     into the app the capture came from — the target comes from the capture it
+     holds, never from what is frontmost — and without it the same gesture
+     copies, because a write would be refused. */
+  const [affordance, setAffordance] = useState<WriteAffordance | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+
   useEffect(() => {
-    if (!onInsert) return;
+    if (state !== "complete") return;
+    const pending = invokeTauriAsync("panel_write_affordance");
+    if (!pending) return;
+    let live = true;
+    pending
+      .then((value) => {
+        if (live) setAffordance(value as WriteAffordance);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [state]);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  const copyAnswer = useCallback(() => {
+    if (!answer || !answer.trim()) return;
+    setCopied(true);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => {
+      copyTimer.current = null;
+      setCopied(false);
+    }, 2000);
+    if (onCopy) {
+      onCopy(answer);
+      return;
+    }
+    /* The browser harness has no shell, so the webview pasteboard is the only
+       one there. A rejection (no clipboard permission) leaves the label alone. */
+    void navigator.clipboard?.writeText(answer).catch(() => undefined);
+  }, [answer, onCopy]);
+
+  const runPrimary = useCallback(() => {
+    if (state !== "complete" || !answer || !answer.trim()) return;
+    if (affordance?.primary === "copy") {
+      copyAnswer();
+      return;
+    }
+    onInsert?.(answer);
+  }, [affordance, answer, copyAnswer, onInsert, state]);
+
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Enter" || !e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
       if (state !== "complete" || !answer || !answer.trim()) return;
+      if (!onInsert && !onCopy) return;
       e.preventDefault();
-      onInsert(answer);
+      runPrimary();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onInsert, state, answer]);
+  }, [answer, onCopy, onInsert, runPrimary, state]);
+
+  /* The trust chip is the one place the panel says why it cannot write. It
+     opens the Privacy pane the shell resolves through `permissions.rs`'s map
+     (`pane_for`), never a pane name the UI made up. */
+  const openMissingPermission = () => {
+    if (!affordance?.missing_permission) return;
+    invokeTauriAsync("open_privacy_pane", { kind: affordance.missing_permission })?.catch(
+      () => undefined,
+    );
+  };
 
   /* ⌘Z is the panel's own undo: it puts back the text the last ⌘⏎ replaced, in
      the app that answer went to. The target app's undo stack is not involved —
@@ -217,10 +331,37 @@ export default function ResultPanel({
         <div
           data-tauri-drag-region="deep"
           onMouseDown={beginDragIfNotControl}
-          className="flex items-center justify-between gap-2 border-t border-border px-3 py-2.5"
+          className="flex flex-col gap-2 border-t border-border px-3 py-2.5"
         >
-          <SaveMemoryButton answer={answer ?? ""} captureId={capture?.id} />
-          <ReadAloudButton reading={reading} onRead={startReading} onStop={stopReading} />
+          <div className="flex items-center justify-between gap-2">
+            <SaveMemoryButton answer={answer ?? ""} captureId={capture?.id} />
+            <div className="flex items-center gap-1.5">
+              <ReadAloudButton reading={reading} onRead={startReading} onStop={stopReading} />
+              {affordance ? (
+                <button
+                  type="button"
+                  onClick={runPrimary}
+                  title={`${affordance.label} · ⌘⏎`}
+                  className={`panel-primary-action ${FOCUS_RING}`}
+                >
+                  {affordance.primary === "copy" ? <CopyGlyph /> : <InsertGlyph />}
+                  <span>{copied ? "Copied" : affordance.label}</span>
+                  <kbd>⌘⏎</kbd>
+                </button>
+              ) : null}
+            </div>
+          </div>
+          {affordance?.missing_permission ? (
+            <button
+              type="button"
+              onClick={openMissingPermission}
+              title="Open Accessibility in System Settings"
+              className={`panel-trust-chip ${FOCUS_RING}`}
+            >
+              <span aria-hidden="true">!</span>
+              <span>{affordance.trust}</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>

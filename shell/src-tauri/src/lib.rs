@@ -82,6 +82,8 @@ pub fn run() {
             ask::voice_ask_cancel,
             insert::insert_answer,
             insert::undo_insertion,
+            insert::panel_write_affordance,
+            insert::copy_answer,
             memory::memory_save_semantic,
             memory::memory_list,
             memory::memory_archive,

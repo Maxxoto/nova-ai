@@ -116,10 +116,11 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R6.md
   - Serves: the trust cost of writing into someone else's buffer.
   - Gate: `cd shell/src-tauri && cargo test --lib undo_restores_the_replaced_text` → `1 passed`
-- [ ] R7 — While Accessibility is not granted, the panel's primary action shall
+- [x] R7 — While Accessibility is not granted, the panel's primary action shall
   be **Copy**, the trust chip shall name the missing permission, and the settings
   row shall deep-link `Privacy_Accessibility` through the existing
   `permissions.rs` pane map.
+  · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R7.md
   - Serves: an honest degrade instead of a button that silently fails.
   - Gate: `cd shell/src-tauri && cargo test --lib without_accessibility_the_primary_action_is_copy` → `1 passed`
 - [ ] R8 — When an answer is inserted, the shell shall record
@@ -198,3 +199,13 @@ runs `cd shell/ui && pnpm build`.
   capture's ⌘Z never plays back another's. The undo is consumed only when the
   old text is back, and it is the panel's — the target app's undo stack never
   saw an edit it could name.
+- 2026-12-10 — R7 done: the shell answers what the panel's primary action is.
+  `write_affordance` turns one fact — is this process trusted for Accessibility
+  — into `Insert` or `Copy`, and the footer's ⌘⏎ performs whichever it says: a
+  write into the captured pid when the permission is there, `copy_answer` (the
+  same pasteboard R3's fallback borrows) when it is not. A trust chip names the
+  missing permission in words and opens the Privacy pane the shell resolves
+  through `permissions.rs`'s own `pane_for` map, so no pane string lives in the
+  UI; the settings row's Accessibility line now says what the permission is for
+  (writing answers back, not "hotkeys only"), which it had been misstating since
+  R2.

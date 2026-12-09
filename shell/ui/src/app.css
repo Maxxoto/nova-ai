@@ -335,6 +335,87 @@ html.panel-view body {
   stroke: hsl(var(--success));
 }
 
+/* The panel's primary action (R7) — the one thing ⌘⏎ does. `button-primary` in
+   DESIGN.md, shrunk to the footer's 26px row so it sits beside Read aloud.
+   Still `{colors.primary}`: copying is a real action, not a warning. */
+.panel-primary-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  font-family: var(--font-ui, ui-sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  transition:
+    background var(--t-fast) var(--ease-standard),
+    transform var(--t-instant) var(--ease-standard);
+}
+.panel-primary-action:hover {
+  background: hsl(var(--primary-active));
+}
+.panel-primary-action:active {
+  transform: translateY(1px);
+}
+.panel-primary-action svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.panel-primary-action kbd {
+  padding-left: 2px;
+  font-family: var(--font-mono, ui-monospace);
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+/* The trust chip: says which permission is missing, in words (DESIGN.md —
+   "don't express states with color alone — trust surfaces especially"). It is
+   a button because the fix is one click away, in the pane the shell resolves. */
+.panel-trust-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in oklch, hsl(var(--warning)) 40%, hsl(var(--border)));
+  border-radius: 10px;
+  background: color-mix(in oklch, hsl(var(--warning)) 8%, transparent);
+  color: hsl(var(--warning));
+  font-family: var(--font-ui, ui-sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  transition: background var(--t-fast) var(--ease-standard);
+}
+.panel-trust-chip:hover {
+  background: color-mix(in oklch, hsl(var(--warning)) 14%, transparent);
+}
+.panel-trust-chip > span:first-child {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  border-radius: 9999px;
+  background: hsl(var(--warning));
+  color: hsl(var(--background));
+  font-size: 10px;
+  font-weight: 700;
+}
+
 /* Orb — the avatar; its soft inner glow is the one permitted glow. */
 .orb {
   position: relative;

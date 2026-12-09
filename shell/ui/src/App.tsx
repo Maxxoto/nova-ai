@@ -559,6 +559,18 @@ export default function App() {
                 }
               : undefined
           }
+          onCopy={
+            isTauri
+              ? (text) => {
+                  /* R7: the primary action when Accessibility is not granted.
+                     The shell owns the pasteboard, so the answer lands there
+                     even if the webview has no clipboard permission. */
+                  invokeTauriAsync("copy_answer", { text })?.catch((error) =>
+                    console.warn("ruoxi: copy failed", error),
+                  );
+                }
+              : undefined
+          }
           onUndo={
             isTauri
               ? () => {

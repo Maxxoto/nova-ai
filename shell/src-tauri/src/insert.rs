@@ -13,8 +13,10 @@
 //! when the ask went out is read, sent with the ask, and replaced in place; R5
 //! refuses everything while macOS reports secure event input, so a password
 //! field is neither written into nor read; R6 adds ⌘Z, which puts back the text
-//! the last write replaced, addressed from the span the write recorded. The
-//! degrade without permission (R7) and the recorded insertion (R8) follow. A
+//! the last write replaced, addressed from the span the write recorded; R7
+//! makes the panel honest when Accessibility is not granted — Copy becomes the
+//! primary action and a trust chip names the permission that is missing. The
+//! recorded insertion (R8) follows. A
 //! refusal is a sentence the panel can show, never a silent no-op.
 //!
 //! The write itself lives behind [`AxWriter`] and the fallback behind
@@ -74,6 +76,64 @@ pub struct Insertion {
     pub capture_id: String,
     pub target_pid: u32,
     pub method: InsertMethod,
+}
+
+/// The one action the panel offers for a finished answer. With Accessibility
+/// granted it is the write R2–R6 built; without it, a copy — because a button
+/// whose only outcome is a refusal is the silent failure R7 removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelAction {
+    /// ⌘⏎ writes the answer into the captured app.
+    Insert,
+    /// ⌘⏎ puts the answer on the pasteboard instead.
+    Copy,
+}
+
+/// What the panel may offer for a finished answer, and what its trust chip has
+/// to say about why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WriteAffordance {
+    /// The action ⌘⏎ and the footer button perform.
+    pub primary: PanelAction,
+    /// The button's words — the same verb the action performs.
+    pub label: &'static str,
+    /// The trust chip's sentence. Always words, never an icon alone: the chip
+    /// says which permission is missing, not that something went wrong.
+    pub trust: String,
+    /// The permission the primary action waits on, if any. The panel opens
+    /// `permissions::pane_for(this)` rather than a pane name of its own.
+    pub missing_permission: Option<&'static str>,
+    /// The Privacy pane that grants it, resolved through that map so the panel
+    /// never hardcodes one.
+    pub settings_pane: Option<&'static str>,
+}
+
+/// The permission a write into another app needs: it is what
+/// `AXUIElementSetAttributeValue` and a posted ⌘V both ask the system for.
+const WRITE_PERMISSION: &str = "accessibility";
+
+/// Accessibility is the one permission this feature cannot work without, so it
+/// decides the panel's primary action (R7): with it, ⌘⏎ writes; without it, ⌘⏎
+/// copies and the trust chip names what is missing. A machine that cannot write
+/// is never left with a button that fails silently.
+pub fn write_affordance(accessibility_granted: bool) -> WriteAffordance {
+    if accessibility_granted {
+        return WriteAffordance {
+            primary: PanelAction::Insert,
+            label: "Insert",
+            trust: "Accessibility granted — ⌘⏎ writes into the app you captured.".to_string(),
+            missing_permission: None,
+            settings_pane: None,
+        };
+    }
+    WriteAffordance {
+        primary: PanelAction::Copy,
+        label: "Copy",
+        trust: "Accessibility is not granted, so Ruoxi can only copy the answer.".to_string(),
+        missing_permission: Some(WRITE_PERMISSION),
+        settings_pane: crate::permissions::pane_for(WRITE_PERMISSION),
+    }
 }
 
 /// Why nothing was written. Every variant says which capture and which app, so
@@ -513,6 +573,23 @@ fn read_selection_for_ask_with(
 /// ⌘⏎ on the finished answer. The capture the panel is showing supplies the
 /// address; the panel's own answer text is what lands there. When the ask read a
 /// selection, that range is what the answer replaces.
+/// What the panel's footer offers for a finished answer (R7). The shell
+/// answers, not the UI: whether this process may write into another app is the
+/// OS's verdict, read where the pane map lives.
+#[tauri::command]
+pub fn panel_write_affordance() -> WriteAffordance {
+    write_affordance(crate::permissions::accessibility_granted())
+}
+
+/// The primary action when it is `Copy`: the answer goes to the pasteboard
+/// instead of into another app. Same pasteboard the clipboard fallback borrows
+/// (R3), except nothing is pasted and nothing is given back — the user asked
+/// for the text.
+#[tauri::command]
+pub fn copy_answer(text: String) -> Result<(), String> {
+    platform::Clipboard.put(&text)
+}
+
 #[tauri::command]
 pub fn insert_answer(text: String) -> Result<Insertion, InsertRefusal> {
     insert_text_with(
@@ -1834,5 +1911,48 @@ mod tests {
         }
         .message()
         .is_empty());
+    }
+
+    #[test]
+    fn without_accessibility_the_primary_action_is_copy() {
+        // 1. With Accessibility granted the panel's one action is the write
+        // R2–R6 built: ⌘⏎ inserts, and there is no missing permission to name.
+        let granted = write_affordance(true);
+        assert_eq!(granted.primary, PanelAction::Insert);
+        assert_eq!(granted.label, "Insert");
+        assert_eq!(granted.missing_permission, None);
+        assert_eq!(granted.settings_pane, None);
+        assert!(
+            !granted.trust.contains("not granted"),
+            "a granted machine has nothing to warn about: {}",
+            granted.trust
+        );
+
+        // 2. Without it a write into another app cannot land — the silent
+        // failure R7 removes. The primary action is Copy instead.
+        let withheld = write_affordance(false);
+        assert_eq!(withheld.primary, PanelAction::Copy);
+        assert_eq!(withheld.label, "Copy");
+        assert_ne!(
+            withheld.primary, granted.primary,
+            "the permission decides which action the panel offers"
+        );
+
+        // 3. The trust chip names the permission that is missing, in words —
+        // not an icon, and not a different permission.
+        assert!(
+            withheld.trust.contains("Accessibility"),
+            "the chip names the missing permission: {}",
+            withheld.trust
+        );
+
+        // 4. The settings link behind it resolves the Privacy pane through the
+        // map `permissions.rs` already owns, so the panel never hardcodes one.
+        assert_eq!(withheld.missing_permission, Some("accessibility"));
+        assert_eq!(
+            withheld.settings_pane,
+            crate::permissions::pane_for("accessibility")
+        );
+        assert_eq!(withheld.settings_pane, Some("Privacy_Accessibility"));
     }
 }
