@@ -85,11 +85,12 @@ second label for it, a shape renderer, and an op schema the model can produce.
   - Serves: a stray op that lands on the wrong thing is worse than no op.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k drops_an_op_outside_the_screen` → `1 passed`
   - evidence: docs/evidence/2026-12-10/annotate-the-screen/R2.md
-- [ ] R3 — When the shell renders ops, it shall map normalised coordinates to the
+- [x] R3 — When the shell renders ops, it shall map normalised coordinates to the
   display the capture came from, through the same CG → AppKit flip the panel uses
   (`panel.rs:163`), and shall place the label baseline inside the display bounds.
   - Serves: drawing that misses its target.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_ops_map_to_display_points` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/annotate-the-screen/R3.md
 - [ ] R4 — While annotations are visible, the layer shall be click-through,
   above a full-screen app, and shall not take keyboard focus — pressing through
   it must reach the app underneath.
@@ -144,3 +145,7 @@ the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
   point.
 - 2026-12-10 — R2 landed: a refused op is counted on the ask result
   (`draw_ops_dropped`), so a dropped op costs the drawing and not the sentence.
+- 2026-12-10 — R3 landed: `shell/src-tauri/src/annotations.rs` maps a normalised
+  pair onto the capture's own display through `panel::flip_cg_to_appkit`, scales a
+  radius by the capture's shorter side, and clamps a label baseline inside the
+  display. See `docs/evidence/2026-12-10/annotate-the-screen/R3.md`.

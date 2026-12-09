@@ -160,7 +160,11 @@ pub fn place_panel(
 /// way; only y flips: the capture's bottom edge sits `capture_cg.1 +
 /// capture_cg.3` below the screen's CG top, which is `screen_ns.1 +
 /// screen_ns.3` in AppKit coords.
-fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
+///
+/// Shared with [`crate::annotations`]: the annotation layer draws on the same
+/// capture the panel places beside, in the same space, so the two cannot
+/// disagree about where it is.
+pub(crate) fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
     (
         capture_cg.0,
         screen_ns.1 + screen_ns.3 + screen_cg.1 - capture_cg.1 - capture_cg.3,
