@@ -21,6 +21,7 @@ export type ResultPanelProps = {
   onCollapse?: () => void;
   onRetry?: () => void;
   onInsert?: (answer: string) => void;
+  onUndo?: () => void;
   onPttStart?: () => void;
   onPttStop?: () => void;
   onPttCancel?: () => void;
@@ -40,6 +41,7 @@ export default function ResultPanel({
   onCollapse,
   onRetry,
   onInsert,
+  onUndo,
   onPttStart,
   onPttStop,
   onPttCancel,
@@ -139,6 +141,22 @@ export default function ResultPanel({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onInsert, state, answer]);
+
+  /* ⌘Z is the panel's own undo: it puts back the text the last ⌘⏎ replaced, in
+     the app that answer went to. The target app's undo stack is not involved —
+     nothing was typed there, so it never saw an edit it could name — and the
+     shell addresses the write from the span it recorded, never from what has
+     focus now. */
+  useEffect(() => {
+    if (!onUndo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "z" || !e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
+      e.preventDefault();
+      onUndo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onUndo]);
 
   /* The whole card is a drag surface; controls inside (buttons, the pill)
      must keep their clicks, so the drag only begins off-controls. */

@@ -12,9 +12,10 @@
 //! for the apps where that API is thin; R4 adds the rewrite: the text selected
 //! when the ask went out is read, sent with the ask, and replaced in place; R5
 //! refuses everything while macOS reports secure event input, so a password
-//! field is neither written into nor read. Undo R6, the degrade without
-//! permission R7 and the recorded insertion R8 follow. A refusal is a sentence
-//! the panel can show, never a silent no-op.
+//! field is neither written into nor read; R6 adds ⌘Z, which puts back the text
+//! the last write replaced, addressed from the span the write recorded. The
+//! degrade without permission (R7) and the recorded insertion (R8) follow. A
+//! refusal is a sentence the panel can show, never a silent no-op.
 //!
 //! The write itself lives behind [`AxWriter`] and the fallback behind
 //! [`ClipboardPaste`] so the addressing rule — the one thing a test can pin
@@ -123,6 +124,17 @@ pub enum InsertRefusal {
     /// selection is not read out of it — a credential field is the one target
     /// this feature must never touch.
     SecureInput { capture_id: String, pid: u32 },
+    /// ⌘Z has nothing it can put back: no insertion since the panel opened, or
+    /// the insertion it remembers belongs to another capture.
+    NothingToUndo { capture_id: String },
+    /// The span the answer occupies can no longer be addressed — the field lost
+    /// focus, the document closed, the app will not take a programmatic write
+    /// at all — so nothing is written at a caret that drifted elsewhere.
+    UndoTargetLost {
+        capture_id: String,
+        pid: u32,
+        detail: String,
+    },
 }
 
 impl InsertRefusal {
@@ -152,6 +164,13 @@ impl InsertRefusal {
             ),
             Self::SecureInput { pid, .. } => format!(
                 "A password field has the keyboard in the app that was captured (pid {pid}), so Ruoxi did not write there. Click into a normal text field and press ⌘⏎ again."
+            ),
+            Self::NothingToUndo { .. } => {
+                "There is nothing to undo — Ruoxi has not written into that app since it answered."
+                    .to_string()
+            }
+            Self::UndoTargetLost { pid, .. } => format!(
+                "The text Ruoxi wrote into the app that was captured (pid {pid}) can no longer be put back, because the app does not accept text from other apps there any more. Undo it in the app — its own ⌘Z still knows what it did."
             ),
         }
     }
@@ -204,6 +223,11 @@ pub trait AxWriter {
     /// Put `location..location + length` back under the focused element of
     /// `pid`, so a write replaces exactly the text the ask read.
     fn select_range(&self, pid: u32, location: i64, length: i64) -> Result<(), AxFailure>;
+    /// What a write would land on, read *before* it: the element's selected
+    /// range with its text, or a caret as a zero-length range at the point of
+    /// insertion. `<None>` when the element exposes no range at all, which is
+    /// also when ⌘Z has no address to undo from.
+    fn read_target_range(&self, pid: u32) -> Result<Option<Selection>, AxFailure>;
 }
 
 /// What the pasteboard held before an insertion borrowed it: every item, as the
@@ -402,8 +426,44 @@ fn take_pending_from(
     }
 }
 
-fn take_pending_selection(capture_id: &str) -> Option<Selection> {
-    take_pending_from(&mut pending_slot(), capture_id)
+/// What the last write did, kept until ⌘Z puts the text back (R6).
+///
+/// `location..location + length` is the span the answer occupies in the
+/// captured app — the caret the write landed at, grown by the answer's own
+/// length — and `replaced` is the text that was there before it, empty string
+/// included for a plain insertion. That pair is the whole undo: select the
+/// span, write the old text over it. Nothing about the capture, the app or the
+/// sidecar is needed, which is why the panel can own this instead of the
+/// target app's undo stack, which never saw an edit it could name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UndoPoint {
+    capture_id: String,
+    pid: u32,
+    location: i64,
+    length: i64,
+    replaced: String,
+}
+
+static UNDO_POINT: std::sync::Mutex<Option<UndoPoint>> = std::sync::Mutex::new(None);
+
+fn undo_slot() -> std::sync::MutexGuard<'static, Option<UndoPoint>> {
+    UNDO_POINT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Drops the undo a dismissed or replaced capture was holding: a range is only
+/// addressable while the panel that wrote it is showing that capture.
+pub fn clear_undo_point() {
+    *undo_slot() = None;
+}
+
+/// The undo recorded for `capture_id`, left in the slot: a refusal (secure
+/// input, a target that went away) must not cost the user the undo they can
+/// still make once the field is back.
+fn peek_undo_from<'a>(
+    slot: &'a Option<UndoPoint>,
+    capture_id: &str,
+) -> Option<&'a UndoPoint> {
+    slot.as_ref().filter(|point| point.capture_id == capture_id)
 }
 
 /// Reads what the user has selected in the captured app, at ask time, and holds
@@ -474,6 +534,30 @@ fn insert_text_with(
     capture: Option<CurrentCapture>,
     text: &str,
 ) -> Result<Insertion, InsertRefusal> {
+    let mut undo = undo_slot();
+    let mut pending = pending_slot();
+    insert_text_recording(
+        writer,
+        clipboard,
+        secure,
+        capture,
+        text,
+        &mut pending,
+        &mut undo,
+    )
+}
+
+/// The same shape with the two slots passed in, so a test drives the rewrite and
+/// the undo it records without sharing the module's statics with another test.
+fn insert_text_recording(
+    writer: &dyn AxWriter,
+    clipboard: &dyn ClipboardPaste,
+    secure: &dyn SecureInput,
+    capture: Option<CurrentCapture>,
+    text: &str,
+    pending: &mut Option<PendingTransform>,
+    undo: &mut Option<UndoPoint>,
+) -> Result<Insertion, InsertRefusal> {
     let capture = capture.ok_or(InsertRefusal::NoCapture)?;
     let target = InsertTarget::from_capture(&capture)?;
     // R5: while a password field owns the keyboard there is no write and no
@@ -485,10 +569,97 @@ fn insert_text_with(
             pid: target.pid,
         });
     }
-    match take_pending_selection(target.capture_id()) {
-        Some(selection) => rewrite_selection(writer, &target, text, &selection),
-        None => write_answer(writer, clipboard, &target, text),
+    match take_pending_from(pending, target.capture_id()) {
+        Some(selection) => {
+            let insertion = rewrite_selection(writer, &target, text, &selection)?;
+            // The rewrite put the recorded range back itself, so the span the
+            // answer occupies is that range grown to the answer's length.
+            *undo = Some(undo_point(&insertion, &selection, text));
+            Ok(insertion)
+        }
+        None => {
+            // Where the answer will land, read before the write: afterwards the
+            // caret sits at its end and nothing reports the span the answer
+            // occupies. A read that fails costs the undo, never the insertion.
+            let landing = writer.read_target_range(target.pid).ok().flatten();
+            let insertion = write_answer(writer, clipboard, &target, text)?;
+            *undo = landing
+                .as_ref()
+                .map(|landing| undo_point(&insertion, landing, text));
+            Ok(insertion)
+        }
     }
+}
+
+/// The span a write left behind: the range it landed on, extended by the answer.
+fn undo_point(insertion: &Insertion, landing: &Selection, answer: &str) -> UndoPoint {
+    UndoPoint {
+        capture_id: insertion.capture_id.clone(),
+        pid: insertion.target_pid,
+        location: landing.location,
+        length: answer.chars().count() as i64,
+        replaced: landing.text.clone(),
+    }
+}
+
+/// ⌘Z in the panel: put back the text the last insertion replaced (R6).
+///
+/// This is the panel's undo, not the target app's. Nothing was typed there, so
+/// its own undo stack never recorded an edit it could name; the only thing that
+/// knows what the answer displaced is the span captured when it was written.
+/// The range is selected again first — the user may have moved the caret while
+/// reading — and a range that cannot be selected writes nothing at all.
+#[tauri::command]
+pub fn undo_insertion() -> Result<Insertion, InsertRefusal> {
+    undo_with(
+        &platform::Writer,
+        &platform::SecureKeyboard,
+        crate::ask::current_capture(),
+        &mut undo_slot(),
+    )
+}
+
+fn undo_with(
+    writer: &dyn AxWriter,
+    secure: &dyn SecureInput,
+    capture: Option<CurrentCapture>,
+    undo: &mut Option<UndoPoint>,
+) -> Result<Insertion, InsertRefusal> {
+    let capture = capture.ok_or(InsertRefusal::NoCapture)?;
+    let Some(point) = peek_undo_from(undo, &capture.id) else {
+        return Err(InsertRefusal::NothingToUndo {
+            capture_id: capture.id.clone(),
+        });
+    };
+    // R5 decides what the panel may touch, not which direction the text goes: a
+    // password field keeps the keyboard while ⌘Z is pressed.
+    if secure.is_enabled() {
+        return Err(InsertRefusal::SecureInput {
+            capture_id: point.capture_id.clone(),
+            pid: point.pid,
+        });
+    }
+    let point = point.clone();
+    let lost = |failure: AxFailure| InsertRefusal::UndoTargetLost {
+        capture_id: point.capture_id.clone(),
+        pid: point.pid,
+        detail: failure.detail(),
+    };
+    writer
+        .select_range(point.pid, point.location, point.length)
+        .map_err(lost)?;
+    writer
+        .write_focused_text(point.pid, &point.replaced)
+        .map_err(lost)?;
+    // Consumed only once the old text is back, so a refusal above leaves the
+    // undo in place for a second ⌘Z. One step is the whole gesture: the panel
+    // offers "undo the insertion", not a redo stack.
+    *undo = None;
+    Ok(Insertion {
+        capture_id: point.capture_id,
+        target_pid: point.pid,
+        method: InsertMethod::Accessibility,
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -707,6 +878,17 @@ mod platform {
         }
 
         fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
+            match self.read_target_range(pid)? {
+                // A caret is not a selection to rewrite (R4): the answer is
+                // inserted beside it, not written over anything.
+                Some(selection) if selection.length > 0 && !selection.text.is_empty() => {
+                    Ok(Some(selection))
+                }
+                _ => Ok(None),
+            }
+        }
+
+        fn read_target_range(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
             let focused = focused_element(pid)?;
 
             let name = CFString::new(AX_SELECTED_TEXT);
@@ -728,14 +910,12 @@ mod platform {
             }
             let text = unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string();
 
-            // The range is what makes the rewrite exact: the text alone would
-            // let the write land at a caret that moved while the answer ran.
+            // The range is what makes the write exact: the text alone would let
+            // the write land at a caret that moved while the answer ran, and it
+            // is also the span ⌘Z selects again to put the text back (R6).
             let Some(range) = copy_range(&focused, AX_SELECTED_TEXT_RANGE)? else {
                 return Ok(None);
             };
-            if range.length <= 0 || text.is_empty() {
-                return Ok(None);
-            }
             Ok(Some(Selection {
                 text,
                 location: range.location as i64,
@@ -909,6 +1089,10 @@ mod platform {
             Ok(None)
         }
 
+        fn read_target_range(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
+            Ok(None)
+        }
+
         fn select_range(&self, _pid: u32, _location: i64, _length: i64) -> Result<(), AxFailure> {
             Err(AxFailure::Unavailable(
                 "writing into another app is macOS-only".to_string(),
@@ -967,6 +1151,9 @@ mod tests {
         selections: Mutex<Vec<(u32, i64, i64)>>,
         /// Every `read_selection` call's pid.
         reads: Mutex<Vec<u32>>,
+        /// Every `read_target_range` call's pid — the pre-write read that is not
+        /// the ask's selection read.
+        target_reads: Mutex<Vec<u32>>,
         failure: Mutex<Option<AxFailure>>,
         select_failure: Mutex<Option<AxFailure>>,
         /// What the focused element has selected, when it has anything.
@@ -1004,6 +1191,10 @@ mod tests {
         fn reads(&self) -> Vec<u32> {
             self.reads.lock().expect("reads").clone()
         }
+
+        fn target_reads(&self) -> Vec<u32> {
+            self.target_reads.lock().expect("target_reads").clone()
+        }
     }
 
     impl AxWriter for RecordingAxWriter {
@@ -1020,6 +1211,19 @@ mod tests {
 
         fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
             self.reads.lock().expect("reads").push(pid);
+            Ok(self
+                .selection
+                .lock()
+                .expect("selection")
+                .clone()
+                .filter(|selection| selection.length > 0 && !selection.text.is_empty()))
+        }
+
+        fn read_target_range(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
+            self.target_reads.lock().expect("target_reads").push(pid);
+            if let Some(failure) = self.select_failure.lock().expect("select_failure").clone() {
+                return Err(failure);
+            }
             Ok(self.selection.lock().expect("selection").clone())
         }
 
@@ -1432,5 +1636,203 @@ mod tests {
             "the plain writer records no selection, and the read is attempted"
         );
         assert_eq!(writer.reads(), vec![CAPTURED], "the read happened here");
+    }
+
+    #[test]
+    fn undo_restores_the_replaced_text() {
+        const CAPTURED: u32 = 4321;
+        const EARLIER: &str = "something the user copied earlier";
+
+        let cap = self::capture("cap-1", Some(CAPTURED));
+        let secure_off = FakeSecureInput::disabled();
+        let caret = Selection {
+            text: String::new(),
+            location: 30,
+            length: 0,
+        };
+
+        // 1. ⌘⏎ into a caret replaced nothing, so ⌘Z removes exactly the answer —
+        // over the span the write recorded, not at whatever the caret is now.
+        let writer = RecordingAxWriter::selecting(caret.clone());
+        let mut pending: Option<PendingTransform> = None;
+        let mut undo: Option<UndoPoint> = None;
+        let insertion = insert_text_recording(
+            &writer,
+            &FakeClipboard::with_text(EARLIER),
+            &secure_off,
+            Some(cap.clone()),
+            "the answer",
+            &mut pending,
+            &mut undo,
+        )
+        .expect("an accessible app takes the write");
+        assert_eq!(insertion.method, InsertMethod::Accessibility);
+        assert_eq!(writer.writes(), vec![(CAPTURED, "the answer".to_string())]);
+        assert_eq!(
+            writer.target_reads(),
+            vec![CAPTURED],
+            "the span a write lands on is read before it, from the captured pid"
+        );
+
+        // The undo is its own write: the panel selects the recorded span again
+        // and puts the old text back. It asks the app nothing about what has
+        // focus now, which is what makes it the panel's undo and not a second
+        // guess at where the text should go.
+        let undo_writer = RecordingAxWriter::default();
+        let undone = undo_with(&undo_writer, &secure_off, Some(cap.clone()), &mut undo)
+            .expect("the recorded span takes the text back");
+        assert_eq!(undone.target_pid, CAPTURED);
+        assert_eq!(undone.capture_id, "cap-1");
+        assert_eq!(
+            undo_writer.selections(),
+            vec![(CAPTURED, 30, 10)],
+            "the answer's own span is selected first, so a drifted caret cannot move the undo"
+        );
+        assert_eq!(
+            undo_writer.writes(),
+            vec![(CAPTURED, String::new())],
+            "an insertion replaced no text, so putting it back deletes exactly the answer"
+        );
+        assert!(
+            undo_writer.target_reads().is_empty(),
+            "undo writes from its record; it never resolves the target again"
+        );
+        assert!(undo.is_none(), "the undo is one step, not a stack");
+        assert_eq!(
+            undo_with(&undo_writer, &secure_off, Some(cap.clone()), &mut undo),
+            Err(InsertRefusal::NothingToUndo {
+                capture_id: "cap-1".to_string()
+            })
+        );
+
+        // 2. A rewrite puts back the text it replaced, over the span the answer
+        // occupies — the answer's length, not the length of what it replaced.
+        let selected = Selection {
+            text: "teh quikc brown fxo".to_string(),
+            location: 42,
+            length: 19,
+        };
+        let answer = "the quick brown fox jumps";
+        let writer = RecordingAxWriter::selecting(selected.clone());
+        let mut pending = Some(PendingTransform {
+            capture_id: "cap-1".to_string(),
+            selection: selected.clone(),
+        });
+        let mut undo = None;
+        insert_text_recording(
+            &writer,
+            &FakeClipboard::with_text(EARLIER),
+            &secure_off,
+            Some(cap.clone()),
+            answer,
+            &mut pending,
+            &mut undo,
+        )
+        .expect("the recorded range takes the write");
+        assert_eq!(
+            writer.selections(),
+            vec![(CAPTURED, 42, 19)],
+            "the rewrite replaces the range the ask read"
+        );
+        assert_eq!(writer.writes(), vec![(CAPTURED, answer.to_string())]);
+
+        let undo_writer = RecordingAxWriter::default();
+        undo_with(&undo_writer, &secure_off, Some(cap.clone()), &mut undo)
+            .expect("the span the rewrite landed on takes the text back");
+        assert_eq!(
+            undo_writer.selections(),
+            vec![(CAPTURED, 42, answer.chars().count() as i64)],
+            "the span is the answer's own length, so the replaced text is not cut short"
+        );
+        assert_eq!(
+            undo_writer.writes(),
+            vec![(CAPTURED, selected.text.clone())],
+            "the text the rewrite replaced is exactly what comes back"
+        );
+        assert!(undo.is_none());
+
+        // 3. The panel shows one capture, and ⌘Z belongs to it: an insertion
+        // made in another app is never put back from this one.
+        let writer = RecordingAxWriter::selecting(caret.clone());
+        let mut pending = None;
+        let mut undo = None;
+        insert_text_recording(
+            &writer,
+            &FakeClipboard::with_text(EARLIER),
+            &secure_off,
+            Some(cap.clone()),
+            "the answer",
+            &mut pending,
+            &mut undo,
+        )
+        .expect("an accessible app takes the write");
+        let other = RecordingAxWriter::default();
+        let other_capture = self::capture("cap-2", Some(7));
+        assert_eq!(
+            undo_with(&other, &secure_off, Some(other_capture), &mut undo),
+            Err(InsertRefusal::NothingToUndo {
+                capture_id: "cap-2".to_string()
+            })
+        );
+        assert!(other.writes().is_empty());
+        assert!(other.selections().is_empty());
+        assert!(
+            undo.is_some(),
+            "another capture's ⌘Z does not consume this capture's undo"
+        );
+
+        // 4. A password field keeps the keyboard while ⌘Z is pressed: nothing
+        // goes back into it, and the undo survives for when the field is gone.
+        match undo_with(
+            &other,
+            &FakeSecureInput::enabled(),
+            Some(cap.clone()),
+            &mut undo,
+        ) {
+            Err(InsertRefusal::SecureInput { capture_id, pid }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+            }
+            other => panic!("expected a secure-input refusal, got {other:?}"),
+        }
+        assert!(
+            other.writes().is_empty() && other.selections().is_empty(),
+            "a password field is neither written into nor addressed while it has the keyboard"
+        );
+        assert!(undo.is_some());
+
+        // 5. A span that can no longer be addressed refuses instead of writing
+        // the old text beside the answer, which would duplicate it.
+        let gone = RecordingAxWriter::without_focused_element();
+        match undo_with(&gone, &secure_off, Some(cap.clone()), &mut undo) {
+            Err(InsertRefusal::UndoTargetLost { capture_id, pid, .. }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+            }
+            other => panic!("expected an undo-target refusal, got {other:?}"),
+        }
+        assert!(gone.writes().is_empty(), "nothing is written at a drifted caret");
+        assert!(
+            undo.is_some(),
+            "a refusal leaves the undo in place for a second ⌘Z"
+        );
+
+        // 6. The refusal is a sentence the panel can show, and it names the app
+        // the user can act on.
+        let message = InsertRefusal::UndoTargetLost {
+            capture_id: "cap-1".to_string(),
+            pid: CAPTURED,
+            detail: AxFailure::NotWritable("nothing settable".to_string()).detail(),
+        }
+        .message();
+        assert!(
+            message.contains("put back") && message.contains(&CAPTURED.to_string()),
+            "the panel is told which app could not be put back: {message}"
+        );
+        assert!(!InsertRefusal::NothingToUndo {
+            capture_id: "cap-1".to_string(),
+        }
+        .message()
+        .is_empty());
     }
 }

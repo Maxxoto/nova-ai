@@ -110,9 +110,10 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R5.md
   - Serves: a write path that never types into a credential field.
   - Gate: `cd shell/src-tauri && cargo test --lib insertion_refuses_secure_input` → `1 passed`
-- [ ] R6 — When the user presses ⌘Z in the panel, the shell shall revert the last
+- [x] R6 — When the user presses ⌘Z in the panel, the shell shall revert the last
   insertion by restoring the text it replaced; the panel's undo, not the target
   app's.
+  · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R6.md
   - Serves: the trust cost of writing into someone else's buffer.
   - Gate: `cd shell/src-tauri && cargo test --lib undo_restores_the_replaced_text` → `1 passed`
 - [ ] R7 — While Accessibility is not granted, the panel's primary action shall
@@ -186,3 +187,14 @@ runs `cd shell/ui && pnpm build`.
   selection at all — neither Accessibility nor the clipboard fallback borrows a
   password field, and the pasteboard is left exactly as the user had it. The
   guard sits in `insert_text_with`, the shape the command runs.
+- 2026-12-10 — R6 done: ⌘Z in the panel puts back the text the last insertion
+  replaced. The span a write lands on is read before it (`read_target_range`: a
+  caret is a zero-length range), the write records `{capture_id, pid, location,
+  length, replaced}` with `length` the answer's own character count, and undo
+  selects that recorded span again before writing the old text over it — so a
+  drifted caret cannot move the undo, and an insertion at a caret is undone by
+  deleting exactly the answer. Secure event input refuses the undo as it refuses
+  every other write; a capture that is dismissed drops its undo, and one
+  capture's ⌘Z never plays back another's. The undo is consumed only when the
+  old text is back, and it is the panel's — the target app's undo stack never
+  saw an edit it could name.

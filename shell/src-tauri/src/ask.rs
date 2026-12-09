@@ -197,8 +197,10 @@ pub fn set_current_capture(record: &CaptureRecord, origin: (f64, f64)) {
 
 pub fn clear_current_capture() {
     // The selection a rewrite would replace belongs to this capture; a
-    // dismissed panel must not leave a range for the next answer to overwrite.
+    // dismissed panel must not leave a range for the next answer to overwrite,
+    // and the span ⌘Z would select belongs to it just as much.
     crate::insert::clear_pending_selection();
+    crate::insert::clear_undo_point();
     *capture_slot() = None;
 }
 

@@ -559,6 +559,18 @@ export default function App() {
                 }
               : undefined
           }
+          onUndo={
+            isTauri
+              ? () => {
+                  /* ⌘Z puts back what the last insertion replaced, over the span
+                     the shell recorded when it wrote. Nothing to undo is a
+                     refusal like any other, not an exception to hide. */
+                  invokeTauriAsync("undo_insertion")?.catch((error) =>
+                    console.warn("ruoxi: nothing to undo", error),
+                  );
+                }
+              : undefined
+          }
           onDismiss={
             isTauri
               ? () => {
