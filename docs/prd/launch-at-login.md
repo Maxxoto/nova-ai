@@ -174,9 +174,10 @@ because that is a broken item the person would have to remove by hand.
   - Serves: a preference file that stays trusted — half-written agents and
     deleted neighbouring agents are worse than a switch that does nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib login_item::tests::apply_writes_and_removes_only_our_agent` → `1 passed`
-- [ ] R5 — The shell shall apply the plan at startup and after `set_settings`
+- [x] R5 — The shell shall apply the plan at startup and after `set_settings`
   saves, and a failed apply shall return an error naming the login item to the
   caller that saved the settings rather than being logged and dropped.
+  · evidence: docs/evidence/2026-12-09/launch-at-login/R5.md
   - Serves: a switch that only takes effect after someone finds and removes a
     stale file by hand.
   - Gate: `cd shell/src-tauri && grep -c 'login_item::' src/lib.rs src/settings.rs` → `src/lib.rs:1`, `src/settings.rs:2`
@@ -229,3 +230,9 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   success; `Unchanged` is an `Applied` outcome rather than a plan, because R1
   keeps the planner pure and only `apply` may look at the disk. A foreign login
   item beside ours is byte-compared through every step.
+- 2026-12-09 — R5 done: `sync` resolves the running executable and
+  `$HOME/Library/LaunchAgents` and applies the plan, `lib.rs` calls it once at
+  startup, and `set_settings` calls it after saving and returns its error —
+  which names `com.ruoxi.shell` — to the caller that saved, instead of logging
+  and dropping it. An unset `HOME` or an unresolvable executable is an error,
+  never a guess, so the agent cannot land where `launchd` will not read it.

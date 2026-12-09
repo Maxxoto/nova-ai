@@ -236,6 +236,39 @@ pub fn apply(plan: &Plan) -> Result<Applied, String> {
     }
 }
 
+/// Where the login window loads a per-user agent from: `$HOME/Library/LaunchAgents`.
+///
+/// Resolved from the environment rather than from a new dependency, and
+/// returned as an error instead of a guess: a login item written to the wrong
+/// directory is a file nobody loads, which is the defect this module removes.
+pub fn agents_dir() -> Result<PathBuf, String> {
+    let home = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .ok_or_else(|| {
+            format!("login item {LABEL}: HOME is not set, so there is no LaunchAgents directory")
+        })?;
+    Ok(PathBuf::from(home).join("Library").join("LaunchAgents"))
+}
+
+/// Make the login item match `enabled` for the app this process is running
+/// from — the startup caller, and the one after a saved setting.
+///
+/// The `?` is the point: an apply that failed is the caller's to report. Only
+/// the executable and the agents directory are resolved here; what to do with
+/// them is still [`plan`]'s pure decision.
+pub fn sync(enabled: bool) -> Result<Applied, String> {
+    let exe = std::env::current_exe().map_err(|error| {
+        format!("login item {LABEL}: cannot resolve the running executable: {error}")
+    })?;
+    sync_at(enabled, &exe, &agents_dir()?)
+}
+
+/// [`sync`] against an explicit executable and agents directory, so a test
+/// needs neither a login nor a home directory.
+pub fn sync_at(enabled: bool, exe: &Path, agents_dir: &Path) -> Result<Applied, String> {
+    apply(&plan(enabled, exe, agents_dir))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,5 +577,55 @@ mod tests {
                 "the system reader must see the label and RunAtLoad, got: {json}"
             );
         }
+    }
+
+    #[test]
+    fn sync_applies_the_saved_switch_and_names_the_item_when_it_cannot() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let agents = home.path().join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).expect("create the agents directory");
+        let installed = Path::new(INSTALLED);
+        let agent = plist_path(&agents);
+
+        // On: the saved switch becomes a file on disk, not a return value
+        // somebody has to remember to apply.
+        assert_eq!(
+            sync_at(true, installed, &agents),
+            Ok(Applied::Wrote),
+            "a saved switch on must install the agent"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&agent).expect("read our agent"),
+            agent_plist(installed),
+            "the installed agent must be the planned property list"
+        );
+
+        // Off: the same call removes it.
+        assert_eq!(
+            sync_at(false, installed, &agents),
+            Ok(Applied::Removed),
+            "a saved switch off must remove the agent"
+        );
+        assert!(!agent.exists(), "the switch off must leave no agent behind");
+
+        // A development binary is skipped rather than installed as a broken
+        // login item, and the switch being on does not change that.
+        assert_eq!(
+            sync_at(true, Path::new("target/debug/nova-shell"), &agents),
+            Ok(Applied::Skipped),
+            "a dev binary must be skipped, not registered"
+        );
+        assert!(!agent.exists());
+
+        // The failure the caller must see: the agents directory cannot be
+        // created, and the error names the login item that did not happen.
+        let blocker = home.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").expect("write the blocking file");
+        let error = sync_at(true, installed, &blocker.join("LaunchAgents"))
+            .expect_err("an unwritable agents directory must fail, not be reported as applied");
+        assert!(
+            error.contains(LABEL),
+            "the failure must name the login item, got {error:?}"
+        );
     }
 }
