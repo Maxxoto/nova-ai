@@ -399,9 +399,12 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
     // A region capture is an insert like any other: it trims to the retention
     // policy the person configured, read now rather than at app start.
     store.set_policy(crate::settings::load(app).retention_policy());
-    let (record, _created) = store
+    let crate::capture_store::InsertOutcome { record, trimmed, .. } = store
         .insert(&crate::capture::to_new_capture(captured))
         .map_err(|e| e.to_string())?;
+    // A region capture trims like any other insert, so it raises the same
+    // last-trim line the worker does: one report, one place to say it.
+    crate::tray::note_trim(app, &trimmed);
 
     // Scope the panel to this capture before the raise reads it, mirroring the
     // capture worker: show-before-set raced the display placement.

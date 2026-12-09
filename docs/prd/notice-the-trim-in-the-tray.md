@@ -172,27 +172,27 @@ commit, so the design lists the item the menu builds.
 
 ## 3. Requirements
 
-- [ ] R1 — When an insert's trim removes captures, `CaptureStore::insert` shall
+- [x] R1 — When an insert's trim removes captures, `CaptureStore::insert` shall
   return them beside the record and `created` — the ids oldest first and the
   bytes their images held; when the policy selects nothing, or the insert is an
-  exact duplicate, the report shall be empty.
+  exact duplicate, the report shall be empty. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R1.md
   - Serves: the report the insert computes and drops.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::an_insert_reports_what_its_trim_removed` → `1 passed`
-- [ ] R2 — `CaptureStore::trim` shall keep returning the ids it removed, oldest
+- [x] R2 — `CaptureStore::trim` shall keep returning the ids it removed, oldest
   first, so the manual delete and the memory sweep keep reading the contract
-  they read today.
+  they read today. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R2.md
   - Serves: a report added to the insert path must not change the delete path.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids` → `1 passed`
-- [ ] R3 — The shell shall render a trim report as one menu line: `No captures
+- [x] R3 — The shell shall render a trim report as one menu line: `No captures
   trimmed this session` for an empty report, and `Last trim — 1 capture ·
   8.0 MB` / `Last trim — 3 captures · 11.8 MB` otherwise, with binary units and
-  one decimal above the byte.
+  one decimal above the byte. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R3.md
   - Serves: nothing in the shell or the UI puts a trim in words.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::the_last_trim_reads_in_words` → `1 passed`
-- [ ] R4 — The tray menu shall carry that line as a disabled item installed with
+- [x] R4 — The tray menu shall carry that line as a disabled item installed with
   the empty report, and both capture routes — the worker and the region
   overlay — shall replace it after their insert, so the newest trim is the one
-  on screen and both routes read the same.
+  on screen and both routes read the same. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R4.md
   - Serves: RFC-0003:133's tray notification, which no surface raises.
   - Gate: `cd shell/src-tauri && grep -c 'tray::note_trim' src/lib.rs src/overlay.rs && grep -c 'TRIM_ITEM_ID' src/tray.rs` → `src/lib.rs:1`, `src/overlay.rs:1`, `src/tray.rs:3`
 
@@ -221,6 +221,29 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 
 ## 5. History
 
+- 2026-12-09 — R4 ticked: the menu installs a disabled `last_trim` item with the
+  empty report's words and `tray::note_trim` rewrites it from the `MenuItem`
+  handle kept in a `OnceLock`, on the main thread like the icon swap; the
+  capture worker raises it inside the `run_on_main_thread` block it already
+  needed for the tooltip and the region overlay stops discarding
+  `InsertOutcome::trimmed`. `components.tray-menu` in DESIGN.md lists the line,
+  so the design names the item the menu builds. Every clause of RFC-0003 §4.7
+  now has a builder: the trim is no longer the one silent delete.
+
+- 2026-12-09 — R3 ticked: `tray::trim_label` turns a `Trimmed` into the menu line
+  (`No captures trimmed this session` / `Last trim — 3 captures · 11.8 MB`) and
+  `tray::format_bytes` is the binary ladder the timeline already uses, so a size
+  reads the same in both; the test pins the byte edges (1000 B, 1.0 KB) that a
+  decimal ladder would get wrong. Nothing installs the line yet — R4 does.
+- 2026-12-09 — R2 ticked: `trim` keeps its `Vec<String>`, oldest first, and
+  `trim_reports_the_removed_ids_oldest_first` pins the order and the type, which
+  the single-id gate test could not; a reversed plan fails it. Nothing on the
+  delete path changed.
+- 2026-12-09 — R1 ticked: `insert` returns `InsertOutcome { record, created, trimmed }`
+  and `trim_locked` returns `Trimmed { capture_ids, bytes }`, summed from the sizes
+  the plan already read; `trim` maps the report back to `Vec<String>` so the delete
+  path is unchanged. Both capture routes read the outcome's fields only — nothing
+  raises the report until R4.
 - 2026-12-09 — PRD written: RFC-0003:133's "tray notification when trimming"
   is the last unbuilt clause of §4.7, deferred by `trim-the-capture-store` and
   again by `pin-a-capture-against-the-trim`; `insert` computes the report and
