@@ -83,9 +83,10 @@ the tooltip says what went.
   · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R3.md
   - Serves: a note that keeps citing a capture the person just forgot.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::forgetting_a_day_marks_its_memory_refs` → `1 passed`
-- [ ] R4 — The tray shall carry one line for this, `Forget Today's 7 Captures`, whose title
+- [x] R4 — The tray shall carry one line for this, `Forget Today's 7 Captures`, whose title
   names today's count, and the line shall be enabled only while today holds at least one
   capture, so a click states what it removes and an empty day cannot be forgotten.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R4.md
   - Serves: a tray with no delete-day control, and a delete that would have to guess what it
     takes.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::the_forget_line_names_the_count` → `1 passed`
@@ -129,3 +130,7 @@ are developed against.
 - 2026-12-10 — R3 landed: `forget_local_day` pairs the day's delete with the memory sweep
   `clear_local_store` already ran for the whole store, and returns the removed ids beside how many
   notes it marked, so a surface can print both counts.
+- 2026-12-10 — R4 landed: the tray carries `Forget Today's N Captures`, counted from the same
+  half-open range the delete selects and refreshed by both insert routes, disabled as
+  `No Captures Today` while the day holds nothing; `local_utc_offset_secs` reads the machine's
+offset once through `localtime_r`, so `local_day` stays pure arithmetic.

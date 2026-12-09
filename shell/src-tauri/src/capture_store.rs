@@ -506,6 +506,20 @@ impl CaptureStore {
         Ok(self.finish_delete(rows, removed))
     }
 
+    /// How many captures this store holds whose `ts` falls inside `day`'s
+    /// half-open range — the same selection `delete_local_day` removes, so a
+    /// line that says "Forget Today's 7 Captures" named the rows a click takes
+    /// and not a second, drifting count.
+    pub fn count_local_day(&self, day: &LocalDay) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM captures WHERE ts >= ?1 AND ts < ?2",
+            params![day.start_ms, day.end_ms],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     /// Removes the rendered thumbnails of captures that no longer exist.
     ///
     /// A thumbnail is cached by `(capture_id, max_px)` and served without a
@@ -900,6 +914,59 @@ pub fn local_day(ts_ms: u64, offset_secs: i64) -> LocalDay {
         start_ms,
         end_ms: start_ms.saturating_add(86_400_000),
     }
+}
+
+/// How many captures the store at `root` holds inside `day` — today's count
+/// for a surface that has no store handle of its own, opened the way every
+/// other control opens it.
+pub fn count_local_day(root: &Path, day: &LocalDay) -> std::result::Result<usize, String> {
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    store.count_local_day(day).map_err(|e| e.to_string())
+}
+
+/// How many captures today holds in the store at `root`, where today is the
+/// local day the machine's own clock and offset fall in — the number a tray
+/// line prints before its click removes it.
+pub fn today_count(root: &Path) -> std::result::Result<usize, String> {
+    let day = local_day(now_ms(), local_utc_offset_secs());
+    count_local_day(root, &day)
+}
+
+/// Epoch milliseconds now, the instant "today" is named from. A clock before
+/// 1970 answers `0` rather than panicking: the day it names is still a day.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// The machine's offset from UTC in seconds east of it (`+25_200` in Jakarta),
+/// read through `localtime_r` on the same clock `local_day` is given.
+///
+/// `libc` is already a macOS dependency (RFC-0002's shell is macOS-first), so
+/// this answers the offset with one call and no calendar crate: `local_day`
+/// stays pure arithmetic, and the only untestable part — the system clock — is
+/// one line wide.
+#[cfg(target_os = "macos")]
+pub fn local_utc_offset_secs() -> i64 {
+    // SAFETY: `localtime_r` writes into the `tm` this frame owns and returns it,
+    // or a null pointer on failure, which leaves the zeroed `tm` untouched.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        let now = libc::time(std::ptr::null_mut());
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return 0;
+        }
+        tm.tm_gmtoff as i64
+    }
+}
+
+/// Other targets read UTC as local. The shell ships for macOS (RFC-0002 §4.1),
+/// and a fabricated offset would be a second lie on top of the missing clock.
+#[cfg(not(target_os = "macos"))]
+pub fn local_utc_offset_secs() -> i64 {
+    0
 }
 
 /// The civil date of an epoch-day count, by the shift-the-era algorithm
@@ -2354,6 +2421,72 @@ mod tests {
                 .all(|record| record.capture_id == before.capture_id
                     || record.capture_id == after.capture_id),
             "the two the day did not own are the two it left"
+        );
+    }
+
+    #[test]
+    fn counting_a_local_day_sees_the_same_rows_it_forgets() {
+        // The count a tray line prints and the rows its click removes have to be
+        // one selection: a count that read the UTC `day` column would promise
+        // three captures and take two.
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            store
+                .insert(&NewCapture {
+                    scope: Scope::Region,
+                    ts_ms: ts,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 40,
+                    h_px: 30,
+                    scale: 2.0,
+                    image: image.to_vec(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert")
+                .record
+        };
+
+        let day = local_day(1_758_132_000_000, JAKARTA);
+        insert((day.start_ms - 1) as u64, b"yesterday evening");
+        insert(day.start_ms as u64, b"the first minute");
+        insert((day.end_ms - 1) as u64, b"the last minute");
+        insert(day.end_ms as u64, b"tomorrow morning");
+
+        assert_eq!(
+            count_local_day(dir.path(), &day).expect("count the day"),
+            2,
+            "only the two instants inside the day are counted"
+        );
+        assert_eq!(
+            store.count_local_day(&day).expect("count from the handle"),
+            2,
+            "the root helper and the handle answer the same count"
+        );
+        let tomorrow = local_day(day.end_ms as u64, JAKARTA);
+        assert_eq!(
+            count_local_day(dir.path(), &tomorrow).expect("count tomorrow"),
+            1,
+            "the day after owns the instant that opens it"
+        );
+
+        store.delete_local_day(&day).expect("forget the day");
+
+        assert_eq!(
+            count_local_day(dir.path(), &day).expect("count after the forget"),
+            0,
+            "the count the line promised is the count the click removed"
+        );
+        assert_eq!(
+            count_local_day(dir.path(), &tomorrow).expect("count tomorrow again"),
+            1,
+            "forgetting today leaves tomorrow alone"
         );
     }
 

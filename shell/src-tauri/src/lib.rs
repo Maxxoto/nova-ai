@@ -456,6 +456,10 @@ fn capture_worker(
         let runner = app.clone();
         let _ = runner.run_on_main_thread(move || {
             tray::note_trim(&app, &trimmed);
+            // Today grew (or the capture failed and left it where it was): the
+            // forget line re-reads the count so its title is the day as it
+            // stands, not as it stood at install.
+            tray::refresh_forget_line(&app);
             if let Some(tray) = app.tray_by_id("main") {
                 let _ = tray.set_tooltip(Some(&message));
             }
