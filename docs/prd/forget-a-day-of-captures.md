@@ -76,10 +76,11 @@ the tooltip says what went.
   · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R2.md
   - Serves: `delete_day`, which exists with a UTC key and no caller that can be trusted.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::forgetting_a_local_day_spares_the_one_beside_it` → `1 passed`
-- [ ] R3 — When a day is forgotten, every memory entry whose `source_refs` named one of its
+- [x] R3 — When a day is forgotten, every memory entry whose `source_refs` named one of its
   captures shall have that ref replaced by `[deleted-capture]` in the same pass, and the call
   shall return what it removed beside how many notes it marked, so the count a surface prints
   is true.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R3.md
   - Serves: a note that keeps citing a capture the person just forgot.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::forgetting_a_day_marks_its_memory_refs` → `1 passed`
 - [ ] R4 — The tray shall carry one line for this, `Forget Today's 7 Captures`, whose title
@@ -125,3 +126,6 @@ are developed against.
   day's half-open range — image, sidecar, index row and thumbnail — and leaves the pinned and
   unpinned captures outside it alone; the file pass and the thumbnail sweep are shared with
   `delete_all` / `delete_day` so the three cannot drift.
+- 2026-12-10 — R3 landed: `forget_local_day` pairs the day's delete with the memory sweep
+  `clear_local_store` already ran for the whole store, and returns the removed ids beside how many
+  notes it marked, so a surface can print both counts.

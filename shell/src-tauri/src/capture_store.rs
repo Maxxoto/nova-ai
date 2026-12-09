@@ -1153,6 +1153,39 @@ pub fn clear_local_store(root: &Path) -> std::result::Result<ClearedStore, Strin
     })
 }
 
+/// What forgetting one local day did: the captures that went, plus how many
+/// memory entries had a ref swept to `[deleted-capture]`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForgottenDay {
+    pub captures: DeletedCaptures,
+    pub marked_memory: usize,
+}
+
+/// Forgets one local day and marks the memory refs that named its captures in
+/// one pass — the pair `clear_local_store` does for the whole store, so
+/// "Forgot 7 captures · 2 notes marked" is true when a surface prints it.
+///
+/// The day is the local one the person sees, not the UTC `day` column:
+/// `delete_local_day` selects by `ts` for that reason. The memory store is
+/// opened *after* the delete and only to sweep, and the ids come from the delete
+/// itself, never rebuilt from a file path — a note that named a capture outside
+/// the day is not touched.
+pub fn forget_local_day(
+    root: &Path,
+    day: &LocalDay,
+) -> std::result::Result<ForgottenDay, String> {
+    let captures = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let deleted = captures
+        .delete_local_day(day)
+        .map_err(|e| e.to_string())?;
+    let memory = crate::memory::MemoryStore::open(root)?;
+    let marked_memory = memory.mark_deleted_captures(&deleted.capture_ids)?;
+    Ok(ForgottenDay {
+        captures: deleted,
+        marked_memory,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2321,6 +2354,89 @@ mod tests {
                 .all(|record| record.capture_id == before.capture_id
                     || record.capture_id == after.capture_id),
             "the two the day did not own are the two it left"
+        );
+    }
+
+    #[test]
+    fn forgetting_a_day_marks_its_memory_refs() {
+        use crate::memory::{MemoryEntry, MemoryStore, MemoryType, DELETED_CAPTURE_REF};
+
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            store
+                .insert(&NewCapture {
+                    scope: Scope::Region,
+                    ts_ms: ts,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 40,
+                    h_px: 30,
+                    scale: 2.0,
+                    image: image.to_vec(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert")
+                .record
+        };
+
+        // 2025-09-18 local in Jakarta, the day the timeline shows.
+        let day = local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(day.day, "2025-09-18");
+        let inside = insert(day.start_ms as u64, b"the bank statement");
+        let beside = insert(day.end_ms as u64, b"the next morning");
+
+        let memory = MemoryStore::open(dir.path()).expect("memory open");
+        let mut note = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# The account\nA fact learned from a capture.".to_string(),
+        );
+        note.origin = "user-save".to_string();
+        note.source_refs = vec![inside.capture_id.clone(), "cap_kept".to_string()];
+        memory.write(&note).expect("write note");
+        let mut other = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Tomorrow\nA fact learned from the day beside it.".to_string(),
+        );
+        other.origin = "user-save".to_string();
+        other.source_refs = vec![beside.capture_id.clone()];
+        memory.write(&other).expect("write other note");
+
+        let forgotten = forget_local_day(dir.path(), &day).expect("forget the day");
+
+        assert_eq!(forgotten.captures.removed, 1, "the day's one capture is gone");
+        assert_eq!(
+            forgotten.captures.capture_ids,
+            vec![inside.capture_id.clone()],
+            "the call reports the rows it took, so a surface can name them"
+        );
+        assert_eq!(
+            forgotten.marked_memory, 1,
+            "the note that cited the day's capture is marked in the same pass"
+        );
+        let after = memory
+            .lookup(&note.id)
+            .expect("lookup")
+            .expect("the note itself survives");
+        assert_eq!(
+            after.source_refs,
+            vec![DELETED_CAPTURE_REF.to_string(), "cap_kept".to_string()],
+            "the forgotten capture's ref becomes the marker, the other ref is untouched"
+        );
+        assert_eq!(after.body, note.body, "the body is still the user's");
+        let kept = memory
+            .lookup(&other.id)
+            .expect("lookup")
+            .expect("the note beside it survives");
+        assert_eq!(
+            kept.source_refs,
+            vec![beside.capture_id],
+            "a note citing a capture outside the day keeps the ref it had"
         );
     }
 
