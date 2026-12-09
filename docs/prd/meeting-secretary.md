@@ -91,11 +91,12 @@ already uses).
   - Serves: the other side of the call is unreachable.
   - Gate: `cd shell/src-tauri && cargo test --lib mixer_keeps_both_sources_without_clipping` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R2.md
-- [ ] R3 — While audio is arriving, the transcriber shall emit contiguous,
+- [x] R3 — While audio is arriving, the transcriber shall emit contiguous,
   monotonically timestamped text chunks with a 2 s overlap, skipping silence, so
   the transcript can be appended while the meeting is still running.
   - Serves: nothing accumulates across an ask.
   - Gate: `uv run pytest -q tests/unit/test_meeting_chunker.py -k emits_contiguous_chunks` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R3.md
 - [ ] R4 — When a meeting ends (the rule stops matching, or the user stops it),
   the session shall be closed with its audio and `transcript.jsonl` on disk under
   the capture store's root, and shall survive a restart so a half-noted meeting
@@ -165,3 +166,8 @@ and R5 land.
   under full scale with both sides at full scale
   (`docs/evidence/2026-12-10/meeting-secretary/R2.md`). The system-audio tap itself has no
   dependency-free path in the crate; the choice of tap is with the owner in `NEEDS-INPUT.md`.
+- 2026-12-10 — R3 done: `meeting::chunker::MeetingChunker` cuts the running stream into 10 s
+  windows that overlap by 2 s, keeps absolute timestamps across windows it drops for silence,
+  and hands each loud window to a `transcribe` seam; `MeetingTranscriber` drops a window the
+  model hears nothing in, and `flush()` keeps the tail of a call that stops mid-window
+  (`docs/evidence/2026-12-10/meeting-secretary/R3.md`).
