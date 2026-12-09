@@ -114,13 +114,6 @@ pub fn clamp_thumb_px(max_px: u32) -> u32 {
     max_px.clamp(1, MAX_THUMB_PX)
 }
 
-/// Decodes a capture PNG, downsizes so its longest edge is at most `max_px`
-/// (never upscaling), and re-encodes as PNG.
-fn resized_png(bytes: &[u8], max_px: u32) -> Result<Vec<u8>, String> {
-    let image = decode_png(bytes)?;
-    resized_image_png(image, max_px)
-}
-
 /// The thumbnail the timeline and the panel render: a region capture's stored
 /// frame is the whole display with the selection marked (RFC-0003 §4.5), so it
 /// is cropped back to the box the user dragged before it is resized. Without
@@ -487,7 +480,7 @@ mod tests {
     fn resize_caps_longest_edge_preserving_aspect() {
         let rgba = vec![10u8; 8 * 4 * 4];
         let png = crate::capture::encode_png(&rgba, 8, 4).expect("encode");
-        let out = resized_png(&png, 4).expect("resize");
+        let out = thumbnail_png(&png, None, 4).expect("resize");
         assert_eq!(crate::capture::png_dimensions(&out), Some((4, 2)));
     }
 
@@ -530,7 +523,7 @@ mod tests {
     fn resize_does_not_upscale() {
         let rgba = vec![0u8; 2 * 2 * 4];
         let png = crate::capture::encode_png(&rgba, 2, 2).expect("encode");
-        let out = resized_png(&png, 64).expect("resize");
+        let out = thumbnail_png(&png, None, 64).expect("resize");
         assert_eq!(crate::capture::png_dimensions(&out), Some((2, 2)));
     }
     #[test]
