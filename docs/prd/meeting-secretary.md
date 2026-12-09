@@ -110,12 +110,13 @@ already uses).
   - Serves: "there is nowhere to put the notes".
   - Gate: `cd shell/src-tauri && cargo test --lib vault_path_must_be_an_existing_directory` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R5.md
-- [ ] R6 — When a meeting ends and a vault is configured, the notes shall be
+- [x] R6 — When a meeting ends and a vault is configured, the notes shall be
   rendered as one markdown document with front-matter (date, duration, rule that
   matched) and the sections Summary, Decisions, Action items, each citing the
   transcript line it came from.
   - Serves: notes a person reads instead of a wall of text.
   - Gate: `uv run pytest -q tests/unit/test_meeting_note.py -k renders_front_matter_and_citations` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R6.md
 - [ ] R7 — When the note lands in a vault that already has a note for that day,
   the writer shall append under a `## <meeting title>` heading and never
   overwrite an existing file: temp-then-rename, refusing a write outside the
@@ -186,3 +187,9 @@ and R5 land.
   refuses (`docs/evidence/2026-12-10/meeting-secretary/R5.md`). The row takes a typed or
   pasted path — a native folder picker needs a dependency the owner has to approve
   (`NEEDS-INPUT.md`).
+- 2026-12-10 — R6 done: `meeting::note` renders a finished meeting as one markdown document —
+  front matter with `date`, `duration`, `rule` and `meeting`, then Summary, Decisions and
+  Action items, every line carrying `[chunk <index> · <mm:ss>]` back to `transcript.jsonl`; a
+  citation to a line the meeting does not have is refused rather than written, and
+  `MeetingNoteWriter` is the model seam that reads the transcript once
+  (`docs/evidence/2026-12-10/meeting-secretary/R6.md`).
