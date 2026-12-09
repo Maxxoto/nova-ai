@@ -17,6 +17,7 @@ pub mod insert;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;
+pub mod mixer;
 pub mod models;
 pub mod overlay;
 pub mod reflect;

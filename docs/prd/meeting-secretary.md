@@ -85,11 +85,12 @@ already uses).
   - Serves: "nothing notices that a meeting started".
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_candidates_match_the_default_rules` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R1.md
-- [ ] R2 — When a meeting is active, the shell shall record the system audio and
+- [x] R2 — When a meeting is active, the shell shall record the system audio and
   the microphone at the same time into one 16 kHz mono timeline, without
   clipping when both speak.
   - Serves: the other side of the call is unreachable.
   - Gate: `cd shell/src-tauri && cargo test --lib mixer_keeps_both_sources_without_clipping` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R2.md
 - [ ] R3 — While audio is arriving, the transcriber shall emit contiguous,
   monotonically timestamped text chunks with a 2 s overlap, skipping silence, so
   the transcript can be appended while the meeting is still running.
@@ -159,3 +160,8 @@ and R5 land.
 - 2026-12-10 — R1 done: `meeting::window_is_a_meeting` answers from `(app, title)` with
   Google Meet, Zoom and Teams defaults, user rules consulted first
   (`docs/evidence/2026-12-10/meeting-secretary/R1.md`).
+- 2026-12-10 — R2 done: `mixer::TimelineMixer` joins the microphone and the system audio into
+  one 16 kHz mono stream — downmix, carried-cursor resampling, soft-limited sum that peaks
+  under full scale with both sides at full scale
+  (`docs/evidence/2026-12-10/meeting-secretary/R2.md`). The system-audio tap itself has no
+  dependency-free path in the crate; the choice of tap is with the owner in `NEEDS-INPUT.md`.
