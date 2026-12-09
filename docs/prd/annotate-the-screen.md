@@ -79,11 +79,12 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-10/annotate-the-screen/R1.md
   - Serves: the answer has no spatial channel.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k parses_the_draw_ops` → `1 passed`
-- [ ] R2 — When an op is malformed, out of the 0..1 range, or names a shape
+- [x] R2 — When an op is malformed, out of the 0..1 range, or names a shape
   outside the vocabulary, it shall be dropped and counted rather than drawn
   approximately.
   - Serves: a stray op that lands on the wrong thing is worse than no op.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k drops_an_op_outside_the_screen` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/annotate-the-screen/R2.md
 - [ ] R3 — When the shell renders ops, it shall map normalised coordinates to the
   display the capture came from, through the same CG → AppKit flip the panel uses
   (`panel.rs:163`), and shall place the label baseline inside the display bounds.
@@ -141,3 +142,5 @@ the prose as `draw_ops`, six shapes against normalised coordinates; the system p
 the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
 - 2026-12-10 — PRD written. Milestone 1.2: the answer gains a channel that can
   point.
+- 2026-12-10 — R2 landed: a refused op is counted on the ask result
+  (`draw_ops_dropped`), so a dropped op costs the drawing and not the sentence.

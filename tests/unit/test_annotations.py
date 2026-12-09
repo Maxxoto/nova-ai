@@ -152,3 +152,54 @@ def test_parses_the_draw_ops_from_the_scripted_answer() -> None:
     assert "<" not in json.dumps(ops) and ">" not in json.dumps(ops)
     answer = str(result["answer"])
     assert answer == "It is the slanted side, opposite the right angle."
+
+
+# One well-placed op, one that points off the capture. R2: the second is
+# refused, so the drawing shows only the first and the shell learns a count.
+OFF_SCREEN_ANSWER = """\
+The field is the boxed one.
+
+```draw
+[
+  {"shape": "rect", "start": [0.10, 0.20], "end": [0.40, 0.55]},
+  {"shape": "arrow", "start": [0.31, 0.42], "end": [1.7, 0.60]}
+]
+```"""
+
+
+def test_drops_an_op_outside_the_screen() -> None:
+    """R2: an op off the 0..1 capture is dropped and counted, not approximated."""
+    result = _scripted_ask([{"content": OFF_SCREEN_ANSWER, "tool_calls": []}])
+
+    # Only the op that lands draws; the one pointing past the edge does not get
+    # clamped to the edge and drawn there — it is gone.
+    ops = result["draw_ops"]
+    assert [op["shape"] for op in ops] == ["rect"]
+    assert result["draw_ops_dropped"] == 1
+    # The refusal is silent to the reader: the prose is untouched and still says
+    # the answer, so a dropped op costs the drawing and not the sentence.
+    assert str(result["answer"]) == "The field is the boxed one."
+
+
+MALFORMED_ANSWER = """\
+answer
+
+```draw
+[
+  {"shape": "arrow", "start": [0.2, 0.2], "end": [0.4, 0.4]},
+  {"shape": "triangle", "start": [0.1, 0.1], "end": [0.2, 0.2]},
+  {"shape": "circle", "center": "not-a-point", "radius": 0.1},
+  {"shape": "rect", "start": [0.1, 0.1], "end": [0.2, 0.2], "svg": "<svg/>"}
+]
+```"""
+
+
+def test_drops_a_malformed_op_and_an_unknown_shape() -> None:
+    """R2: an unknown shape, bad geometry or extra payload is counted, not drawn."""
+    drawn = parse_draw_ops(MALFORMED_ANSWER)
+
+    assert [op.shape for op in drawn.ops] == ["arrow"]
+    # `triangle` is outside the vocabulary, `"not-a-point"` is not a coordinate
+    # pair, and the `svg` key is payload the schema forbids.
+    assert drawn.dropped == 3
+    assert drawn.text == "answer"

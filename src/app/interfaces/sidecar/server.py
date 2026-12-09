@@ -124,8 +124,12 @@ class SidecarServer:
         self._turn_recorded = False
         self._script_cursor = 0
         # The draw operations of the turn in flight: the answer's second
-        # channel, emitted beside its text and never inside it.
+        # channel, emitted beside its text and never inside it. `_draw_ops_dropped`
+        # is the count of ops the parser refused this turn: R2 requires them to be
+        # counted, not drawn approximately, so the shell can say how many were
+        # dropped instead of showing a guess at where the op meant to point.
         self._draw_ops: list[dict[str, object]] = []
+        self._draw_ops_dropped = 0
         self._latencies: deque[float] = deque(maxlen=200)
         self._ask_started = 0.0
         self._timing: dict[str, float] = {}
@@ -712,6 +716,7 @@ class SidecarServer:
         self._ask_started = time.monotonic()
         self._turn_recorded = False
         self._draw_ops = []
+        self._draw_ops_dropped = 0
         self._timing = {"retrieval": 0.0, "tools": 0.0, "llm": 0.0, "steps": 0.0}
         LOG.info(
             "ask %s | transcript=%r captures=%d",
@@ -817,6 +822,7 @@ class SidecarServer:
             drawn = parse_draw_ops(text)
             text = drawn.text
             self._draw_ops = [op.to_payload() for op in drawn.ops]
+            self._draw_ops_dropped = drawn.dropped
             if drawn.ops or drawn.dropped:
                 LOG.info(
                     "ask %s | draw ops=%d dropped=%d",
@@ -961,6 +967,8 @@ class SidecarServer:
                         "steps": [],
                         # R1: the answer's second channel, beside its text.
                         "draw_ops": self._draw_ops,
+                        # R2: refused ops are counted, never drawn approximately.
+                        "draw_ops_dropped": self._draw_ops_dropped,
                         "aborted": False,
                     },
                 )
