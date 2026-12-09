@@ -244,16 +244,20 @@ fn open_mode_pref(app: &AppHandle) -> String {
     }
 }
 
-const NS_STYLE_NONACTIVATING: usize = 1 << 7;
-const NS_COLL_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
-const NS_COLL_IGNORES_CYCLE: usize = 1 << 6;
-const NS_COLL_FULLSCREEN_AUXILIARY: usize = 1 << 8;
+// Shared with `annotations`: the annotation layer is a second window with the
+// panel's ordering promise (above a fullscreen app, on every Space) and a
+// stronger one (it never takes a click or a keystroke), so the bits and the
+// level are one definition, not two that can drift.
+pub(crate) const NS_STYLE_NONACTIVATING: usize = 1 << 7;
+pub(crate) const NS_COLL_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+pub(crate) const NS_COLL_IGNORES_CYCLE: usize = 1 << 6;
+pub(crate) const NS_COLL_FULLSCREEN_AUXILIARY: usize = 1 << 8;
 
 const ESC_KEYCODE: i64 = 53; // kVK_Escape
 
 /// A fullscreen app lives in its own Space and outranks Tauri's floating
 /// level (3); pop-up-menu level is what keeps the panel drawn above it.
-const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
+pub(crate) const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
 
 /// One-time macOS window tuning: non-activating, visible on every space
 /// incl. fullscreen, excluded from the window cycle.
@@ -281,8 +285,9 @@ pub fn apply_macos_panel_style(app: &AppHandle) {
 
 /// The CGDirectDisplayID of an NSScreen (0 when its device description
 /// carries none) — the key both the capture-display match and the drag
-/// watcher's screen lookup dispatch on.
-fn screen_number(screen: &objc2_app_kit::NSScreen) -> u32 {
+/// watcher's screen lookup dispatch on, and what the annotation layer picks the
+/// display it draws on by.
+pub(crate) fn screen_number(screen: &objc2_app_kit::NSScreen) -> u32 {
     let key = objc2_foundation::NSString::from_str("NSScreenNumber");
     let description = screen.deviceDescription();
     match description.objectForKey(&key) {

@@ -287,6 +287,244 @@ fn clamp_unit(value: f64) -> f64 {
     }
 }
 
+/// The annotation layer's own window label. Not [`crate::overlay::OVERLAY_LABEL`]
+/// (that window exists for one drag and closes with the capture) and not
+/// [`crate::panel::PANEL_LABEL`] (that one takes clicks).
+pub const ANNOTATION_LABEL: &str = "annotation";
+
+/// Everything the layer tells AppKit, in one value instead of scattered
+/// `msg_send` arguments: [`show_layer`] sends exactly these and
+/// `annotation_layer_is_click_through` asserts exactly these, so the promise
+/// and the behaviour cannot drift apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerStyle {
+    pub label: &'static str,
+    /// `NSWindowLevel` — pop-up-menu, the panel's own level, because a
+    /// full-screen app outranks Tauri's floating (3).
+    pub level: isize,
+    /// `NSWindowCollectionBehavior` — joins every Space including a full-screen
+    /// app's own, and stays out of the ⌘⇥ cycle.
+    pub collection_behavior: usize,
+    /// Bits or'd into the window's `styleMask` — non-activating, so the layer
+    /// never becomes the key window and a keystroke never routes to it.
+    pub style_mask_or: usize,
+    /// `setIgnoresMouseEvents:` — a press goes to whatever the layer is drawn
+    /// over, never to the layer.
+    pub ignores_mouse_events: bool,
+    /// Built focusable? No.
+    pub focusable: bool,
+    /// A click that lands on the layer must not first activate it and only then
+    /// reach the app underneath: with the mouse ignored there is nothing to
+    /// accept, and the press arrives at the app at once.
+    pub accepts_first_mouse: bool,
+    /// Built focused? No. Nothing in the shell calls `set_focus` on it either.
+    pub focused: bool,
+    /// Stays put when another app activates — hiding would take the drawing
+    /// away in the middle of the sentence it illustrates.
+    pub hides_on_deactivate: bool,
+}
+
+/// The layer's window style (R4 of `docs/prd/annotate-the-screen.md`): a
+/// drawing over the user's screen, never a window in front of it.
+///
+/// The panel is allowed to take clicks and is allowed to be the key window for
+/// the length of an ask (`README.md:48` only promises it never takes keyboard
+/// focus *from what you are doing*); the layer is stricter, because it covers
+/// the whole display: it would swallow every press under it, so it takes
+/// neither the mouse nor the keyboard.
+pub const fn layer_style() -> LayerStyle {
+    LayerStyle {
+        label: ANNOTATION_LABEL,
+        level: crate::panel::NS_POPUP_MENU_WINDOW_LEVEL,
+        collection_behavior: crate::panel::NS_COLL_CAN_JOIN_ALL_SPACES
+            | crate::panel::NS_COLL_IGNORES_CYCLE
+            | crate::panel::NS_COLL_FULLSCREEN_AUXILIARY,
+        style_mask_or: crate::panel::NS_STYLE_NONACTIVATING,
+        ignores_mouse_events: true,
+        focusable: false,
+        accepts_first_mouse: false,
+        focused: false,
+        hides_on_deactivate: false,
+    }
+}
+
+/// Shows the layer over the display the current capture came from — the same
+/// display R3 maps a normalised point onto. Idempotent: the window is built
+/// once and then re-styled, so the second answer does not stack a second
+/// window on top of the first.
+#[cfg(target_os = "macos")]
+pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager;
+
+    let style = layer_style();
+    let win = match app.get_webview_window(style.label) {
+        Some(win) => win,
+        None => tauri::WebviewWindowBuilder::new(
+            app,
+            style.label,
+            tauri::WebviewUrl::App("index.html?view=annotation".into()),
+        )
+        .title("Ruoxi annotation")
+        .transparent(true)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        .focused(style.focused)
+        .focusable(style.focusable)
+        .accept_first_mouse(style.accepts_first_mouse)
+        // Shown by the style application below, once its level and frame are
+        // set: a window ordered in at the floating level would flash under the
+        // full-screen app it is meant to draw on.
+        .visible(false)
+        .build()
+        .map_err(|e| format!("annotation: window build failed: {e}"))?,
+    };
+
+    app.run_on_main_thread(move || {
+        // `setLevel:` asserts off the main thread (it crashed the shell on
+        // 2026-09-21), so the whole style is applied on one.
+        let Some(display) = layer_display_ns() else {
+            eprintln!("ruoxi: annotation layer: no display to draw on");
+            return;
+        };
+        apply_layer_style(&win, display);
+    })
+    .map_err(|e| format!("annotation: main-thread show failed: {e}"))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_layer(_app: &tauri::AppHandle) -> Result<(), String> {
+    Err("annotation: unsupported on this platform".to_string())
+}
+
+/// Hides the layer without destroying it — the next answer re-styles the same
+/// window. Alpha, not ordering out: the panel hides the same way, because the
+/// window keeps its Space membership that way.
+#[cfg(target_os = "macos")]
+pub fn hide_layer(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    let Some(win) = app.get_webview_window(ANNOTATION_LABEL) else {
+        return;
+    };
+    let _ = app.run_on_main_thread(move || {
+        let Ok(raw) = win.ns_window() else {
+            return;
+        };
+        let ns_win = raw as *mut objc2::runtime::AnyObject;
+        if objc2::MainThreadMarker::new().is_none() {
+            return;
+        }
+        unsafe {
+            let result = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+                let (): () = objc2::msg_send![&*ns_win, setAlphaValue: 0.0f64];
+                // Hidden layers stay click-through: a window that is invisible
+                // but swallowing presses is the worst of both.
+                let (): () = objc2::msg_send![&*ns_win, setIgnoresMouseEvents: true];
+            }));
+            if let Err(e) = result {
+                eprintln!("ruoxi: annotation layer hide caught ObjC exception: {e:?}");
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn hide_layer(_app: &tauri::AppHandle) {}
+
+/// Applies [`layer_style`] to the window and lays it over `display` — one
+/// display's AppKit frame in points, so an op R3 mapped onto that display is
+/// drawn on the screen the user is looking at. Main thread only.
+#[cfg(target_os = "macos")]
+fn apply_layer_style(win: &tauri::WebviewWindow, display: Rect) {
+    let Ok(raw) = win.ns_window() else {
+        return;
+    };
+    let ns_win = raw as *mut objc2::runtime::AnyObject;
+    let style = layer_style();
+    if objc2::MainThreadMarker::new().is_none() {
+        eprintln!("ruoxi: annotation layer style skipped off the main thread");
+        return;
+    }
+    unsafe {
+        let result = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+            let mask: usize = objc2::msg_send![&*ns_win, styleMask];
+            let (): () = objc2::msg_send![&*ns_win, setStyleMask: mask | style.style_mask_or];
+            let (): () =
+                objc2::msg_send![&*ns_win, setCollectionBehavior: style.collection_behavior];
+            let (): () =
+                objc2::msg_send![&*ns_win, setHidesOnDeactivate: style.hides_on_deactivate];
+            let (): () = objc2::msg_send![&*ns_win, setLevel: style.level];
+            let (): () = objc2::msg_send![
+                &*ns_win,
+                setFrame: objc2_foundation::NSRect {
+                    origin: objc2_foundation::NSPoint::new(display.0, display.1),
+                    size: objc2_foundation::NSSize::new(display.2, display.3),
+                },
+                display: false
+            ];
+            let (): () = objc2::msg_send![&*ns_win, setAlphaValue: 1.0f64];
+            let (): () =
+                objc2::msg_send![&*ns_win, setIgnoresMouseEvents: style.ignores_mouse_events];
+            let (): () = objc2::msg_send![&*ns_win, orderFrontRegardless];
+        }));
+        if let Err(e) = result {
+            eprintln!("ruoxi: annotation layer show caught ObjC exception: {e:?}");
+        }
+    }
+}
+
+/// The AppKit frame of the display the current capture was taken from; failing
+/// that, of the display under the cursor; failing that, the primary. The same
+/// preference `panel::show_panel_style` places by, so a drawing and the panel
+/// describing it land on one screen. Main thread only.
+#[cfg(target_os = "macos")]
+fn layer_display_ns() -> Option<Rect> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let screens = objc2_app_kit::NSScreen::screens(mtm);
+    let capture = crate::ask::current_capture();
+    let wanted = capture
+        .as_ref()
+        .map(|c| c.display_id.clone())
+        .unwrap_or_default();
+    let mouse = objc2_app_kit::NSEvent::mouseLocation();
+    let chosen = screens
+        .iter()
+        .find(|screen| {
+            !wanted.is_empty() && crate::panel::screen_number(screen).to_string() == wanted
+        })
+        .or_else(|| {
+            screens.iter().find(|screen| {
+                let frame = screen.frame();
+                mouse.x >= frame.origin.x
+                    && mouse.x <= frame.origin.x + frame.size.width
+                    && mouse.y >= frame.origin.y
+                    && mouse.y <= frame.origin.y + frame.size.height
+            })
+        })
+        .or_else(|| screens.iter().next())?;
+    let frame = chosen.frame();
+    Some((
+        frame.origin.x,
+        frame.origin.y,
+        frame.size.width,
+        frame.size.height,
+    ))
+}
+
+/// Shows the layer over the capture's display. The shell's own entry point: a
+/// run that renders ops calls this, and `dismiss_annotations` clears it.
+#[tauri::command]
+pub fn show_annotations(app: tauri::AppHandle) -> Result<(), String> {
+    show_layer(&app)
+}
+
+#[tauri::command]
+pub fn dismiss_annotations(app: tauri::AppHandle) {
+    hide_layer(&app);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,5 +668,47 @@ mod tests {
         assert!(capture_matches_display(&capture, 69_733_248));
         assert!(!capture_matches_display(&capture, 0));
         assert!(!capture_matches_display(&capture, 1));
+    }
+
+    /// R4: the layer is a drawing over the user's screen, not a window in front
+    /// of it. Every promise here is a window property `show_layer` sends to
+    /// AppKit, so the assertion and the behaviour cannot drift.
+    #[test]
+    fn annotation_layer_is_click_through() {
+        let style = layer_style();
+
+        // Above a full-screen app: pop-up-menu level (the panel's own), not the
+        // floating 3 Tauri gives `always_on_top`, and the two collection bits
+        // that let a window join a fullscreen app's own Space at all.
+        assert_eq!(style.level, crate::panel::NS_POPUP_MENU_WINDOW_LEVEL);
+        assert!(
+            style.level > 3,
+            "level {} would be drawn under a fullscreen app",
+            style.level
+        );
+        assert_ne!(style.collection_behavior & crate::panel::NS_COLL_CAN_JOIN_ALL_SPACES, 0);
+        assert_ne!(style.collection_behavior & crate::panel::NS_COLL_FULLSCREEN_AUXILIARY, 0);
+        // On every Space and in no window cycle: ⌘⇥ must not offer a drawing.
+        assert_ne!(style.collection_behavior & crate::panel::NS_COLL_IGNORES_CYCLE, 0);
+
+        // Click-through: the window never consumes the press, and it never
+        // becomes the window a click would activate, so the press reaches the
+        // app the annotation is drawn over.
+        assert!(style.ignores_mouse_events);
+        assert!(!style.accepts_first_mouse);
+
+        // Never takes keyboard focus: non-activating, not focusable, built
+        // unfocused — and a keystroke is never routed to it by activation
+        // because it hides on no deactivation.
+        assert_ne!(style.style_mask_or & crate::panel::NS_STYLE_NONACTIVATING, 0);
+        assert!(!style.focusable);
+        assert!(!style.focused);
+        assert!(!style.hides_on_deactivate);
+
+        // Its own window: not the capture overlay, which exists for one drag,
+        // and not the panel, which does take clicks.
+        assert_eq!(style.label, ANNOTATION_LABEL);
+        assert_ne!(style.label, crate::overlay::OVERLAY_LABEL);
+        assert_ne!(style.label, crate::panel::PANEL_LABEL);
     }
 }

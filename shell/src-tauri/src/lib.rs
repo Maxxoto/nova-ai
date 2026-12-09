@@ -78,6 +78,8 @@ pub fn run() {
             panel::show_panel,
             panel::hide_panel,
             panel::set_panel_mode,
+            annotations::show_annotations,
+            annotations::dismiss_annotations,
             panel::begin_panel_drag,
             ask::voice_ask_start,
             ask::voice_ask_stop,

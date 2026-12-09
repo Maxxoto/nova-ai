@@ -91,11 +91,12 @@ second label for it, a shape renderer, and an op schema the model can produce.
   - Serves: drawing that misses its target.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_ops_map_to_display_points` → `1 passed`
   - evidence: docs/evidence/2026-12-10/annotate-the-screen/R3.md
-- [ ] R4 — While annotations are visible, the layer shall be click-through,
+- [x] R4 — While annotations are visible, the layer shall be click-through,
   above a full-screen app, and shall not take keyboard focus — pressing through
   it must reach the app underneath.
   - Serves: `README.md:48` "never takes keyboard focus from what you are doing".
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_layer_is_click_through` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/annotate-the-screen/R4.md
 - [ ] R5 — The annotation colour (default red), stroke width and lifetime shall be
   settings, round-tripped through `Settings`, with the colour chosen from a fixed
   palette so the tokens in R1 map to real values.
@@ -149,3 +150,8 @@ the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
   pair onto the capture's own display through `panel::flip_cg_to_appkit`, scales a
   radius by the capture's shorter side, and clamps a label baseline inside the
   display. See `docs/evidence/2026-12-10/annotate-the-screen/R3.md`.
+- 2026-12-10 — R4 landed: the layer is a window of its own (`annotation`),
+  styled from one `layer_style()` value — pop-up-menu level over a full-screen
+  app, every Space, non-activating, mouse events ignored, built unfocused — so a
+  press reaches the app the drawing is over and a keystroke is never routed to
+  it. See `docs/evidence/2026-12-10/annotate-the-screen/R4.md`.
