@@ -99,9 +99,10 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R3.md
   - Serves: a write path that works in apps where AX is thin (browsers, Electron).
   - Gate: `cd shell/src-tauri && cargo test --lib insert_falls_back_to_clipboard_and_restores_it` → `1 passed`
-- [ ] R4 — When the user presses ⌘⏎ with a text selection in the target app, the
+- [x] R4 — When the user presses ⌘⏎ with a text selection in the target app, the
   shell shall read the selected range, send it as the ask's context, and replace
   that same range with the answer — the "rewrite what I selected" path.
+  · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R4.md
   - Serves: the retype, for transforms rather than greenfield text.
   - Gate: `cd shell/src-tauri && cargo test --lib transform_replaces_the_selected_range_only` → `1 passed`
 - [ ] R5 — While secure event input is enabled (password fields), the shell shall
@@ -170,3 +171,11 @@ runs `cd shell/ui && pnpm build`.
   a `ClipboardRefused` reason, not synthesized keystrokes; Accessibility itself
   being unavailable does not borrow the clipboard, because posting ⌘V needs the
   same trust.
+- 2026-12-10 — R4 done: an ask made with text selected reads that selection and
+  its range from the captured pid, sends the text as the ask's context
+  (`AskParams` gains `selection`, which the sidecar puts in front of the model as
+  the text to rewrite), and ⌘⏎ puts the range back before writing
+  `AXSelectedText` over it — an exact replacement even if the caret drifted. A
+  caret or an app with no selection inserts as before; a range that can no longer
+  be addressed refuses instead of pasting beside it, and neither a dismissed
+  panel nor another capture's answer can reuse a stale range.

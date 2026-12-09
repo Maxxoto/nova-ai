@@ -9,9 +9,11 @@
 //!
 //! This rung (R2 of `docs/prd/write-the-answer-in-place.md`) writes through the
 //! Accessibility API and refuses when it cannot; R3 adds the clipboard fallback
-//! for the apps where that API is thin. The secure-input refusal R5, undo R6,
-//! the degrade without permission R7 and the recorded insertion R8 follow. A
-//! refusal is a sentence the panel can show, never a silent no-op.
+//! for the apps where that API is thin; R4 adds the rewrite: the text selected
+//! when the ask went out is read, sent with the ask, and replaced in place. The
+//! secure-input refusal R5, undo R6, the degrade without permission R7 and the
+//! recorded insertion R8 follow. A refusal is a sentence the panel can show,
+//! never a silent no-op.
 //!
 //! The write itself lives behind [`AxWriter`] and the fallback behind
 //! [`ClipboardPaste`] so the addressing rule — the one thing a test can pin
@@ -106,6 +108,15 @@ pub enum InsertRefusal {
         pid: u32,
         detail: String,
     },
+    /// The ask was a rewrite and the range it read is no longer there to put
+    /// back — the field lost focus, the document closed, the app went away.
+    /// Nothing is written: a write at the drifted caret would insert beside the
+    /// text the user asked to replace.
+    TransformTargetLost {
+        capture_id: String,
+        pid: u32,
+        detail: String,
+    },
 }
 
 impl InsertRefusal {
@@ -130,6 +141,9 @@ impl InsertRefusal {
             Self::ClipboardRefused { pid, detail, .. } => format!(
                 "Ruoxi could not write into the app that was captured (pid {pid}): {detail}"
             ),
+            Self::TransformTargetLost { pid, .. } => format!(
+                "The text you selected in the app that was captured (pid {pid}) is no longer editable, so the rewrite was not written. Select it again and press ⌘⏎."
+            ),
         }
     }
 }
@@ -146,12 +160,41 @@ pub enum AxFailure {
     Unavailable(String),
 }
 
+impl AxFailure {
+    /// One line for a refusal message or a log; the panel shows the sentence
+    /// built from the refusal, not this.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::NoFocusedElement => "nothing has focus in that app".to_string(),
+            Self::NotWritable(detail) | Self::Unavailable(detail) => detail.clone(),
+        }
+    }
+}
+
+/// The text a rewrite replaces, and the range it occupies in the focused
+/// element. Read when the ask goes out (the user may click away while the
+/// answer streams) and put back before the answer is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Selection {
+    pub text: String,
+    /// Character offset of the selection in the focused element's value.
+    pub location: i64,
+    /// Length in characters; a caret (0) is not a selection to rewrite.
+    pub length: i64,
+}
+
 /// The one platform call an insertion needs. Kept behind a trait so the
 /// addressing rule is testable without a second application on screen.
 pub trait AxWriter {
     /// Write `text` into the focused text element of `pid`, at the caret or over
     /// the selection. Addresses `pid` only — never "the frontmost app".
     fn write_focused_text(&self, pid: u32, text: &str) -> Result<(), AxFailure>;
+    /// What is selected in the focused text element of `pid`; `Ok(None)` when
+    /// nothing is (a caret, or an element that exposes no selection).
+    fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure>;
+    /// Put `location..location + length` back under the focused element of
+    /// `pid`, so a write replaces exactly the text the ask read.
+    fn select_range(&self, pid: u32, location: i64, length: i64) -> Result<(), AxFailure>;
 }
 
 /// What the pasteboard held before an insertion borrowed it: every item, as the
@@ -265,18 +308,136 @@ fn write_via_clipboard(
     }
 }
 
+/// The rewrite (R4): the answer goes over exactly the range the ask read.
+///
+/// The range is put back first, because the user may have moved the caret while
+/// the answer streamed — writing then would insert beside the text instead of
+/// replacing it. The clipboard is deliberately not borrowed on this path: its
+/// ⌘V lands wherever the caret is now, which for a rewrite is the corruption
+/// R3's fallback is careful about. A range that cannot be put back is a
+/// refusal, never a write somewhere else.
+pub fn rewrite_selection(
+    writer: &dyn AxWriter,
+    target: &InsertTarget,
+    answer: &str,
+    selection: &Selection,
+) -> Result<Insertion, InsertRefusal> {
+    if answer.trim().is_empty() {
+        return Err(InsertRefusal::NoAnswer {
+            capture_id: target.capture_id.clone(),
+        });
+    }
+    let lost = |failure: AxFailure| InsertRefusal::TransformTargetLost {
+        capture_id: target.capture_id.clone(),
+        pid: target.pid,
+        detail: failure.detail(),
+    };
+    writer
+        .select_range(target.pid, selection.location, selection.length)
+        .map_err(lost)?;
+    writer
+        .write_focused_text(target.pid, answer)
+        .map_err(lost)?;
+    Ok(Insertion {
+        capture_id: target.capture_id.clone(),
+        target_pid: target.pid,
+        method: InsertMethod::Accessibility,
+    })
+}
+
+/// The selection an ask read, held until the answer to it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingTransform {
+    capture_id: String,
+    selection: Selection,
+}
+
+static PENDING_TRANSFORM: std::sync::Mutex<Option<PendingTransform>> = std::sync::Mutex::new(None);
+
+fn pending_slot() -> std::sync::MutexGuard<'static, Option<PendingTransform>> {
+    // A poisoned lock still owns a usable slot; recover instead of panicking.
+    PENDING_TRANSFORM.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Drops the selection a dismissed or replaced capture was going to rewrite.
+pub fn clear_pending_selection() {
+    *pending_slot() = None;
+}
+
+fn remember_selection(capture_id: &str, selection: Selection) {
+    *pending_slot() = Some(PendingTransform {
+        capture_id: capture_id.to_string(),
+        selection,
+    });
+}
+
+/// Takes the selection recorded for `capture_id`. A match is consumed: the next
+/// ⌘⏎ in that capture is a fresh answer, not a second rewrite of a range that
+/// only exists once. A pending selection for another capture is left alone — an
+/// ask about one capture can never rewrite text in another.
+fn take_pending_from(
+    slot: &mut Option<PendingTransform>,
+    capture_id: &str,
+) -> Option<Selection> {
+    match slot.as_ref() {
+        Some(pending) if pending.capture_id == capture_id => slot.take().map(|p| p.selection),
+        _ => None,
+    }
+}
+
+fn take_pending_selection(capture_id: &str) -> Option<Selection> {
+    take_pending_from(&mut pending_slot(), capture_id)
+}
+
+/// Reads what the user has selected in the captured app, at ask time, and holds
+/// it for the write that answers the question.
+///
+/// A read that fails is not an ask failure: the ask goes out without context and
+/// ⌘⏎ inserts rather than rewrites. Every ask clears what the previous one
+/// recorded first, so a stale range can never be replaced by a later answer.
+pub fn read_selection_for_ask(capture: &CurrentCapture) -> Option<Selection> {
+    read_selection_for_ask_with(&platform::Writer, capture)
+}
+
+fn read_selection_for_ask_with(
+    writer: &dyn AxWriter,
+    capture: &CurrentCapture,
+) -> Option<Selection> {
+    clear_pending_selection();
+    let target = InsertTarget::from_capture(capture).ok()?;
+    match writer.read_selection(target.pid) {
+        Ok(Some(selection)) if !selection.text.trim().is_empty() => {
+            remember_selection(target.capture_id(), selection.clone());
+            Some(selection)
+        }
+        Ok(_) => None,
+        Err(failure) => {
+            eprintln!(
+                "ruoxi: no selection to rewrite in pid {}: {}",
+                target.pid,
+                failure.detail()
+            );
+            None
+        }
+    }
+}
+
 /// ⌘⏎ on the finished answer. The capture the panel is showing supplies the
-/// address; the panel's own answer text is what lands there.
+/// address; the panel's own answer text is what lands there. When the ask read a
+/// selection, that range is what the answer replaces.
 #[tauri::command]
 pub fn insert_answer(text: String) -> Result<Insertion, InsertRefusal> {
     let capture = crate::ask::current_capture().ok_or(InsertRefusal::NoCapture)?;
     let target = InsertTarget::from_capture(&capture)?;
-    write_answer(&platform::Writer, &platform::Clipboard, &target, &text)
+    match take_pending_selection(target.capture_id()) {
+        Some(selection) => rewrite_selection(&platform::Writer, &target, &text, &selection),
+        None => write_answer(&platform::Writer, &platform::Clipboard, &target, &text),
+    }
 }
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot};
+    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, Selection};
     use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::event::{CGEvent, CGEventFlags};
@@ -310,6 +471,9 @@ mod platform {
             attribute: CFStringRef,
             settable: *mut bool,
         ) -> i32;
+        fn AXValueCreate(the_type: u32, value: *const c_void) -> CFTypeRef;
+        fn AXValueGetType(value: CFTypeRef) -> u32;
+        fn AXValueGetValue(value: CFTypeRef, the_type: u32, value: *mut c_void) -> bool;
     }
 
     const AX_ERROR_SUCCESS: i32 = 0;
@@ -323,7 +487,18 @@ mod platform {
     /// that accepts a programmatic one exposes — the alternative, replacing the
     /// element's whole `AXValue`, would overwrite text the user did not select.
     const AX_SELECTED_TEXT: &str = "AXSelectedText";
+    const AX_SELECTED_TEXT_RANGE: &str = "AXSelectedTextRange";
     const AX_FOCUSED_UI_ELEMENT: &str = "AXFocusedUIElement";
+    /// `kAXValueCFRangeType` — the type `AXSelectedTextRange` is wrapped in.
+    const AX_VALUE_CF_RANGE: u32 = 4;
+
+    /// `CFRange`, the payload of an `AXValue` of type `kAXValueCFRangeType`.
+    #[repr(C)]
+    #[derive(Debug, Default, Clone, Copy)]
+    struct CFRange {
+        location: isize,
+        length: isize,
+    }
 
     /// An owned `AXUIElementRef`; released exactly once.
     struct AxElement(AxUiElementRef);
@@ -334,6 +509,27 @@ mod platform {
                 unsafe { CFRelease(self.0 as CFTypeRef) };
             }
         }
+    }
+
+    /// The accessibility handle for `pid`, the captured app — the only address
+    /// this module ever resolves.
+    fn app_element(pid: u32) -> Result<AxElement, AxFailure> {
+        if pid == 0 || pid > i32::MAX as u32 {
+            return Err(AxFailure::Unavailable(format!("{pid} is not a pid")));
+        }
+        let app = AxElement(unsafe { AXUIElementCreateApplication(pid as libc::pid_t) });
+        if app.0.is_null() {
+            return Err(AxFailure::Unavailable(format!(
+                "no accessibility handle for pid {pid}"
+            )));
+        }
+        Ok(app)
+    }
+
+    /// The element that has focus in `pid`, never the frontmost application.
+    fn focused_element(pid: u32) -> Result<AxElement, AxFailure> {
+        let app = app_element(pid)?;
+        copy_element(&app, AX_FOCUSED_UI_ELEMENT)
     }
 
     fn copy_element(app: &AxElement, attribute: &str) -> Result<AxElement, AxFailure> {
@@ -353,22 +549,48 @@ mod platform {
         }
     }
 
+    /// The commented attribute as a `CFRange`; `Ok(None)` when the element does
+    /// not expose one (a plain text label, an app with no selection support).
+    fn copy_range(element: &AxElement, attribute: &str) -> Result<Option<CFRange>, AxFailure> {
+        let name = CFString::new(attribute);
+        let mut value: CFTypeRef = std::ptr::null();
+        let status = unsafe {
+            AXUIElementCopyAttributeValue(element.0, name.as_concrete_TypeRef(), &mut value)
+        };
+        if status == AX_ERROR_ATTRIBUTE_UNSUPPORTED {
+            return Ok(None);
+        }
+        if status != AX_ERROR_SUCCESS || value.is_null() {
+            return Err(AxFailure::Unavailable(format!(
+                "{attribute} read failed with AX error {status}"
+            )));
+        }
+        // Owned from here on, whether or not it turns out to be a range.
+        let owned = AxElement(value as AxUiElementRef);
+        if unsafe { AXValueGetType(owned.0 as CFTypeRef) } != AX_VALUE_CF_RANGE {
+            return Ok(None);
+        }
+        let mut range = CFRange::default();
+        let ok = unsafe {
+            AXValueGetValue(
+                owned.0 as CFTypeRef,
+                AX_VALUE_CF_RANGE,
+                &mut range as *mut CFRange as *mut c_void,
+            )
+        };
+        if ok {
+            Ok(Some(range))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// The real writer. `pid` is the captured app and the only address used.
     pub struct Writer;
 
     impl AxWriter for Writer {
         fn write_focused_text(&self, pid: u32, text: &str) -> Result<(), AxFailure> {
-            if pid == 0 || pid > i32::MAX as u32 {
-                return Err(AxFailure::Unavailable(format!("{pid} is not a pid")));
-            }
-            let app = AxElement(unsafe { AXUIElementCreateApplication(pid as libc::pid_t) });
-            if app.0.is_null() {
-                return Err(AxFailure::Unavailable(format!(
-                    "no accessibility handle for pid {pid}"
-                )));
-            }
-
-            let focused = copy_element(&app, AX_FOCUSED_UI_ELEMENT)?;
+            let focused = focused_element(pid)?;
             let attribute = CFString::new(AX_SELECTED_TEXT);
 
             let mut settable = false;
@@ -405,6 +627,80 @@ mod platform {
                 )),
                 other => Err(AxFailure::Unavailable(format!(
                     "AXUIElementSetAttributeValue(AXSelectedText) failed with AX error {other}"
+                ))),
+            }
+        }
+
+        fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
+            let focused = focused_element(pid)?;
+
+            let name = CFString::new(AX_SELECTED_TEXT);
+            let mut value: CFTypeRef = std::ptr::null();
+            let status = unsafe {
+                AXUIElementCopyAttributeValue(
+                    focused.0,
+                    name.as_concrete_TypeRef(),
+                    &mut value,
+                )
+            };
+            if status == AX_ERROR_ATTRIBUTE_UNSUPPORTED {
+                return Ok(None);
+            }
+            if status != AX_ERROR_SUCCESS || value.is_null() {
+                return Err(AxFailure::Unavailable(format!(
+                    "AXSelectedText read failed with AX error {status}"
+                )));
+            }
+            let text = unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string();
+
+            // The range is what makes the rewrite exact: the text alone would
+            // let the write land at a caret that moved while the answer ran.
+            let Some(range) = copy_range(&focused, AX_SELECTED_TEXT_RANGE)? else {
+                return Ok(None);
+            };
+            if range.length <= 0 || text.is_empty() {
+                return Ok(None);
+            }
+            Ok(Some(Selection {
+                text,
+                location: range.location as i64,
+                length: range.length as i64,
+            }))
+        }
+
+        fn select_range(&self, pid: u32, location: i64, length: i64) -> Result<(), AxFailure> {
+            let focused = focused_element(pid)?;
+            let range = CFRange {
+                location: location as isize,
+                length: length as isize,
+            };
+            let value = unsafe {
+                AXValueCreate(
+                    AX_VALUE_CF_RANGE,
+                    &range as *const CFRange as *const c_void,
+                )
+            };
+            if value.is_null() {
+                return Err(AxFailure::Unavailable(
+                    "AXValueCreate(AXSelectedTextRange) failed".to_string(),
+                ));
+            }
+            let owned = AxElement(value as AxUiElementRef);
+            let name = CFString::new(AX_SELECTED_TEXT_RANGE);
+            let status = unsafe {
+                AXUIElementSetAttributeValue(
+                    focused.0,
+                    name.as_concrete_TypeRef(),
+                    owned.0 as CFTypeRef,
+                )
+            };
+            match status {
+                AX_ERROR_SUCCESS => Ok(()),
+                AX_ERROR_API_DISABLED => Err(AxFailure::Unavailable(
+                    "accessibility permission is not granted".to_string(),
+                )),
+                other => Err(AxFailure::NotWritable(format!(
+                    "AXSelectedTextRange is not settable on the focused element (AX error {other})"
                 ))),
             }
         }
@@ -513,12 +809,22 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot};
+    use super::{AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, Selection};
 
     pub struct Writer;
 
     impl AxWriter for Writer {
         fn write_focused_text(&self, _pid: u32, _text: &str) -> Result<(), AxFailure> {
+            Err(AxFailure::Unavailable(
+                "writing into another app is macOS-only".to_string(),
+            ))
+        }
+
+        fn read_selection(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
+            Ok(None)
+        }
+
+        fn select_range(&self, _pid: u32, _location: i64, _length: i64) -> Result<(), AxFailure> {
             Err(AxFailure::Unavailable(
                 "writing into another app is macOS-only".to_string(),
             ))
@@ -572,7 +878,14 @@ mod tests {
     #[derive(Default)]
     struct RecordingAxWriter {
         writes: Mutex<Vec<(u32, String)>>,
+        /// Every `select_range` call, as (pid, location, length).
+        selections: Mutex<Vec<(u32, i64, i64)>>,
+        /// Every `read_selection` call's pid.
+        reads: Mutex<Vec<u32>>,
         failure: Mutex<Option<AxFailure>>,
+        select_failure: Mutex<Option<AxFailure>>,
+        /// What the focused element has selected, when it has anything.
+        selection: Mutex<Option<Selection>>,
     }
 
     impl RecordingAxWriter {
@@ -582,8 +895,29 @@ mod tests {
             writer
         }
 
+        fn selecting(selection: Selection) -> Self {
+            let writer = Self::default();
+            *writer.selection.lock().expect("selection") = Some(selection);
+            writer
+        }
+
+        fn without_focused_element() -> Self {
+            let writer = Self::default();
+            *writer.select_failure.lock().expect("select_failure") =
+                Some(AxFailure::NoFocusedElement);
+            writer
+        }
+
         fn writes(&self) -> Vec<(u32, String)> {
             self.writes.lock().expect("writes").clone()
+        }
+
+        fn selections(&self) -> Vec<(u32, i64, i64)> {
+            self.selections.lock().expect("selections").clone()
+        }
+
+        fn reads(&self) -> Vec<u32> {
+            self.reads.lock().expect("reads").clone()
         }
     }
 
@@ -596,6 +930,22 @@ mod tests {
                 .lock()
                 .expect("writes")
                 .push((pid, text.to_string()));
+            Ok(())
+        }
+
+        fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
+            self.reads.lock().expect("reads").push(pid);
+            Ok(self.selection.lock().expect("selection").clone())
+        }
+
+        fn select_range(&self, pid: u32, location: i64, length: i64) -> Result<(), AxFailure> {
+            if let Some(failure) = self.select_failure.lock().expect("select_failure").clone() {
+                return Err(failure);
+            }
+            self.selections
+                .lock()
+                .expect("selections")
+                .push((pid, location, length));
             Ok(())
         }
     }
@@ -799,5 +1149,100 @@ mod tests {
             })
         );
         assert!(writer.writes().is_empty());
+    }
+
+    #[test]
+    fn transform_replaces_the_selected_range_only() {
+        use serde_json::json;
+
+        const CAPTURED: u32 = 4321;
+        const FRONTMOST_NOW: u32 = 999;
+        const EARLIER: &str = "something the user copied earlier";
+
+        let selected = Selection {
+            text: "teh quikc brown fxo".to_string(),
+            location: 42,
+            length: 19,
+        };
+        let writer = RecordingAxWriter::selecting(selected.clone());
+        let capture = capture("cap-1", Some(CAPTURED));
+
+        // 1. The ask reads what is selected in the app the capture recorded —
+        // not in the app that happens to be frontmost (@FRONTMOST_NOW).
+        let read = read_selection_for_ask_with(&writer, &capture)
+            .expect("a selected range is the rewrite's context");
+        assert_eq!(read, selected);
+        assert_eq!(writer.reads(), vec![CAPTURED]);
+
+        // The selection is the ask's context: it rides the `session.ask` params
+        // beside the transcript, so the brain rewrites the text the user chose.
+        let params = crate::ask::ask_params_with_selection("fix the typo", Some(&read.text));
+        assert_eq!(params["selection"], json!(selected.text));
+        assert_eq!(params["transcript"], json!("fix the typo"));
+
+        // 2. ⌘⏎ writes the answer over exactly that range: the range read at ask
+        // time is put back first, so the write lands on the text the user
+        // selected even though the caret may have drifted since.
+        let target = InsertTarget::from_capture(&capture).expect("a window capture has a pid");
+        let insertion = rewrite_selection(&writer, &target, "the quick brown fox", &read)
+            .expect("the recorded range takes the write");
+        assert_eq!(
+            writer.selections(),
+            vec![(CAPTURED, 42, 19)],
+            "the answer replaces the range the ask read, and only that range"
+        );
+        assert_eq!(
+            writer.writes(),
+            vec![(CAPTURED, "the quick brown fox".to_string())],
+            "the rewrite addresses the captured pid ({FRONTMOST_NOW} is frontmost now)"
+        );
+        assert_eq!(insertion.method, InsertMethod::Accessibility);
+        assert_eq!(insertion.capture_id, "cap-1");
+
+        // The pending selection is the capture's own: an answer to another
+        // capture never rewrites it, and taking it consumes it so the next ⌘⏎
+        // in the same capture is a fresh answer rather than a second rewrite.
+        let mut pending = Some(PendingTransform {
+            capture_id: "cap-1".to_string(),
+            selection: selected.clone(),
+        });
+        assert_eq!(take_pending_from(&mut pending, "cap-2"), None);
+        assert!(pending.is_some(), "the other capture's selection is untouched");
+        assert_eq!(
+            take_pending_from(&mut pending, "cap-1"),
+            Some(selected.clone())
+        );
+        assert_eq!(take_pending_from(&mut pending, "cap-1"), None);
+
+        // 3. Two things are not a rewrite. A caret (no selected text) and an app
+        // that exposes no selection leave nothing to replace, so ⌘⏎ inserts.
+        let writer = RecordingAxWriter::selecting(Selection {
+            text: String::new(),
+            location: 7,
+            length: 0,
+        });
+        assert_eq!(read_selection_for_ask_with(&writer, &capture), None);
+        let writer = RecordingAxWriter::default();
+        assert_eq!(read_selection_for_ask_with(&writer, &capture), None);
+
+        // 4. When the recorded range can no longer be put back — the field lost
+        // focus, the document closed — the rewrite refuses and writes nothing.
+        // A paste would land at the drifted caret and insert beside the text
+        // instead of replacing it, which is the corruption R3 is careful about.
+        let writer = RecordingAxWriter::without_focused_element();
+        let clip = FakeClipboard::with_text(EARLIER);
+        match rewrite_selection(&writer, &target, "the answer", &selected) {
+            Err(InsertRefusal::TransformTargetLost { pid, capture_id, .. }) => {
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(capture_id, "cap-1");
+            }
+            other => panic!("expected a lost-selection refusal, got {other:?}"),
+        }
+        assert!(writer.writes().is_empty(), "nothing was written into the app");
+        assert!(
+            clip.pastes().is_empty(),
+            "the clipboard is never borrowed for a rewrite"
+        );
+        assert_eq!(clip.text(), EARLIER);
     }
 }

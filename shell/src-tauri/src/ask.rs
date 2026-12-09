@@ -196,6 +196,9 @@ pub fn set_current_capture(record: &CaptureRecord, origin: (f64, f64)) {
 }
 
 pub fn clear_current_capture() {
+    // The selection a rewrite would replace belongs to this capture; a
+    // dismissed panel must not leave a range for the next answer to overwrite.
+    crate::insert::clear_pending_selection();
     *capture_slot() = None;
 }
 
@@ -206,8 +209,27 @@ pub fn current_capture() -> Option<CurrentCapture> {
 /// `session.ask` params: the current capture id when one is set, `[]` when
 /// the panel has none (RFC-0002: an unscoped ask is still a valid ask).
 pub fn ask_params(transcript: &str) -> Value {
+    // R4: what the user has selected in the captured app is this ask's context,
+    // and the range the answer will replace. A read that fails costs the
+    // rewrite, not the ask.
+    let selection = current_capture()
+        .as_ref()
+        .and_then(crate::insert::read_selection_for_ask);
+    ask_params_with_selection(
+        transcript,
+        selection.as_ref().map(|selected| selected.text.as_str()),
+    )
+}
+
+/// The same params with the selection passed in, so the shape is pinned without
+/// a second application on screen.
+pub fn ask_params_with_selection(transcript: &str, selection: Option<&str>) -> Value {
     let capture_ids: Vec<String> = current_capture().map(|c| vec![c.id]).unwrap_or_default();
-    json!({ "transcript": transcript, "capture_ids": capture_ids })
+    let mut params = json!({ "transcript": transcript, "capture_ids": capture_ids });
+    if let Some(selection) = selection {
+        params["selection"] = json!(selection);
+    }
+    params
 }
 
 fn recorder_slot() -> std::sync::MutexGuard<'static, Option<crate::voice::Recording>> {
