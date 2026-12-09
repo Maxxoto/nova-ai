@@ -113,7 +113,11 @@ second label for it, a shape renderer, and an op schema the model can produce.
   - Serves: the audio and the drawing disagreeing.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_speak_in_draw_order` → `1 passed`
   - evidence: docs/evidence/2026-12-10/annotate-the-screen/R7.md
-- [ ] R8 — The PRD shall show an annotation over a real window.
+- [ ] R8 — The PRD shall show an annotation over a real window. (blocked: no requirement
+  ever claimed the paint — `shell/ui/src/components/overlay/AnnotationLayer.tsx:19-31`
+  renders an empty page and `annotations::present` (`annotations.rs:938`) has no caller, so
+  the shipping app draws nothing to photograph; this machine's display is also locked. See
+  `~/.orca/automations/nova-ai-loop/NEEDS-INPUT.md`, 2026-12-10.)
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/annotate-the-screen/ui-annotation.png` → exit 0
 
@@ -170,3 +174,10 @@ the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
   `annotations::speech_for` builds the one speech plan — the explanation, then every label
   in the order its op is drawn, with an op the layer refuses left unsaid — which the
   existing read-aloud path speaks. See `docs/evidence/2026-12-10/annotate-the-screen/R7.md`.
+- 2026-12-10 — R8 blocked: the picture it asks for has nothing to show. R1–R7 built the
+  parser, the mapping, the window, the palette, the lifetime and the speech, and every one of
+  them is plumbing the ask path never reaches — `supervisor.rs:246` speaks the drawing and
+  stops, `present` is called by nothing, and the layer's page paints no shape. Painting the
+  six shapes is not any of R3–R8, so a run may not add it; the gap is recorded in
+  `NEEDS-INPUT.md` (2026-12-10) for the owner to place, and the display's lock screen blocks
+  the capture as well.
