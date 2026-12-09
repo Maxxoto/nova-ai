@@ -476,6 +476,36 @@ impl CaptureStore {
         self.delete_where(Some(day))
     }
 
+    /// Forgets every capture whose `ts` falls inside `day`'s half-open range —
+    /// image, sidecar, index row and cached thumbnails — and leaves every
+    /// capture outside the range exactly where it is, pinned or not.
+    ///
+    /// The `day` column cannot answer this: it is the *UTC* day, so in Jakarta
+    /// every capture taken before 07:00 local sits under the day before the one
+    /// the timeline shows, and a delete keyed on it takes the wrong rows and
+    /// spares the sensitive ones. `ts` is the instant the capture happened, and
+    /// `LocalDay` turns a local day into the range of instants that day holds.
+    pub fn delete_local_day(&self, day: &LocalDay) -> Result<DeletedCaptures> {
+        let conn = self.conn.lock().unwrap();
+        let rows: Vec<(String, String)> = {
+            let mut stmt =
+                conn.prepare("SELECT capture_id, path FROM captures WHERE ts >= ?1 AND ts < ?2")?;
+            let rows = stmt.query_map(params![day.start_ms, day.end_ms], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        self.remove_files(&rows);
+        // The mutex is held across the select and the delete, so no insert can
+        // land between them: the reported ids are exactly the removed rows, and
+        // a capture taken while this ran is not silently swept up.
+        let removed = conn.execute(
+            "DELETE FROM captures WHERE ts >= ?1 AND ts < ?2",
+            params![day.start_ms, day.end_ms],
+        )?;
+        Ok(self.finish_delete(rows, removed))
+    }
+
     /// Removes the rendered thumbnails of captures that no longer exist.
     ///
     /// A thumbnail is cached by `(capture_id, max_px)` and served without a
@@ -522,23 +552,36 @@ impl CaptureStore {
                 rows.collect::<std::result::Result<Vec<_>, _>>()?
             }
         };
-        for (_, rel) in &rows {
-            let _ = fs::remove_file(self.root.join(rel).with_extension("json"));
-            let _ = fs::remove_file(self.root.join(rel));
-        }
+        self.remove_files(&rows);
         // The mutex is held across the select and the delete, so no insert can
         // land between them: the reported ids are exactly the removed rows.
         let removed = match day {
             Some(day) => conn.execute("DELETE FROM captures WHERE day = ?1", params![day])?,
             None => conn.execute("DELETE FROM captures", [])?,
         };
-        let capture_ids: Vec<String> =
-            rows.into_iter().map(|(capture_id, _)| capture_id).collect();
+        Ok(self.finish_delete(rows, removed))
+    }
+
+    /// Removes the image and the JSON sidecar of every row in `rows` before the
+    /// index rows go: a sidecar that outlived its row would come back at the
+    /// next `rebuild_index`, which reads the sidecars as the source of truth.
+    fn remove_files(&self, rows: &[(String, String)]) {
+        for (_, rel) in rows {
+            let _ = fs::remove_file(self.root.join(rel).with_extension("json"));
+            let _ = fs::remove_file(self.root.join(rel));
+        }
+    }
+
+    /// Wraps the ids of a removal and drops their cached thumbnails, so a
+    /// deleted capture leaves nothing a `(capture_id, max_px)` lookup could
+    /// still serve.
+    fn finish_delete(&self, rows: Vec<(String, String)>, removed: usize) -> DeletedCaptures {
+        let capture_ids: Vec<String> = rows.into_iter().map(|(capture_id, _)| capture_id).collect();
         self.remove_thumbnails(&capture_ids);
-        Ok(DeletedCaptures {
+        DeletedCaptures {
             capture_ids,
             removed,
-        })
+        }
     }
 
     /// Forgets every capture `policy` selects: each planned capture loses its
@@ -2191,6 +2234,96 @@ mod tests {
         assert_eq!(epoch_in_jakarta.start_ms, -JAKARTA * 1_000);
         assert!(epoch_in_jakarta.end_ms > 0);
     }
+    #[test]
+    fn forgetting_a_local_day_spares_the_one_beside_it() {
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: None,
+            };
+            store.insert(&new).expect("insert").record
+        };
+
+        // 2025-09-18 local: 01:00 Jakarta, the day the timeline shows and the
+        // UTC day the index stores disagree about.
+        let day = local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(day.day, "2025-09-18");
+        let before = insert((day.start_ms - 1) as u64, b"yesterday evening");
+        let first = insert(day.start_ms as u64, b"the first minute");
+        let last = insert((day.end_ms - 1) as u64, b"the last minute");
+        let after = insert(day.end_ms as u64, b"tomorrow morning");
+        // A pin is a trim rule, not a shield: a manual delete takes a pinned
+        // capture inside the day, and leaves a pinned one outside it alone.
+        store.set_pinned(&before.capture_id, true).expect("pin outside");
+        store.set_pinned(&first.capture_id, true).expect("pin inside");
+        assert!(dir.path().join(&first.path).with_extension("json").exists());
+
+        let forgotten = store.delete_local_day(&day).expect("forget the day");
+
+        assert_eq!(forgotten.removed, 2, "exactly the day's two captures");
+        let mut reported = forgotten.capture_ids.clone();
+        reported.sort();
+        let mut expected = vec![first.capture_id.clone(), last.capture_id.clone()];
+        expected.sort();
+        assert_eq!(reported, expected, "the ids the call reports are the rows it took");
+
+        for gone in [&first, &last] {
+            assert!(
+                store.lookup(&gone.capture_id).expect("lookup").is_none(),
+                "a capture inside the day leaves no index row"
+            );
+            assert!(
+                !dir.path().join(&gone.path).exists(),
+                "a capture inside the day leaves no image"
+            );
+            assert!(
+                !dir.path().join(&gone.path).with_extension("json").exists(),
+                "a capture inside the day leaves no sidecar"
+            );
+        }
+        for kept in [&before, &after] {
+            assert!(
+                store.lookup(&kept.capture_id).expect("lookup").is_some(),
+                "a capture outside the day keeps its row, pinned or not"
+            );
+            assert!(
+                dir.path().join(&kept.path).exists(),
+                "a capture outside the day keeps its image"
+            );
+            assert!(
+                dir.path().join(&kept.path).with_extension("json").exists(),
+                "a capture outside the day keeps its sidecar"
+            );
+        }
+        let left = store
+            .timeline(&TimelineFilter {
+                limit: 50,
+                ..TimelineFilter::default()
+            })
+            .expect("timeline");
+        assert_eq!(left.len(), 2, "the timeline shows the two the day did not own");
+        assert!(
+            left.iter()
+                .all(|record| record.capture_id == before.capture_id
+                    || record.capture_id == after.capture_id),
+            "the two the day did not own are the two it left"
+        );
+    }
+
     #[test]
     fn delete_all_takes_cached_thumbnails_with_it() {
         let dir = tempfile::tempdir().expect("tempdir");

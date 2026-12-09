@@ -70,9 +70,10 @@ the tooltip says what went.
   - Serves: a Jakarta capture saved at 01:00 local sitting under yesterday's UTC day while
     the timeline shows it under today.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::a_local_day_is_the_range_its_timestamps_fall_in` → `1 passed`
-- [ ] R2 — When the shell forgets a local day, it shall delete exactly the captures whose
+- [x] R2 — When the shell forgets a local day, it shall delete exactly the captures whose
   `ts` falls inside that range — image, sidecar and index row — and leave every capture
   outside the range, pinned or not, untouched.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R2.md
   - Serves: `delete_day`, which exists with a UTC key and no caller that can be trusted.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::forgetting_a_local_day_spares_the_one_beside_it` → `1 passed`
 - [ ] R3 — When a day is forgotten, every memory entry whose `source_refs` named one of its
@@ -120,3 +121,7 @@ are developed against.
 - 2026-12-09 — PRD written.
 - 2026-12-10 — R1 landed: `local_day` answers the local day key and its half-open range from
   an instant and an offset, with `day_string` factored onto the same civil-date arithmetic.
+- 2026-12-10 — R2 landed: `delete_local_day` takes exactly the captures whose `ts` falls in the
+  day's half-open range — image, sidecar, index row and thumbnail — and leaves the pinned and
+  unpinned captures outside it alone; the file pass and the thumbnail sweep are shared with
+  `delete_all` / `delete_day` so the three cannot drift.
