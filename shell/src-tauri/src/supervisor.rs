@@ -238,9 +238,12 @@ async fn stream_ask(
                         serde_json::json!({ "step": step, "of": of, "tool": tool }),
                     );
                 }
-                AskSignal::Complete(answer) => {
+                AskSignal::Complete { answer, draw_ops } => {
                     emit(app, "panel:complete", serde_json::json!({ "answer": answer }));
-                    crate::tts::speak_answer(app, &answer);
+                    // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
+                    // is handed the drawing too, so a label is named in the order
+                    // its op is drawn instead of the voice running ahead of it.
+                    crate::annotations::speak_answer(app, &answer, &draw_ops);
                     log_episodic(app, params, &answer);
                     return true;
                 }
@@ -269,11 +272,17 @@ enum AskEvent {
     Closed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum AskSignal {
     Token(String),
     ToolStep(u32, u32, String),
-    Complete(String),
+    /// The answer, with the drawing the sidecar emitted beside it (R1). An op
+    /// the shell cannot deserialize is dropped here rather than failing the
+    /// answer: the drawing is the second channel, never the message.
+    Complete {
+        answer: String,
+        draw_ops: Vec<crate::annotations::DrawOp>,
+    },
     Failed(String),
     Ignored,
 }
@@ -289,7 +298,21 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                 .get("answer")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            return AskSignal::Complete(answer.to_string());
+            let draw_ops = result
+                .get("draw_ops")
+                .and_then(Value::as_array)
+                .map(|ops| {
+                    ops.iter()
+                        .filter_map(|op| {
+                            serde_json::from_value::<crate::annotations::DrawOp>(op.clone()).ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            return AskSignal::Complete {
+                answer: answer.to_string(),
+                draw_ops,
+            };
         }
         let message = value
             .pointer("/error/message")
@@ -577,8 +600,22 @@ mod tests {
         let done = r#"{"jsonrpc":"2.0","id":7,"result":{"answer_id":"ans_1","answer":"done","steps":[],"aborted":false}}"#;
         assert_eq!(
             classify_ask_line(done, 7),
-            AskSignal::Complete("done".to_string())
+            AskSignal::Complete {
+                answer: "done".to_string(),
+                draw_ops: Vec::new(),
+            }
         );
+        // R7: the answer's drawing arrives with it, in the order the sidecar
+        // emitted it, and an op that does not deserialize costs the drawing and
+        // not the answer.
+        let drawn = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"here","draw_ops":[{"shape":"arrow","start":[0.1,0.2],"end":[0.8,0.9]},{"shape":"label","at":[0.5,0.5],"text":"hypotenuse"},{"nonsense":true}]}}"#;
+        let AskSignal::Complete { answer, draw_ops } = classify_ask_line(drawn, 7) else {
+            panic!("a result is a complete answer");
+        };
+        assert_eq!(answer, "here");
+        assert_eq!(draw_ops.len(), 2);
+        assert_eq!(draw_ops[0].shape, "arrow");
+        assert_eq!(draw_ops[1].text.as_deref(), Some("hypotenuse"));
         let aborted = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
         assert_eq!(
             classify_ask_line(aborted, 7),

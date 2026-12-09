@@ -610,6 +610,65 @@ pub fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// What the read-aloud path says for one answer while its drawing is up (R7),
+/// or `None` when there is nothing to say.
+///
+/// The explanation is the sentence, and a label is the drawing's own word for
+/// the thing the sentence just pointed at, so the labels are spoken after the
+/// explanation **in the order the ops are drawn** — the eye reads them in that
+/// order, so the voice may not reorder them by shape or by position. Only a
+/// label the layer will actually draw is narrated: a shape with no text says
+/// nothing the sentence does not already say, a label without a point to sit at
+/// is refused by [`DisplayMap::map`], and a shape outside [`SHAPES`] is refused
+/// too — the voice names what is on the screen and nothing else.
+///
+/// `read_aloud` is the setting, passed in rather than loaded, so the whole plan
+/// is one pure function a test can call on a machine with no audio.
+pub fn speech_for(read_aloud: bool, answer: &str, ops: &[DrawOp]) -> Option<String> {
+    if !read_aloud {
+        return None;
+    }
+    let prose = answer.trim();
+    let labels: Vec<&str> = ops
+        .iter()
+        .filter(|op| op.shape == "label" && op.at.is_some())
+        .filter_map(|op| op.text.as_deref())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect();
+    match (prose.is_empty(), labels.is_empty()) {
+        (true, true) => None,
+        (false, true) => Some(prose.to_string()),
+        (true, false) => Some(sentence_run(&labels)),
+        (false, false) => Some(format!("{prose}\n{}", sentence_run(&labels))),
+    }
+}
+
+/// One phrase per label, in the order given, as the sentence `say` reads: a
+/// full stop after each, so the drawing's words are not run into each other.
+fn sentence_run(labels: &[&str]) -> String {
+    let mut said = String::new();
+    for label in labels {
+        if !said.is_empty() {
+            said.push(' ');
+        }
+        said.push_str(label);
+        said.push('.');
+    }
+    said
+}
+
+/// Speaks a completed answer, naming its drawing in draw order (R7). This is
+/// the read-aloud path the panel already used — the settings gate and
+/// [`crate::tts::speak_text`] — with the sentence the drawing belongs to
+/// instead of the sentence alone.
+pub fn speak_answer(app: &tauri::AppHandle, answer: &str, ops: &[DrawOp]) {
+    let settings = crate::settings::load(app);
+    if let Some(said) = speech_for(settings.read_aloud, answer, ops) {
+        crate::tts::speak_text(app, &said);
+    }
+}
+
 /// A finite 0..1 axis. NaN and a non-finite value read as `0.0`: a capture
 /// corner, never an off-screen infinity.
 fn clamp_unit(value: f64) -> f64 {
@@ -1361,5 +1420,66 @@ mod tests {
         assert_eq!(replaced.opacity_at(now), 0.0);
         assert!(replaced.ops().is_empty());
         assert_eq!(replaced.next_frame_ms(now), 0);
+    }
+
+    /// R7: the voice follows the drawing. The explanation is spoken through the
+    /// read-aloud path, and every label is named in the order its op is drawn,
+    /// so the audio cannot disagree with the picture about sequence — and an op
+    /// the layer would not draw is not narrated either.
+    #[test]
+    fn annotations_speak_in_draw_order() {
+        let label = |text: &str, at: Option<[f64; 2]>| DrawOp {
+            shape: "label".to_string(),
+            at,
+            text: Some(text.to_string()),
+            ..arrow([0.0, 0.0], [1.0, 1.0])
+        };
+        let answer = "It is the side opposite the right angle.";
+        // A label, a shape with nothing to say, then a second label: the order
+        // the sidecar emitted them in, which is the order they appear.
+        let ops = vec![
+            label("hypotenuse", Some([0.2, 0.3])),
+            arrow([0.1, 0.1], [0.9, 0.9]),
+            label("shortest side", Some([0.6, 0.7])),
+        ];
+
+        // Read-aloud off says nothing, however good the drawing is.
+        assert_eq!(speech_for(false, answer, &ops), None);
+
+        // On: the explanation first, then each label in draw order — the later
+        // label is never spoken before the earlier one, and nothing is sorted
+        // by shape or by where it sits on the screen.
+        let said = speech_for(true, answer, &ops).expect("read-aloud on says the answer");
+        assert!(said.starts_with(answer), "the explanation comes first: {said}");
+        let first = said.find("hypotenuse").expect("the first label is named");
+        let second = said.find("shortest side").expect("the second label is named");
+        assert!(first < second, "labels are spoken out of draw order: {said}");
+
+        // A shape with no text is drawn, not narrated: the drawing says nothing
+        // the explanation does not already say.
+        let shapes_only = vec![arrow([0.1, 0.1], [0.9, 0.9])];
+        assert_eq!(speech_for(true, answer, &shapes_only).as_deref(), Some(answer));
+
+        // An op the layer refuses is not narrated: a shape outside the
+        // vocabulary, and a label with no point to sit at, add nothing to the
+        // voice because neither adds anything to the screen.
+        let undrawn = vec![
+            DrawOp {
+                shape: "triangle".to_string(),
+                text: Some("not a shape".to_string()),
+                ..arrow([0.0, 0.0], [1.0, 1.0])
+            },
+            label("nowhere", None),
+        ];
+        assert_eq!(speech_for(true, answer, &undrawn).as_deref(), Some(answer));
+
+        // Words with no explanation still name the drawing, without a separator
+        // left over from the sentence that is not there.
+        assert_eq!(
+            speech_for(true, "  ", &ops).as_deref(),
+            Some("hypotenuse. shortest side.")
+        );
+        // And nothing at all to say is silence, not an empty utterance.
+        assert_eq!(speech_for(true, "", &shapes_only), None);
     }
 }

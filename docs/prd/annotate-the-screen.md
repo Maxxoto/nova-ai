@@ -108,10 +108,11 @@ second label for it, a shape renderer, and an op schema the model can produce.
   - Serves: a permanent scrawl over the user's screen.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_expire_after_their_ttl` → `1 passed`
   - evidence: docs/evidence/2026-12-10/annotate-the-screen/R6.md
-- [ ] R7 — While drawing, the explanation shall be spoken through the existing
+- [x] R7 — While drawing, the explanation shall be spoken through the existing
   read-aloud path when it is on, in the same order the ops appear.
   - Serves: the audio and the drawing disagreeing.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_speak_in_draw_order` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/annotate-the-screen/R7.md
 - [ ] R8 — The PRD shall show an annotation over a real window.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/annotate-the-screen/ui-annotation.png` → exit 0
@@ -165,3 +166,7 @@ the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
   CSS strings, the three width tokens to 1.5/3.0/5.5 pt, and `AnnotationSettings::resolve`
   puts the person's style on an op that carried the parser's defaults. See
   `docs/evidence/2026-12-10/annotate-the-screen/R5.md`.
+- 2026-12-10 — R7 landed: the completed answer carries its `draw_ops` to the shell, and
+  `annotations::speech_for` builds the one speech plan — the explanation, then every label
+  in the order its op is drawn, with an op the layer refuses left unsaid — which the
+  existing read-aloud path speaks. See `docs/evidence/2026-12-10/annotate-the-screen/R7.md`.
