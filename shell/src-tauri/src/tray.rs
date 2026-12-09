@@ -8,7 +8,54 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
 
+use crate::capture_store::Trimmed;
 use crate::{hotkeys, settings};
+
+/// Binary units, the same ladder and labels the timeline's `formatBytes` uses
+/// (`shell/ui/src/components/timeline/format.ts:102`), so a size reads the same
+/// wherever the app says it.
+const BYTE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+/// What the tray says before any trim has run this session. The line is a
+/// record, not a control: an empty report is the session's honest state, and
+/// nothing has to guess what a store did before the app started.
+const NO_TRIM: &str = "No captures trimmed this session";
+
+/// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
+/// Kept free of Tauri so the words are testable on their own.
+fn format_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return format!("0 {}", BYTE_UNITS[0]);
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < BYTE_UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} {}", BYTE_UNITS[unit])
+    } else {
+        format!("{value:.1} {}", BYTE_UNITS[unit])
+    }
+}
+
+/// The trim report in words — RFC-0003 §4.7's "tray notification when
+/// trimming" (RFC-0003:133) as one line of a menu: how many captures the trim
+/// took and how big they were. Empty means it took nothing, which is said
+/// plainly rather than left blank.
+#[allow(dead_code)] // raised by the tray item in the next requirement
+fn trim_label(trimmed: &Trimmed) -> String {
+    let count = trimmed.capture_ids.len();
+    if count == 0 {
+        return NO_TRIM.to_string();
+    }
+    let noun = if count == 1 { "capture" } else { "captures" };
+    format!(
+        "Last trim — {count} {noun} · {}",
+        format_bytes(trimmed.bytes)
+    )
+}
 
 /// The tray icon variant. The v4 design carries state by shape alone — ready
 /// (capture frame), listening (centre dot), captures paused (slash) — and
@@ -232,5 +279,46 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn trimmed(ids: &[&str], bytes: u64) -> Trimmed {
+        Trimmed {
+            capture_ids: ids.iter().map(|id| id.to_string()).collect(),
+            bytes,
+        }
+    }
+
+    #[test]
+    fn the_last_trim_reads_in_words() {
+        // Nothing trimmed this session is said plainly, not left blank.
+        assert_eq!(
+            trim_label(&Trimmed::default()),
+            "No captures trimmed this session"
+        );
+
+        // The gate's own examples, and the singular.
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            "Last trim — 1 capture · 8.0 MB"
+        );
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a", "cap_b", "cap_c"], 12_373_197)),
+            "Last trim — 3 captures · 11.8 MB"
+        );
+
+        // Binary, not decimal: 1000 bytes stays bytes while 1024 is one unit,
+        // and a byte count never carries a decimal it cannot earn.
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 1000)),
+            "Last trim — 1 capture · 1000 B"
+        );
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 1024)),
+            "Last trim — 1 capture · 1.0 KB"
+        );
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 0)),
+            "Last trim — 1 capture · 0 B"
+        );
     }
 }

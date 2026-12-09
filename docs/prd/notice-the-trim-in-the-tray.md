@@ -183,10 +183,10 @@ commit, so the design lists the item the menu builds.
   they read today. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R2.md
   - Serves: a report added to the insert path must not change the delete path.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids` → `1 passed`
-- [ ] R3 — The shell shall render a trim report as one menu line: `No captures
+- [x] R3 — The shell shall render a trim report as one menu line: `No captures
   trimmed this session` for an empty report, and `Last trim — 1 capture ·
   8.0 MB` / `Last trim — 3 captures · 11.8 MB` otherwise, with binary units and
-  one decimal above the byte.
+  one decimal above the byte. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R3.md
   - Serves: nothing in the shell or the UI puts a trim in words.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::the_last_trim_reads_in_words` → `1 passed`
 - [ ] R4 — The tray menu shall carry that line as a disabled item installed with
@@ -221,6 +221,11 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 
 ## 5. History
 
+- 2026-12-09 — R3 ticked: `tray::trim_label` turns a `Trimmed` into the menu line
+  (`No captures trimmed this session` / `Last trim — 3 captures · 11.8 MB`) and
+  `tray::format_bytes` is the binary ladder the timeline already uses, so a size
+  reads the same in both; the test pins the byte edges (1000 B, 1.0 KB) that a
+  decimal ladder would get wrong. Nothing installs the line yet — R4 does.
 - 2026-12-09 — R2 ticked: `trim` keeps its `Vec<String>`, oldest first, and
   `trim_reports_the_removed_ids_oldest_first` pins the order and the type, which
   the single-id gate test could not; a reversed plan fails it. Nothing on the
