@@ -8,9 +8,13 @@
  * loads — deliberately nothing but a transparent, non-interactive host, so the
  * desktop shows through it and a press on the layer reaches the app underneath.
  *
- * The ops the sidecar emits are painted here by the fade/clear work; until
- * then the surface renders nothing, which is the honest state of a layer with
- * no annotations on it.
+ * The ops the sidecar emits are timed and faded in
+ * `shell/src-tauri/src/annotations.rs` (`LiveAnnotations`, R6): the window
+ * arrives at full alpha, the driver lowers it as the ops reach the end of their
+ * lifetime, and hides the layer the moment nothing is left. Painting the
+ * shapes themselves on this page is the layer's remaining work; until then the
+ * surface renders nothing, which is the honest state of a layer with no
+ * annotations on it.
  */
 export default function AnnotationLayer() {
   return (

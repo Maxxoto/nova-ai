@@ -476,6 +476,140 @@ pub fn label_width(text: &str) -> f64 {
     text.chars().count() as f64 * LABEL_SIZE_PT * LABEL_ADVANCE_RATIO
 }
 
+/// How long an op takes to fade once its lifetime is nearly over, in
+/// milliseconds. The op is drawn at full strength until `ttl_ms - FADE_MS`,
+/// then its alpha falls in a straight line to nothing at `ttl_ms`: a drawing
+/// that disappears between two frames reads as a glitch, not as an answer that
+/// has had its time.
+pub const FADE_MS: u64 = 450;
+
+/// The longest the fade driver sleeps between two alpha steps while something
+/// is fading — 30 alpha steps a second, expensive enough to notice and short
+/// enough that the fade is a fade.
+pub const FADE_FRAME_MS: u64 = 33;
+
+/// One op with the instant it stops being drawn: `expires_at_ms` on the same
+/// clock the driver counts with, never a duration the driver has to hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimedOp {
+    pub op: MappedOp,
+    /// `shown_at_ms + ttl_ms` — the op is gone at this instant.
+    pub expires_at_ms: u64,
+}
+
+/// What the layer is drawing, and when each op stops (R6 of
+/// `docs/prd/annotate-the-screen.md`).
+///
+/// The state owns no clock: every question takes `now_ms`, so one test steps a
+/// whole lifetime without sleeping, and the driver that owns the window asks
+/// the same questions with [`now_ms`]. A permanent scrawl over the user's own
+/// screen is the failure this type exists to make impossible.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LiveAnnotations {
+    ops: Vec<TimedOp>,
+    /// Set by [`LiveAnnotations::clear`] — ⌥⇧D — so a drawing is gone even
+    /// when the clock says it still had time left.
+    cleared: bool,
+}
+
+impl LiveAnnotations {
+    /// The ops a run draws now, each timed from its own lifetime. The lifetime
+    /// is clamped to the bounds the sidecar's parser enforces, so a stale op
+    /// cannot ask for a lifetime of zero or of a week.
+    pub fn shown(ops: Vec<MappedOp>, now_ms: u64) -> LiveAnnotations {
+        LiveAnnotations {
+            ops: ops
+                .into_iter()
+                .map(|op| TimedOp {
+                    expires_at_ms: now_ms
+                        + op.ttl_ms.clamp(MIN_TTL_MS, MAX_TTL_MS),
+                    op,
+                })
+                .collect(),
+            cleared: false,
+        }
+    }
+
+    /// The ops still being drawn, in the order the sidecar emitted them.
+    pub fn ops(&self) -> &[TimedOp] {
+        &self.ops
+    }
+
+    /// Nothing left to draw: cleared, or every op's lifetime has elapsed. This
+    /// is the point the layer is hidden instead of left as a transparent window
+    /// over the screen.
+    pub fn is_empty_at(&self, now_ms: u64) -> bool {
+        self.cleared || self.ops.iter().all(|timed| now_ms >= timed.expires_at_ms)
+    }
+
+    /// The layer's own alpha at `now_ms`: full while every op is still inside
+    /// its lifetime, then the strongest op's fading alpha — an op that has
+    /// already gone does not make the layer transparent while a later one is
+    /// still being read.
+    pub fn opacity_at(&self, now_ms: u64) -> f64 {
+        if self.cleared {
+            return 0.0;
+        }
+        self.ops
+            .iter()
+            .map(|timed| op_opacity(timed.expires_at_ms, now_ms))
+            .fold(0.0, f64::max)
+    }
+
+    /// Milliseconds the driver may sleep before the layer's alpha changes
+    /// again: until the next op starts fading, or one fading frame while
+    /// something is already fading. `0` means nothing is left — hide, stop.
+    pub fn next_frame_ms(&self, now_ms: u64) -> u64 {
+        if self.is_empty_at(now_ms) {
+            return 0;
+        }
+        self.ops
+            .iter()
+            .filter(|timed| now_ms < timed.expires_at_ms)
+            .map(|timed| {
+                let fade_start = timed.expires_at_ms.saturating_sub(FADE_MS);
+                if now_ms < fade_start {
+                    fade_start - now_ms
+                } else {
+                    FADE_FRAME_MS
+                }
+            })
+            .min()
+            .unwrap_or(0)
+            .max(1)
+    }
+
+    /// ⌥⇧D: gone at once, without waiting out a lifetime the person does not
+    /// want to look at.
+    pub fn clear(&mut self) {
+        self.ops.clear();
+        self.cleared = true;
+    }
+}
+
+/// One op's alpha: opaque until its fade starts, then a straight line to zero
+/// at its expiry, and zero from then on.
+fn op_opacity(expires_at_ms: u64, now_ms: u64) -> f64 {
+    if now_ms >= expires_at_ms {
+        return 0.0;
+    }
+    let left = expires_at_ms - now_ms;
+    if left >= FADE_MS {
+        1.0
+    } else {
+        left as f64 / FADE_MS as f64
+    }
+}
+
+/// The clock the layer's lifetimes are measured on: wall-clock milliseconds,
+/// the same unit the op's `ttl_ms` is written in.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_millis() as u64)
+        .unwrap_or(0)
+}
+
 /// A finite 0..1 axis. NaN and a non-finite value read as `0.0`: a capture
 /// corner, never an off-screen infinity.
 fn clamp_unit(value: f64) -> f64 {
@@ -723,6 +857,103 @@ pub fn show_annotations(app: tauri::AppHandle) -> Result<(), String> {
 pub fn dismiss_annotations(app: tauri::AppHandle) {
     hide_layer(&app);
 }
+
+/// The ops the layer is drawing right now. One value for the whole process,
+/// because the layer is one window: a second answer replaces the first instead
+/// of drawing a second set underneath it.
+static LIVE: std::sync::Mutex<Option<LiveAnnotations>> = std::sync::Mutex::new(None);
+
+/// Which answer is being drawn. Every [`present`] and every [`clear_now`]
+/// bumps it, so a fade driver left over from the previous answer notices it has
+/// been superseded and stops instead of hiding a layer a newer answer just
+/// showed.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn live() -> std::sync::MutexGuard<'static, Option<LiveAnnotations>> {
+    LIVE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Shows `ops` on the layer and starts their lifetime (R6). The window appears
+/// at full alpha and the driver below fades it as the ops expire, hiding it the
+/// moment nothing is left. Replaces whatever was drawn before.
+pub fn present(app: &tauri::AppHandle, ops: Vec<MappedOp>) -> Result<(), String> {
+    let generation = GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    *live() = Some(LiveAnnotations::shown(ops, now_ms()));
+    show_layer(app)?;
+    spawn_driver(app.clone(), generation);
+    Ok(())
+}
+
+/// ⌥⇧D: clear the layer now, whatever lifetime the ops still had. Wired to the
+/// dismiss hotkey beside the panel, because a drawing with time left on it is
+/// still something the person may want off their screen immediately.
+pub fn clear_now(app: &tauri::AppHandle) {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if let Some(state) = live().as_mut() {
+        state.clear();
+    }
+    hide_layer(app);
+}
+
+/// The fade driver: one thread per answer that owns nothing but the questions
+/// «is there anything left to draw, and at what alpha». It sleeps until the next
+/// alpha change, which is why a six-second answer costs a handful of wake-ups
+/// rather than a spinner.
+fn spawn_driver(app: tauri::AppHandle, generation: u64) {
+    std::thread::spawn(move || loop {
+        if GENERATION.load(std::sync::atomic::Ordering::SeqCst) != generation {
+            return;
+        }
+        let now = now_ms();
+        let (empty, alpha, wait) = match live().as_ref() {
+            None => (true, 0.0, 0),
+            Some(state) => (
+                state.is_empty_at(now),
+                state.opacity_at(now),
+                state.next_frame_ms(now),
+            ),
+        };
+        if empty {
+            // Nothing left: the layer is hidden, not left as an invisible
+            // window over the screen.
+            set_layer_alpha(&app, 0.0);
+            hide_layer(&app);
+            return;
+        }
+        set_layer_alpha(&app, alpha);
+        std::thread::sleep(std::time::Duration::from_millis(wait));
+    });
+}
+
+/// The layer window's alpha, applied on the main thread — `setAlphaValue:` is
+/// AppKit's, and the fade is a line of these calls.
+#[cfg(target_os = "macos")]
+fn set_layer_alpha(app: &tauri::AppHandle, alpha: f64) {
+    use tauri::Manager;
+    let Some(win) = app.get_webview_window(ANNOTATION_LABEL) else {
+        return;
+    };
+    let _ = app.run_on_main_thread(move || {
+        let Ok(raw) = win.ns_window() else {
+            return;
+        };
+        let ns_win = raw as *mut objc2::runtime::AnyObject;
+        if objc2::MainThreadMarker::new().is_none() {
+            return;
+        }
+        unsafe {
+            let result = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+                let (): () = objc2::msg_send![&*ns_win, setAlphaValue: alpha];
+            }));
+            if let Err(e) = result {
+                eprintln!("ruoxi: annotation layer alpha caught ObjC exception: {e:?}");
+            }
+        }
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_layer_alpha(_app: &tauri::AppHandle, _alpha: f64) {}
 
 #[cfg(test)]
 mod tests {
@@ -1054,5 +1285,81 @@ mod tests {
                 ttl_ms: MIN_TTL_MS,
             }
         );
+    }
+
+    /// R6: a drawing has a lifetime and then it is gone; ⌥⇧D takes it away
+    /// before that. The whole lifetime is stepped here on a caller-supplied
+    /// clock, so the test proves the fade and the clear without sleeping and
+    /// without a window.
+    #[test]
+    fn annotations_expire_after_their_ttl() {
+        let map = DisplayMap::from_cg(SCREEN_CG, SCREEN_CG, SCREEN_NS);
+        let op = |ttl_ms: u64| MappedOp {
+            geometry: Geometry::Arrow {
+                start: (100.0, 100.0),
+                end: (900.0, 700.0),
+            },
+            color: DEFAULT_COLOR_TOKEN.to_string(),
+            width: DEFAULT_WIDTH_TOKEN.to_string(),
+            ttl_ms,
+        };
+        let now = 1_000_000;
+
+        // One six-second arrow: opaque while it has time, then a straight fade
+        // over the last FADE_MS, then nothing at all.
+        let live =
+            LiveAnnotations::shown(vec![map.map(&arrow([0.1, 0.2], [0.8, 0.9])).unwrap()], now);
+        assert_eq!(live.ops().len(), 1);
+        assert!(!live.is_empty_at(now));
+        assert_eq!(live.opacity_at(now), 1.0);
+        assert_eq!(live.opacity_at(now + DEFAULT_TTL_MS / 2), 1.0);
+        // The last millisecond still draws; the deadline itself does not.
+        assert!(!live.is_empty_at(now + DEFAULT_TTL_MS - 1));
+        assert_eq!(live.opacity_at(now + DEFAULT_TTL_MS - 1), 1.0 / FADE_MS as f64);
+        // Halfway through the fade is half the alpha — the fade is a line, not
+        // a switch that flips the drawing off.
+        let half = live.opacity_at(now + DEFAULT_TTL_MS - FADE_MS / 2);
+        assert!((half - 0.5).abs() < 1e-9, "halfway through the fade drew {half}");
+        assert!(
+            live.opacity_at(now + DEFAULT_TTL_MS - FADE_MS + FADE_FRAME_MS)
+                < live.opacity_at(now + DEFAULT_TTL_MS - FADE_MS),
+            "alpha falls as the deadline approaches"
+        );
+        // The lifetime elapsing clears the layer rather than leaving a window
+        // over the screen: empty, transparent, and the driver told to stop.
+        assert!(live.is_empty_at(now + DEFAULT_TTL_MS));
+        assert_eq!(live.opacity_at(now + DEFAULT_TTL_MS), 0.0);
+        assert_eq!(live.next_frame_ms(now + DEFAULT_TTL_MS), 0);
+        assert!(live.is_empty_at(now + DEFAULT_TTL_MS + 60_000));
+
+        // The driver's sleep is a frame at a time while fading and as long as
+        // nothing is happening before that: a timeout never arrives late.
+        assert_eq!(live.next_frame_ms(now), DEFAULT_TTL_MS - FADE_MS);
+        assert_eq!(live.next_frame_ms(now + DEFAULT_TTL_MS), 0);
+
+        // Two ops with different lifetimes: the short one going does not take
+        // the long one off the screen, and the layer lives exactly as long as
+        // the last of them.
+        let two = LiveAnnotations::shown(vec![op(2_000), op(9_000)], now);
+        assert!(!two.is_empty_at(now + 3_000), "the nine-second op is still up");
+        assert_eq!(two.opacity_at(now + 3_000), 1.0);
+        assert_eq!(two.next_frame_ms(now), 2_000 - FADE_MS);
+        assert!(two.is_empty_at(now + 9_000));
+        assert_eq!(two.opacity_at(now + 9_000), 0.0);
+
+        // A lifetime the parser would never emit is clamped to its bounds, so
+        // a stale sidecar cannot draw something that never leaves.
+        let stale = LiveAnnotations::shown(vec![op(0), op(u64::MAX)], now);
+        assert!(stale.is_empty_at(now + MAX_TTL_MS));
+
+        // ⌥⇧D: gone at once, whatever lifetime was left — the state is empty on
+        // the same clock that said the drawing still had seconds to live.
+        let mut replaced = LiveAnnotations::shown(vec![op(2_000)], now);
+        assert!(!replaced.is_empty_at(now));
+        replaced.clear();
+        assert!(replaced.is_empty_at(now));
+        assert_eq!(replaced.opacity_at(now), 0.0);
+        assert!(replaced.ops().is_empty());
+        assert_eq!(replaced.next_frame_ms(now), 0);
     }
 }

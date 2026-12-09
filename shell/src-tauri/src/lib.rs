@@ -321,7 +321,12 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel");
+                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel and annotations");
+                                    // A drawing is dismissible the same way as
+                                    // the panel: ⌥⇧D clears it now, without
+                                    // waiting out the lifetime the op asked
+                                    // for (R6 of `docs/prd/annotate-the-screen.md`).
+                                    annotations::clear_now(app);
                                     panel::hide(app);
                                 }
                             })

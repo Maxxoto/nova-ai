@@ -103,10 +103,11 @@ second label for it, a shape renderer, and an op schema the model can produce.
   - Serves: a line the user cannot see against their own editor theme.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_style_round_trips_through_settings` → `1 passed`
   - evidence: docs/evidence/2026-12-10/annotate-the-screen/R5.md
-- [ ] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
+- [x] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
   itself entirely when nothing is left; ⌥⇧D shall clear immediately.
   - Serves: a permanent scrawl over the user's screen.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_expire_after_their_ttl` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/annotate-the-screen/R6.md
 - [ ] R7 — While drawing, the explanation shall be spoken through the existing
   read-aloud path when it is on, in the same order the ops appear.
   - Serves: the audio and the drawing disagreeing.
@@ -145,6 +146,9 @@ the prose as `draw_ops`, six shapes against normalised coordinates; the system p
 the vocabulary. See `docs/evidence/2026-12-10/annotate-the-screen/R1.md`.
 - 2026-12-10 — PRD written. Milestone 1.2: the answer gains a channel that can
   point.
+- 2026-12-10 — R6: the layer's ops are timed (`LiveAnnotations`), the window
+  fades over the last 450 ms and is hidden the moment nothing is left, and the
+  dismiss hotkey (⌥⇧D) clears a drawing at once.
 - 2026-12-10 — R2 landed: a refused op is counted on the ask result
   (`draw_ops_dropped`), so a dropped op costs the drawing and not the sentence.
 - 2026-12-10 — R3 landed: `shell/src-tauri/src/annotations.rs` maps a normalised
