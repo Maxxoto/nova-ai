@@ -88,6 +88,13 @@ gh pr create --repo Maxxoto/nova-ai --base stage --head Maxxoto:<branch> \
   the request goes to the owner, and the PR says so.
 - **Merging:** the owner merges. An agent never merges its own PR, and the loop never merges
   at all.
+- **Review automation:** a separate Orca automation ("nova-ai PR review") reviews the open
+  pull requests. Its front door is `~/.orca/automations/nova-ai-loop/pr-review.sh`, its
+  contract is `REVIEW.md` next to it, and the work list and brief come from that script —
+  never a hand-picked pull request. It reads and writes as `Maxxoto` through a per-call
+  `GH_TOKEN` (never `gh auth switch` — the feature loop switches the same global account),
+  and it has no write path: no push, no merge, no branch edit, and neither automation
+  approves its own work.
 - **Body:** [`.github/pull_request_template.md`](.github/pull_request_template.md), section
   for section, with real output pasted under `## Proof`.
 
