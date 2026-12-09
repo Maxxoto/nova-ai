@@ -277,7 +277,7 @@ components:
       - "offline mode — checkbox, the kill-switch control; instant effect, no restart (F-09, RFC-0009 §4.1)"
       - "open settings · open timeline · check for updates (disabled while offline)"
       - "last trim — disabled record of the newest trim this session: 'No captures trimmed this session' until one runs, then 'Last trim — 3 captures · 11.8 MB' (RFC-0003:133)"
-      - "forget today — RFC-0003:134's delete-day control: 'Forget Today's 7 Captures' with today's count in the title; disabled when the day holds nothing ('No Captures Today'), so an empty day cannot be forgotten"
+      - "forget today — RFC-0003:134's delete-day control: 'Forget Today's 7 Captures' with today's count in the title; disabled when the day holds nothing ('No Captures Today'), so an empty day cannot be forgotten; a click re-reads the line as empty and the tooltip reports what went — 'Ruoxi — forgot 7 captures · 2 notes marked'"
       - "quit"
   capture-paused-state:
     rule: "visually obvious the whole time captures are paused (RFC-0009 §4.5) — tray icon variant + persistent 'captures paused' chip in panel chrome; capture hotkeys show a one-line dimmed overlay note instead of silently doing nothing"

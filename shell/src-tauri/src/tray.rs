@@ -8,7 +8,7 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
 
-use crate::capture_store::Trimmed;
+use crate::capture_store::{self, ForgottenDay, LocalDay, Trimmed};
 use crate::{hotkeys, settings};
 
 /// Binary units, the same ladder and labels the timeline's `formatBytes` uses
@@ -92,6 +92,54 @@ fn forget_label(count: usize) -> String {
 /// mis-click and the enabled state needs no second source of truth.
 fn forget_enabled(count: usize) -> bool {
     count > 0
+}
+
+/// What a click on the forget line did, in the words the tooltip carries: how
+/// many captures went and how many notes were marked in the same pass, both
+/// read from `forget_local_day`'s own report so neither counts a second truth.
+///
+/// A destructive click with no answer is indistinguishable from a click that
+/// did nothing, which is why the result is said and not assumed. Zero notes is
+/// said in words, like every other empty count on the tray.
+fn forgotten_label(forgotten: &ForgottenDay) -> String {
+    let captures = forgotten.captures.capture_ids.len();
+    let captured = match captures {
+        1 => "1 capture".to_string(),
+        n => format!("{n} captures"),
+    };
+    let notes = match forgotten.marked_memory {
+        0 => "no notes marked".to_string(),
+        1 => "1 note marked".to_string(),
+        n => format!("{n} notes marked"),
+    };
+    format!("Ruoxi — forgot {captured} · {notes}")
+}
+
+/// Today as this machine reads it: the local day the tray's count and its
+/// delete both select, named from the clock and the offset once so the click
+/// and the line it came from cannot disagree about which day it is.
+fn today_local() -> LocalDay {
+    capture_store::local_day(capture_store::now_ms(), capture_store::local_utc_offset_secs())
+}
+
+/// Forgets `day` in the store at `root` and answers what the click should say.
+///
+/// Kept free of Tauri so a test can hold the whole click to its report: the day
+/// goes through `forget_local_day`, which removes the rows inside the day's
+/// half-open range and marks the notes that cited them in the same pass, and the
+/// words come from that report rather than from a count read afterwards.
+fn forget_day_at(root: &std::path::Path, day: &LocalDay) -> std::result::Result<String, String> {
+    let forgotten = capture_store::forget_local_day(root, day)?;
+    Ok(forgotten_label(&forgotten))
+}
+
+/// Says something on the tray's tooltip — the one channel the tray has for a
+/// result that outlives the click. Best effort, like every other tray write: a
+/// missing tray costs the sentence, never the delete.
+fn say(app: &tauri::AppHandle, text: &str) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(text));
+    }
 }
 
 /// Today's capture count as this machine reads it, or `0` when the store cannot
@@ -385,6 +433,28 @@ pub fn install(
                 let _ = app.emit("settings:changed", &s);
                 refresh_icon(app);
             }
+            FORGET_ITEM_ID => {
+                // RFC-0003:134's delete-day, taken for the day the line named.
+                // The tooltip says what went — the only surface a result that
+                // outlives the menu can be read on — and the line is re-read
+                // from the store afterwards, so it states the day as it now is
+                // (empty, and unclickable) instead of the count it offered.
+                use tauri::Manager;
+                let report = match app.path().app_data_dir() {
+                    Ok(root) => forget_day_at(&root, &today_local()),
+                    Err(e) => Err(format!("app data dir unavailable: {e}")),
+                };
+                match report {
+                    Ok(words) => {
+                        say(app, &words);
+                        refresh_forget_line(app);
+                    }
+                    Err(e) => {
+                        eprintln!("ruoxi: forget failed: {e}");
+                        say(app, "Ruoxi — forget failed");
+                    }
+                }
+            }
             _ => {}
         })
         .build(app)?;
@@ -448,6 +518,93 @@ mod tests {
         // Its own id: the trim record rewrites `last_trim` in place, so a shared
         // id would let a trim replace a live control with a report of itself.
         assert_ne!(FORGET_ITEM_ID, TRIM_ITEM_ID);
+    }
+
+    #[test]
+    fn a_forget_reads_back_in_words() {
+        // The click's report: what went and how many notes were marked in the
+        // same pass, in the words the tooltip carries. A destructive click with
+        // no answer is indistinguishable from one that did nothing.
+        let seven = ForgottenDay {
+            captures: crate::capture_store::DeletedCaptures {
+                capture_ids: (0..7).map(|i| format!("cap_{i}")).collect(),
+                removed: 7,
+            },
+            marked_memory: 2,
+        };
+        assert_eq!(
+            forgotten_label(&seven),
+            "Ruoxi — forgot 7 captures · 2 notes marked"
+        );
+
+        // Singulars are said as words, not as `1 captures`.
+        let one = ForgottenDay {
+            captures: crate::capture_store::DeletedCaptures {
+                capture_ids: vec!["cap_a".to_string()],
+                removed: 1,
+            },
+            marked_memory: 1,
+        };
+        assert_eq!(
+            forgotten_label(&one),
+            "Ruoxi — forgot 1 capture · 1 note marked"
+        );
+
+        // A day nobody cited is said plainly, like every other empty count in
+        // the tray — the notes half of the report never goes blank.
+        let uncited = ForgottenDay {
+            captures: crate::capture_store::DeletedCaptures {
+                capture_ids: vec!["cap_a".to_string(), "cap_b".to_string()],
+                removed: 2,
+            },
+            marked_memory: 0,
+        };
+        assert_eq!(
+            forgotten_label(&uncited),
+            "Ruoxi — forgot 2 captures · no notes marked"
+        );
+
+        // The read-back the click makes: the same day counts zero afterwards,
+        // so the line it just used says the day is empty and cannot be pressed
+        // a second time. The words come from `forget_local_day`'s own report.
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("open");
+        let day = crate::capture_store::local_day(1_758_132_000_000, JAKARTA);
+        for (i, image) in [b"the statement".as_slice(), b"the colleague's screen".as_slice()]
+            .iter()
+            .enumerate()
+        {
+            store
+                .insert(&crate::capture_store::NewCapture {
+                    scope: crate::capture_store::Scope::Region,
+                    ts_ms: day.start_ms as u64 + i as u64,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 40,
+                    h_px: 30,
+                    scale: 2.0,
+                    image: image.to_vec(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert");
+        }
+        assert_eq!(
+            crate::capture_store::count_local_day(dir.path(), &day).expect("count"),
+            2,
+            "the day holds the two captures the line offered"
+        );
+
+        let report = forget_day_at(dir.path(), &day).expect("forget the day");
+        assert_eq!(report, "Ruoxi — forgot 2 captures · no notes marked");
+        let left = crate::capture_store::count_local_day(dir.path(), &day).expect("count");
+        assert_eq!(left, 0, "the day reads back empty once the click ran");
+        assert_eq!(forget_label(left), "No Captures Today");
+        assert!(!forget_enabled(left));
     }
 
     #[test]

@@ -90,9 +90,10 @@ the tooltip says what went.
   - Serves: a tray with no delete-day control, and a delete that would have to guess what it
     takes.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::the_forget_line_names_the_count` → `1 passed`
-- [ ] R5 — When that line is clicked, the tray shall read the day back as empty and its
+- [x] R5 — When that line is clicked, the tray shall read the day back as empty and its
   tooltip shall say what went — `Ruoxi — forgot 7 captures · 2 notes marked` — so the result
   of the click is visible rather than assumed.
+  · evidence: docs/evidence/2026-12-10/forget-a-day-of-captures/R5.md
   - Serves: a destructive click with no feedback, which is indistinguishable from a click
     that did nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::a_forget_reads_back_in_words` → `1 passed`
@@ -134,3 +135,7 @@ are developed against.
   half-open range the delete selects and refreshed by both insert routes, disabled as
   `No Captures Today` while the day holds nothing; `local_utc_offset_secs` reads the machine's
 offset once through `localtime_r`, so `local_day` stays pure arithmetic.
+- 2026-12-10 — R5 landed: a click on that line forgets the local day, writes what went on the
+tooltip (`Ruoxi — forgot 7 captures · 2 notes marked`, from `forget_local_day`'s own report) and
+re-reads the line from the store, so the day it just emptied reads `No Captures Today` and can no
+longer be pressed.
