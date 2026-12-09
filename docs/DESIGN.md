@@ -276,6 +276,7 @@ components:
       - "pause captures — checkbox, pauses ALL capture; when ON the tray icon swaps to its paused variant (F-13 off-switch, RFC-0009 §4.5)"
       - "offline mode — checkbox, the kill-switch control; instant effect, no restart (F-09, RFC-0009 §4.1)"
       - "open settings · open timeline · check for updates (disabled while offline)"
+      - "last trim — disabled record of the newest trim this session: 'No captures trimmed this session' until one runs, then 'Last trim — 3 captures · 11.8 MB' (RFC-0003:133)"
       - "quit"
   capture-paused-state:
     rule: "visually obvious the whole time captures are paused (RFC-0009 §4.5) — tray icon variant + persistent 'captures paused' chip in panel chrome; capture hotkeys show a one-line dimmed overlay note instead of silently doing nothing"

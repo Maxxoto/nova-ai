@@ -21,6 +21,16 @@ const BYTE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
 /// nothing has to guess what a store did before the app started.
 const NO_TRIM: &str = "No captures trimmed this session";
 
+/// The id of the one menu line a trim writes to. It is the whole contract
+/// between the tray and the two capture routes: they rewrite the line through
+/// [`note_trim`], so either route finding the item is the record working.
+pub const TRIM_ITEM_ID: &str = "last_trim";
+
+/// The installed last-trim item, kept so [`note_trim`] can rewrite its words
+/// without rebuilding the menu. The item's own text is the record — there is no
+/// second copy of the state to keep in step, and nothing to persist.
+static LAST_TRIM_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
 /// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
 /// Kept free of Tauri so the words are testable on their own.
 fn format_bytes(bytes: u64) -> String {
@@ -44,7 +54,6 @@ fn format_bytes(bytes: u64) -> String {
 /// trimming" (RFC-0003:133) as one line of a menu: how many captures the trim
 /// took and how big they were. Empty means it took nothing, which is said
 /// plainly rather than left blank.
-#[allow(dead_code)] // raised by the tray item in the next requirement
 fn trim_label(trimmed: &Trimmed) -> String {
     let count = trimmed.capture_ids.len();
     if count == 0 {
@@ -138,6 +147,30 @@ pub fn show_listening(app: &tauri::AppHandle) {
     apply_variant(app, StateVariant::Listening);
 }
 
+/// Puts the last trim in the menu, in the words [`trim_label`] gives it.
+///
+/// Both capture routes call this with the report their own insert returned, so
+/// the newest trim is the one on screen and a region capture says exactly what
+/// a hotkey capture says. The tooltip is the transient state channel and the
+/// app rewrites it mid-capture, so the menu is the one surface the notice
+/// survives on.
+///
+/// Applied on the main thread like [`apply_variant`]; a failure is logged and
+/// the previous line stays rather than the menu losing its record.
+pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
+    let label = trim_label(trimmed);
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = LAST_TRIM_ITEM.get() else {
+            eprintln!("ruoxi: trim notice skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: trim notice failed: {e}");
+        }
+    });
+}
+
 fn send_intent(
     intents: &Option<std::sync::mpsc::Sender<hotkeys::CaptureIntent>>,
     intent: hotkeys::CaptureIntent,
@@ -184,6 +217,19 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    // RFC-0003:133's notice: a disabled line installed with the empty report,
+    // rewritten in place by `note_trim`. Disabled because it is a record, not a
+    // control — there is nothing for a click on it to do.
+    let last_trim = MenuItem::with_id(
+        app,
+        TRIM_ITEM_ID,
+        trim_label(&Trimmed::default()),
+        false,
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so a capture that trims while the
+    // app is still starting has a line to write to.
+    let _ = LAST_TRIM_ITEM.set(last_trim.clone());
     let settings_item = MenuItem::with_id(app, "show_settings", "Settings…", true, None::<&str>)?;
     let timeline_item = MenuItem::with_id(app, "open_timeline", "Timeline", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Ruoxi", true, None::<&str>)?;
@@ -197,6 +243,7 @@ pub fn install(
             &capture_region,
             &capture_window,
             &capture_fullscreen,
+            &last_trim,
             &sep1,
             &timeline_item,
             &sep2,
@@ -286,6 +333,22 @@ mod tests {
             capture_ids: ids.iter().map(|id| id.to_string()).collect(),
             bytes,
         }
+    }
+
+    #[test]
+    fn the_menu_line_is_the_newest_trim_under_one_id() {
+        // The menu installs the empty report's words under the one id both
+        // capture routes rewrite; a second id would leave one route silently
+        // unable to change the line.
+        assert_eq!(TRIM_ITEM_ID, "last_trim");
+        assert_eq!(trim_label(&Trimmed::default()), NO_TRIM);
+
+        // The words come from the report they are handed and nowhere else, so
+        // the newest trim is the one on screen.
+        assert_ne!(
+            trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            trim_label(&trimmed(&["cap_a", "cap_b"], 9 * 1024 * 1024))
+        );
     }
 
     #[test]

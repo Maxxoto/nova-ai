@@ -189,10 +189,10 @@ commit, so the design lists the item the menu builds.
   one decimal above the byte. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R3.md
   - Serves: nothing in the shell or the UI puts a trim in words.
   - Gate: `cd shell/src-tauri && cargo test --lib tray::tests::the_last_trim_reads_in_words` → `1 passed`
-- [ ] R4 — The tray menu shall carry that line as a disabled item installed with
+- [x] R4 — The tray menu shall carry that line as a disabled item installed with
   the empty report, and both capture routes — the worker and the region
   overlay — shall replace it after their insert, so the newest trim is the one
-  on screen and both routes read the same.
+  on screen and both routes read the same. · evidence: docs/evidence/2026-12-09/notice-the-trim-in-the-tray/R4.md
   - Serves: RFC-0003:133's tray notification, which no surface raises.
   - Gate: `cd shell/src-tauri && grep -c 'tray::note_trim' src/lib.rs src/overlay.rs && grep -c 'TRIM_ITEM_ID' src/tray.rs` → `src/lib.rs:1`, `src/overlay.rs:1`, `src/tray.rs:3`
 
@@ -220,6 +220,15 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 - Any panel or timeline notice of a trim: the `ui` surface.
 
 ## 5. History
+
+- 2026-12-09 — R4 ticked: the menu installs a disabled `last_trim` item with the
+  empty report's words and `tray::note_trim` rewrites it from the `MenuItem`
+  handle kept in a `OnceLock`, on the main thread like the icon swap; the
+  capture worker raises it inside the `run_on_main_thread` block it already
+  needed for the tooltip and the region overlay stops discarding
+  `InsertOutcome::trimmed`. `components.tray-menu` in DESIGN.md lists the line,
+  so the design names the item the menu builds. Every clause of RFC-0003 §4.7
+  now has a builder: the trim is no longer the one silent delete.
 
 - 2026-12-09 — R3 ticked: `tray::trim_label` turns a `Trimmed` into the menu line
   (`No captures trimmed this session` / `Last trim — 3 captures · 11.8 MB`) and

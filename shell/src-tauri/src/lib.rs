@@ -399,13 +399,23 @@ fn capture_worker(
                 }
             },
         };
+        // What the insert's trim removed, if anything: raised as the tray's
+        // last-trim line so a capture that cost the store older images says so.
+        let mut trimmed = capture_store::Trimmed::default();
         let message = match result {
             Ok(cap) => {
                 // The capture's screen origin travels beside the record (the
                 // store schema has no x/y): CG top-left points for placement.
                 let origin = (cap.origin_x, cap.origin_y);
+                // A trim runs inside this insert and reports what it took; the
+                // report travels out to the tray's last-trim line below.
                 match store.insert(&capture::to_new_capture(cap)) {
-                    Ok(capture_store::InsertOutcome { record, created, .. }) => {
+                    Ok(capture_store::InsertOutcome {
+                        record,
+                        created,
+                        trimmed: removed,
+                    }) => {
+                        trimmed = removed;
                         // Scope the panel to this capture before the raise reads it
                         // (the raise is async; show-before-set raced the placement).
                         ask::set_current_capture(&record, origin);
@@ -432,6 +442,7 @@ fn capture_worker(
         let app = handle.clone();
         let runner = app.clone();
         let _ = runner.run_on_main_thread(move || {
+            tray::note_trim(&app, &trimmed);
             if let Some(tray) = app.tray_by_id("main") {
                 let _ = tray.set_tooltip(Some(&message));
             }
