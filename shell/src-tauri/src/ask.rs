@@ -463,6 +463,7 @@ mod tests {
             auto: false,
             selection: None,
             target_pid: None,
+            insertion: None,
         }
     }
 

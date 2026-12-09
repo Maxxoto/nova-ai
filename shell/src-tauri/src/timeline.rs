@@ -11,7 +11,9 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::capture_store::{CaptureRecord, CaptureStore, Scope, Selection, TimelineFilter};
+use crate::capture_store::{
+    CaptureRecord, CaptureStore, InsertionRecord, Scope, Selection, TimelineFilter,
+};
 
 pub const TIMELINE_LABEL: &str = "timeline";
 
@@ -47,6 +49,10 @@ pub struct TimelineRow {
     pub bytes: u64,
     /// `retention == "pinned"`: the captures the trim is told to spare.
     pub pinned: bool,
+    /// Where an answer written from this capture went (R8): the captured app
+    /// and the path that carried the text. Absent until a ⌘⏎ lands, which is
+    /// how a row can say where its answer went without inventing one.
+    pub inserted: Option<InsertionRecord>,
 }
 
 fn scope_from_wire(raw: &str) -> Option<Scope> {
@@ -95,6 +101,7 @@ pub fn row_from_record(record: &CaptureRecord, root: &Path) -> TimelineRow {
         scale: record.scale,
         bytes,
         pinned: record.is_pinned(),
+        inserted: record.insertion.clone(),
     }
 }
 
@@ -306,6 +313,7 @@ mod tests {
             auto: false,
             selection: None,
             target_pid: None,
+            insertion: None,
         }
     }
 

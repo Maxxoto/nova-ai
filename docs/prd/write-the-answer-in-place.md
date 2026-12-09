@@ -123,9 +123,10 @@ The research note ranks three alternatives and rejects them for this iteration
   · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R7.md
   - Serves: an honest degrade instead of a button that silently fails.
   - Gate: `cd shell/src-tauri && cargo test --lib without_accessibility_the_primary_action_is_copy` → `1 passed`
-- [ ] R8 — When an answer is inserted, the shell shall record
+- [x] R8 — When an answer is inserted, the shell shall record
   `{capture_id, target_app, method}` against that capture so the timeline can say
   where the text went.
+  · evidence: docs/evidence/2026-12-10/write-the-answer-in-place/R8.md
   - Serves: provenance — every other answer in this product cites its capture.
   - Gate: `cd shell/src-tauri && cargo test --lib insertion_records_capture_target_and_method` → `1 passed`
 - [ ] R9 — While the panel is moving text, it shall not activate itself or alter
@@ -209,3 +210,14 @@ runs `cd shell/ui && pnpm build`.
   UI; the settings row's Accessibility line now says what the permission is for
   (writing answers back, not "hotkeys only"), which it had been misstating since
   R2.
+- 2026-12-10 — R8 done: an insertion is recorded against the capture it was
+  written for. `InsertionRecord` holds the app the capture named and the path
+  that carried the text, `CaptureRecord` carries it as `insertion` (absent until
+  a ⌘⏎ lands), and `CaptureStore::record_insertion` writes the sidecar first and
+  the index second — two columns added by `migrate_index`, so a store written
+  before this keeps working and a rebuild from the files keeps the record. The
+  method is `InsertMethod::as_str`, the same word the panel is told, so a
+  clipboard fallback is never filed as an Accessibility write. `insert_answer`
+  records after the write and logs a failure rather than turning a write that
+  happened into a refusal; the timeline row now carries `inserted`, so the
+  timeline's own read path can say where a capture's answer went.

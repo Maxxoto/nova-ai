@@ -15,8 +15,9 @@
 //! field is neither written into nor read; R6 adds ⌘Z, which puts back the text
 //! the last write replaced, addressed from the span the write recorded; R7
 //! makes the panel honest when Accessibility is not granted — Copy becomes the
-//! primary action and a trust chip names the permission that is missing. The
-//! recorded insertion (R8) follows. A
+//! primary action and a trust chip names the permission that is missing; R8
+//! records every insertion against the capture it was written for, so the
+//! timeline can say where the text went. A
 //! refusal is a sentence the panel can show, never a silent no-op.
 //!
 //! The write itself lives behind [`AxWriter`] and the fallback behind
@@ -68,6 +69,18 @@ impl InsertTarget {
 pub enum InsertMethod {
     Accessibility,
     Clipboard,
+}
+
+impl InsertMethod {
+    /// The wire word for this path, shared by the panel's report and the
+    /// record kept against the capture (R8) — so the timeline says
+    /// `accessibility` or `clipboard` and never a third name for either.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InsertMethod::Accessibility => "accessibility",
+            InsertMethod::Clipboard => "clipboard",
+        }
+    }
 }
 
 /// Where an insertion went, reported to the panel.
@@ -591,14 +604,58 @@ pub fn copy_answer(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn insert_answer(text: String) -> Result<Insertion, InsertRefusal> {
-    insert_text_with(
+pub fn insert_answer(
+    app: tauri::AppHandle,
+    text: String,
+) -> Result<Insertion, InsertRefusal> {
+    let insertion = insert_text_with(
         &platform::Writer,
         &platform::Clipboard,
         &platform::SecureKeyboard,
         crate::ask::current_capture(),
         &text,
-    )
+    )?;
+    // R8: the write leaves a record on the capture it was written for. A cache
+    // that cannot take it must not turn a write that happened into a refusal —
+    // the text is in the user's editor either way — so the failure is reported
+    // and the insertion stands.
+    record_insertion(&app, &insertion);
+    Ok(insertion)
+}
+
+/// Records an insertion against its capture (R8), addressed by the store root
+/// every other capture command opens. Split from the command so a test drives
+/// it without a `tauri::AppHandle`.
+pub fn record_insertion_at(
+    root: &std::path::Path,
+    insertion: &Insertion,
+) -> Result<(), String> {
+    let store = crate::capture_store::CaptureStore::open(root).map_err(|e| e.to_string())?;
+    match store
+        .record_insertion(&insertion.capture_id, insertion.method.as_str())
+        .map_err(|e| e.to_string())?
+    {
+        Some(_) => Ok(()),
+        // Nothing to hang the record on: a cache that lost the capture. The
+        // write happened; there is no panel sentence to show for this.
+        None => Err(format!("capture not found: {}", insertion.capture_id)),
+    }
+}
+
+/// The command's half of `record_insertion_at`: resolves the app data directory
+/// the capture store lives in and reports a failure without failing the write.
+fn record_insertion(app: &tauri::AppHandle, insertion: &Insertion) {
+    use tauri::Manager;
+    let data_dir = match app.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("ruoxi: could not record the insertion, no data dir: {e}");
+            return;
+        }
+    };
+    if let Err(e) = record_insertion_at(&data_dir, insertion) {
+        eprintln!("ruoxi: could not record the insertion: {e}");
+    }
 }
 
 /// The whole ⌘⏎ path, with the platform passed in so this shape is testable:
@@ -1954,5 +2011,106 @@ mod tests {
             crate::permissions::pane_for("accessibility")
         );
         assert_eq!(withheld.settings_pane, Some("Privacy_Accessibility"));
+    }
+
+    /// R8: an insertion leaves a record on the capture it was written for —
+    /// which capture, which app it landed in, and which path carried it — so
+    /// the timeline can say where the text went. The record has to reach the
+    /// sidecar too, or a rebuild from the files would forget it.
+    #[test]
+    fn insertion_records_capture_target_and_method() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("open");
+        let capture = crate::capture_store::NewCapture {
+            scope: crate::capture_store::Scope::Window,
+            ts_ms: 1_758_211_353_000,
+            display_id: "1".to_string(),
+            app: Some("Terminal".to_string()),
+            window_title: Some("zsh".to_string()),
+            w_px: 40,
+            h_px: 30,
+            scale: 2.0,
+            image: b"the answer goes back here".to_vec(),
+            ext: "png".to_string(),
+            auto: false,
+            selection: None,
+            target_pid: Some(4321),
+        };
+        let stored = store.insert(&capture).expect("insert").record;
+        assert_eq!(
+            stored.insertion, None,
+            "a capture nothing was written into carries no insertion record"
+        );
+
+        // 1. The Accessibility write is recorded against its capture.
+        record_insertion_at(
+            dir.path(),
+            &Insertion {
+                capture_id: stored.capture_id.clone(),
+                target_pid: 4321,
+                method: InsertMethod::Accessibility,
+            },
+        )
+        .expect("recorded");
+        let recorded = store
+            .lookup(&stored.capture_id)
+            .expect("lookup")
+            .expect("record");
+        assert_eq!(
+            recorded.insertion,
+            Some(crate::capture_store::InsertionRecord {
+                target_app: Some("Terminal".to_string()),
+                method: "accessibility".to_string(),
+            }),
+            "the record names the capture's app and the path that carried the text"
+        );
+
+        // 2. The sidecar is the source of truth, so a rebuild keeps it.
+        let rebuilt = crate::capture_store::CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        assert_eq!(
+            rebuilt
+                .lookup(&stored.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .insertion,
+            recorded.insertion
+        );
+
+        // 3. The timeline row the UI reads names it as well, or the record is
+        // provenance nobody can show.
+        let row = crate::timeline::row_from_record(&recorded, dir.path());
+        assert_eq!(row.inserted, recorded.insertion);
+
+        // 4. The clipboard fallback is recorded as itself, not as a write it
+        // never made.
+        let pasted = store
+            .insert(&crate::capture_store::NewCapture {
+                image: b"a second capture, pasted into".to_vec(),
+                app: Some("Safari".to_string()),
+                target_pid: Some(5566),
+                ..capture
+            })
+            .expect("insert")
+            .record;
+        record_insertion_at(
+            dir.path(),
+            &Insertion {
+                capture_id: pasted.capture_id.clone(),
+                target_pid: 5566,
+                method: InsertMethod::Clipboard,
+            },
+        )
+        .expect("recorded");
+        assert_eq!(
+            store
+                .lookup(&pasted.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .insertion,
+            Some(crate::capture_store::InsertionRecord {
+                target_app: Some("Safari".to_string()),
+                method: "clipboard".to_string(),
+            })
+        );
     }
 }
