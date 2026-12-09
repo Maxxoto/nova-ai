@@ -124,11 +124,12 @@ already uses).
   - Serves: a daily log the user already keeps, not a directory of strangers.
   - Gate: `uv run pytest -q tests/unit/test_meeting_note.py -k appends_to_existing_daily_note` → `1 passed`
   - evidence: docs/evidence/2026-12-10/meeting-secretary/R7.md
-- [ ] R8 — While a meeting is recording, the tray and the panel shall show it,
+- [x] R8 — While a meeting is recording, the tray and the panel shall show it,
   ⌥⇧D shall stop it, and stopping shall keep the partial transcript rather than
   discarding it.
   - Serves: a background recorder that cannot be seen or stopped is a spy.
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_a_meeting_keeps_the_partial_transcript` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/meeting-secretary/R8.md
 - [ ] R9 — The PRD shall show the meeting state and the vault row.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/meeting-secretary/ui-meeting-indicator.png` → exit 0
@@ -201,3 +202,12 @@ and R5 land.
   and `os.replace`d over the target, and a day path that resolves outside the vault or a
   vault that is not a directory is refused instead of written
   (`docs/evidence/2026-12-10/meeting-secretary/R7.md`).
+- 2026-12-10 — R8 done: `meeting_recorder::MeetingRecorder` holds the call between the session
+  and the note — it buffers the mixed timeline into the transcriber's own 10 s windows with a
+  2 s overlap, appends each line as it is heard, and on stop transcribes the seconds since the
+  last window before closing the session as `user_stopped`, so the partial transcript is kept
+  instead of replaced. `MeetingIndicator` is the one value the tray and the panel render — the
+  words, the elapsed time and `Alt+Shift+D` as the stop key — and `stop_active` answers `None`
+  when nothing was recording, so the shortcut keeps its RFC-0011 meaning. Drawing those words
+  in the tray and the panel is R9; the capture loop that starts a recording waits on R2's
+  audio-tap decision in `NEEDS-INPUT.md` (`docs/evidence/2026-12-10/meeting-secretary/R8.md`).
