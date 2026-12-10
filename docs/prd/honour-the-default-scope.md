@@ -190,40 +190,42 @@ dedupe means asking twice about the same window does not write a second row.
 
 ## 3. Requirements
 
-- [ ] R1 — When an unboxed ask begins with no capture held, the shell shall plan the capture
+- [x] R1 — When an unboxed ask begins with no capture held, the shell shall plan the capture
   the switch names: `"window"` a window capture, `"fullscreen"` a fullscreen capture, and the
   planner shall be pure — no settings read, no screen access, no store — so both mappings are
-  a unit test.
+  a unit test. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R1.md
   - Serves: a scope control that decides nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::the_switch_names_the_capture_to_take` → `1 passed`
-- [ ] R2 — When the transcript is non-empty and the plan is a scope, the shell shall take that
+- [x] R2 — When the transcript is non-empty and the plan is a scope, the shell shall take that
   capture through the same functions the capture hotkeys use, insert it in the capture store
   under the settings' retention policy, and make it the ask's capture, so `panel:capture`
   carries the record and `session.ask` carries exactly its id in `capture_ids`; the capture
   source and the store are arguments of the one function that does it (§2), so the test drives
   a `Captured` built around the bytes of a small PNG and a `CaptureStore::open` on a temp
-  directory.
+  directory. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R2.md
   - Serves: an answer with no screenshot behind it.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::an_unboxed_ask_carries_the_capture_it_took` → `1 passed`
-- [ ] R3 — The scope shall be read when the ask begins, not when the app starts, so a scope
+- [x] R3 — The scope shall be read when the ask begins, not when the app starts, so a scope
   saved in Settings applies to the next unboxed ask with no relaunch; the planner shall take
   the loaded settings as an argument, so a test can pass two settings and get two plans.
+  · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R3.md
   - Serves: a switch that would otherwise need a restart to be believed.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::the_scope_is_read_at_ask_time` → `1 passed`
-- [ ] R4 — When a capture is already held, the unboxed ask shall ask about that capture and
+- [x] R4 — When a capture is already held, the unboxed ask shall ask about that capture and
   take no new one: the plan is `None`, no row is inserted, and the payload names the held
-  capture.
+  capture. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R4.md
   - Serves: a second screenshot of the same window, and a context row that moves under the
     person mid-answer.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_held_capture_is_not_recaptured` → `1 passed`
-- [ ] R5 — When the capture is refused — no Screen Recording grant, no frontmost window, a
+- [x] R5 — When the capture is refused — no Screen Recording grant, no frontmost window, a
   store that cannot open — the ask shall still be sent with `capture_ids: []`, no record shall
   be inserted and no `panel:capture` shall be emitted, and no error shall replace the answer;
   the test drives a source that returns `Err` through the same seam, so the refusal is a
   `None`, not a headless machine that refuses everything.
+  · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R5.md
   - Serves: a permission prompt turning a question into a failure.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_refused_capture_still_asks` → `1 passed`
-- [ ] R6 — The PRD shall show the panel scoped to the capture an unboxed ask took, for both
+- [x] R6 — The PRD shall show the panel scoped to the capture an unboxed ask took, for both
   settings: the context row naming the scope and its pixel size.
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-11/honour-the-default-scope/ui-default-scope.png` → exit 0
@@ -303,3 +305,44 @@ that adds the image, with a `### History` line naming the date.
   applies only to the panel-hidden route; §4 says the R6 image is written by the implementing
   run and that the run moves this PRD's dated path to its own; §1 reconciles the 235-test
   suite with the gate's 234 passed (one `#[ignore]`d real-display test).
+- 2026-12-11 — R1 landed: `ask::unboxed_capture(settings, held)` is the pure planner §2 names
+  (`None` while a capture is held, `Scope::Window` for `"window"`, `Scope::Fullscreen` for
+  `"fullscreen"`), pinned by `ask::tests::the_switch_names_the_capture_to_take`. No call site
+  is wired yet — the empty `capture_ids: []` in `run_ptt_transcription` is R2's subject.
+- 2026-12-11 — R2 landed: `ask::take_unboxed_capture(settings, source, store)` takes the scope
+  the planner names through the injected source, sets the store's policy from
+  `settings.retention_policy()`, inserts with `capture::to_new_capture` — the capture worker's
+  own two calls — and makes the record the panel's capture, so `ask_params` carries exactly its
+  id. A refused grab or a store that cannot insert answers `None` rather than an error. Pinned
+  by `ask::tests::an_unboxed_ask_carries_the_capture_it_took`; the call site (`settings::load`
+  inside the `Ok(transcript)` arm, `panel:capture`, the send) is R3's subject.
+- 2026-12-11 — R3 landed: `run_ptt_transcription` loads the settings inside the
+  non-empty-transcript arm, immediately before planning, and hands them to
+  `ask::unboxed_ask(settings, transcript, source, store)` — the capture half of R2 plus
+  `ask_params` and this ask's length. The plan runs through the capture hotkeys' own
+  `capture_window` / `capture_fullscreen` pair, the taken record is published with
+  `panel:capture` directly (`emit_capture` would re-open the mic), and the send carries its
+  id. A store that will not open leaves the ask exactly as it was (`capture_ids: []`), never
+  blocked by a capture. Pinned by `ask::tests::the_scope_is_read_at_ask_time`: two settings,
+  read at two ask times, give two plans.
+- 2026-12-11 — R4 landed: a capture already held is the ask's context. The plan is `None` (the
+  source is never called, the store gains no row) and the payload names the held id — both
+  pinned by `ask::tests::a_held_capture_is_not_recaptured`, which fails when the held guard is
+  removed. `unboxed_ask` now takes `store: Option<&CaptureStore>`, because a held capture needs
+  no store to be named; `run_ptt_transcription` no longer builds its own store-less payload,
+  which had dropped a held capture to `capture_ids: []` whenever the store could not open.
+- 2026-12-11 — R5 landed: a refused capture costs the pixels and nothing else. The test drives
+  a source that returns `CaptureError::NoTarget` and asserts the ask still leaves with
+  `capture_ids: []`, no row is written, nothing is remembered as the panel's capture (so the
+  caller emits no `panel:capture`), and the question and its answer length survive; a store
+  that cannot open is the same refusal without a grab. Pinned by
+  `ask::tests::a_refused_capture_still_asks`, which fails when the `Err` arm stops answering
+  `None`. The refusal itself is R2's, so this requirement adds the proof, not a second path.
+- 2026-12-11 — R6 landed: the `default-scope` group in
+  `shell/ui/scripts/capture-design-screens.mjs` shoots the shipping result panel at
+  `?view=panel&state=complete&scope=window` and `&scope=fullscreen` and composes one image,
+  `docs/evidence/2026-12-11/honour-the-default-scope/ui-default-scope.png` — `Context · Window`
+  at `1440 × 900 px` beside `Context · Whole screen` at `2560 × 1600 px`. Nothing in the app
+  changed for this requirement: the row is `ContextRow.tsx` and the scope comes from the
+  panel's existing dev-QA `?scope=` seeding, because a browser has no screen to capture. This
+  closes the PRD: R1–R6 are ticked with their evidence.

@@ -511,6 +511,29 @@ pub(crate) fn emit_capture(
     }
 }
 
+/// The capture store the unboxed ask inserts through — the same app-data
+/// store `capture_worker` opens. `None` (no data dir, unopenable store)
+/// disables the capture and never the ask: the person's question is still
+/// sent, unscoped.
+#[cfg(target_os = "macos")]
+fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::CaptureStore> {
+    use tauri::Manager;
+    let data_dir = match handle.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture skipped, no data dir: {e}");
+            return None;
+        }
+    };
+    match capture_store::CaptureStore::open(&data_dir) {
+        Ok(store) => Some(store),
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture skipped, store: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
     use tauri::Emitter;
@@ -540,16 +563,37 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             eprintln!("ruoxi: transcript: {transcript}");
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
-            // R1: the hotkey ask carries the length too. Its `capture_ids: []`
-            // stays as it is — scope is a separate question (§5 of the PRD).
-            let length = settings::load(&handle).answer_length;
-            let _ = brain.send(
-                "session.ask",
-                ask::with_answer_length(
-                    serde_json::json!({ "transcript": transcript, "capture_ids": [] }),
-                    &length,
-                ),
+            // R3: the settings are read here, inside the non-empty arm and
+            // immediately before planning, so a scope saved in Settings applies
+            // to this ask and not to a snapshot taken at startup.
+            let current = settings::load(&handle);
+            // The two capture hotkeys' own calls, chosen by the plan.
+            let source = |scope: capture_store::Scope| match scope {
+                capture_store::Scope::Fullscreen => {
+                    capture::capture_fullscreen(current.fullscreen_display_id)
+                }
+                // The planner names these two; anything else is the
+                // window grab the capture worker would make.
+                _ => capture::capture_window(std::process::id()),
+            };
+            // R4: a store that cannot open removes the capture, never the
+            // answer — and never a capture the ask already holds, which needs
+            // no store to be named.
+            let asked = ask::unboxed_ask(
+                &current,
+                &transcript,
+                &source,
+                unboxed_ask_store(&handle).as_ref(),
             );
+            if let Some(record) = &asked.capture {
+                // `emit_capture` would re-open the mic (`begin_ask_auto`);
+                // this ask already has its recording, so only the row.
+                if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
+                    eprintln!("ruoxi: panel:capture emit failed: {e}");
+                }
+            }
+            let params = asked.params;
+            let _ = brain.send("session.ask", params);
             panel::show(&handle);
         }
         Ok(_) => eprintln!("ruoxi: no speech detected"),
