@@ -54,6 +54,18 @@ _MEMORY_ID_TOOLS = frozenset({"memory_search", "memory_lookup"})
 _MEMORY_ID_RE = r"\bmem_[A-Za-z0-9]+"
 _CAPTURE_ID_RE = r"\bcap_[A-Za-z0-9]+"
 
+# The one sentence each answer length sends to the model, keyed by
+# ``AskParams.length``. They are mutually exclusive on purpose: the prompt
+# states a length once, and an unknown stored value has already become
+# ``short`` before it gets here.
+_ANSWER_LENGTH_LINES = {
+    "short": "Answer length: one or two sentences.",
+    "normal": (
+        "Answer length: the answer, plus the reasons or steps that matter, "
+        "in up to a short paragraph."
+    ),
+}
+
 # The digest is the always-load layer of facts about the user, one fact per
 # line, and RFC-0007 §4.2 caps it at roughly 400 tokens (1600 characters).
 _DIGEST_CAP_CHARS = 1600
@@ -675,10 +687,15 @@ class SidecarServer:
                     }
                 )
         system = (
-            "You are Ruoxi, a concise zh/en study companion. "
+            "You are Ruoxi, a zh/en study companion. "
             "Answer in the user's language; when a screenshot is attached, "
             "read it and answer about what matters in it."
         )
+        # The one place an answer's length is stated (R2 of
+        # ``docs/prd/make-the-answer-length-count.md``): the base sentence used
+        # to call the companion "concise" while the switch went unread, so the
+        # model read two claims and obeyed the fixed one.
+        system = system + "\n\n" + _ANSWER_LENGTH_LINES[params.length]
         capture_block = self._capture_block(records)
         if capture_block:
             system = system + "\n\n" + capture_block

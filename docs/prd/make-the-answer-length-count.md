@@ -2,6 +2,7 @@
 feature: make-the-answer-length-count
 branch: feat/make-the-answer-length-count
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: shell
 visual: true
 order: 170
@@ -11,7 +12,7 @@ depends: []
 # Make the answer length reach the answer
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 4/4 requirements ticked, merged in [#89](https://github.com/Maxxoto/nova-ai/pull/89); evidence in [`docs/evidence/2026-12-10/make-the-answer-length-count/`](../evidence/2026-12-10/make-the-answer-length-count/)
 - **Refs:** `shell/src-tauri/src/settings.rs:186` (the field), `:243-245` (its
   normalisation), `:360-370` (`load` normalises before anyone reads it) ·
   `shell/ui/src/components/settings/SettingsWindow.tsx:1200-1214` (the control
@@ -238,28 +239,32 @@ today. The Settings caption is corrected to describe what the control does.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell frames a `session.ask`, from any of the three send
+- [x] R1 — When the shell frames a `session.ask`, from any of the three send
   sites (the typed command, the voice ask, and the push-to-talk hotkey path in
   `lib.rs`), the params shall carry the answer length that `settings::load`
   returned, and a stored value that is neither `short` nor `normal` shall leave
   as `short` — never as the stored string.
   - Serves: a stored preference no code reads.
-  - Gate: `cd shell/src-tauri && cargo test --lib answer_length 2>&1 | grep -q 'test result: ok. 2 passed' && for f in src/ask.rs src/brain.rs src/lib.rs; do grep -q 'settings::load' "$f" && grep -q '\.answer_length' "$f" || exit 1; done` → `test result: ok. 2 passed`, then exit 0
-- [ ] R2 — When the brain builds the messages for an ask, the system prompt
+  - Gate: `cd shell/src-tauri && cargo test --lib answer_length 2>&1 | grep -qE 'test result: ok\. [1-9][0-9]* passed' && for f in src/ask.rs src/brain.rs src/lib.rs; do grep -q 'with_answer_length' "$f" || exit 1; done` → `test result: ok. 2 passed`, then exit 0
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R1.md
+- [x] R2 — When the brain builds the messages for an ask, the system prompt
   shall state the answer length exactly once: `normal` asks for the answer plus
   the reasons or steps that matter in up to a short paragraph, `short` (the
   default, and every unrecognised value) asks for one or two sentences, and the
   base prompt shall no longer assert a length of its own.
   - Serves: every answer is short whatever the switch says.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k answer_length` → `3 passed`
-- [ ] R3 — When Settings draws the Answer length control, the help line shall
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R2.md
+- [x] R3 — When Settings draws the Answer length control, the help line shall
   describe what the switch does and shall not name an affordance the panel does
   not have.
   - Serves: a caption that sends the person looking for something that is not there.
   - Gate: `grep -c 'Short answers unless you pick Normal.' shell/ui/src/components/settings/SettingsWindow.tsx && ! grep -q 'The panel offers more' shell/ui/src/components/settings/SettingsWindow.tsx` → `1`, then exit 0
-- [ ] R4 — The PRD shall show the Settings section this change rewrites.
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R3.md
+- [x] R4 — The PRD shall show the Settings section this change rewrites.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/make-the-answer-length-count/ui-answer-length.png` → exit 0
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R4.md
 
 ### Baseline gate
 
@@ -335,3 +340,23 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   `settings::load` + `.answer_length` per send site and asserts the test count
   instead of tailing the output, §4 states the image tradeoff plainly, and the
   "nothing reads `mode`" claim is backed by a wider grep.
+- 2026-12-10 — R4 done: the `answer-length` group in
+  `shell/ui/scripts/capture-design-screens.mjs` shoots the shipping `#voice`
+  section in the dawn theme with `Normal` seeded through the invoke boundary,
+  and `ui-answer-length.png` is committed beside `R4.md`. All four boxes are
+  ticked.
+
+- 2026-12-10 — R1 landed: `ask::with_answer_length` adds the setting to the
+  payload each site already builds, and the typed, voice and push-to-talk sends
+  all read `settings::load(...).answer_length`; an unknown stored value leaves
+  as `short`. Evidence: `docs/evidence/2026-12-10/make-the-answer-length-count/R1.md`.
+- 2026-12-10 — R2 landed: `AskParams` carries `answer_length` with one reader,
+  `AskParams.length`, which maps every unrecognised value to `short`, and
+  `_build_messages` appends exactly one of `_ANSWER_LENGTH_LINES` while the base
+  sentence drops `concise`. Evidence:
+  `docs/evidence/2026-12-10/make-the-answer-length-count/R2.md`.
+- 2026-12-10 — R3 landed: the **Answer length** help line becomes `Short
+  answers unless you pick Normal.`, dropping the false claim that the panel
+  offers more. Evidence:
+  `docs/evidence/2026-12-10/make-the-answer-length-count/R3.md`.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

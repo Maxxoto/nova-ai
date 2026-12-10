@@ -2,6 +2,7 @@
 feature: research-assistant
 branch: feat/research-assistant
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: sidecar
 visual: true
 order: 140
@@ -138,3 +139,4 @@ Sources list. Captured from the shipping app once R6 and R5 land.
 
 - 2026-12-10 — PRD written. The first PRD in this line whose work is in the brain
   rather than the shell.
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.

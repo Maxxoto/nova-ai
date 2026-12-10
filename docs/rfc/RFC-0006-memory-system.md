@@ -1,6 +1,6 @@
 # RFC-0006 — Memory System (Three Memories, Local & Human-Readable) ⭐
 
-- **Status:** As-built (2026-10-01) — the design below holds; §4.10 records what shipped and what is deliberately deferred
+- **Status:** Implemented (2026-10-01) — the design below holds; §4.10 records what shipped and what is deliberately deferred. The memory line since: [#9](https://github.com/Maxxoto/nova-ai/pull/9), [#16](https://github.com/Maxxoto/nova-ai/pull/16), [#30](https://github.com/Maxxoto/nova-ai/pull/30), [#34](https://github.com/Maxxoto/nova-ai/pull/34), [#36](https://github.com/Maxxoto/nova-ai/pull/36), [#51](https://github.com/Maxxoto/nova-ai/pull/51), [#86](https://github.com/Maxxoto/nova-ai/pull/86); still open: `daily-brief` (R2–R7) and `consolidate-session-memory` (blocked on a Telegram surface, no PR)
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)

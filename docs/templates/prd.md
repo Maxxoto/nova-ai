@@ -2,6 +2,7 @@
 feature: <feature-slug>
 branch: feat/<feature-slug>
 base: stage
+rfc: docs/rfc/RFC-<NNNN>-<slug>.md
 surface: <shell|ui|sidecar|harness>
 visual: <true|false>
 order: 10
