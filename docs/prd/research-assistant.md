@@ -88,10 +88,11 @@ provenance — and, when a vault is configured, written as a markdown file
   - Serves: three calls is not a research budget.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k research_budget_is_separate_from_the_ask_budget` → `1 passed`
   - evidence: docs/evidence/2026-12-10/research-assistant/R2.md
-- [ ] R3 — When a research job starts, it shall write the sub-questions it intends
+- [x] R3 — When a research job starts, it shall write the sub-questions it intends
   to answer before its first search, and the brief shall answer them in order.
   - Serves: three steps means no plan, and no plan means one narrow source.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k plans_sub_questions_before_searching` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/research-assistant/R3.md
 - [ ] R4 — When a page is fetched, the fetcher shall refuse any scheme other than
   `http(s)`, refuse a private address, and cap the bytes it reads per source.
   - Serves: a research job that follows whatever it is told to.
@@ -147,3 +148,6 @@ Sources list. Captured from the shipping app once R6 and R5 land.
 - 2026-12-10 — R2 landed: the job has its own budget (12) in
   `src/app/interfaces/sidecar/research.py`, `research.start` runs it, every step reaches the
   panel as `agent.tool_step` with that budget, and the ask still stops at 3.
+- 2026-12-10 — R3 landed: the job asks for its sub-questions in one tools-disabled call
+  (`research.plan`) before the loop starts, briefs the loop with them numbered in order, and
+  falls back to the question when the reply is not a plan.

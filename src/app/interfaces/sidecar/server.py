@@ -42,6 +42,7 @@ from app.interfaces.sidecar.envelopes import (
 from app.interfaces.sidecar.research import (
     RESEARCH_STEP_BUDGET,
     ResearchJob,
+    ResearchPlan,
     ResearchStep,
     run_research_job,
 )
@@ -973,6 +974,16 @@ class SidecarServer:
             self._busy = False
             self._ask_task = None
 
+    async def _notify_research_plan(
+        self, answer_id: str, plan: ResearchPlan
+    ) -> None:
+        await self._send(
+            RpcNotification(
+                method="research.plan",
+                params={"answer_id": answer_id, **plan.as_params()},
+            )
+        )
+
     async def _start_research(self, request: RpcRequest) -> None:
         try:
             params = ResearchParams.model_validate(request.params)
@@ -1005,10 +1016,18 @@ class SidecarServer:
 
         The job is told its budget by `ResearchJob`, and each executed tool is
         announced with the step number and that budget, so the panel shows
-        "Step 5 of 12" from the sidecar and never from a number of its own.
+        "Step 5 of 12" from the sidecar and never from a number of its own. The
+        plan goes out first: `research.plan` carries the sub-questions before the
+        first `agent.tool_step`, so the panel can show what the job means to
+        settle while it is settling it.
         """
         job = ResearchJob(question=params.question)
         reported: list[dict[str, object]] = []
+        plan_questions: list[str] = []
+
+        async def on_plan(plan: ResearchPlan) -> None:
+            plan_questions.extend(plan.sub_questions)
+            await self._notify_research_plan(answer_id, plan)
 
         async def on_step(step: ResearchStep) -> None:
             reported.append(step.as_params())
@@ -1032,6 +1051,7 @@ class SidecarServer:
                 tool_registry=self._build_registry(self._timing),
                 messages=messages,
                 on_step=on_step,
+                on_plan=on_plan,
                 should_stop=self._abort.is_set,
             )
             if brief is None or self._abort.is_set():
@@ -1049,6 +1069,7 @@ class SidecarServer:
                         "answer_id": answer_id,
                         "answer": brief,
                         "budget": job.budget,
+                        "plan": plan_questions,
                         "steps": reported,
                         "tools_used": tools_used,
                         "aborted": False,

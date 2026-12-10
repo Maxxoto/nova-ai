@@ -12,12 +12,19 @@ while the ask keeps its three.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
+
+from app.interfaces.sidecar.research import (
+    ResearchJob,
+    run_research_job,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -149,6 +156,9 @@ def test_research_budget_is_separate_from_the_ask_budget(tmp_path: Path) -> None
     research_script = _script_file(
         tmp_path / "research.json",
         [
+            # R3: the job writes its plan before the loop starts, so the first
+            # model call is the plan and never a search.
+            {"content": json.dumps({"sub_questions": ["what changed"]}), "tool_calls": []},
             *(_tool_round(f"research{i}") for i in range(12)),
             {"content": "research brief", "tool_calls": []},
         ],
@@ -193,3 +203,141 @@ def test_research_budget_is_separate_from_the_ask_budget(tmp_path: Path) -> None
         assert [s["step"] for s in result["steps"]] == list(range(1, 13))
     finally:
         job.close()
+
+
+# ---------------------------------------------------------------------------
+# R3 — the job writes its plan before it searches
+# ---------------------------------------------------------------------------
+
+
+class _ToolCall:
+    """The call shape the real clients return (``run_tool_loop`` reads it)."""
+
+    def __init__(self, call_id: str, name: str, arguments: dict) -> None:
+        self.id = call_id
+        self.function = SimpleNamespace(name=name, arguments=arguments)
+
+
+class _FakeLLM:
+    """A scripted model: one plan call, then tool rounds, then a brief."""
+
+    def __init__(self, plan: str, tool_rounds: int = 1, brief: str = "the brief") -> None:
+        self.calls: list[dict] = []
+        self._plan = plan
+        self._tool_rounds = tool_rounds
+        self._brief = brief
+
+    async def chat_completion(
+        self,
+        messages: list[dict],
+        thread_id: str | None = None,
+        model: str | None = None,
+        streaming: bool | None = False,
+        tools: list[dict] | None = None,
+    ) -> dict:
+        self.calls.append({"messages": [dict(m) for m in messages], "tools": tools})
+        index = len(self.calls) - 1
+        if index == 0:
+            return {"response": self._plan, "tool_calls": [], "reasoning_content": None}
+        if index <= self._tool_rounds:
+            return {
+                "response": "",
+                "tool_calls": [
+                    _ToolCall(f"c{index}", "web_search", {"query": "krebs"})
+                ],
+                "reasoning_content": None,
+            }
+        return {"response": self._brief, "tool_calls": [], "reasoning_content": None}
+
+
+class _FakeRegistry:
+    def __init__(self) -> None:
+        self.executed: list[str] = []
+
+    def get_definitions(self) -> list[dict]:
+        return []
+
+    async def execute(self, name: str, arguments: dict) -> str:
+        self.executed.append(name)
+        return "3 results"
+
+
+def test_plans_sub_questions_before_searching() -> None:
+    """R3: the plan is written first, and the brief is asked to answer it in order.
+
+    The model is scripted and the tool registry records what ran, so "before the
+    first search" is an ordering the test can see rather than a claim: the plan
+    callback fires while nothing has been fetched, the plan call carries no tools
+    at all, and the loop's prompt carries the sub-questions numbered in order.
+    """
+    plan_json = json.dumps(
+        {
+            "sub_questions": [
+                "What is X?",
+                "How did Y change this year?",
+            ]
+        }
+    )
+    client = _FakeLLM(plan=plan_json, tool_rounds=1, brief="the brief")
+    registry = _FakeRegistry()
+    events: list[tuple] = []
+    searched_at_plan: list[list[str]] = []
+
+    async def on_plan(plan: object) -> None:
+        events.append(("plan", plan.sub_questions))  # type: ignore[attr-defined]
+        searched_at_plan.append(list(registry.executed))
+
+    async def on_step(step: object) -> None:
+        events.append(("step", step.step, step.tool))  # type: ignore[attr-defined]
+
+    brief, tools_used = asyncio.run(
+        run_research_job(
+            job=ResearchJob(question="compare X and Y and tell me what changed"),
+            llm_client=client,
+            tool_registry=registry,
+            messages=[
+                {"role": "system", "content": "You are Ruoxi running a research job."},
+                {"role": "user", "content": "compare X and Y and tell me what changed"},
+            ],
+            on_step=on_step,
+            on_plan=on_plan,
+        )
+    )
+
+    assert events[0] == (
+        "plan",
+        ("What is X?", "How did Y change this year?"),
+    ), f"the plan is written before any step, saw {events}"
+    assert searched_at_plan == [[]], "nothing may be searched before the plan is written"
+    assert events[1:] == [("step", 1, "web_search")]
+    assert client.calls[0]["tools"] is None, "the plan call must not run tools"
+    assert registry.executed == ["web_search"]
+
+    prompt = "\n".join(str(m.get("content")) for m in client.calls[1]["messages"])
+    assert "1. What is X?" in prompt, "the sub-questions reach the model, numbered"
+    assert "2. How did Y change this year?" in prompt
+    assert prompt.index("1. What is X?") < prompt.index("2. How did Y change this year?")
+    assert brief == "the brief"
+    assert tools_used == ["web_search"]
+
+
+def test_plan_falls_back_to_the_question_when_unparseable() -> None:
+    """A plan the model could not produce must not stop the job."""
+    client = _FakeLLM(plan="I will look into it.", tool_rounds=0, brief="the brief")
+    plans: list[tuple] = []
+
+    async def on_plan(plan: object) -> None:
+        plans.append(plan.sub_questions)  # type: ignore[attr-defined]
+
+    brief, _ = asyncio.run(
+        run_research_job(
+            job=ResearchJob(question="what changed in X this year"),
+            llm_client=client,
+            tool_registry=_FakeRegistry(),
+            messages=[{"role": "user", "content": "what changed in X this year"}],
+            on_plan=on_plan,
+        )
+    )
+
+    assert plans == [("what changed in X this year",)], "the question is the plan of last resort"
+    assert brief == "the brief"
