@@ -88,9 +88,10 @@ fetched one at a time — so a page costs one query, not one decode per row.
   · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R2.md
   - Serves: the window stops at the newest thousand and offers no way past them.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/timeline.spec.ts -g "loads the next page"` → `1 passed`
-- [ ] R3 — While the store holds more rows than the window has loaded, the window shall state
+- [x] R3 — While the store holds more rows than the window has loaded, the window shall state
   how many are left and offer the control that loads them; once every row is loaded, that line
   shall say the count covers every capture.
+  · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R3.md
   - Serves: "Counts cover the newest 1000 of 1432 captures." with nothing to click.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/timeline.spec.ts -g "says how many are left"` → `1 passed`
 - [ ] R4 — The PRD shall show the timeline holding captures older than its first page.
@@ -142,3 +143,6 @@ goes under `## Proof` in the pull request.
 - 2026-12-10 — R2 done: the window asks for the next page at the offset it already holds when
   the person reaches the end of the loaded rows, appends it, and stops on a page shorter than
   it asked for. R3 owns the line that says how many are left.
+- 2026-12-10 — R3 done: the count line names the rows still on disk and carries the control
+  that loads them, and says the count covers every capture once the store is exhausted. R4
+  owns the image.

@@ -67,14 +67,23 @@ function StatsRow({
   stats,
   rows,
   sample,
+  paging,
+  onLoadOlder,
 }: {
   stats: CaptureStats | null;
   rows: CaptureRow[];
   sample: boolean;
+  paging: boolean;
+  onLoadOlder: () => void;
 }) {
   const loaded = rows.length;
   const total = stats?.count ?? loaded;
-  const truncated = stats !== null && stats.count > loaded;
+  /* What the store holds that the window has not read yet. The count line is
+     where the window already admitted it was truncated, so it is where the gap
+     gets named and where the control that closes it belongs — the person
+     reading "1010 captures" should not have to scroll a thousand cards to
+     reach the 11th hundred. */
+  const remaining = stats === null ? 0 : Math.max(total - loaded, 0);
   const countScope = (scope: string) => rows.reduce((n, row) => (row.scope === scope ? n + 1 : n), 0);
 
   return (
@@ -107,10 +116,22 @@ function StatsRow({
         <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">
           {sample
             ? "Sample counts derived from the demo rows."
-            : truncated
-              ? `Counts cover the newest ${loaded} of ${total} captures.`
-              : `Counts across every one of your ${loaded} captures.`}
+            : remaining > 0
+              ? `Counts cover the newest ${loaded} of ${total} captures — ${remaining} older ${
+                  remaining === 1 ? "capture is" : "captures are"
+                } still on disk.`
+              : `Counts cover every one of your ${loaded} captures.`}
         </p>
+        {!sample && remaining > 0 ? (
+          <button
+            type="button"
+            onClick={onLoadOlder}
+            disabled={paging}
+            className={`${SECONDARY_BUTTON} self-start disabled:cursor-default disabled:opacity-70`}
+          >
+            {paging ? "Reading older captures…" : `Load ${remaining} older ${remaining === 1 ? "capture" : "captures"}`}
+          </button>
+        ) : null}
       </section>
     </div>
   );
@@ -468,7 +489,7 @@ export default function TimelineView({
         </p>
       </div>
 
-      <StatsRow stats={stats} rows={rows} sample={demo} />
+      <StatsRow stats={stats} rows={rows} sample={demo} paging={paging} onLoadOlder={loadOlder} />
 
       <div className="flex flex-col gap-6" role="region" aria-label="Capture timeline">
         {mode === "loading" ? (

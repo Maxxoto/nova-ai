@@ -126,3 +126,26 @@ test("loads the next page of captures older than the newest page", async ({ page
   await expect(older).toHaveCount(0);
   expect((await timelineCalls(page)).length).toBe(2);
 });
+
+test("says how many are left and loads them without walking the list", async ({ page }) => {
+  const rows = store(PAGE + 10);
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  // One page of two is loaded, and the count line is where the gap is named:
+  // how many the window holds, how many are still on disk, and the control
+  // that closes it — not a thousand cards later.
+  await expect(
+    page.getByText("Counts cover the newest 1000 of 1010 captures — 10 older captures are still on disk."),
+  ).toBeVisible();
+  const load = page.getByRole("button", { name: "Load 10 older captures" });
+  await expect(load).toBeVisible();
+
+  await load.click();
+
+  // Every row is loaded now: the line says the count covers all of them, and
+  // nothing is left to offer.
+  await expect(page.getByText("Counts cover every one of your 1010 captures.")).toBeVisible();
+  await expect(load).toHaveCount(0);
+  expect((await timelineCalls(page)).length).toBe(2);
+});
