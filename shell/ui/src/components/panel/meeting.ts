@@ -15,6 +15,9 @@ export type MeetingState = {
   ended_ms: number | null;
   transcript_chunks: number;
   label: string;
+  /** Which sides of the call are heard, in the shell's words (R3): "Microphone
+   *  + call audio", or "Microphone only — allow Screen Recording". */
+  sources: string;
 };
 
 /** Nothing is recording: what the panel shows before a meeting and after one. */
@@ -27,6 +30,7 @@ export const IDLE_MEETING: MeetingState = {
   ended_ms: null,
   transcript_chunks: 0,
   label: "Not recording",
+  sources: "",
 };
 
 /** The clock the shortcuts actually carry (`DISMISS_ACCELERATOR` = ⌥⇧D). */
@@ -53,6 +57,7 @@ export function normalizeMeeting(raw: unknown): MeetingState {
     ended_ms: typeof record.ended_ms === "number" ? record.ended_ms : null,
     transcript_chunks: asNumber(record.transcript_chunks, 0),
     label: asText(record.label, IDLE_MEETING.label),
+    sources: asText(record.sources, ""),
   };
 }
 

@@ -58,8 +58,15 @@ export default function MeetingBanner({
         aria-hidden="true"
         className="h-[7px] w-[7px] flex-none rounded-full bg-[hsl(var(--danger))] panel-meeting-dot"
       />
-      <span className="min-w-0 truncate font-ui text-[12px] font-semibold leading-[1.35] text-foreground">
-        {meeting.label}
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate font-ui text-[12px] font-semibold leading-[1.35] text-foreground">
+          {meeting.label}
+        </span>
+        {meeting.sources ? (
+          <span className="font-ui text-[11px] leading-[1.3] text-muted-foreground">
+            {meeting.sources}
+          </span>
+        ) : null}
       </span>
       <span className="flex-none font-mono text-[11px] leading-[1.35] text-muted-foreground">{elapsed}</span>
       <span className="min-w-2 flex-1" />

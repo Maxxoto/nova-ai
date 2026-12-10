@@ -97,11 +97,11 @@ function base64(png) {
 function compose({ top, bottom }) {
   const topWidth = top.reduce((sum, png, index) => sum + readWidth(png) + (index === 0 ? 0 : GAP), 0);
   const topHeight = Math.max(...top.map(readHeight));
-  const bottomWidth = readWidth(bottom);
-  const bottomHeight = readHeight(bottom);
+  const bottomWidth = bottom ? readWidth(bottom) : 0;
+  const bottomHeight = bottom ? readHeight(bottom) : 0;
   const contentWidth = Math.max(topWidth, bottomWidth);
   const width = contentWidth + PAD * 2;
-  const height = PAD * 2 + topHeight + GAP + bottomHeight;
+  const height = PAD * 2 + topHeight + (bottom ? GAP + bottomHeight : 0);
 
   let x = PAD + Math.round((contentWidth - topWidth) / 2);
   const topImages = top.map((png) => {
@@ -109,15 +109,17 @@ function compose({ top, bottom }) {
     x += readWidth(png) + GAP;
     return image;
   });
-  const bottomImage = {
-    png: bottom,
-    x: PAD + Math.round((contentWidth - bottomWidth) / 2),
-    y: PAD + topHeight + GAP,
-    w: bottomWidth,
-    h: bottomHeight,
-  };
+  const bottomImage = bottom
+    ? {
+        png: bottom,
+        x: PAD + Math.round((contentWidth - bottomWidth) / 2),
+        y: PAD + topHeight + GAP,
+        w: bottomWidth,
+        h: bottomHeight,
+      }
+    : null;
 
-  const tiles = [...topImages, bottomImage]
+  const tiles = (bottomImage ? [...topImages, bottomImage] : topImages)
     .map(
       (tile) =>
         `<image x="${tile.x}" y="${tile.y}" width="${tile.w}" height="${tile.h}" ` +
@@ -179,6 +181,41 @@ const GROUPS = {
     });
 
     return [{ name: "ui-meeting-indicator.png", png: compose({ top: [dawn, night], bottom: vault }) }];
+  },
+
+  /** The band's sources (R5 of `docs/prd/capture-system-audio.md`): the meeting
+   *  that hears both sides of the call, and the same meeting with the tap
+   *  refused — no Screen Recording grant, so only the microphone is heard. */
+  async "system-audio"(browser, baseUrl) {
+    const panel = (sources) => ({
+      view: "panel",
+      state: "idle",
+      meeting: "Meet with Andi",
+      meeting_sources: sources,
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    });
+
+    const both = await shot(browser, {
+      baseUrl,
+      query: panel("both"),
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    const microphoneOnly = await shot(browser, {
+      baseUrl,
+      query: panel("mic"),
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    return [
+      {
+        name: "ui-system-audio.png",
+        png: compose({ top: [both, microphoneOnly], bottom: null }),
+      },
+    ];
   },
 };
 

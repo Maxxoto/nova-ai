@@ -96,10 +96,11 @@ for. The `screencapturekit` crate is the only ScreenCaptureKit binding on crates
   - Serves: "the second meeting of the day records nothing".
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_a_meeting_releases_the_tap` → `1 passed`
   - evidence: docs/evidence/2026-12-10/capture-system-audio/R4.md
-- [ ] R5 — The PRD shall show the panel while both sides are heard, and again when the tap is
+- [x] R5 — The PRD shall show the panel while both sides are heard, and again when the tap is
   refused and only the microphone is.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/capture-system-audio/ui-system-audio.png` → exit 0
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R5.md
 
 ### Baseline gate
 
@@ -130,3 +131,16 @@ UI once R3 lands.
 
 - 2026-12-10 — PRD written, after the owner answered the tap question in `NEEDS-INPUT.md`:
   ScreenCaptureKit, through the `screencapturekit` crate (12.0.2, MIT OR Apache-2.0).
+- 2026-12-10 — R1 landed: `TapShape` is the stream shape as a value and a self-recording shape
+  is refused before Apple is asked; the binding is `objc2-screen-capture-kit`, because every
+  release of `screencapturekit` fails to build against this machine's macOS 15.2 SDK.
+- 2026-12-10 — R2 landed: `MeetingAudio` mixes the microphone and the call into the one 16 kHz
+  timeline the recorder reads; the tap is opened with the meeting and a refused one falls back to
+  the microphone alone.
+- 2026-12-10 — R3 landed: `MeetingSources` (`Microphone + call audio` / `Microphone only — allow
+  Screen Recording`) is the capture's answer carried in the state, so a one-sided note never
+  reads as a complete one.
+- 2026-12-10 — R4 landed: `TapOwner` releases the stream on stop and on drop, so a second meeting
+  is not refused by the first one's stream.
+- 2026-12-10 — R5 landed: the panel's band shows the sources, and
+  `docs/evidence/2026-12-10/capture-system-audio/ui-system-audio.png` shows both states.
