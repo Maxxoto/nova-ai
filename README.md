@@ -250,9 +250,10 @@ refused, the recorder still runs on the microphone alone and says so.
 
 ## 🧩 Models
 
-Every model below is a file that the app downloads once, after it shows the size,
-and keeps with the sha256 it computed beside it. The ids and the exact byte counts
-are in [`shell/src-tauri/src/models.rs`](shell/src-tauri/src/models.rs).
+Every downloaded model below is a file the app fetches once, after it shows the
+size, and keeps with the sha256 it computed beside it. The macOS system voice is
+the one exception, because it uses the voices already on your Mac. The ids and the
+exact byte counts are in [`shell/src-tauri/src/models.rs`](shell/src-tauri/src/models.rs).
 
 ### 🎙 Speech to text
 
@@ -269,9 +270,14 @@ both model families.
 | **NVIDIA Parakeet TDT 0.6B** | v2 | `ggml-parakeet-tdt-0.6b-v2-q5_0.bin` | 427.5 MB | q5_0 | English only, `auto` / `en` |
 
 Whisper weights come from [ggerganov/whisper.cpp on
-Hugging Face](https://huggingface.co/ggerganov/whisper.cpp). The Parakeet GGUF
-comes from
+Hugging Face](https://huggingface.co/ggerganov/whisper.cpp). The Parakeet GGML
+file comes from
 [JoaoZaokk/parakeet-tdt-0.6b-v2-ggml](https://huggingface.co/JoaoZaokk/parakeet-tdt-0.6b-v2-ggml).
+
+**For Indonesian, select a Whisper model.** Parakeet is an English-only model: it
+does not support Indonesian, and it returns English text for Indonesian speech.
+Whisper `base` and Whisper `small` are multilingual, and Ruoxi asks Whisper to
+detect the language for each transcription.
 
 ### 🔊 Text to speech
 
@@ -284,6 +290,13 @@ comes from
 Kokoro runs through `kokoro-micro` 1.3.0, and `rodio` 0.22.2 plays the samples.
 The system voice path uses `/usr/bin/say` and needs no download.
 
+The `kokoro-tiny.onnx` name comes from the export repo,
+[`8b-is/kokoro-tiny`](https://github.com/8b-is/kokoro-tiny), not from a quantized
+build: `TTS_CATALOG` fetches the full FP32 export of the 82M model from
+`models/0.onnx` there and saves it under that name, which is where the 325.5 MB
+comes from. The voicepack comes from `thewh1teagle/kokoro-onnx`, release
+`model-files-v1.1`.
+
 ### 💬 Language model
 
 Ruoxi ships no language-model weights. You name the endpoint and the models.
@@ -293,13 +306,6 @@ Ruoxi ships no language-model weights. You name the endpoint and the models.
 | Base URL | Any OpenAI-compatible endpoint |
 | Text model | One model name |
 | Vision model | A model name for requests that carry a capture |
-
----
-
-**For Indonesian, select a Whisper model.** Parakeet is an English-only model: it
-does not support Indonesian, and it returns English text for Indonesian speech.
-Whisper `base` and Whisper `small` are multilingual, and Ruoxi asks Whisper to
-detect the language for each transcription.
 
 ---
 
