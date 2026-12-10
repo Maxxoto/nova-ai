@@ -306,6 +306,12 @@ export default function App() {
         rule: "Google Meet",
         started_ms: parseDimension(params.get("meeting_started"), DEMO_MEETING_STARTED_MS),
         label: `Recording — ${meetingTitle}`,
+        // `?meeting_sources=mic` shoots the refused-tap band; anything else is
+        // the meeting that hears both sides.
+        sources:
+          params.get("meeting_sources") === "mic"
+            ? "Microphone only — allow Screen Recording"
+            : "Microphone + call audio",
       }
     : undefined;
   const panelViewMeetingNow = meetingNowParam ? parseDimension(meetingNowParam, Date.now()) : undefined;

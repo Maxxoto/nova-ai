@@ -50,6 +50,40 @@ pub const STOP_ACCELERATOR: &str = crate::hotkeys::DISMISS_ACCELERATOR;
 /// `MeetingTranscriber`.
 pub type Transcribe = Box<dyn Fn(&[f32]) -> String + Send>;
 
+/// Which sides of a call the running meeting actually hears.
+///
+/// A meeting opens the microphone and asks for the other side through
+/// ScreenCaptureKit; that request can be refused (no Screen Recording grant, no
+/// display, an older macOS). The difference is not cosmetic: a note written from
+/// one side transcribes the questions and not the answers, so the state says
+/// which it is instead of claiming both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MeetingSources {
+    MicrophoneAndCallAudio,
+    MicrophoneOnly,
+}
+
+impl MeetingSources {
+    /// The meeting's sources, from the one fact the capture can prove: did the
+    /// system-audio tap open.
+    pub fn from_hears_system_audio(hears_system_audio: bool) -> Self {
+        if hears_system_audio {
+            Self::MicrophoneAndCallAudio
+        } else {
+            Self::MicrophoneOnly
+        }
+    }
+
+    /// The line the panel's recording band shows under the meeting's label.
+    pub fn detail(self) -> &'static str {
+        match self {
+            Self::MicrophoneAndCallAudio => "Microphone + call audio",
+            Self::MicrophoneOnly => "Microphone only — allow Screen Recording",
+        }
+    }
+}
+
 /// What the tray and the panel show about the meeting on this Mac.
 ///
 /// One value, serialised straight to the panel, so the glyph in the menu bar
@@ -64,6 +98,9 @@ pub struct MeetingIndicator {
     pub started_ms: u64,
     pub ended_ms: Option<u64>,
     pub transcript_chunks: u64,
+    /// Which sides of the call this meeting hears; `MicrophoneOnly` until a tap
+    /// opens, so a start that is still opening one does not claim the call.
+    pub sources: MeetingSources,
 }
 
 impl MeetingIndicator {
@@ -78,6 +115,7 @@ impl MeetingIndicator {
             started_ms: 0,
             ended_ms: None,
             transcript_chunks: 0,
+            sources: MeetingSources::MicrophoneOnly,
         }
     }
 
@@ -118,6 +156,8 @@ pub struct MeetingState {
     #[serde(flatten)]
     pub indicator: MeetingIndicator,
     pub label: String,
+    /// Which sides of the call are being heard, in the words both surfaces show.
+    pub sources: String,
 }
 
 /// One meeting being recorded, and the audio not yet in a window.
@@ -158,6 +198,9 @@ impl MeetingRecorder {
             started_ms,
             ended_ms: None,
             transcript_chunks: 0,
+            // Until the tap answers: the honest default is the microphone it
+            // opened, not the call it has not confirmed.
+            sources: MeetingSources::MicrophoneOnly,
         };
         Ok(Self {
             session,
@@ -341,6 +384,16 @@ pub fn state_of(indicator: &MeetingIndicator) -> MeetingState {
     MeetingState {
         indicator: indicator.clone(),
         label: indicator.label(),
+        sources: indicator.sources.detail().to_string(),
+    }
+}
+
+/// Records which sides the running meeting hears, called by the start once the
+/// tap has answered. Nothing is recording: the state stays as it was, because a
+/// meeting that has not started hears nothing.
+pub fn set_sources(sources: MeetingSources) {
+    if let Some(recorder) = active_slot().as_mut() {
+        recorder.indicator.sources = sources;
     }
 }
 
@@ -683,6 +736,7 @@ mod tests {
             started_ms: 1_700_000_000_000,
             ended_ms: None,
             transcript_chunks: 0,
+            sources: MeetingSources::MicrophoneAndCallAudio,
         };
 
         // What the panel draws is what the tray says: one label, from the value

@@ -111,7 +111,7 @@ function base64(png) {
 
 /** Stack the tiles into one image: the panels side by side, the row beneath. */
 function compose({ top, bottom }) {
-  return composeRows([top, [bottom]]);
+  return composeRows(bottom ? [top, [bottom]] : [top]);
 }
 
 /** One image from rows of tiles: each row side by side, rows centred and stacked. */
@@ -203,6 +203,39 @@ const GROUPS = {
     });
 
     return [{ name: "ui-meeting-indicator.png", png: compose({ top: [dawn, night], bottom: vault }) }];
+  },
+
+  /** The band's sources (R5 of `docs/prd/capture-system-audio.md`): the meeting
+   *  that hears both sides of the call, and the same meeting with the tap
+   *  refused — no Screen Recording grant, so only the microphone is heard. */
+  async "system-audio"(browser, baseUrl) {
+    const panel = (sources) => ({
+      view: "panel",
+      state: "idle",
+      meeting: "Meet with Andi",
+      meeting_sources: sources,
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    });
+
+    const both = await shot(browser, {
+      baseUrl,
+      query: panel("both"),
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    const microphoneOnly = await shot(browser, {
+      baseUrl,
+      query: panel("mic"),
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    return [
+      { name: "ui-meeting-system-audio.png", png: compose({ top: [both] }) },
+      { name: "ui-meeting-microphone-only.png", png: compose({ top: [microphoneOnly] }) },
+    ];
   },
 
   async notice(browser, baseUrl) {

@@ -836,6 +836,7 @@ mod tests {
             started_ms,
             ended_ms: None,
             transcript_chunks: 3,
+            sources: crate::meeting_recorder::MeetingSources::MicrophoneAndCallAudio,
         };
         let pill = pill_for(&recording).expect("a recording is on screen");
 
@@ -1177,6 +1178,7 @@ mod tests {
             started_ms,
             ended_ms: None,
             transcript_chunks: 2,
+            sources: crate::meeting_recorder::MeetingSources::MicrophoneAndCallAudio,
         };
         assert_eq!(
             on_screen(&offer, &recording),

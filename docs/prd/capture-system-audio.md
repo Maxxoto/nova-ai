@@ -77,29 +77,34 @@ would also raise the app's floor from 10.15 for a meeting feature that needs 13.
 
 ## 3. Requirements
 
-- [ ] R1 — When a meeting starts, the tap shall be asked for one declared stream shape:
+- [x] R1 — When a meeting starts, the tap shall be asked for one declared stream shape:
   16 kHz, mono, our own process's audio excluded, so the tap's request is a value a test can
   read instead of a side effect of an Apple call.
   - Serves: "nothing ever opens the other side of the call".
   - Gate: `cd shell/src-tauri && cargo test --lib tap_shape_is_mono_sixteen_kilohertz_and_excludes_us` → `1 passed`
-- [ ] R2 — While a meeting records, the microphone and the system audio shall be mixed into
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R1.md
+- [x] R2 — While a meeting records, the microphone and the system audio shall be mixed into
   the one 16 kHz timeline the recorder reads, so a sentence from either side lands in the
   transcript in order.
   - Serves: "the interviewer's questions are transcribed and the answers are not".
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_timeline_carries_both_sides` → `1 passed`
-- [ ] R3 — When the tap cannot start — Screen Recording not granted, no display available,
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R2.md
+- [x] R3 — When the tap cannot start — Screen Recording not granted, no display available,
   the stream refused — the meeting shall still record the microphone, and its state shall say
   which sides are being heard instead of claiming both.
   - Serves: "a meeting that silently records one side reads as a complete note".
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_without_the_tap_records_the_microphone_and_says_so` → `1 passed`
-- [ ] R4 — When the meeting stops, the tap shall be stopped and released, so a second meeting
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R3.md
+- [x] R4 — When the meeting stops, the tap shall be stopped and released, so a second meeting
   in the same run is not refused by a stream the first one still holds.
   - Serves: "the second meeting of the day records nothing".
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_a_meeting_releases_the_tap` → `1 passed`
-- [ ] R5 — The PRD shall show the panel while both sides are heard, and again when the tap is
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R4.md
+- [x] R5 — The PRD shall show the panel while both sides are heard, and again when the tap is
   refused and only the microphone is.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/capture-system-audio/ui-system-audio.png` → exit 0
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R5.md
 
 ### Baseline gate
 
@@ -135,3 +140,16 @@ UI once R3 lands.
   `apple-metal` bridge calls macOS 26 Metal APIs) and would raise the app's floor to 12.3.
   `objc2-screen-capture-kit` builds, and the owner chose to keep it — evidence in
   `docs/evidence/2026-12-10/capture-system-audio/R1.md`.
+- 2026-12-10 — R1 landed: `TapShape` is the stream shape as a value and a self-recording shape
+  is refused before Apple is asked; the binding is `objc2-screen-capture-kit`, because every
+  release of `screencapturekit` fails to build against this machine's macOS 15.2 SDK.
+- 2026-12-10 — R2 landed: `MeetingAudio` mixes the microphone and the call into the one 16 kHz
+  timeline the recorder reads; the tap is opened with the meeting and a refused one falls back to
+  the microphone alone.
+- 2026-12-10 — R3 landed: `MeetingSources` (`Microphone + call audio` / `Microphone only — allow
+  Screen Recording`) is the capture's answer carried in the state, so a one-sided note never
+  reads as a complete one.
+- 2026-12-10 — R4 landed: `TapOwner` releases the stream on stop and on drop, so a second meeting
+  is not refused by the first one's stream.
+- 2026-12-10 — R5 landed: the panel's band shows the sources, and
+  `docs/evidence/2026-12-10/capture-system-audio/ui-system-audio.png` shows both states.
