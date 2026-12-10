@@ -122,8 +122,7 @@ pub fn session_ask(
 }
 ```
 
-The third builds its payload inline, skips the helper entirely, and also drops
-the capture scope — the push-to-talk hotkey path in `lib.rs`:
+The third builds its payload inline — the push-to-talk hotkey path in `lib.rs`:
 
 ```
 $ grep -rn '"session.ask"' shell/src-tauri/src --include=*.rs
@@ -148,6 +147,11 @@ $ sed -n '526,532p' shell/src-tauri/src/lib.rs
 (`supervisor.rs` re-emits the method for the sidecar, and the remaining `brain.rs`
 hits are unit tests — the three framing sites are `ask.rs:375`, `brain.rs:87` and
 `lib.rs:529`.)
+
+The inline site also sends `capture_ids: []` where the helper would resolve the
+panel's current capture. Whether a hotkey ask should inherit that scope is a
+product question of its own (§5), so this PRD adds only the length on that path
+and leaves the payload's scope exactly as it is.
 
 The brain accepts no such field and writes length into the prompt as one fixed
 adjective:
@@ -200,23 +204,27 @@ rest has a sentence telling them it is somewhere it is not.
 Carry the setting end to end and let the length be stated in exactly one place.
 `AskParams` gains `answer_length` (`short` | `normal`, default `short`, an
 unrecognised value reads as `short` so an older shell or a hand-written request
-can never fail an ask). The shell adds it to the params in one pure helper,
-`ask::with_answer_length`, and all three send sites — `ask::finish_ask` for the
-voice ask, the push-to-talk path in `lib.rs` (`run_ptt_transcription`, which
-routes through the helper instead of inline JSON so it stops dropping the
-capture scope), and `brain::session_ask` for the typed one — read
-`settings::load(app).answer_length` and pass it. `brain::session_ask` gains an
+can never fail an ask). The shell adds it in one pure helper,
+`ask::with_answer_length(params, length)`, which takes the params a site already
+builds and sets `answer_length` on them — it never touches `capture_ids`. All
+three send sites pass their **existing** payload through it: `ask::finish_ask`
+for the voice ask (`ask_params`), `brain::session_ask` for the typed one, and the
+push-to-talk path in `lib.rs` (`run_ptt_transcription`), which keeps its inline
+`capture_ids: []` exactly as it is today (§5). Each site reads
+`settings::load(app).answer_length` and passes it. `brain::session_ask` gains an
 `app: tauri::AppHandle` argument to reach `settings::load` (Tauri injects it,
 so the `invoke("session_ask", …)` contract from the WebView is unchanged), and
 the push-to-talk call site already holds a `handle` to pass. The sidecar appends
 one length line to the system prompt per value, and the base prompt stops
 asserting "concise" so two sentences never disagree about the same thing. That
 system prompt is the sidecar's one `_build_messages`, shared by `mode: "ask"`
-and `mode: "save"` — `mode` is declared in `AskParams` but read by nothing
-(`grep -rn 'params.mode' src/` returns nothing), so the length line is a
-property of the prompt builder, not of a mode; this PRD does not change save
-behaviour, and only the ask path is sent today. The Settings caption is
-corrected to describe what the control does.
+and `mode: "save"` — `mode` is declared in `AskParams` but read by nothing:
+`grep -rnE '\bmode\b' src/ --include=*.py` returns only that declaration
+(`envelopes.py:73`) and unrelated uses (`mode="json"`, `os.chmod(..., mode)`, a
+log string), and no `params.mode`, `params.get("mode")` or destructured read
+exists. The length line is therefore a property of the prompt builder, not of a
+mode; this PRD does not change save behaviour, and only the ask path is sent
+today. The Settings caption is corrected to describe what the control does.
 
 | Rejected | Reason |
 | --- | --- |
@@ -236,7 +244,7 @@ corrected to describe what the control does.
   returned, and a stored value that is neither `short` nor `normal` shall leave
   as `short` — never as the stored string.
   - Serves: a stored preference no code reads.
-  - Gate: `cd shell/src-tauri && cargo test --lib answer_length | tail -1 && grep -q 'answer_length' src/ask.rs && grep -q 'answer_length' src/brain.rs && grep -q 'answer_length' src/lib.rs` → `test result: ok. 2 passed`, then exit 0
+  - Gate: `cd shell/src-tauri && cargo test --lib answer_length 2>&1 | grep -q 'test result: ok. 2 passed' && for f in src/ask.rs src/brain.rs src/lib.rs; do grep -q 'settings::load' "$f" && grep -q '\.answer_length' "$f" || exit 1; done` → `test result: ok. 2 passed`, then exit 0
 - [ ] R2 — When the brain builds the messages for an ask, the system prompt
   shall state the answer length exactly once: `normal` asks for the answer plus
   the reasons or steps that matter in up to a short paragraph, `short` (the
@@ -264,12 +272,14 @@ also builds it: `pnpm --dir shell/ui build`.
 
 ![The Voice and answers section of Settings with Answer length set to Normal and the corrected help line](docs/evidence/2026-12-10/make-the-answer-length-count/ui-answer-length.png)
 
-The embed uses the repo-root `docs/…` form because the loop's `prd-check`
-(`features.py:92`) only accepts an image path that starts with `docs/`, and R4's
-`Gate:` asserts the same path from the repo root; GitHub's file view resolves a
-relative link from `docs/prd/`, so the image is rendered correctly in the pull
-request body, where the same `docs/evidence/…` path resolves from the root. The
-alternative `../evidence/…` breaks `prd-check`.
+The embed uses the repo-root `docs/…` form, and the tradeoff is real: the loop's
+`prd-check` (`features.py:92`) only accepts an image path that starts with
+`docs/`, so `../evidence/…` fails it — but GitHub's file view resolves a
+relative link from `docs/prd/`, so this image 404s when the PRD is read there.
+It renders in the pull request body, which resolves from the repo root, and R4's
+`Gate:` asserts the same path from the root. Broken in the file view, rendered
+in the PR body, required by `prd-check` is the honest summary: the form is
+pinned by the harness, and changing that regex is harness work, not this PRD.
 
 The section is `#voice` in the Settings window (`SettingsWindow.tsx:1168`). The
 image shows the Answer length control with `Normal` selected and the help line
@@ -291,14 +301,21 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
 - `default_scope` — the other control in Settings with no reader (the table in
   §1). What an unboxed push-to-talk should capture is a product decision
   (capture at all? which display? which window?) and it is its own PRD.
+- The push-to-talk payload's empty `capture_ids`
+  (`lib.rs::run_ptt_transcription`): whether a hotkey ask should inherit the
+  panel's current capture is a product question of its own, so this PRD adds
+  only the length there and leaves the scope as it is. R1 asserts the length on
+  that path, nothing else.
 - A "More" / expand affordance in the panel: a second ask with its own state and
   placement. This PRD only stops the caption claiming one exists.
 - Per-ask length control in the panel, or a length override stored per session.
 - A hard token budget or server-side truncation of a long answer.
 - The `mode: "save"` path of `AskParams`: it shares the sidecar's one
-  `_build_messages` and no code reads `mode` today (`grep -rn 'params.mode'
-  src/` returns nothing), so the length line reaches it by construction; this
-  PRD neither sends a save ask nor gives it a length of its own.
+  `_build_messages`, and no code reads `mode` — `grep -rnE '\bmode\b' src/
+  --include=*.py` finds only the declaration (`envelopes.py:73`) and unrelated
+  uses, with no `params.get("mode")` or destructured read — so the length line
+  reaches it by construction; this PRD neither sends a save ask nor gives it a
+  length of its own.
 - Streaming behaviour, the tool budget, and the prompt's other layers (memory,
   capture block, episodic window) — unchanged.
 
@@ -312,3 +329,9 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   unread control, R1 covers all three files, §2 names the `AppHandle` that
   `session_ask` gains plus the `mode: "save"` sharing, and §4 records that the
   `## Visual` embed keeps the repo-root `docs/…` form `prd-check` requires.
+- 2026-12-10 — Answered the second review on PR #78: §2 names
+  `ask::with_answer_length` as a params-only helper and §1/§5 descope the
+  push-to-talk capture scope (it keeps `capture_ids: []`), R1's gate greps
+  `settings::load` + `.answer_length` per send site and asserts the test count
+  instead of tailing the output, §4 states the image tradeoff plainly, and the
+  "nothing reads `mode`" claim is backed by a wider grep.
