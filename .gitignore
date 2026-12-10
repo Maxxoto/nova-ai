@@ -227,3 +227,16 @@ shell/src-tauri/resources/brain/
 
 # The autonomy harness lives in Orca's config dir, not here:
 # ~/.orca/automations/nova-ai-loop/ (its .lock and STOP never enter the tree)
+
+# Agent and tool runtimes that live in the checkout root. None of these is code:
+# `.pi-rs/` is pi's run/escalation log and spill, `.omc/` is another agent tool's
+# session state, and `tmp` is a stray log a shell redirect wrote as a file (the
+# `tmp/` rule above only matches a directory).
+.pi-rs/
+.omc/
+/tmp
+
+# A root lockfile with no root `package.json`: yarn wrote the header and stopped,
+# and `shell/ui` is pnpm's (`pnpm-lock.yaml` lives there). Kept out so a stray
+# `yarn` invocation cannot add a second resolver to the tree.
+/yarn.lock
