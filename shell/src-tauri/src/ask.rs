@@ -175,6 +175,50 @@ pub fn unboxed_capture(
     })
 }
 
+/// R2: the capture an unboxed ask takes. Plans through [`unboxed_capture`],
+/// takes the planned scope through `source` — the same `capture_window` /
+/// `capture_fullscreen` pair the capture hotkeys call — inserts it under the
+/// settings' retention policy in the store the capture worker uses, and makes
+/// it the ask's capture, so `ask_params` carries exactly its id and the
+/// caller's `panel:capture` carries [`capture_event`]'s row.
+///
+/// Both edges are arguments, so a test drives a `Captured` it built and a
+/// `CaptureStore::open` on a temp directory instead of a screen, a permission
+/// grant or an app handle. A refused grab returns `None` rather than an error:
+/// the ask is still sent, unscoped.
+pub fn take_unboxed_capture(
+    settings: &crate::settings::Settings,
+    source: &dyn Fn(
+        crate::capture_store::Scope,
+    ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
+    store: &crate::capture_store::CaptureStore,
+) -> Option<CaptureRecord> {
+    let scope = unboxed_capture(settings, current_capture().is_some())?;
+    let captured = match source(scope) {
+        Ok(captured) => captured,
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture refused ({e}); asking unscoped");
+            return None;
+        }
+    };
+    // The origin travels beside the record (the store schema has no x/y), the
+    // same way the capture worker carries it to the panel's placement.
+    let origin = (captured.origin_x, captured.origin_y);
+    // The policy is read per capture, so a tighter cap saved in Settings
+    // bounds the very next insert — the capture worker's own rule.
+    store.set_policy(settings.retention_policy());
+    match store.insert(&crate::capture::to_new_capture(captured)) {
+        Ok(outcome) => {
+            set_current_capture(&outcome.record, origin);
+            Some(outcome.record)
+        }
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture store error: {e}");
+            None
+        }
+    }
+}
+
 fn px_dim(value: i64) -> u32 {
     value.clamp(0, u32::MAX as i64) as u32
 }
@@ -529,6 +573,87 @@ mod tests {
         // A capture already held is the context: the planner takes no second one.
         assert_eq!(unboxed_capture(&window, true), None);
         assert_eq!(unboxed_capture(&fullscreen, true), None);
+    }
+
+    /// A `Captured` whose pixels are a tiny PNG, so two captures get different
+    /// sha256s without a screen or a permission grant.
+    fn captured_with(scope: crate::capture_store::Scope, fill: u8) -> crate::capture::Captured {
+        crate::capture::Captured {
+            scope,
+            png: crate::capture::encode_png(&[fill; 4 * 4 * 4], 4, 4).expect("small png"),
+            w_px: 4,
+            h_px: 4,
+            scale: 2.0,
+            app: Some("Terminal".to_string()),
+            title: Some("zsh".to_string()),
+            display_id: Some(1),
+            origin_x: 100.0,
+            origin_y: 50.0,
+            selection: None,
+            target_pid: Some(4242),
+        }
+    }
+
+    #[test]
+    fn an_unboxed_ask_carries_the_capture_it_took() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        // "window": the record the plan takes is a store row, the panel's
+        // capture, and the one id `session.ask` carries.
+        let mut window = crate::settings::Settings::default();
+        window.default_scope = "window".to_string();
+        window.retention_days = Some(3);
+        let window_source = |scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            assert_eq!(scope, crate::capture_store::Scope::Window);
+            Ok(captured_with(scope, 0x11))
+        };
+        let record = take_unboxed_capture(&window, &window_source, &store)
+            .expect("a window capture");
+        assert_eq!(record.scope, "window");
+        assert_eq!((record.w_px, record.h_px), (4, 4));
+        assert!(
+            store.lookup(&record.capture_id).expect("lookup").is_some(),
+            "the capture is stored, not only shipped"
+        );
+        assert_eq!(
+            store.policy(),
+            window.retention_policy(),
+            "the insert trims under the settings' retention policy"
+        );
+        assert_eq!(
+            current_capture().expect("the ask's capture").id,
+            record.capture_id
+        );
+        assert_eq!(capture_event(&record)["id"], json!(record.capture_id));
+        assert_eq!(
+            ask_params("why is this failing?")["capture_ids"],
+            json!([record.capture_id.clone()])
+        );
+
+        // "fullscreen": a second ask under the other setting takes its own row.
+        clear_current_capture();
+        let mut fullscreen = crate::settings::Settings::default();
+        fullscreen.default_scope = "fullscreen".to_string();
+        let fullscreen_source = |scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            assert_eq!(scope, crate::capture_store::Scope::Fullscreen);
+            Ok(captured_with(scope, 0x22))
+        };
+        let second = take_unboxed_capture(&fullscreen, &fullscreen_source, &store)
+            .expect("a fullscreen capture");
+        assert_eq!(second.scope, "fullscreen");
+        assert_ne!(second.capture_id, record.capture_id);
+        assert_eq!(capture_event(&second)["scope"], json!("screen"));
+        assert_eq!(
+            ask_params("and now?")["capture_ids"],
+            json!([second.capture_id.clone()])
+        );
+
+        clear_current_capture();
     }
 
     #[test]

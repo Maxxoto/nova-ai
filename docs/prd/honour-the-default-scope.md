@@ -196,13 +196,13 @@ dedupe means asking twice about the same window does not write a second row.
   a unit test. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R1.md
   - Serves: a scope control that decides nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::the_switch_names_the_capture_to_take` → `1 passed`
-- [ ] R2 — When the transcript is non-empty and the plan is a scope, the shell shall take that
+- [x] R2 — When the transcript is non-empty and the plan is a scope, the shell shall take that
   capture through the same functions the capture hotkeys use, insert it in the capture store
   under the settings' retention policy, and make it the ask's capture, so `panel:capture`
   carries the record and `session.ask` carries exactly its id in `capture_ids`; the capture
   source and the store are arguments of the one function that does it (§2), so the test drives
   a `Captured` built around the bytes of a small PNG and a `CaptureStore::open` on a temp
-  directory.
+  directory. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R2.md
   - Serves: an answer with no screenshot behind it.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::an_unboxed_ask_carries_the_capture_it_took` → `1 passed`
 - [ ] R3 — The scope shall be read when the ask begins, not when the app starts, so a scope
@@ -307,3 +307,10 @@ that adds the image, with a `### History` line naming the date.
   (`None` while a capture is held, `Scope::Window` for `"window"`, `Scope::Fullscreen` for
   `"fullscreen"`), pinned by `ask::tests::the_switch_names_the_capture_to_take`. No call site
   is wired yet — the empty `capture_ids: []` in `run_ptt_transcription` is R2's subject.
+- 2026-12-11 — R2 landed: `ask::take_unboxed_capture(settings, source, store)` takes the scope
+  the planner names through the injected source, sets the store's policy from
+  `settings.retention_policy()`, inserts with `capture::to_new_capture` — the capture worker's
+  own two calls — and makes the record the panel's capture, so `ask_params` carries exactly its
+  id. A refused grab or a store that cannot insert answers `None` rather than an error. Pinned
+  by `ask::tests::an_unboxed_ask_carries_the_capture_it_took`; the call site (`settings::load`
+  inside the `Ok(transcript)` arm, `panel:capture`, the send) is R3's subject.
