@@ -85,11 +85,12 @@ for. The `screencapturekit` crate is the only ScreenCaptureKit binding on crates
   - Serves: "the interviewer's questions are transcribed and the answers are not".
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_timeline_carries_both_sides` → `1 passed`
   - evidence: docs/evidence/2026-12-10/capture-system-audio/R2.md
-- [ ] R3 — When the tap cannot start — Screen Recording not granted, no display available,
+- [x] R3 — When the tap cannot start — Screen Recording not granted, no display available,
   the stream refused — the meeting shall still record the microphone, and its state shall say
   which sides are being heard instead of claiming both.
   - Serves: "a meeting that silently records one side reads as a complete note".
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_without_the_tap_records_the_microphone_and_says_so` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R3.md
 - [ ] R4 — When the meeting stops, the tap shall be stopped and released, so a second meeting
   in the same run is not refused by a stream the first one still holds.
   - Serves: "the second meeting of the day records nothing".

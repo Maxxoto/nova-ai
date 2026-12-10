@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 
 use crate::meeting_audio::MeetingAudio;
-use crate::meeting_recorder::{self, MeetingRecorder, MeetingState, Transcribe};
+use crate::meeting_recorder::{self, MeetingRecorder, MeetingSources, MeetingState, Transcribe};
 use crate::meeting_session::SessionRecord;
 use crate::settings;
 use crate::system_audio::{self, TapFactory, TapShape};
@@ -189,17 +189,7 @@ pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
 
     // The other side of the call. A tap that will not open is not a failed
     // meeting: the microphone records and the state says which side is heard.
-    let shape = TapShape::meeting();
-    let (tap_tx, tap_rx) = sync_channel::<Vec<f32>>(system_audio::QUEUE_BLOCKS);
-    let tap = tap(shape, tap_tx);
-    let timeline = match &tap {
-        Ok(_) => MeetingAudio::new(input_rate, shape.sample_rate),
-        Err(reason) => {
-            eprintln!("ruoxi: meeting system audio: {reason}");
-            MeetingAudio::microphone_only(input_rate)
-        }
-    };
-    let hears_system_audio = timeline.hears_system_audio();
+    let (timeline, tap, tap_rx, hears_system_audio) = open_inputs(input_rate, tap);
 
     let stopped_for_thread = Arc::clone(&stopped);
     let forwarder = std::thread::Builder::new()
@@ -210,9 +200,39 @@ pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     Ok(MeetingCapture {
         stop: Arc::clone(&stopped),
         forwarder: Some(forwarder),
-        tap: tap.ok(),
+        tap,
         hears_system_audio,
     })
+}
+
+/// The meeting's two sources, decided before any of them is forwarded: the
+/// timeline it will fill, the tap it holds (if one opened), the channel the call
+/// arrives on, and whether the other side is being heard at all.
+///
+/// Split out of [`start_with`] because it is the whole of "what does a meeting
+/// hear when the tap is refused" — a question a test can ask without a
+/// microphone and without Apple answering.
+fn open_inputs(
+    microphone_rate: u32,
+    tap: TapFactory,
+) -> (
+    MeetingAudio,
+    Option<Box<dyn system_audio::SystemAudioTap>>,
+    Receiver<Vec<f32>>,
+    bool,
+) {
+    let shape = TapShape::meeting();
+    let (tap_tx, tap_rx) = sync_channel::<Vec<f32>>(system_audio::QUEUE_BLOCKS);
+    let opened = tap(shape, tap_tx);
+    let timeline = match &opened {
+        Ok(_) => MeetingAudio::new(microphone_rate, shape.sample_rate),
+        Err(reason) => {
+            eprintln!("ruoxi: meeting system audio: {reason}");
+            MeetingAudio::microphone_only(microphone_rate)
+        }
+    };
+    let hears_system_audio = timeline.hears_system_audio();
+    (timeline, opened.ok(), tap_rx, hears_system_audio)
 }
 
 /// Moves every mixed block to the recorder until the capture is stopped.
@@ -326,6 +346,9 @@ pub fn meeting_start(
     // than reported as running.
     match start() {
         Ok(capture) => {
+            meeting_recorder::set_sources(MeetingSources::from_hears_system_audio(
+                capture.hears_system_audio(),
+            ));
             install_capture(capture);
             eprintln!("ruoxi: meeting started ({title}) under {}", root.display());
             Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
@@ -448,4 +471,74 @@ fn remembered_title() -> String {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_else(|| DEFAULT_TITLE.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meeting_recorder::MeetingIndicator;
+
+    /// A tap that opened and does nothing: the seam's stand-in for Apple's.
+    struct SilentTap;
+
+    impl system_audio::SystemAudioTap for SilentTap {
+        fn stop(self: Box<Self>) {}
+    }
+
+    fn tone(len: usize, rate: u32) -> Vec<f32> {
+        (0..len)
+            .map(|i| {
+                let phase = std::f32::consts::TAU * 440.0 * i as f32 / rate as f32;
+                phase.sin() * 0.5
+            })
+            .collect()
+    }
+
+    #[test]
+    fn meeting_without_the_tap_records_the_microphone_and_says_so() {
+        // R3: a refused tap is not a failed meeting. Screen Recording not
+        // granted, no display, an older macOS — all the same here: the
+        // microphone still records, and the state says which side it hears
+        // instead of claiming both.
+        let refused: TapFactory = |_shape, _sink| Err("Screen Recording is not granted".to_string());
+        let (mut audio, tap, _call, hears_system_audio) = open_inputs(48_000, refused);
+        assert!(tap.is_none(), "a refused tap holds nothing");
+        assert!(!hears_system_audio);
+        assert!(!audio.hears_system_audio());
+
+        // The room still reaches the timeline the recorder reads.
+        let mixed = audio.push_microphone(&tone(4_800, 48_000));
+        assert_eq!(mixed.len(), 1_600, "the microphone must still be recorded");
+        assert!(mixed.iter().any(|s| s.abs() > 0.0));
+
+        // And the state says one side, in the words the panel shows.
+        let one_side = MeetingIndicator {
+            active: true,
+            title: "Meet with Andi".to_string(),
+            sources: MeetingSources::from_hears_system_audio(hears_system_audio),
+            ..MeetingIndicator::idle()
+        };
+        let state = meeting_recorder::state_of(&one_side);
+        assert_eq!(state.sources, "Microphone only — allow Screen Recording");
+        assert!(
+            state.label.contains("Meet with Andi"),
+            "the label is unchanged by the sources, saw {:?}",
+            state.label
+        );
+
+        // A tap that does open says both — the state is the capture's answer,
+        // not a constant.
+        let opened: TapFactory = |_shape, _sink| Ok(Box::new(SilentTap));
+        let (audio, tap, _call, hears_system_audio) = open_inputs(48_000, opened);
+        assert!(tap.is_some(), "an opened tap is held by the meeting");
+        assert!(audio.hears_system_audio());
+        let both = MeetingIndicator {
+            sources: MeetingSources::from_hears_system_audio(hears_system_audio),
+            ..one_side
+        };
+        assert_eq!(
+            meeting_recorder::state_of(&both).sources,
+            "Microphone + call audio"
+        );
+    }
 }
