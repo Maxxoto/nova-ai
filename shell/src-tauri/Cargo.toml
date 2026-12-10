@@ -23,8 +23,11 @@ ureq = "3.4.2"
 keyring = "4.2.0"
 # Vendored (`vendor/kokoro-micro`) for one reason: the crate registers only a
 # CUDA provider, and RFC-0014 §5 asks the app to name CoreML by device. The
-# patch adds the `metal` feature and `Device::parse("metal")`; everything else
-# is the published 1.3.0 source.
+# patch adds the `metal` feature, registers `CoreMLExecutionProvider` in
+# `compiled_gpu_providers()` and `builder_for`, and accepts `metal`/`metal:<n>`
+# in `Device::parse`. Everything else is the published 1.3.0 source. The files
+# that differ are `Cargo.toml`, `Cargo.toml.orig` and `src/device.rs`, which
+# names its delta under `## Vendored modification` (Apache-2.0 §4(b)).
 kokoro-micro = { version = "1.3.0", features = ["metal"] }
 rodio = "0.22.2"
 whisper-rs = "0.16.0"

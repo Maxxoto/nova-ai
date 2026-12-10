@@ -1,5 +1,10 @@
 //! Where the model runs: the CPU, or a GPU execution provider of ONNX Runtime.
 //!
+//! MODIFIED from kokoro-micro 1.3.0 (Apache-2.0 §4(b)): Ruoxi added the
+//! `metal` feature, `metal`/`metal:<index>` in `Device::parse`, and the CoreML
+//! execution provider's registration. The full delta is in `MODIFICATIONS.md`
+//! beside this crate's `Cargo.toml`; everything else is the published source.
+//!
 //! GPU support is optional and compiled in with a cargo feature: `cuda` for
 //! NVIDIA cards, `metal` for ONNX Runtime's CoreML provider on Apple targets
 //! (the vendored addition RFC-0014 §5 asks for; CoreML ships in the macOS
@@ -8,6 +13,13 @@
 //! [`Device::Auto`] build does on a machine with no usable GPU - registering
 //! an execution provider is a load-time decision, and a failed registration
 //! is not an error unless the caller asked for that device by name.
+//!
+//! ## Vendored modification
+//!
+//! This file is changed from kokoro-micro 1.3.0 (Apache-2.0), which this app
+//! redistributes: `metal` and `metal:<n>` are accepted by [`Device::parse`], and
+//! `CoreMLExecutionProvider` is registered in [`compiled_gpu_providers`] and
+//! bound in `builder_for`. RFC-0014 §5.
 
 use std::path::Path;
 

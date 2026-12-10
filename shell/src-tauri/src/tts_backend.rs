@@ -261,6 +261,21 @@ mod tests {
         );
     }
 
+    /// The crate is redistributed inside this app, so Apache-2.0 §4(b) wants
+    /// the file we edited to say that it was edited. `src/device.rs` is the only
+    /// source file that differs from 1.3.0 — `src/lib.rs` is byte-identical —
+    /// and a vendor bump that reverts the delta without the notice is caught
+    /// here rather than at a licence review or an App Store submission.
+    #[test]
+    fn the_changed_vendor_file_carries_the_changed_file_notice() {
+        let source = include_str!("../vendor/kokoro-micro/src/device.rs");
+        assert!(
+            source.contains("## Vendored modification"),
+            "vendor/kokoro-micro/src/device.rs is modified from the published 1.3.0 and has to \
+             say so: Apache-2.0 §4(b) requires a prominent notice in every changed file"
+        );
+    }
+
     /// R3, moving a live engine from Settings: the profile records the device
     /// the move actually landed on, not the one it asked for — a `metal` move
     /// that fails must not leave the setting claiming a device the engine is
