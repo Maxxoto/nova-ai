@@ -1,0 +1,171 @@
+---
+feature: stt-flash-attention
+branch: feat/stt-flash-attention
+base: stage
+rfc: docs/rfc/RFC-0013-stt-flash-attention.md
+surface: shell
+visual: false
+order: 93
+depends: []
+---
+
+# The speech graph each engine gets
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** [RFC-0013](../rfc/RFC-0013-stt-flash-attention.md) §4.3.4, §4.3.5,
+  §5, §7 q1, §9 R3/R4 · `shell/src-tauri/src/stt_backend.rs:198` (one global
+  verdict) and `:214` (one global flash constant) ·
+  `shell/src-tauri/src/voice.rs:236` (the decision is taken before the model is
+  known) and `:506` (the family is computed after it) ·
+  `docs/evidence/2026-12-11/stt-flash-attention/matrix.md` (the Whisper matrix) ·
+  `docs/evidence/2026-12-10/gpu-speech-backend/R5.md` (the Parakeet matrix)
+
+## 1. Problem
+
+The app has two speech engines and **one** recorded verdict, so the same
+decision is handed to both, and it was measured on only one of them.
+
+The constant the engine reads:
+
+```
+$ grep -n 'RECORDED_VERDICT: Verdict' shell/src-tauri/src/stt_backend.rs
+198:pub const RECORDED_VERDICT: Verdict = Verdict::CpuFaster;
+```
+
+Its own doc comment says where that number came from — Parakeet, declined for a
+transcript that was one character off:
+
+```
+$ sed -n '191,193p' shell/src-tauri/src/stt_backend.rs
+/// lines per pass (2 against 4) — so it is neither slower nor noisier. It is
+/// **not transcript-identical**: one of eleven runs differs, stably, by one
+/// trailing character on `chunk01`. R7's rule is a disjunction, so that is
+```
+
+and the evidence it cites confirms which artifact was measured:
+
+```
+$ grep -n '| Model |' docs/evidence/2026-12-10/gpu-speech-backend/R5.md
+56:| Model | `~/Library/Application Support/com.ruoxi.shell/models/ggml-parakeet-tdt-0.6b-v2-q5_0.bin`, 407.7 MB, the shipping Parakeet artifact |
+```
+
+The measurement RFC-0013 ran on the model the app loads by default says the
+opposite about the GPU:
+
+```
+$ sed -n '155p;243p' docs/evidence/2026-12-11/stt-flash-attention/matrix.md
+| C vs A (GPU, no flash) | 3.97× | 2.29× | 1.74× | **2.29×** |
+| 2 — transcript byte-identical on every pass | **pass** (`ae118830e90b` on all 12 off-runs) | **fail** — one character's case (`Capture` → `capture`) |
+```
+
+So on the Whisper path the GPU is 2.29× faster at p50 and byte-identical on all
+twelve runs, and the app does not use it; the shipping transcription is still
+the BLAS arm. Meanwhile the one constant cannot simply be flipped, because the
+same `Decision` is given to the Parakeet path: `voice.rs:236` takes it before a
+model is chosen, and `voice.rs:506` is where the family is first computed. A
+global flip would ship Metal to an engine whose own recorded measurement
+refused it for a changed transcript — the failure `gpu-speech-backend` R7
+exists to prevent.
+
+The cost is a wrong number in both directions at once. A user transcribing into
+the default Whisper model pays roughly twice the latency the repository has
+already measured, and a user on Parakeet would pay a sentence that is not the
+one the CPU produced, if the single constant were flipped without a family
+split.
+
+RFC-0013 §9 names the document that is supposed to carry this decision — and it
+does not exist:
+
+```
+$ grep -n 'that PRD is' docs/rfc/RFC-0013-stt-flash-attention.md
+11: carry; that PRD is `docs/prd/stt-flash-attention.md`, written from §9 before
+$ ls docs/prd/stt-flash-attention.md
+ls: docs/prd/stt-flash-attention.md: No such file or directory
+```
+
+## 2. Solution
+
+Resolve `auto` from the verdict recorded for the engine family that will
+actually run, not from one constant that describes one of them: the Whisper
+family reads the 2.29× byte-identical verdict from `matrix.md`, and the
+Parakeet family keeps the verdict measured on its own artifact. State the
+transcript bar flash attention would have to meet, and re-measure it on the ten
+chunk meeting fixture before its constant is allowed to change.
+
+| Rejected | Reason |
+| --- | --- |
+| Flip `RECORDED_VERDICT` to `MetalFaster` exactly as RFC-0013 §4.3.4 writes it | The constant is global. It would give Parakeet the GPU too, and Parakeet's own recorded measurement declined the GPU because its transcript changed by one character. One line of source, two engines, two different answers. |
+| Leave the constant at `CpuFaster` until a per-family decision is reviewed | It ships the slower default on the model the app actually loads, after the measurement that says otherwise has already been merged. Ignoring a number is also a decision, and a worse documented one. |
+| Decide the family from the model's file name at settings load and store it | The model can change without the profile changing, and the file name is already resolved from the catalog at transcribe time. A stored decision would outlive the choice that produced it. |
+| Ship Metal default and flash attention on in one change | Flash attention fails the byte-identical bar by a capital letter on every run; the GPU without it does not. Two graphs, two bars, two decisions — at most one of them is ready. |
+| Ask the user which engine family to favour | A person cannot answer a question about ggml backends, and both answers are already recorded in `docs/evidence/` by the runs that measured them. |
+
+## 3. Requirements
+
+- [ ] R1 — When `auto` resolves on a build that compiled the Metal feature, the
+  engine shall choose the backend from the verdict recorded for the family the
+  model belongs to: the Whisper family resolves to Metal, and the Parakeet
+  family keeps the verdict recorded for the Parakeet artifact. An explicit
+  `stt_backend` value shall still win for both, and Low Power Mode shall still
+  decline the GPU.
+  - Serves: "the app is 2.29× slower than its own measurement, and flipping the
+    one constant would change Parakeet's transcript".
+  - Gate: `cd shell/src-tauri && cargo test --lib stt_backend` → every test
+    passes, including
+    `auto_resolves_each_family_from_its_own_verdict`,
+    `stt_backend_blas_never_uses_the_gpu` and
+    `stt_backend_auto_declines_metal_in_low_power_mode`
+- [ ] R2 — When the engine initialises, the one log line it prints before ggml's
+  device enumeration shall name the engine family whose verdict was read and the
+  backend that verdict produced, so a user's own log answers which decision
+  applied instead of only which backend ran.
+  - Serves: a shared constant nobody can audit from a log.
+  - Gate: `cd shell/src-tauri && cargo test --lib stt_backend::tests::the_line_names_the_family_and_its_verdict`
+    → `1 passed`
+- [ ] R3 — The transcript condition a numerically different graph must meet shall
+  be written down before it is applied — "same words, same order, differences
+  only in case or punctuation" — and flash attention shall be re-measured on the
+  ten-chunk meeting fixture under that condition, with the numbers recorded in
+  `docs/evidence/2026-12-11/stt-flash-attention/R4.md`. `RECORDED_FLASH_ATTN`
+  shall change only if that measurement passes, and shall stay `false` if it
+  does not.
+  - Serves: a bar invented after the number is known, which is not a bar.
+  - Gate: `grep -q 'same words, same order' docs/prd/stt-flash-attention.md && test -s docs/evidence/2026-12-11/stt-flash-attention/R4.md`
+    → exit 0
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate:
+`bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS`. R1 and R2
+touch Rust and name their own `cargo test --lib` command; R1 also requires the
+default gate's `cargo test --lib` run, because a per-family verdict that only
+exists behind the `metal` feature is not shipped.
+
+## 4. Visual
+
+Nothing the user sees moves: no window, no panel, no settings row changes. The
+change is which ggml backend a transcription runs on and what its init line
+says. `visual: false`.
+
+## 5. Out of scope
+
+- The settings UI. `stt_backend` and `stt_flash_attn` stay values with `auto` as
+  their default; a row for either is a separate PRD, and RFC-0013 §3 says no.
+- A per-workload verdict (push-to-talk against a 30 s meeting chunk), which
+  RFC-0013 §7 question 4 still leaves open.
+- RFC-0013 §9 R1, R2, R5, R6 and R7: they already landed — the bench flag,
+  the `stt_flash_attn` setting, the matrix and its evidence in
+  [#94](https://github.com/Maxxoto/nova-ai/pull/94), the fixture script in the
+  earlier `gpu-speech-backend` measurement. This PRD carries only the decision
+  those rows left open.
+- Changing `parakeet_init`'s own log line, which still says
+  `using BLAS backend` on a Metal run
+  (`docs/evidence/2026-12-10/gpu-speech-backend/R5.md` §"Fallback lines per
+  chunk"): that string comes from the vendored library.
+- Any engine work for the Kokoro TTS path, which `kokoro-one-voice` owns.
+
+## 6. History
+
+- 2026-12-11 — PRD written from RFC-0013 §9, carrying the two rows §9 left open
+  (R3, R4 there) and the per-family split neither RFC-0012 nor RFC-0013 records.

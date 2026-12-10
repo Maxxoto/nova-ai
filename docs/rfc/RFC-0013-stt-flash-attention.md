@@ -12,9 +12,9 @@
   latency budget and §4.7 RAM envelope are the gates this RFC is measured
   against) · [RFC-0009](RFC-0009-privacy-offline.md) (unaffected: a GPU is still
   on this Mac)
-- **Covers (PRD):** none yet. §9 lists the requirements this RFC needs a PRD to
-  carry; that PRD is `docs/prd/stt-flash-attention.md`, written from §9 before
-  any implementation lands (open question 3). The measurement itself is
+- **Covers (PRD):** [`docs/prd/stt-flash-attention.md`](../prd/stt-flash-attention.md)
+  — written from §9 before any implementation lands (open question 3). §4.3.5 is
+  the part of §4.3.4 that PRD's R1 and R2 carry. The measurement itself is
   [`docs/evidence/2026-12-11/stt-flash-attention/matrix.md`](../evidence/2026-12-11/stt-flash-attention/matrix.md).
 - **Measured on:** macOS 26.0.1 (25A362), Apple **M4**, 16 GB — release builds
   of `examples/stt_bench`, Whisper `ggml-small-q5_1.bin` (190.1 MB), one
@@ -352,10 +352,13 @@ Against §4.2's four conditions, arm by arm:
 
 **Decision, per the rule as written:**
 
-1. **The recorded verdict becomes Metal.** RFC-0012's `RECORDED_VERDICT =
-   CpuFaster` was measured on Parakeet with flash attention off; on the model
-   the app actually loads, Metal is 2.29× faster and byte-identical. `auto`
-   resolves to Metal, and `stt_backend = blas` stays the escape hatch.
+1. **The recorded verdict becomes Metal** — on the family this matrix
+   measured. RFC-0012's `RECORDED_VERDICT = CpuFaster` was measured on Parakeet
+   with flash attention off; on the model the app actually loads, Metal is
+   2.29× faster and byte-identical. `auto` resolves to Metal, and
+   `stt_backend = blas` stays the escape hatch. The constant is global in the
+   code and not in what it describes, so §4.3.5 splits it before this decision
+   is applied.
 2. **Flash attention does not become the default in the same commit.** It fails
    condition 2 by a capital letter. That is a thin failure, and it is exactly
    the kind the process exists to catch: the difference is stable, reproducible
@@ -376,8 +379,49 @@ half of the win, and the graph stays where upstream's own default was never
 allowed to reach.
 
 **What the numbers overturn, explicitly:** RFC-0012 §6's "behaviour drift
-between backends (different transcript)" did not reproduce. The drift is flash
-attention's, and the backend row of that risk table can be struck.
+between backends (different transcript)" did not reproduce **on Whisper**. The
+drift there is flash attention's, and the backend row of that risk table is
+struck for the engine this matrix measured — not for the one RFC-0012 measured
+(§4.3.5).
+
+#### 4.3.5 One verdict per engine family
+
+§4.3.4's decision 1 was written as one global flip, and the constant it flips is
+read once and handed to whichever engine the model belongs to: `voice.rs:236`
+takes the decision, `:506` resolves the family, `:515` routes to the Parakeet
+loader. Two engines, two measurements, one number:
+
+| Engine family | Model measured | Backend verdict | Why |
+| --- | --- | --- | --- |
+| Whisper | `ggml-small-q5_1.bin`, §4.3 | **Metal** | 2.29× at p50, `ae118830e90b` on all twelve off-runs |
+| Parakeet | `ggml-parakeet-tdt-0.6b-v2-q5_0.bin`, RFC-0012 §4.3 | **BLAS**, unchanged | 2.3× faster on Metal, but one of eleven runs differed by one character. A faster transcript that is not the same transcript is not a shipping path (RFC-0012 §4.3) |
+
+So the recorded verdict becomes one constant per family, and the decision is
+taken where the family is known:
+
+```rust
+// src/stt_backend.rs — read, never computed at run time.
+pub const RECORDED_VERDICT_WHISPER: Verdict = Verdict::MetalFaster;  // §4.3, 2.29×, byte-identical
+pub const RECORDED_VERDICT_PARAKEET: Verdict = Verdict::CpuFaster;   // RFC-0012 §4.3, one character
+```
+
+`auto` reads the constant of the family the model belongs to; `stt_backend =
+metal|blas` still wins for both, and Low Power Mode still declines the GPU. The
+family is resolved from the catalog before the decision is taken, so a decision
+can no longer outlive the choice of model. The engine-init line names the family
+and the verdict it read, because the two now differ:
+
+```
+ruoxi: stt family=whisper backend=metal flash=off reason=recorded metal verdict
+```
+
+**Rollback.** `RECORDED_VERDICT_WHISPER` back to `CpuFaster` — one line, nothing
+else moves; Parakeet's constant was never changed.
+
+**What this corrects in §4.3.4.** "The backend row of RFC-0012 §6's risk table
+can be struck" holds on Whisper, where every off-run was byte-identical. It does
+not hold on Parakeet, where RFC-0012's own run recorded one character moving
+with the backend alone. The row stays, scoped to the engine that measured it.
 
 ### 4.4 Packaging
 
@@ -403,8 +447,9 @@ Four independent stops, none of them a rebuild of the product:
 
 ```rust
 // src/stt_backend.rs — the recorded measurement, read, never computed at run time.
-pub const RECORDED_VERDICT: Verdict = Verdict::MetalFaster;      // §4.3.4, 2.29×
-pub const RECORDED_FLASH_ATTN: bool = false;                    // §4.3.4, one character
+pub const RECORDED_VERDICT_WHISPER: Verdict = Verdict::MetalFaster;  // §4.3.4, 2.29×
+pub const RECORDED_VERDICT_PARAKEET: Verdict = Verdict::CpuFaster;   // §4.3.5, RFC-0012 §4.3
+pub const RECORDED_FLASH_ATTN: bool = false;                        // §4.3.4, one character
 
 // src/stt_backend.rs — one decision, both halves, so they cannot drift.
 pub struct Decision { pub backend: SttBackend, pub flash_attn: bool, pub reason: &'static str }
@@ -418,7 +463,7 @@ pub struct Decision { pub backend: SttBackend, pub flash_attn: bool, pub reason:
 | `stt_bench: pass=<n> wall=<ms>` | stdout line, one per pass | — | new, so a cold pass or a loaded machine is attributable instead of hiding in a p95 |
 | `stt_flash_attn = auto\|on\|off` | settings key | — | new, default `auto` (which reads `RECORDED_FLASH_ATTN`) |
 | `GGML_BLAS=OFF` / `GGML_ACCELERATE=OFF` | build env, forwarded to CMake | forwarded, but the link line ignored it | honoured end to end, so a BLAS-less build links |
-| `ruoxi: stt backend=… flash=… reason=…` | stderr line | `backend=` + `reason=` | one `flash=` added |
+| `ruoxi: stt family=… backend=… flash=… reason=…` | stderr line | `backend=` + `reason=` | `flash=` and the family whose verdict was read added (§4.3.5) |
 | `ruoxi: flash attention is a whisper parameter; parakeet ignores it` | stderr line | — | new, only on a Parakeet model |
 
 ## 6. Risks and failure modes
@@ -442,7 +487,7 @@ pub struct Decision { pub backend: SttBackend, pub flash_attn: bool, pub reason:
    measured 1.19× flash win and shipping, and it must be answered by the PRD,
    prospectively, before the ten-chunk re-measurement — not by a run that
    already knows the number. Answerer: Maxxoto, in
-   `docs/prd/stt-flash-attention.md` (§9 R7), before any flash default lands.
+   `docs/prd/stt-flash-attention.md` (§9 R4), before any flash default lands.
 2. **Does flash attention's win survive a real meeting?** §4.3 measures one
    30 s synthetic clip with one model. Ten consecutive chunks of the same
    recording, and a real human recording, are the honest workload; RFC-0012 R5
@@ -490,6 +535,10 @@ the work and green after.
 | §4.3 | a person can re-run it | **R7** — `make-fixtures.sh` reproduces the fixture byte for byte | `shasum -a 256 /tmp/stt-fixtures/meeting_chunk_01.wav` → `44353d16…ff1e477` |
 | all | nothing else broke | — | `bash ~/.orca/automations/nova-ai-loop/gate.sh` → `GATE: PASS` |
 
+§4.3.5 adds the split §4.3.4's decision 1 needs before it can be applied: the
+verdict is read per engine family, and the line names which one. Those are R1
+and R2 of `docs/prd/stt-flash-attention.md`; R3 there carries §9's R4.
+
 ## 10. Milestone alignment
 
 Not a milestone: an improvement to M1's voice path and the meeting line that
@@ -499,8 +548,9 @@ followed it. Three things land in this order:
    fix, and the eight-arm evidence. Nothing in the app's behaviour changes.
 2. **The PRD** (`docs/prd/stt-flash-attention.md`), from §9, with the transcript
    condition written down before step 3 runs.
-3. **The flip**: `RECORDED_VERDICT = MetalFaster` (2.29×, transcript-identical,
-   measured) and, if step 2's condition and the ten-chunk run allow it,
+3. **The flip**: `RECORDED_VERDICT_WHISPER = MetalFaster` (2.29×,
+   transcript-identical, measured — Parakeet's constant unchanged, §4.3.5) and,
+   if step 2's condition and the ten-chunk run allow it,
    `RECORDED_FLASH_ATTN = true` (+1.19×). Each is one line with its own evidence
    file, and either can be reverted without a rebuild.
 
@@ -515,3 +565,9 @@ followed it. Three things land in this order:
   character and 1.19×. §4.3.4 records that, §4 overturns RFC-0012's reason for
   parking Metal (the drift is flash attention's, not the backend's), and §9 adds
   the bar change as its own requirement rather than folding it into this one.
+- 2026-12-11 — proposed as a PRD: §4.3.5 splits `RECORDED_VERDICT` per engine
+  family, because the constant is global and its one measurement was Parakeet's
+  while §4.3's is Whisper's. §4.3.4's "the backend row can be struck" is scoped
+  to Whisper for the same reason, §5 gains the pair and the family in the log
+  line, and §7 question 1 pointed at a row that does not carry the bar (§9 R4
+  does). `Covers (PRD):` names the PRD.
