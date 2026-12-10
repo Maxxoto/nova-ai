@@ -95,7 +95,7 @@ carries requirements with gates.
 
 ## 3. Requirements
 
-- [ ] R1 — The app shall have one voice engine. `say` shall not be reachable from
+- [x] R1 — The app shall have one voice engine. `say` shall not be reachable from
   any code path, the `tts.engine` key shall not be read, `tts_list_voices` and
   `tts_test_voice` shall not be registered, and the Settings picker shall offer no
   system-voice option.
@@ -190,3 +190,8 @@ shipping app once R7 lands.
 - 2026-12-11 — PRD written from RFC-0014 §9, after the owner asked for one voice,
   a device picker defaulting to Metal, a flash-attention switch defaulting to on,
   and a voice picker narrowed to ten described English voices with a language row.
+- 2026-12-11 — R1 landed: `say`, the system-voice list, `tts_list_voices`,
+  `tts_test_voice` and `tts_save_engine` are deleted, `TtsSettings::engine` is
+  gone so a stored engine key is dropped on load, and the Settings picker holds
+  Kokoro voice ids only. Evidence in R1.md; the migration of an existing
+  `engine`/macOS-voice profile is R2's.

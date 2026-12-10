@@ -111,7 +111,6 @@ fn default_stt_flash_attn() -> String {
 
 fn default_tts() -> TtsSettings {
     TtsSettings {
-        engine: "kokoro".to_string(),
         voice: String::new(),
         model: String::new(),
         rate: default_tts_rate(),
@@ -182,18 +181,12 @@ impl SttSettings {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct TtsSettings {
-    #[serde(default = "default_tts_engine")]
-    pub engine: String,
     #[serde(default)]
     pub voice: String,
     #[serde(default)]
     pub model: String,
     #[serde(default = "default_tts_rate")]
     pub rate: f64,
-}
-
-fn default_tts_engine() -> String {
-    "kokoro".to_string()
 }
 
 /// Non-secret LLM config; the API key lives in the macOS Keychain and is
@@ -770,7 +763,6 @@ mod tests {
                 language: "id".to_string(),
             },
             tts: TtsSettings {
-                engine: "kokoro".to_string(),
                 voice: "Tingting".to_string(),
                 model: "kokoro-onnx-int8".to_string(),
                 rate: 1.2,
@@ -808,7 +800,6 @@ mod tests {
             "the backend the engine resolves is the one the profile stored"
         );
         assert_eq!(back.tts.voice, "Tingting");
-        assert_eq!(back.tts.engine, "kokoro");
         assert_eq!(back.tts.model, "kokoro-onnx-int8");
         assert_eq!(back.tts.rate, 1.2);
         assert_eq!(back.llm.base_url, "https://api.example.com/v1");
@@ -1024,6 +1015,21 @@ mod tests {
         unrelated.ptt_hotkey = "Cmd+Shift+Space".to_string();
         unrelated.tts.rate = 1.5;
         assert!(!placement_changed(&base, &unrelated));
+    }
+
+    /// R1 (kokoro-one-voice): there is one engine, so a profile that still
+    /// carries an `engine` value reads without it and writes back without it.
+    /// The key can never select a second engine again.
+    #[test]
+    fn a_legacy_tts_engine_key_is_dropped_on_load() {
+        let legacy = r#"{"tts":{"engine":"system","voice":"af_heart","rate":1.0}}"#;
+        let settings: Settings = serde_json::from_str(legacy).unwrap();
+        assert_eq!(settings.tts.voice, "af_heart");
+        let written = serde_json::to_string(&settings).unwrap();
+        assert!(
+            !written.contains("\"engine\""),
+            "a stored engine key must not round-trip once there is one engine: {written}"
+        );
     }
 
     #[test]
