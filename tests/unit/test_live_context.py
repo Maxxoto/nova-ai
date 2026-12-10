@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import struct
 import zlib
 from pathlib import Path
@@ -161,3 +162,70 @@ def test_answers_from_the_buffer_with_its_source(tmp_path: Path, monkeypatch) ->
         f"a live frame reached the model at {max(sizes)} px, over the vision budget"
     )
     assert sizes[-1] < 2000, "the oversized newest frame was not scaled for the model"
+
+
+def test_nothing_is_remembered_unless_asked(tmp_path: Path, monkeypatch) -> None:
+    """R5: a live-context answer leaves no memory and no capture behind.
+
+    The buffer is the user's own screen, held only because they turned live
+    context on: a turn answered from it must not become a permanent record on
+    its own. What the ask hands back is provenance — the frames it read, named
+    but not carried — so a save can say which frames the answer used once the
+    buffer has moved on.
+    """
+    server = _server(tmp_path, monkeypatch)
+    client = FakeClient("It is the packaging step that turns the binary into a bundle.")
+    server._llm_client = lambda: client  # type: ignore[method-assign]
+
+    upstream: list[tuple[str, dict[str, object]]] = []
+
+    async def recording_upstream(method: str, params: dict[str, object]) -> dict[str, object]:
+        upstream.append((method, params))
+        return {"result": [] if method == "memory.search" else {}}
+
+    server._request_upstream = recording_upstream  # type: ignore[method-assign]
+
+    frames = [_frame("Terminal", "make test", at_ms=at) for at in (1_000, 3_000, 5_000)]
+
+    asyncio.run(
+        server._run_ask(
+            7,
+            "ans_save",
+            AskParams(transcript="what is this step?", live_context=frames),
+        )
+    )
+
+    # Nothing was remembered: no semantic write left the brain, and the only
+    # reads it made were the ones every ask makes.
+    written = [method for method, _ in upstream if method.startswith("memory.")]
+    assert "memory.save" not in written, (
+        f"an ask from live context wrote to memory: {upstream!r}"
+    )
+    assert set(written) <= {"memory.search", "memory.digest"}, (
+        f"an unexpected memory write left the brain: {written!r}"
+    )
+
+    # ... and nothing was captured: the frames are bytes in the buffer, never a
+    # file. Not one frame reached the disk this ask was answered on.
+    for path in tmp_path.rglob("*"):
+        if not path.is_file():
+            continue
+        assert b"\x89PNG\r\n\x1a\n" not in path.read_bytes(), (
+            f"a live frame was written to {path}"
+        )
+
+    # What the answer does hand back is where it came from: one ref per frame
+    # it read, stable enough for a saved note to keep after the buffer is gone.
+    sent = server._writer.getvalue()  # type: ignore[attr-defined]
+    replies = [json.loads(line) for line in sent.splitlines() if line.strip()]
+    result = next(reply["result"] for reply in replies if reply.get("id") == 7)
+    assert result["live_source"] == {
+        "window": 'Terminal — "make test"',
+        "seconds": 4,
+        "refs": ["live:Terminal@1000", "live:Terminal@3000", "live:Terminal@5000"],
+    }, f"the answer does not name the frames it used: {result.get('live_source')!r}"
+
+    # An ask with no buffer hands back no provenance at all, so a capture-based
+    # save is not given refs it never used.
+    plain = server._live_source_payload([])
+    assert plain == {}, f"an ask with no buffer claimed a live source: {plain!r}"

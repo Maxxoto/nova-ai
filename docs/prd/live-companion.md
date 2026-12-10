@@ -82,9 +82,10 @@ the memory store gains meeting notes and sessions as first-class sources.
   · evidence: docs/evidence/2026-12-10/live-companion/R4.md
   - Serves: a companion that costs battery to be present.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context_stops_under_low_power` → `1 passed`
-- [ ] R5 — While live context is on, nothing shall be written to memory or the
+- [x] R5 — While live context is on, nothing shall be written to memory or the
   capture store unless the user saves it, and saving shall record which frames
   the answer used.
+  · evidence: docs/evidence/2026-12-10/live-companion/R5.md
   - Serves: context that becomes a permanent record without being asked.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k nothing_is_remembered_unless_asked` → `1 passed`
 - [ ] R6 — While the panel answers from live context, it shall say so in the
@@ -142,3 +143,8 @@ lands.
   `CGDisplay::is_asleep`, otherwise Low Power Mode via `NSProcessInfo`) rather than from a
   setting. A stopped buffer keeps its frames and its span, so plugging back in resumes where it
   left off, and the tray row says which state stopped it.
+- 2026-12-10 — R5 landed: a live-context answer is not a record. The sidecar hands back
+  `live_source` (`window`, `seconds`, `refs` — one `live:<app>@<at_ms>` per frame it read) and
+  never writes the frames anywhere; `log_episodic` leaves a screen-derived turn out of the
+  episodic store; and the panel's Save button records those refs as the note's `source_refs`,
+  so a saved answer says which frames it came from.

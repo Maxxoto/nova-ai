@@ -586,6 +586,35 @@ class SidecarServer:
         """How many seconds of screen the frames cover."""
         return max(0, round((frames[-1].at_ms - frames[0].at_ms) / 1000))
 
+    @staticmethod
+    def _live_refs(frames: list[LiveFrame]) -> list[str]:
+        """The frames an answer used, named but not carried (R5).
+
+        ``live:<app>@<at_ms>`` is provenance, not data: it is what a saved note
+        records so the note can still say which frames it came from once the
+        buffer has moved on. The frame itself is never written anywhere, which
+        is why the ref has to be derivable from what the ask was handed.
+        """
+        return [
+            f"live:{frame.app.strip() or 'unknown app'}@{frame.at_ms}"
+            for frame in frames
+        ]
+
+    @classmethod
+    def _live_source_payload(cls, frames: list[LiveFrame]) -> dict[str, object]:
+        """What an answer hands back about the buffer it read, if it read one.
+
+        Empty for an ask with no live context: a capture-based answer must not
+        be given a provenance it never used.
+        """
+        if not frames:
+            return {}
+        return {
+            "window": cls._live_frame_label(frames),
+            "seconds": cls._live_frame_seconds(frames),
+            "refs": cls._live_refs(frames),
+        }
+
     @classmethod
     def _live_context_source(cls, frames: list[LiveFrame]) -> str:
         """The line an answer opens with: which window, how much of it was read.
@@ -1106,6 +1135,11 @@ class SidecarServer:
                         "draw_ops": self._draw_ops,
                         # R2: refused ops are counted, never drawn approximately.
                         "draw_ops_dropped": self._draw_ops_dropped,
+                        # R5: which frames the answer read, named but not
+                        # carried, so a saved note keeps its provenance.
+                        "live_source": self._live_source_payload(
+                            self._live_frames(params.live_context)
+                        ),
                         "aborted": False,
                     },
                 )

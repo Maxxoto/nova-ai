@@ -62,6 +62,9 @@ export type ResultPanelProps = {
   net: NetState;
   inflight?: boolean;
   answer?: string;
+  /** R5 of `docs/prd/live-companion.md`: the frames this answer was read
+     from, named but not carried — a save records them as provenance. */
+  liveRefs?: string[];
   transcript?: string;
   capture?: CaptureInfo;
   hotkeyLabel?: string;
@@ -87,6 +90,7 @@ export default function ResultPanel({
   net,
   inflight,
   answer,
+  liveRefs,
   transcript,
   capture,
   hotkeyLabel,
@@ -344,7 +348,11 @@ export default function ResultPanel({
           className="flex flex-col gap-2 border-t border-border px-3 py-2.5"
         >
           <div className="flex items-center justify-between gap-2">
-            <SaveMemoryButton answer={answer ?? ""} captureId={capture?.id} />
+            <SaveMemoryButton
+              answer={answer ?? ""}
+              captureId={capture?.id}
+              liveRefs={liveRefs}
+            />
             <div className="flex items-center gap-1.5">
               <ReadAloudButton reading={reading} onRead={startReading} onStop={stopReading} />
               {affordance ? (
