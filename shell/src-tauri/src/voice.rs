@@ -197,8 +197,27 @@ impl Recording {
 }
 
 pub fn transcribe(app: &tauri::AppHandle, samples: &[f32]) -> Result<String, String> {
+    transcribe_utterance(app, samples).map(|utterance| utterance.text)
+}
+
+/// The same pass with the engine's verdict attached, for the caller that has to
+/// decide what to do about it (`ask`): the words, the language they were
+/// decoded in, the log-probability whisper scored them at, and whether it gave
+/// up. An empty recording is `Ok` with empty text and no verdict, as before —
+/// it is not a failed decode, it is nothing to decode.
+pub fn transcribe_utterance(
+    app: &tauri::AppHandle,
+    samples: &[f32],
+) -> Result<Utterance, String> {
     if samples.is_empty() {
-        return Ok(String::new());
+        return Ok(Utterance {
+            text: String::new(),
+            language: None,
+            avg_logprob: None,
+            no_speech: 0.0,
+            gave_up: false,
+            wall_ms: 0.0,
+        });
     }
     let stt = settings::load(app).stt;
     transcribe_with_settings(&resolve_model_path(app)?, samples, &stt)
@@ -213,7 +232,7 @@ fn transcribe_with_settings(
     path: &std::path::Path,
     samples: &[f32],
     stt: &settings::SttSettings,
-) -> Result<String, String> {
+) -> Result<Utterance, String> {
     let decision = crate::stt_backend::decide_for_engine_with_flash(&stt.backend, &stt.flash_attn);
     transcribe_with_backend(path, samples, decision, stt.language())
 }
@@ -319,6 +338,126 @@ pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String
         decision,
         crate::stt_language::SttLanguage::Auto,
     )
+    .map(|utterance| utterance.text)
+}
+
+/// whisper.cpp's own bar for a decode it will not stand behind
+/// (`vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp:6083-6084`): a segment
+/// whose mean log-probability is under `LOGPROB_THOLD` *and* which is not
+/// silence (`no_speech < NO_SPEECH_THOLD`) has failed. whisper.cpp then
+/// retries at rising temperatures and, when every attempt fails, keeps the
+/// last one and returns success anyway. That is how `avg_logprobs = -5.05678`
+/// came back as the transcript `없는 뿜` and was sent to the model as a
+/// question.
+pub const LOGPROB_THOLD: f32 = -1.0;
+/// The other half of the same rule: above this, the segment is silence rather
+/// than a failed decode, and whisper prefers an empty result to a guess.
+pub const NO_SPEECH_THOLD: f32 = 0.6;
+
+/// One transcription: the words, and what the engine thought of them.
+///
+/// `transcribe` used to return the text alone, so a decode whisper had rated
+/// as garbage was indistinguishable from a good one — the engine's verdict was
+/// only ever visible on stderr, in C, as `failed due to avg_logprobs …`. This
+/// carries that verdict to the caller that decides whether to spend a question
+/// on it.
+#[derive(Debug, Clone)]
+pub struct Utterance {
+    /// The transcribed text, trimmed.
+    pub text: String,
+    /// The language the decode ran in (`en`, `nn`), as whisper names it.
+    /// `None` for a loader that reports nothing (Parakeet).
+    pub language: Option<String>,
+    /// whisper.cpp's `avg_logprobs`: the mean log-probability over the text
+    /// tokens of the *worst* segment. `None` when no text token was scored.
+    pub avg_logprob: Option<f32>,
+    /// The first segment's `no_speech_prob`.
+    pub no_speech: f32,
+    /// whisper's own failure rule, applied to this decode.
+    pub gave_up: bool,
+    /// Wall time of the decode, so the app's log can answer whether the GPU
+    /// path helps *here* and not only in a benchmark.
+    pub wall_ms: f64,
+}
+
+impl Utterance {
+    /// The one line the engine logs per transcription: what it ran in, what it
+    /// thought of it, and whether it stands behind the words.
+    pub fn line(&self) -> String {
+        format!(
+            "ruoxi: stt lang={} avg_logprob={} no_speech={:.2} chars={} gave_up={} wall={:.0}ms",
+            self.language.as_deref().unwrap_or("?"),
+            self.avg_logprob
+                .map(|logprob| format!("{logprob:.2}"))
+                .unwrap_or_else(|| "?".to_string()),
+            self.no_speech,
+            self.text.chars().count(),
+            self.gave_up,
+            self.wall_ms,
+        )
+    }
+
+    /// Whether this is worth asking a question with. A decode whisper gave up
+    /// on is not: the words are a guess, and a guess becomes a search query, a
+    /// paid completion and something read aloud.
+    pub fn usable(&self) -> bool {
+        !self.text.is_empty() && !self.gave_up
+    }
+}
+
+/// Mean log-probability over the tokens whisper scored, mirroring
+/// `whisper_sequence_score`
+/// (`vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp:6711-6722`): the sum
+/// runs over `tokens[0..result_len]`, where `result_len` is the index of the
+/// last *text* token — one whose id is below `token_beg` — plus one. Special
+/// and timestamp tokens after it are not part of the average.
+pub fn mean_logprob(tokens: &[(i32, f32)], token_beg: i32) -> Option<f32> {
+    let result_len = tokens
+        .iter()
+        .rposition(|(id, _)| *id < token_beg)
+        .map(|index| index + 1)?;
+    if result_len == 0 {
+        return None;
+    }
+    let sum: f32 = tokens[..result_len].iter().map(|(_, plog)| *plog).sum();
+    Some(sum / result_len as f32)
+}
+
+/// whisper's failure rule, in one place: under the log-probability threshold
+/// and not silence, so a quiet take and a bad decode are told apart instead of
+/// both being called "no speech".
+pub fn gave_up(avg_logprob: Option<f32>, no_speech: f32) -> bool {
+    matches!(
+        avg_logprob,
+        Some(logprob) if logprob < LOGPROB_THOLD && no_speech < NO_SPEECH_THOLD
+    )
+}
+
+/// The language a decode id names, as whisper spells it (`nn`, `en`). The id is
+/// whisper's own index into its language table; `whisper_lang_str` is a table
+/// lookup, so this needs no model.
+pub fn language_name(id: i32) -> Option<String> {
+    if id < 0 {
+        return None;
+    }
+    unsafe {
+        let name = whisper_rs_sys::whisper_lang_str(id);
+        if name.is_null() {
+            None
+        } else {
+            Some(std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned())
+        }
+    }
+}
+
+/// Root-mean-square of a take: the one number that separates "the microphone
+/// heard nothing" from "the model misheard something", which a 1.7 s clip at a
+/// log-probability of -5.06 cannot do on its own.
+pub fn rms(samples: &[f32]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
 }
 
 /// The one path both entry points take: the backend was resolved before the
@@ -334,7 +473,7 @@ pub fn transcribe_with_backend(
     samples: &[f32],
     decision: crate::stt_backend::Decision,
     language: crate::stt_language::SttLanguage,
-) -> Result<String, String> {
+) -> Result<Utterance, String> {
     // Both halves of the graph come from the decision: the backend above it
     // and, since RFC-0013 §9 R6, `stt_flash_attn` too. A profile that says
     // nothing gets `RECORDED_FLASH_ATTN`, which is what every profile decoded
@@ -360,7 +499,7 @@ pub fn transcribe_with_flash_attn(
     decision: crate::stt_backend::Decision,
     flash_attn: bool,
     language: crate::stt_language::SttLanguage,
-) -> Result<String, String> {
+) -> Result<Utterance, String> {
     // R3: the language is checked against the model before the model is
     // touched, so a pair that cannot work transcribes nothing instead of
     // producing a confident transcript in the wrong language.
@@ -372,7 +511,21 @@ pub fn transcribe_with_flash_attn(
         if flash_attn {
             eprintln!("ruoxi: flash attention is a whisper parameter; parakeet ignores it");
         }
-        return transcribe_parakeet(path, samples, backend);
+        let started = std::time::Instant::now();
+        let text = transcribe_parakeet(path, samples, backend)?;
+        // Parakeet's library reports no log-probability and no detected
+        // language, so there is no verdict to attach and none is invented: the
+        // fields say `?` and the gate below cannot call it a bad decode.
+        let utterance = Utterance {
+            text,
+            language: None,
+            avg_logprob: None,
+            no_speech: 0.0,
+            gave_up: false,
+            wall_ms: started.elapsed().as_secs_f64() * 1000.0,
+        };
+        eprintln!("{}", utterance.line());
+        return Ok(utterance);
     }
     transcribe_whisper(path, samples, backend, flash_attn, language)
 }
@@ -396,7 +549,8 @@ fn transcribe_whisper(
     backend: crate::stt_backend::SttBackend,
     flash_attn: bool,
     language: crate::stt_language::SttLanguage,
-) -> Result<String, String> {
+) -> Result<Utterance, String> {
+    let started = std::time::Instant::now();
     // The decoder parameters are built — and the language set — before the
     // model loads: a load that fails still says which language the engine was
     // handed, the same reason the backend line precedes the device
@@ -429,20 +583,52 @@ fn transcribe_whisper(
         params,
     )
     .map_err(|e| format!("load whisper model: {e}"))?;
+    let token_beg = context.token_beg();
     let mut state = context.create_state().map_err(|e| format!("whisper state: {e}"))?;
     state
         .full(full, samples)
         .map_err(|e| format!("transcription failed: {e}"))?;
+
+    // The engine's own verdict, read back after the decode. `full` returns Ok
+    // whether or not every temperature attempt failed: whisper.cpp keeps the
+    // last attempt and reports success, so the only place the verdict exists is
+    // here — in the token log-probabilities it scored — or in its C log, which
+    // nothing in the app reads.
     let segments = state.full_n_segments();
     let mut text = String::new();
+    let mut no_speech = 0.0f32;
+    let mut worst: Option<f32> = None;
     for index in 0..segments {
-        if let Some(segment) = state.get_segment(index) {
-            if let Ok(text_part) = segment.to_str() {
-                text.push_str(text_part);
-            }
+        let Some(segment) = state.get_segment(index) else {
+            continue;
+        };
+        if let Ok(text_part) = segment.to_str() {
+            text.push_str(text_part);
+        }
+        if index == 0 {
+            no_speech = segment.no_speech_probability();
+        }
+        let tokens: Vec<(i32, f32)> = (0..segment.n_tokens())
+            .filter_map(|index| segment.get_token(index))
+            .map(|token| (token.token_id(), token.token_data().plog))
+            .collect();
+        // Per segment, because that is the unit whisper scores; the worst one
+        // decides, because one abandoned window in a long take is still a
+        // transcript nobody should trust.
+        if let Some(logprob) = mean_logprob(&tokens, token_beg) {
+            worst = Some(worst.map_or(logprob, |current| current.min(logprob)));
         }
     }
-    Ok(text.trim().to_string())
+    let utterance = Utterance {
+        text: text.trim().to_string(),
+        language: language_name(state.full_lang_id_from_state()),
+        avg_logprob: worst,
+        no_speech,
+        gave_up: gave_up(worst, no_speech),
+        wall_ms: started.elapsed().as_secs_f64() * 1000.0,
+    };
+    eprintln!("{}", utterance.line());
+    Ok(utterance)
 }
 
 pub(crate) fn resolve_model_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -905,6 +1091,173 @@ mod tests {
             build.contains("cargo:rustc-link-lib=static=ggml-metal"),
             "the vendored engine no longer links ggml-metal statically"
         );
+    }
+
+    /// The defect these tests exist for, taken from one real run: a 1.7 s take
+    /// decoded as `없는 뿜`, whisper logged `auto-detected language: nn
+    /// (p = 0.380571)`, six temperature attempts each `failed due to
+    /// avg_logprobs … < -1.00000`, kept the last one at `avg_logprobs =
+    /// -5.05678`, and the app asked a question with it.
+    ///
+    /// The average is whisper's own: `whisper_sequence_score` sums
+    /// `tokens[0..result_len]` — up to and including the last *text* token —
+    /// and divides by that count, so the special and timestamp tokens after it
+    /// are not part of the average. Reading it any other way would move the
+    /// threshold under whisper's own feet.
+    #[test]
+    fn mean_logprob_mirrors_whisper_sequence_score() {
+        // `token_beg` is <|startoftranscript|>; everything at or above it is
+        // special. The first is forced (`plog` ~ 0) and is counted, exactly as
+        // whisper counts it in the prefix.
+        let token_beg = 50_257;
+        let tokens = vec![
+            (token_beg, 0.0),
+            (220, -0.5),
+            (1_031, -0.7),
+            (token_beg + 1, -9.0), // [_TT_100], after the last text token
+            (token_beg + 2, -9.0), // [_EOT_]
+        ];
+        let scored = mean_logprob(&tokens, token_beg).expect("three scored tokens");
+        assert!(
+            (scored - (-0.4)).abs() < 1e-6,
+            "(0.0 - 0.5 - 0.7) / 3, the specials after the last text token excluded: {scored}"
+        );
+
+        // No text token at all: nothing was decoded, which is not a bad score.
+        assert_eq!(mean_logprob(&[(token_beg, 0.0)], token_beg), None);
+        assert_eq!(mean_logprob(&[], token_beg), None);
+    }
+
+    /// whisper's failure rule is a conjunction: under the log-probability
+    /// threshold **and** not silence. Both halves are load-bearing — a quiet
+    /// take must not be reported as a bad decode, and a bad decode must not be
+    /// reported as silence, because the two need different words in front of a
+    /// person.
+    #[test]
+    fn gave_up_applies_whispers_own_rule() {
+        // The real run: avg_logprobs -5.05678, no_speech_prob 0.00000.
+        assert!(gave_up(Some(-5.05678), 0.0));
+        assert!(gave_up(Some(LOGPROB_THOLD - 0.01), 0.0));
+        // A decode whisper would stand behind.
+        assert!(!gave_up(Some(-0.42), 0.0));
+        assert!(!gave_up(Some(LOGPROB_THOLD), 0.0), "the threshold is not failed by equality");
+        // Silence: the model is right to produce nothing, and whispering it
+        // into a question is not the same failure.
+        assert!(!gave_up(Some(-5.06), NO_SPEECH_THOLD));
+        assert!(!gave_up(Some(-5.06), 0.95));
+        assert!(!gave_up(None, 0.0), "nothing decoded is empty text, not a bad decode");
+    }
+
+    /// The engine's verdict reaches the app's own log, in one line, with the
+    /// language and the score that decided it — the three things that were only
+    /// ever visible in whisper's C log.
+    #[test]
+    fn the_utterance_line_names_the_verdict() {
+        let utterance = Utterance {
+            text: "없는 뿜".to_string(),
+            language: Some("nn".to_string()),
+            avg_logprob: Some(-5.05678),
+            no_speech: 0.0,
+            gave_up: true,
+            wall_ms: 812.4,
+        };
+        let line = utterance.line();
+        assert_eq!(line.lines().count(), 1, "one line, got {line:?}");
+        assert!(line.starts_with("ruoxi: stt "), "got {line:?}");
+        assert!(line.contains("lang=nn"), "got {line:?}");
+        assert!(line.contains("avg_logprob=-5.06"), "got {line:?}");
+        assert!(line.contains("gave_up=true"), "got {line:?}");
+        assert!(line.contains("chars=4"), "the four characters it decoded, got {line:?}");
+        assert!(line.contains("wall=812ms"), "got {line:?}");
+
+        // A loader that reports nothing says so instead of inventing a score.
+        let parakeet = Utterance {
+            text: "hello".to_string(),
+            language: None,
+            avg_logprob: None,
+            no_speech: 0.0,
+            gave_up: false,
+            wall_ms: 90.0,
+        };
+        let line = parakeet.line();
+        assert!(line.contains("lang=?"), "got {line:?}");
+        assert!(line.contains("avg_logprob=?"), "got {line:?}");
+        assert!(line.contains("gave_up=false"), "got {line:?}");
+        assert!(
+            line.contains("chars=5"),
+            "a decode with no score still says how much text it produced, got {line:?}"
+        );
+    }
+
+    /// The gate the app now applies before it spends a question on a take: a
+    /// decode the engine gave up on is not usable, and an empty transcript is
+    /// not either — but a good decode is, so the gate does not swallow a real
+    /// question.
+    #[test]
+    fn usable_refuses_a_decode_the_engine_gave_up_on() {
+        let good = Utterance {
+            text: "what is this".to_string(),
+            language: Some("en".to_string()),
+            avg_logprob: Some(-0.31),
+            no_speech: 0.0,
+            gave_up: false,
+            wall_ms: 640.0,
+        };
+        assert!(good.usable());
+
+        let gave_up_on = Utterance {
+            text: "없는 뿜".to_string(),
+            gave_up: true,
+            ..good.clone()
+        };
+        assert!(!gave_up_on.usable(), "a guess is not a question");
+
+        let empty = Utterance {
+            text: String::new(),
+            ..good
+        };
+        assert!(!empty.usable(), "nothing decoded is nothing to ask");
+    }
+
+    /// The language a decode ran in is on the app's log now, so `nn` is
+    /// visible without reading whisper's C log. The name comes from whisper's
+    /// own table, so it cannot drift from the ids the decode reports.
+    #[test]
+    fn the_detected_language_is_named_by_whisper() {
+        let en = unsafe {
+            whisper_rs_sys::whisper_lang_id(c"en".as_ptr())
+        };
+        assert_eq!(language_name(en).as_deref(), Some("en"));
+        let nn = unsafe {
+            whisper_rs_sys::whisper_lang_id(c"nn".as_ptr())
+        };
+        assert_eq!(
+            language_name(nn).as_deref(),
+            Some("nn"),
+            "the language of the run that prompted this"
+        );
+        assert_eq!(language_name(-1), None, "an unset id is not a language");
+        assert_eq!(language_name(9_999), None, "an id off the table is not one either");
+    }
+
+    /// The audio-level signal that was missing: the engine's score says the
+    /// words are wrong, and only the level says whether the microphone was the
+    /// reason. `SPEECH_RMS` is the same floor the hands-free stop rule uses, so
+    /// "quiet take" means one thing in the app.
+    #[test]
+    fn rms_separates_a_quiet_take_from_speech() {
+        assert_eq!(rms(&[]), 0.0);
+        assert_eq!(rms(&[0.0; 4_800]), 0.0, "digital silence is zero, not a floor");
+
+        let quiet: Vec<f32> = (0..4_800)
+            .map(|i| 0.004 * ((i as f32) * 0.1).sin())
+            .collect();
+        let speech: Vec<f32> = (0..4_800)
+            .map(|i| 0.2 * ((i as f32) * 0.1).sin())
+            .collect();
+        assert!(rms(&quiet) < SPEECH_RMS, "a quiet take reads as quiet");
+        assert!(rms(&speech) >= SPEECH_RMS, "speech clears the floor the app already uses");
+        assert!(rms(&speech) > rms(&quiet) * 10.0, "the two are not the same number");
     }
 }
 
