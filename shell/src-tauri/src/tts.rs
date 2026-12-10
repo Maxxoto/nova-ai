@@ -16,18 +16,42 @@ pub fn tts_save_rate(app: tauri::AppHandle, rate: f64) -> Result<(), String> {
 
 /// Writes `tts.backend` and moves the already-loaded engine to it, so the
 /// device is reversible without a rebuild or a restart (RFC-0014 §4.5, §5).
+///
+/// The engine moves first and the file is written afterwards, with the backend
+/// the engine actually landed on: a `metal` reload that fails speaks on the CPU
+/// and records `cpu`, instead of returning an error with a profile that names a
+/// device the process is not on (PR #108 review, findings 3 and 4).
 #[tauri::command]
 pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<(), String> {
     if !matches!(backend.as_str(), "metal" | "cpu") {
         return Err(format!("unknown backend: {backend}"));
     }
+    let (decision, provider) = match KOKORO.get() {
+        Some(engine) => {
+            let requested = crate::tts_backend::resolve(&backend);
+            // A session rebuild is a blocking load — 2.7 s for CoreML on the
+            // machine `tts_bench` measured — so it runs off the async worker
+            // rather than stalling it, the way synthesis already does.
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::tts_backend::settle_after_move(requested, |device| {
+                    engine.reload_on_device(device)
+                })
+                .map(|landed| (landed, engine.backend().provider))
+            })
+            .await
+            .map_err(|e| format!("tts backend switch task: {e}"))??
+        }
+        // Nothing is loaded yet, so there is no engine to move: the choice is
+        // recorded and the first load reads it, which is the path that already
+        // logs the line and already falls back to the CPU.
+        None => (crate::tts_backend::resolve(&backend), String::new()),
+    };
+
     let mut current = crate::settings::load(&app);
-    current.tts.backend = backend;
+    current.tts.backend = decision.backend.name().to_string();
     crate::settings::save(&app, &current)?;
-    let decision = crate::tts_backend::resolve(&current.tts.backend);
-    if let Some(engine) = KOKORO.get() {
-        engine.reload_on_device(decision.device())?;
-        let provider = engine.backend().provider;
+
+    if !provider.is_empty() {
         eprintln!("{}", decision.line(&provider));
         if let Ok(mut slot) = LOADED_PROVIDER.lock() {
             *slot = Some(provider);

@@ -106,6 +106,43 @@ impl Decision {
     }
 }
 
+/// Runs a device move and answers the decision the profile should record.
+///
+/// The load path resolves `tts.backend` once and calls [`Decision::landed`]
+/// when the provider it asked for by name will not register; moving a live
+/// engine has the same failure and needs the same answer, which is why the
+/// rule lives here instead of in the command. `move_to` is the engine's own
+/// `reload_on_device`, injected so the fallback is provable without a model:
+///
+/// - the move works → the request is what gets saved;
+/// - a `metal` move fails → the CPU is tried, and *its* decision is what gets
+///   saved, so the setting cannot name a device the engine is not on;
+/// - nothing lands (a `cpu` move failed, or the fallback failed too) → the
+///   error comes back and the caller saves nothing, because there is nothing
+///   true to write.
+///
+/// A failed `reload_on_device` leaves the engine without a session — upstream
+/// drops the old one before building the new one — so the caller must not
+/// treat this as a setting-only failure.
+pub fn settle_after_move(
+    requested: Decision,
+    mut move_to: impl FnMut(Device) -> Result<(), String>,
+) -> Result<Decision, String> {
+    match move_to(requested.device()) {
+        Ok(()) => Ok(requested),
+        Err(e) => {
+            let fallback = requested.landed(Some(e.clone()));
+            if fallback.backend == requested.backend {
+                return Err(e);
+            }
+            match move_to(fallback.device()) {
+                Ok(()) => Ok(fallback),
+                Err(second) => Err(format!("{e} (CPU fallback also failed: {second})")),
+            }
+        }
+    }
+}
+
 /// Resolves the `tts.backend` setting to the device the engine is asked for.
 ///
 /// - `metal` asks for the CoreML provider (the default).
@@ -222,6 +259,69 @@ mod tests {
             kokoro_micro::device::compiled_gpu_providers().contains(&"CoreMLExecutionProvider"),
             "the `metal` feature must register CoreML, or `Device::Gpu` fails on macOS"
         );
+    }
+
+    /// R3, moving a live engine from Settings: the profile records the device
+    /// the move actually landed on, not the one it asked for — a `metal` move
+    /// that fails must not leave the setting claiming a device the engine is
+    /// not on.
+    #[test]
+    fn a_metal_move_that_fails_lands_on_the_cpu_and_is_what_gets_saved() {
+        let mut asked = Vec::new();
+        let landed = settle_after_move(resolve("metal"), |device| {
+            asked.push(device);
+            if device == kokoro_micro::Device::Gpu {
+                return Err("register CoreMLExecutionProvider: no such provider".to_string());
+            }
+            Ok(())
+        })
+        .expect("the CPU still answers when the GPU does not");
+        assert_eq!(
+            asked,
+            vec![kokoro_micro::Device::Gpu, kokoro_micro::Device::Cpu],
+            "the request was tried, and the fallback after it"
+        );
+        assert_eq!(
+            landed.backend, TtsBackend::Cpu,
+            "what gets saved is the device the engine landed on"
+        );
+        assert_eq!(
+            landed.reason,
+            "requested metal, but the provider would not load"
+        );
+    }
+
+    #[test]
+    fn a_move_that_nowhere_lands_answers_the_error_and_nothing_is_saved() {
+        let mut asked = Vec::new();
+        let both_failed = settle_after_move(resolve("metal"), |device| {
+            asked.push(device);
+            Err(format!("cannot move to {device:?}"))
+        });
+        let message = both_failed.expect_err("with no session the move has not happened");
+        assert!(
+            message.contains("cannot move to Gpu") && message.contains("CPU fallback also failed"),
+            "the error names both attempts, so the log explains the silence: {message}"
+        );
+        assert_eq!(asked.len(), 2, "both attempts were made");
+
+        let mut asked = Vec::new();
+        let cpu_failed = settle_after_move(resolve("cpu"), |device| {
+            asked.push(device);
+            Err("cpu session would not build".to_string())
+        });
+        assert!(cpu_failed.is_err());
+        assert_eq!(
+            asked,
+            vec![kokoro_micro::Device::Cpu],
+            "there is nothing below the CPU to fall back to"
+        );
+    }
+
+    #[test]
+    fn a_move_that_works_saves_the_backend_that_was_asked_for() {
+        let landed = settle_after_move(resolve("metal"), |_| Ok(())).expect("metal answered");
+        assert_eq!(landed, resolve("metal"));
     }
 
     #[test]
