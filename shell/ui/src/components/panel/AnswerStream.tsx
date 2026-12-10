@@ -4,7 +4,7 @@ import ContextRow, { SCOPE_LABELS } from "./ContextRow";
 import PanelBanner from "./PanelBanner";
 import PttPill from "./PttPill";
 import ToolStepIndicator from "./ToolStepIndicator";
-import type { CaptureInfo, NetState, PanelState } from "./types";
+import type { CaptureInfo, ContextRowInfo, NetState, PanelState } from "./types";
 
 /** Renders the answer's inline markdown (**bold**) as real <strong> runs. */
 function renderInline(text: string): ReactNode[] {
@@ -74,6 +74,7 @@ export default function AnswerStream({
   answer,
   transcript,
   capture,
+  contextRow,
   net,
   hotkeyLabel = "⌥⇧V",
   onPttStart,
@@ -85,6 +86,10 @@ export default function AnswerStream({
   answer?: string;
   transcript?: string;
   capture?: CaptureInfo;
+  /** R6 of `docs/prd/live-companion.md`: the live-context row the shell named
+     for this answer. It takes the context row's place; a capture answer keeps
+     the capture row. */
+  contextRow?: ContextRowInfo;
   net: NetState;
   hotkeyLabel?: string;
   onPttStart?: () => void;
@@ -101,7 +106,9 @@ export default function AnswerStream({
   }
   if (state === "degraded") return <PanelBanner kind="degraded" />;
 
-  const context = capture ? (
+  const context = contextRow ? (
+    <ContextRow live={contextRow} />
+  ) : capture ? (
     <ContextRow scope={capture.scope} width={capture.width} height={capture.height} />
   ) : null;
 

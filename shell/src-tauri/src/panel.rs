@@ -31,6 +31,51 @@ pub fn is_visible() -> bool {
     PANEL_VISIBLE.load(Ordering::Relaxed)
 }
 
+// --- The context row (live context) ----------------------------------------
+//
+// R6 of `docs/prd/live-companion.md`. The panel's row says what the answer was
+// read from: an aimed capture shows its scope and pixel size, and an answer
+// read from the live buffer shows the window the buffer held and how many
+// seconds of it were used. The shell composes the live row because it is the
+// only side that holds the buffer; the panel draws the words it is handed.
+
+/// The panel's context row for a live answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelContextRow {
+    /// `Terminal — "make test" — last 8 s`, or `Terminal — the current frame`
+    /// when the buffer held one frame.
+    pub label: String,
+    /// Always true: the row exists only for a live answer, and the panel draws
+    /// it in place of the capture row.
+    pub live: bool,
+}
+
+impl PanelContextRow {
+    /// The same row as the `panel:complete` payload carries it.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "live": self.live, "label": self.label })
+    }
+}
+
+/// The row a live answer shows (R6): the window the buffer held, and the span
+/// the answer read. `window` is the sidecar's own label for the newest frame
+/// (`Terminal — "make test"`), so the row and the answer's opening line name
+/// the same window; a window the shell could not read is named as the buffer
+/// rather than as an app that was never there.
+pub fn live_context_row(window: &str, seconds: u64) -> PanelContextRow {
+    let window = window.trim();
+    let window = if window.is_empty() { "live context" } else { window };
+    let span = if seconds > 0 {
+        format!("last {seconds} s")
+    } else {
+        "the current frame".to_string()
+    };
+    PanelContextRow {
+        label: format!("{window} — {span}"),
+        live: true,
+    }
+}
+
 // --- Placement (mini mode + panel placement) -------------------------------
 //
 // Pure geometry only — no ObjC — so the placement contract is unit-testable.
@@ -980,6 +1025,35 @@ mod tests {
     const VIS: Rect = (0.0, 0.0, 1920.0, 1080.0);
     const WIN: (f64, f64) = (PANEL_W, PANEL_H);
     const CENTRED: (f64, f64) = (748.0, 300.0);
+
+    #[test]
+    fn panel_context_row_names_live_context() {
+        // R6 of `docs/prd/live-companion.md`: an answer read from the live
+        // buffer names the window and the seconds it used, in the panel's
+        // context row — in place of the capture row an aimed capture draws.
+        let row = live_context_row("Terminal — \"make test\"", 8);
+        assert!(row.live, "the row has to say it is live context: {row:?}");
+        assert_eq!(row.label, "Terminal — \"make test\" — last 8 s");
+        assert_eq!(
+            row.to_json(),
+            serde_json::json!({ "live": true, "label": "Terminal — \"make test\" — last 8 s" }),
+            "the panel reads the row off the complete event, not off the capture"
+        );
+
+        // One held frame has no span to report: the row says that instead of
+        // claiming a second of screen it never held.
+        assert_eq!(
+            live_context_row("Terminal", 0).label,
+            "Terminal — the current frame"
+        );
+
+        // A frame whose window the shell could not name is still live context;
+        // the row names the buffer rather than inventing an app.
+        assert_eq!(
+            live_context_row("   ", 40).label,
+            "live context — last 40 s"
+        );
+    }
 
     #[test]
     fn fixed_anchor_grid_covers_all_nine_cells() {

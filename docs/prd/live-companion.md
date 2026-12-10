@@ -88,9 +88,10 @@ the memory store gains meeting notes and sessions as first-class sources.
   · evidence: docs/evidence/2026-12-10/live-companion/R5.md
   - Serves: context that becomes a permanent record without being asked.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k nothing_is_remembered_unless_asked` → `1 passed`
-- [ ] R6 — While the panel answers from live context, it shall say so in the
+- [x] R6 — While the panel answers from live context, it shall say so in the
   panel's context row (window name, seconds) instead of the capture chip it shows
   today.
+  · evidence: docs/evidence/2026-12-10/live-companion/R6.md
   - Serves: an answer whose provenance is invisible.
   - Gate: `cd shell/src-tauri && cargo test --lib panel_context_row_names_live_context` → `1 passed`
 - [ ] R7 — The PRD shall show the panel answering from live context.
@@ -148,3 +149,8 @@ lands.
   never writes the frames anywhere; `log_episodic` leaves a screen-derived turn out of the
   episodic store; and the panel's Save button records those refs as the note's `source_refs`,
   so a saved answer says which frames it came from.
+- 2026-12-10 — R6 landed: the panel's context row names live context. The shell
+  composes the row from the answer's own `live_source` (`panel::live_context_row`:
+  `Terminal — "make test" — last 8 s`), ships it on `panel:complete`, and the panel
+  draws it in place of the capture row — marked live, cleared when the next
+  question starts. A capture answer keeps the row it always had.

@@ -13,8 +13,8 @@ import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
-import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState } from "./components/panel/types";
+import { isContextRowInfo, isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, ContextRowInfo, NetState, PanelState } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -36,7 +36,13 @@ type CapturePayload = {
 };
 type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
-type CompletePayload = { answer: string; live_source?: { refs?: string[] } };
+type CompletePayload = {
+  answer: string;
+  live_source?: { refs?: string[] };
+  /* R6 of `docs/prd/live-companion.md`: the row the shell named for an answer
+     read from the live buffer, or absent for a capture answer. */
+  context_row?: { live?: boolean; label?: string };
+};
 type ErrorPayload = { message: string };
 
 function formatHHMM(atMs: number): string {
@@ -254,6 +260,10 @@ export default function App() {
   const [liveRefs, setLiveRefs] = useState<string[]>([]);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
+  /* R6 of `docs/prd/live-companion.md`: the context row for the answer the
+     shell read from the live buffer. The shell composes the words; the panel
+     draws them in place of the capture row. */
+  const [liveContextRow, setLiveContextRow] = useState<ContextRowInfo | undefined>(undefined);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
@@ -300,6 +310,17 @@ export default function App() {
       width: parseDimension(params.get("w"), dim.width),
       height: parseDimension(params.get("h"), dim.height),
     };
+  })();
+  /* Dev QA (`?live=Terminal&secs=40`): the panel answering from live context,
+     so the row can be captured without a live buffer (R6 of
+     `docs/prd/live-companion.md`). The shell composes this row in the app —
+     `panel::live_context_row` — and this only names one for the gallery. */
+  const panelViewContextRow: ContextRowInfo | undefined = (() => {
+    const live = params.get("live");
+    if (!live || !live.trim()) return undefined;
+    const secs = parseDimension(params.get("secs"), 40);
+    const span = secs > 0 ? `last ${secs} s` : "the current frame";
+    return { live: true, label: `${live.trim()} — ${span}` };
   })();
 
   useEffect(() => {
@@ -385,6 +406,7 @@ export default function App() {
       track(
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
+          setLiveContextRow(undefined);
           setLiveState("transcribing");
         }),
       );
@@ -401,6 +423,7 @@ export default function App() {
           });
           setLiveAnswer("");
           setLiveTranscript("");
+          setLiveContextRow(undefined);
           lastSpokenQuestionRef.current = "";
           setLiveState("ask");
         }),
@@ -409,6 +432,7 @@ export default function App() {
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
           setLiveTranscript("");
+          setLiveContextRow(undefined);
           lastSpokenQuestionRef.current = "";
           setLiveState("listening");
         }),
@@ -436,6 +460,7 @@ export default function App() {
         await listenTauri<CompletePayload>("panel:complete", (p) => {
           setLiveAnswer(p.answer);
           setLiveRefs(p.live_source?.refs ?? []);
+          setLiveContextRow(isContextRowInfo(p.context_row) ? p.context_row : undefined);
           setLiveState("complete");
         }),
       );
@@ -583,7 +608,10 @@ export default function App() {
           answer={isTauri ? liveAnswer : DEMO_ANSWER}
           liveRefs={isTauri ? liveRefs : undefined}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
-          capture={isTauri ? liveCapture : panelViewCapture}
+          /* A live answer has no capture behind it, so the demo view must not
+             hand the panel one either: R6's row replaces the capture chip. */
+          capture={isTauri ? liveCapture : panelViewContextRow ? undefined : panelViewCapture}
+          contextRow={isTauri ? liveContextRow : panelViewContextRow}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}

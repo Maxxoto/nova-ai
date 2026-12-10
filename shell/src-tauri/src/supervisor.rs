@@ -242,11 +242,16 @@ async fn stream_ask(
                     answer,
                     draw_ops,
                     live_refs,
+                    context_row,
                 } => {
                     emit(
                         app,
                         "panel:complete",
-                        serde_json::json!({ "answer": answer, "live_source": { "refs": live_refs } }),
+                        serde_json::json!({
+                            "answer": answer,
+                            "live_source": { "refs": live_refs },
+                            "context_row": context_row.map(|row| row.to_json()),
+                        }),
                     );
                     // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
                     // is handed the drawing too, so a label is named in the order
@@ -290,11 +295,14 @@ enum AskSignal {
     ///
     /// `live_refs` is who the answer read (R5 of `docs/prd/live-companion.md`):
     /// the frames it was grounded in, named but never carried, so the panel can
-    /// hand them to a save and the note keeps its provenance.
+    /// hand them to a save and the note keeps its provenance. `context_row` is
+    /// the row that same answer shows (R6): the window and the seconds the
+    /// answer used, in place of the capture row.
     Complete {
         answer: String,
         draw_ops: Vec<crate::annotations::DrawOp>,
         live_refs: Vec<String>,
+        context_row: Option<crate::panel::PanelContextRow>,
     },
     Failed(String),
     Ignored,
@@ -331,10 +339,24 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                         .collect()
                 })
                 .unwrap_or_default();
+            // R6 of `docs/prd/live-companion.md`: the same source names the
+            // panel's context row. An answer with no live source carries no
+            // row, and the panel keeps the capture row it already draws.
+            let context_row = result
+                .pointer("/live_source/window")
+                .and_then(Value::as_str)
+                .map(|window| {
+                    let seconds = result
+                        .pointer("/live_source/seconds")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    crate::panel::live_context_row(window, seconds)
+                });
             return AskSignal::Complete {
                 answer: answer.to_string(),
                 draw_ops,
                 live_refs,
+                context_row,
             };
         }
         let message = value
@@ -642,6 +664,7 @@ mod tests {
                 answer: "done".to_string(),
                 draw_ops: Vec::new(),
                 live_refs: Vec::new(),
+                context_row: None,
             }
         );
         // R7: the answer's drawing arrives with it, in the order the sidecar
@@ -678,12 +701,28 @@ mod tests {
             live_refs,
             vec!["live:Terminal@1000".to_string(), "live:Terminal@3000".to_string()]
         );
-        // A capture-based answer claims no live source at all.
+        // R6: the same payload names the panel's context row for that answer,
+        // so the panel says which window and how long instead of drawing a
+        // capture it never had.
+        let AskSignal::Complete { context_row, .. } = classify_ask_line(live, 7) else {
+            panic!("a result is a complete answer");
+        };
+        let row = context_row.expect("a live answer carries a context row");
+        assert!(row.live, "the row has to say it is live context");
+        assert_eq!(row.label, "Terminal — \"make test\" — last 4 s");
+        // A capture-based answer claims no live source at all — and no row, so
+        // the panel keeps its own capture row.
         let plain = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"captured","live_source":{}}}"#;
-        let AskSignal::Complete { live_refs, .. } = classify_ask_line(plain, 7) else {
+        let AskSignal::Complete {
+            live_refs,
+            context_row,
+            ..
+        } = classify_ask_line(plain, 7)
+        else {
             panic!("a result is a complete answer");
         };
         assert!(live_refs.is_empty());
+        assert!(context_row.is_none(), "a capture answer was given a live row");
     }
 
     #[test]

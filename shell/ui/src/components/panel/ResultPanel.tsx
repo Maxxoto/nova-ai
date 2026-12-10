@@ -8,7 +8,7 @@ import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
-import type { CaptureInfo, NetState, PanelState } from "./types";
+import type { CaptureInfo, ContextRowInfo, NetState, PanelState } from "./types";
 
 /** What the shell may offer for a finished answer — `insert::WriteAffordance`
     (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
@@ -65,6 +65,9 @@ export type ResultPanelProps = {
   /** R5 of `docs/prd/live-companion.md`: the frames this answer was read
      from, named but not carried — a save records them as provenance. */
   liveRefs?: string[];
+  /** R6 of `docs/prd/live-companion.md`: the live-context row the shell named
+     for this answer — the window and the seconds it used. */
+  contextRow?: ContextRowInfo;
   transcript?: string;
   capture?: CaptureInfo;
   hotkeyLabel?: string;
@@ -93,6 +96,7 @@ export default function ResultPanel({
   liveRefs,
   transcript,
   capture,
+  contextRow,
   hotkeyLabel,
   reducedMotion,
   meeting,
@@ -325,6 +329,7 @@ export default function ResultPanel({
           answer={answer}
           transcript={transcript}
           capture={capture}
+          contextRow={contextRow}
           net={net}
           hotkeyLabel={hotkeyLabel}
           onPttStart={onPttStart}
