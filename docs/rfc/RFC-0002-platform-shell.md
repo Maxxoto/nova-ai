@@ -1,6 +1,6 @@
 # RFC-0002 — Platform Shell & Lifecycle (Tauri 2)
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-12-10) — the Tauri 2 shell, tray, panel, supervisor and lifecycle shipped in [#6](https://github.com/Maxxoto/nova-ai/pull/6), with the clean-checkout build in [#24](https://github.com/Maxxoto/nova-ai/pull/24) and the login item in [#39](https://github.com/Maxxoto/nova-ai/pull/39); **not** covered: signing and notarization (`sign-and-notarize-builds`, blocked) and `honour-the-default-scope` (open, proposed in [#91](https://github.com/Maxxoto/nova-ai/pull/91))
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)
