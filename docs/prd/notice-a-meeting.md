@@ -78,12 +78,13 @@ Make detection produce a decision and recording produce a visible state:
 
 ## 3. Requirements
 
-- [ ] R1 — When the window rules match a meeting and no meeting is recording,
+- [x] R1 — When the window rules match a meeting and no meeting is recording,
   the app shall show a prompt above all windows with the matched title and the
   actions **Record** and **Not now**, and shall start nothing until Record is
   chosen.
   - Serves: "the app never asks".
   - Gate: `cd shell/src-tauri && cargo test --lib a_match_offers_a_prompt_and_starts_nothing` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R1.md
 - [ ] R2 — While a meeting records, the app shall show an indicator that names
   the meeting, counts the elapsed time and offers **Stop**, above full-screen
   apps and without taking keyboard focus.
@@ -141,3 +142,6 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
 
 - 2026-12-10 — PRD written from the gap the README states: a tray menu item is
   the only sign that a meeting is being recorded, and nothing asks first.
+- 2026-12-10 — R1: a match now raises a prompt above every window with the
+  matched title, Record and Not now; the offer opens no microphone, and Record
+  is the only path to a start (`meeting_notice`).

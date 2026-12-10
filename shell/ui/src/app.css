@@ -1362,3 +1362,29 @@ html.overlay-view body {
 .dark .app-tag-ok {
   background: transparent;
 }
+
+/* ------------------------------------------------------------------ */
+/* Meeting prompt (R1 of docs/prd/notice-a-meeting.md)                 */
+/* ------------------------------------------------------------------ */
+
+/* The Tauri `meeting-prompt` window loads ?view=meeting-prompt. Like the panel
+   it paints no page background (transparent window over a vibrancy card), and
+   the document never scrolls: the window is sized to the card, so an entrance
+   animation or a stray margin would put a scrollbar inside an offer. */
+html.meeting-prompt-view,
+html.meeting-prompt-view body {
+  background: transparent;
+}
+
+html.meeting-prompt-view,
+html.meeting-prompt-view body,
+html.meeting-prompt-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* The card sits in the window with its shadow room around it: the window is
+   transparent, so the padding is what keeps the shadow from being clipped. */
+.meeting-prompt-shell {
+  padding: 6px;
+}

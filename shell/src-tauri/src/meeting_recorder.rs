@@ -314,6 +314,13 @@ pub fn take_active() -> Option<MeetingRecorder> {
     active_slot().take()
 }
 
+/// The recorder slot itself, for a test that asserts a decision opened nothing:
+/// holding it makes another case's install wait instead of racing the assertion.
+#[cfg(test)]
+pub fn slot_for_test() -> std::sync::MutexGuard<'static, Option<MeetingRecorder>> {
+    active_slot()
+}
+
 /// What the panel draws: the indicator, flattened into one object, plus the
 /// line the surfaces say it in. The words come from `MeetingIndicator::label`,
 /// never from the view, so the tray and the panel cannot drift apart.
