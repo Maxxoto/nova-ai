@@ -93,9 +93,10 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
 - **W5 — brain sidecar:** supervisor spawn + JSON-RPC `ping` with exponential
   backoff; `session.ask` / `session.abort` stream to the panel through
   `panel:*` events. Python counterpart: `src/app/interfaces/sidecar/`.
-- **W6 — packaging:** unsigned `.dmg` (see above); icon set generated from
-  `assets/Ruoxi Circle.png` (upscaled — swap in a ≥1024² source before
-  release). Open gap: the sidecar expects a Python with the repo deps (e.g.
-  `.venv/bin/python` via `sidecar_command`); bundling a runtime is not done yet.
+- **W6 — packaging:** unsigned `.dmg` (see above); icon set in
+  `shell/src-tauri/icons/`, from the mark in `assets/ruoxi.png` (512² — swap in a
+  ≥1024² source before release). Open gap: the sidecar expects a Python with the
+  repo deps (e.g. `.venv/bin/python` via `sidecar_command`); bundling a runtime is
+  not done yet.
 - **Design check:** `python3 scripts/verify_design_md.py` re-validates tokens
   and contrast (currently `ALL CHECKS PASSED`).
