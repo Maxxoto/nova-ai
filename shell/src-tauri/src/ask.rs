@@ -156,6 +156,25 @@ pub fn scope_label(store_scope: &str) -> &str {
     }
 }
 
+/// R1: the capture an unboxed ask takes, from the scope the Settings switch
+/// names. `None` when a capture is already held — that capture is this ask's
+/// context. Pure: the loaded settings are an argument, and no store or screen
+/// is touched, so both mappings are a unit test. `settings::load` normalises
+/// every other string to `window` (`settings.rs`), so the fallback here is the
+/// stored default rather than a third, unscoped branch.
+pub fn unboxed_capture(
+    settings: &crate::settings::Settings,
+    held: bool,
+) -> Option<crate::capture_store::Scope> {
+    if held {
+        return None;
+    }
+    Some(match settings.default_scope.as_str() {
+        "fullscreen" => crate::capture_store::Scope::Fullscreen,
+        _ => crate::capture_store::Scope::Window,
+    })
+}
+
 fn px_dim(value: i64) -> u32 {
     value.clamp(0, u32::MAX as i64) as u32
 }
@@ -487,6 +506,29 @@ mod tests {
         assert_eq!(event["scope"], json!("region"));
         assert_eq!(event["width"], json!(640));
         assert_eq!(event["height"], json!(480));
+    }
+
+    #[test]
+    fn the_switch_names_the_capture_to_take() {
+        let mut window = crate::settings::Settings::default();
+        window.default_scope = "window".to_string();
+        assert_eq!(
+            unboxed_capture(&window, false),
+            Some(crate::capture_store::Scope::Window),
+            "\"window\" plans a window capture"
+        );
+
+        let mut fullscreen = crate::settings::Settings::default();
+        fullscreen.default_scope = "fullscreen".to_string();
+        assert_eq!(
+            unboxed_capture(&fullscreen, false),
+            Some(crate::capture_store::Scope::Fullscreen),
+            "\"fullscreen\" plans a whole-screen capture"
+        );
+
+        // A capture already held is the context: the planner takes no second one.
+        assert_eq!(unboxed_capture(&window, true), None);
+        assert_eq!(unboxed_capture(&fullscreen, true), None);
     }
 
     #[test]

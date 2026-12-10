@@ -190,10 +190,10 @@ dedupe means asking twice about the same window does not write a second row.
 
 ## 3. Requirements
 
-- [ ] R1 — When an unboxed ask begins with no capture held, the shell shall plan the capture
+- [x] R1 — When an unboxed ask begins with no capture held, the shell shall plan the capture
   the switch names: `"window"` a window capture, `"fullscreen"` a fullscreen capture, and the
   planner shall be pure — no settings read, no screen access, no store — so both mappings are
-  a unit test.
+  a unit test. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R1.md
   - Serves: a scope control that decides nothing.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::the_switch_names_the_capture_to_take` → `1 passed`
 - [ ] R2 — When the transcript is non-empty and the plan is a scope, the shell shall take that
@@ -303,3 +303,7 @@ that adds the image, with a `### History` line naming the date.
   applies only to the panel-hidden route; §4 says the R6 image is written by the implementing
   run and that the run moves this PRD's dated path to its own; §1 reconciles the 235-test
   suite with the gate's 234 passed (one `#[ignore]`d real-display test).
+- 2026-12-11 — R1 landed: `ask::unboxed_capture(settings, held)` is the pure planner §2 names
+  (`None` while a capture is held, `Scope::Window` for `"window"`, `Scope::Fullscreen` for
+  `"fullscreen"`), pinned by `ask::tests::the_switch_names_the_capture_to_take`. No call site
+  is wired yet — the empty `capture_ids: []` in `run_ptt_transcription` is R2's subject.
