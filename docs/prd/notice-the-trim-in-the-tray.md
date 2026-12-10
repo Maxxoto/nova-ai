@@ -2,6 +2,7 @@
 feature: notice-the-trim-in-the-tray
 branch: feat/notice-the-trim-in-the-tray
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 70
 depends: [trim-the-capture-store]
@@ -10,7 +11,7 @@ depends: [trim-the-capture-store]
 # Say what the trim took
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-09) — 4/4 requirements ticked, merged in [#36](https://github.com/Maxxoto/nova-ai/pull/36); evidence in [`docs/evidence/2026-12-09/notice-the-trim-in-the-tray/`](../evidence/2026-12-09/notice-the-trim-in-the-tray/)
 - **Refs:** `shell/src-tauri/src/capture_store.rs:208` (`insert` returns two
   things), `:279` (the trim's report is dropped), `:382` (`trim`'s contract),
   `:409-418` (the sizes the plan already reads), `:141` / `:787` (the manual
@@ -249,3 +250,4 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   again by `pin-a-capture-against-the-trim`; `insert` computes the report and
   drops it at `capture_store.rs:279`, both capture routes discard it, and
   nothing in Rust or the UI names a trim.
+- 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

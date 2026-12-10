@@ -2,6 +2,7 @@
 feature: gpu-speech-backend
 branch: feat/gpu-speech-backend
 base: stage
+rfc: docs/rfc/RFC-0012-gpu-speech-backends.md
 surface: shell
 visual: false
 order: 90
@@ -11,7 +12,7 @@ depends: []
 # Speech on the GPU
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 7/7 requirements ticked, merged in [#74](https://github.com/Maxxoto/nova-ai/pull/74); evidence in [`docs/evidence/2026-12-10/gpu-speech-backend/`](../evidence/2026-12-10/gpu-speech-backend/)
 - **Refs:** [RFC-0012](../rfc/RFC-0012-gpu-speech-backends.md) (the design this
   PRD implements) · `shell/src-tauri/Cargo.toml:26` (`whisper-rs = "0.16.0"`,
   no features, so no Metal) · `shell/src-tauri/vendor/whisper-rs-sys/build.rs:260-266`
@@ -171,3 +172,4 @@ shipped.
   CPU path even in a `--features metal` build, which stays compiled and stays
   usable for measurement. Flipping `auto` back is one line of source
   (`docs/evidence/2026-12-10/gpu-speech-backend/R7.md`).
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

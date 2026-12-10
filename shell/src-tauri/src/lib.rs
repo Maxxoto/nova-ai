@@ -239,16 +239,16 @@ pub fn run() {
                                             samples.len() as f64 / voice::TARGET_RATE as f64
                                         );
                                         if !samples.is_empty() {
-                                            if let Ok(dir) = std::env::var("RUOXI_S5_RECORD") {
+                                            if let Some(dir) = voice::corpus_dir() {
                                                 match voice::write_corpus_wav(&dir, &samples) {
                                                     Ok(path) => {
                                                         eprintln!(
-                                                            "ruoxi: s5 corpus wrote {}",
+                                                            "ruoxi: corpus wrote {}",
                                                             path.display()
                                                         );
                                                     }
                                                     Err(e) => eprintln!(
-                                                        "ruoxi: s5 corpus write failed: {e}"
+                                                        "ruoxi: corpus write failed: {e}"
                                                     ),
                                                 }
                                             }
@@ -511,14 +511,50 @@ pub(crate) fn emit_capture(
     }
 }
 
+/// The capture store the unboxed ask inserts through — the same app-data
+/// store `capture_worker` opens. `None` (no data dir, unopenable store)
+/// disables the capture and never the ask: the person's question is still
+/// sent, unscoped.
+#[cfg(target_os = "macos")]
+fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::CaptureStore> {
+    use tauri::Manager;
+    let data_dir = match handle.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture skipped, no data dir: {e}");
+            return None;
+        }
+    };
+    match capture_store::CaptureStore::open(&data_dir) {
+        Ok(store) => Some(store),
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture skipped, store: {e}");
+            None
+        }
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
     use tauri::Emitter;
     let _ = handle.emit("panel:transcribing", serde_json::json!({}));
     let started = std::time::Instant::now();
     let audio_secs = samples.len() as f64 / voice::TARGET_RATE as f64;
-    match voice::transcribe(&handle, &samples) {
-        Ok(transcript) if !transcript.is_empty() => {
+    match voice::transcribe_utterance(&handle, &samples) {
+        // The same gate as the ask path: a decode whisper gave up on is a
+        // guess, and a guess becomes a search query, a paid completion and
+        // something read aloud. The hotkey route is not a lower bar.
+        Ok(utterance) if !utterance.text.is_empty() && utterance.gave_up => {
+            eprintln!(
+                "ruoxi: stt gave up on this take ({}); not sending it as a question",
+                utterance.line()
+            );
+            if let Err(e) = handle.emit("panel:error", serde_json::json!({ "message": ask::GAVE_UP })) {
+                eprintln!("ruoxi: panel:error emit failed: {e}");
+            }
+        }
+        Ok(utterance) if utterance.usable() => {
+            let transcript = utterance.text;
             eprintln!(
                 "ruoxi: stt latency: {}ms for {:.1}s audio",
                 started.elapsed().as_millis(),
@@ -527,10 +563,37 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             eprintln!("ruoxi: transcript: {transcript}");
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
-            let _ = brain.send(
-                "session.ask",
-                serde_json::json!({ "transcript": transcript, "capture_ids": [] }),
+            // R3: the settings are read here, inside the non-empty arm and
+            // immediately before planning, so a scope saved in Settings applies
+            // to this ask and not to a snapshot taken at startup.
+            let current = settings::load(&handle);
+            // The two capture hotkeys' own calls, chosen by the plan.
+            let source = |scope: capture_store::Scope| match scope {
+                capture_store::Scope::Fullscreen => {
+                    capture::capture_fullscreen(current.fullscreen_display_id)
+                }
+                // The planner names these two; anything else is the
+                // window grab the capture worker would make.
+                _ => capture::capture_window(std::process::id()),
+            };
+            // R4: a store that cannot open removes the capture, never the
+            // answer — and never a capture the ask already holds, which needs
+            // no store to be named.
+            let asked = ask::unboxed_ask(
+                &current,
+                &transcript,
+                &source,
+                unboxed_ask_store(&handle).as_ref(),
             );
+            if let Some(record) = &asked.capture {
+                // `emit_capture` would re-open the mic (`begin_ask_auto`);
+                // this ask already has its recording, so only the row.
+                if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
+                    eprintln!("ruoxi: panel:capture emit failed: {e}");
+                }
+            }
+            let params = asked.params;
+            let _ = brain.send("session.ask", params);
             panel::show(&handle);
         }
         Ok(_) => eprintln!("ruoxi: no speech detected"),

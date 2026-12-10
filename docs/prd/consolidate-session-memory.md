@@ -2,6 +2,7 @@
 feature: consolidate-session-memory
 branch: feat/consolidate-session-memory
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: telegram
 order: 30
 depends: []

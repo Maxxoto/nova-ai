@@ -2,6 +2,7 @@
 feature: restore-memory-port
 branch: feat/restore-memory-port
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: harness
 order: 10
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Restore the memory port and finish thread clearing
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-08) — 5/5 requirements ticked, merged in [#9](https://github.com/Maxxoto/nova-ai/pull/9); evidence in [`docs/evidence/2026-12-08/restore-memory-port/`](../evidence/2026-12-08/restore-memory-port/)
 - **Refs:** `src/app/adapters/memory/in_memory_adapter.py:10`, `:53-58` ·
   `legacy/archive/src/app/domain/ports/memory_port.py`
 
@@ -115,3 +116,4 @@ are untouched, and a second clear still reports success.
   (`InMemorySaver.delete_thread` accepts an already-dropped thread, verified for a thread
   that never existed), so the requirement pins it; the test fails against a
   non-idempotent adapter, which was demonstrated by a temporary mutation and reverted.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

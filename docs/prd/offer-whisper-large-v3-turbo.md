@@ -2,6 +2,7 @@
 feature: offer-whisper-large-v3-turbo
 branch: feat/offer-whisper-large-v3-turbo
 base: stage
+rfc: docs/rfc/RFC-0004-voice-input-stt.md
 surface: shell
 visual: true
 order: 100

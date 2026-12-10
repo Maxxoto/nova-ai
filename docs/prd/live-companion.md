@@ -2,6 +2,7 @@
 feature: live-companion
 branch: feat/live-companion
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: shell
 visual: true
 order: 130
@@ -121,3 +122,4 @@ lands.
 
 - 2026-12-10 — PRD written. Milestone 3: the app stops being a camera that must
   be aimed.
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
