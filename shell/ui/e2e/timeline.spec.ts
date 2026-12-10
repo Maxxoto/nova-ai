@@ -1,0 +1,151 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * Timeline paging harness (PRD `reach-the-older-captures`).
+ *
+ * The timeline window is a browser surface with no Rust behind it in this
+ * harness, so the store is stubbed where the shell answers it:
+ * `window.__TAURI_INTERNALS__.invoke` but for the commands the view uses. The
+ * stub honours `limit`/`offset` over one fixed newest-first store, which is what
+ * `capture_store.rs` does with `LIMIT ?4 OFFSET ?5`, and the page under test is
+ * the production build `vite preview` serves — so the assertions read what ships.
+ */
+
+type StubRow = {
+  capture_id: string;
+  ts_ms: number;
+  scope: string;
+  app: string;
+  window_title: string;
+  w_px: number;
+  h_px: number;
+  scale: number;
+  bytes: number;
+};
+
+/** `LOAD_LIMIT` in `TimelineView.tsx`: the page size the window asks for. */
+const PAGE = 1000;
+
+/** Fixed clock, so a day header never depends on the day the suite runs. */
+const ANCHOR = Date.UTC(2026, 11, 9, 12, 0, 0);
+
+type StubCall = { cmd: string; args?: Record<string, unknown> };
+
+/** A store of `count` rows, newest first, one capture every ten minutes. */
+function store(count: number): StubRow[] {
+  return Array.from({ length: count }, (_, index) => ({
+    capture_id: `cap-${index}`,
+    ts_ms: ANCHOR - index * 600_000,
+    scope: "region",
+    app: "Safari",
+    window_title: `Capture ${index}`,
+    w_px: 800,
+    h_px: 600,
+    scale: 2,
+    bytes: 120_000,
+  }));
+}
+
+/** Serve `rows` through the shell's invoke boundary and open the timeline. */
+async function openTimeline(page: Page, rows: StubRow[]): Promise<void> {
+  await page.addInitScript(
+    ({ rows }: { rows: StubRow[] }) => {
+      const calls: StubCall[] = [];
+      (window as unknown as Record<string, unknown>).__STORE_CALLS__ = calls;
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          calls.push({ cmd, args });
+          if (cmd === "timeline_list") {
+            const filter = (args?.filter ?? {}) as { limit?: number; offset?: number };
+            const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
+            const offset = typeof filter.offset === "number" ? filter.offset : 0;
+            return rows.slice(offset, offset + limit);
+          }
+          if (cmd === "capture_store_stats") {
+            return {
+              count: rows.length,
+              bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+              oldest_ms: rows.length > 0 ? rows[rows.length - 1].ts_ms : null,
+            };
+          }
+          return null;
+        },
+      };
+    },
+    { rows },
+  );
+  await page.goto("/?view=timeline");
+}
+
+/** The timeline calls the window made, in order. */
+async function timelineCalls(page: Page): Promise<StubCall[]> {
+  const calls = await page.evaluate(
+    () => ((window as unknown as Record<string, unknown>).__STORE_CALLS__ as StubCall[]) ?? [],
+  );
+  return calls.filter((call) => call.cmd === "timeline_list");
+}
+
+/**
+ * Walk the render window to the end of the loaded rows. Cards mount sixty at a
+ * time by design; the end of them is where older captures are offered.
+ */
+async function renderEverythingLoaded(page: Page): Promise<void> {
+  const more = page.getByRole("button", { name: /^Show \d+ more of \d+$/ });
+  for (let click = 0; click < 60; click += 1) {
+    if ((await more.count()) === 0) return;
+    await more.click();
+  }
+}
+
+test("loads the next page of captures older than the newest page", async ({ page }) => {
+  const rows = store(PAGE + 10);
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  // One page is loaded, and the window says nothing about the ten rows older
+  // than it: no control, no second request.
+  expect((await timelineCalls(page)).length).toBe(1);
+
+  await renderEverythingLoaded(page);
+
+  const older = page.getByRole("button", { name: "Load older captures" });
+  await expect(older).toBeVisible();
+  await older.click();
+
+  // The ask carries the offset the window has already loaded...
+  const lists = await timelineCalls(page);
+  expect(lists.length).toBe(2);
+  expect((lists[1].args?.filter as Record<string, unknown>).offset).toBe(PAGE);
+
+  // ...and the older rows are on screen, appended under their own day header.
+  await expect(page.getByText("cap-1000", { exact: true })).toBeVisible();
+  await expect(page.getByText("cap-1009", { exact: true })).toBeVisible();
+
+  // The second page came back shorter than it asked for, so that was the end of
+  // the store: the control is gone and no third page was asked for.
+  await expect(older).toHaveCount(0);
+  expect((await timelineCalls(page)).length).toBe(2);
+});
+
+test("says how many are left and loads them without walking the list", async ({ page }) => {
+  const rows = store(PAGE + 10);
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  // One page of two is loaded, and the count line is where the gap is named:
+  // how many the window holds, how many are still on disk, and the control
+  // that closes it — not a thousand cards later.
+  await expect(
+    page.getByText("Counts cover the newest 1000 of 1010 captures — 10 older captures are still on disk."),
+  ).toBeVisible();
+  const load = page.getByRole("button", { name: "Load 10 older captures" });
+  await expect(load).toBeVisible();
+
+  await load.click();
+
+  // Every row is loaded now: the line says the count covers all of them, and
+  // nothing is left to offer.
+  await expect(page.getByText("Counts cover every one of your 1010 captures.")).toBeVisible();
+  await expect(load).toHaveCount(0);
+  expect((await timelineCalls(page)).length).toBe(2);
+});
