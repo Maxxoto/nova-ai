@@ -451,6 +451,24 @@ function storeSummary(stats: CaptureStats, quotaGb: number): string {
   return `${formatBytes(stats.bytes)} of ${formatBytes(quotaGb * GIB_BYTES)} across ${captures} · encrypted at rest.`;
 }
 
+/**
+ * R2 — why a typed cap cannot be saved, or `null` when it can.
+ * `settings.rs`'s `normalize` rewrites exactly the values this refuses —
+ * `!is_finite() || <= 0.0`, i.e. `0`, a negative, `NaN` and `Infinity` — to the
+ * 5 GiB default (`shell/src-tauri/src/settings.rs:323-325`). Saving one would
+ * look accepted in the row and be replaced on the next load, so the row says
+ * why instead. A positive finite value, `0.5` included, is kept as typed.
+ */
+function capProblem(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return "Enter a size in GB.";
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0) {
+    return "Enter a size above 0 GB. The store replaces 0, a negative, NaN and Infinity with 5 GB, so this cap was not saved.";
+  }
+  return null;
+}
+
 function applyThemeClass(theme: Theme) {
   const root = document.documentElement;
   if (theme === "night") root.classList.add("dark");
@@ -901,6 +919,24 @@ export default function SettingsWindow({
     setSettings(next);
   };
 
+  /* R2 — the cap field's draft while it is being typed, and the reason a
+     refused value was not saved. `null` means "show the saved cap". */
+  const [capDraft, setCapDraft] = useState<string | null>(null);
+  const [capNote, setCapNote] = useState<string | null>(null);
+  const capInputId = useId();
+
+  const commitCap = () => {
+    const raw = capDraft ?? String(settingsRef.current.quota_gb);
+    const problem = capProblem(raw);
+    if (problem) {
+      setCapNote(problem);
+      return;
+    }
+    setCapNote(null);
+    setCapDraft(null);
+    setField({ quota_gb: Number(raw.trim()) });
+  };
+
   const refreshStats = () => {
     const pending = invokeTauriAsync("capture_store_stats");
     if (!pending) {
@@ -1137,12 +1173,49 @@ export default function SettingsWindow({
                     </button>
                   </>
                 ) : null}
+                {capNote ? (
+                  <>
+                    {" "}
+                    <span role="alert" className="mt-1 block text-destructive">
+                      {capNote}
+                    </span>
+                  </>
+                ) : null}
               </>
             }
             side={
-              <button type="button" onClick={() => setConfirmOpen(true)} className={DANGER_BUTTON}>
-                Delete all…
-              </button>
+              <>
+                <div className="flex items-center gap-1">
+                  <input
+                    id={capInputId}
+                    aria-label="Storage cap in GB"
+                    inputMode="decimal"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={capDraft ?? String(settings.quota_gb)}
+                    onChange={(event) => {
+                      setCapDraft(event.target.value);
+                      setCapNote(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitCap();
+                      }
+                    }}
+                    className={`h-7 w-16 rounded-sm border border-border bg-card px-2 text-right font-mono text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+                  />
+                  <span aria-hidden="true" className="font-ui text-[11px] text-muted-foreground">
+                    GB
+                  </span>
+                </div>
+                <button type="button" onClick={commitCap} className={CHANGE_BUTTON}>
+                  Save cap
+                </button>
+                <button type="button" onClick={() => setConfirmOpen(true)} className={DANGER_BUTTON}>
+                  Delete all…
+                </button>
+              </>
             }
           />
           <Row

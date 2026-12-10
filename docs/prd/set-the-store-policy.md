@@ -183,13 +183,14 @@ picked.
   · evidence: docs/evidence/2026-12-11/set-the-store-policy/R1.md
   - Serves: the ceiling that deletes captures is invisible until it deletes one.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows the cap"` → `1 passed`
-- [ ] R2 — When the person changes the cap and commits the field, the row shall
+- [x] R2 — When the person changes the cap and commits the field, the row shall
   persist the value as `quota_gb` through `set_settings` (sending the full
   settings object, as `setField` does), and a value that is not a positive
   finite number — `0`, a negative, `NaN` or `Infinity`, exactly what
   `settings.rs:323-325` rewrites — shall be refused in the row with a reason
   while the saved cap stays unchanged. A positive finite value including `0.5`
   is accepted, not rounded up or replaced.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R2.md
   - Serves: the only way to set the cap today is a hand edit of `settings.json`, and `normalize` would silently replace a mistaken value with 5 GiB.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the cap"` → `1 passed`
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "refuses the caps normalize rewrites"` → `1 passed`
@@ -281,6 +282,13 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   `0 days` and is not offered, since nothing normalises the window and the trim
   already cuts at `now`; the `normalize` citation is `323-325` everywhere and
   §1's `335-339` block is printed in full.
+- 2026-12-11 — R2 landed: the `Local store` row carries a `Storage cap in GB`
+  field and `Save cap`, writing `quota_gb` with the full profile through
+  `set_settings`; the values `normalize` rewrites (`0`, a negative, `NaN`,
+  `Infinity`) are refused in the row with the reason and nothing is written,
+  while `0.5` is saved as typed. R1's sentence re-renders the new cap, and
+  `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts` is 5
+  passed. R3 and R4 stay open.
 - 2026-12-11 — R1 landed: the `Local store` row states the cap the store trims to
   beside the bytes it holds (`2.0 GB of 5.0 GB across 2 captures · encrypted at
   rest.`), read from the saved profile's `quota_gb` and falling back to the 5 GiB

@@ -17,12 +17,21 @@ type Stats = { count: number; bytes: number; oldest_ms: number | null };
 
 const GIB = 1024 ** 3;
 
-/** Serve `settings` and `stats` through the shell's invoke boundary. */
+type Call = { cmd: string; args?: Record<string, unknown> };
+
+/**
+ * Serve `settings` and `stats` through the shell's invoke boundary, and keep
+ * every call the window makes on `window.__calls` so a test can read back what
+ * was written to `set_settings` — the write path R2 and R3 must go through.
+ */
 async function openSettings(page: Page, settings: Profile, stats: Stats): Promise<void> {
   await page.addInitScript(
     ({ settings, stats }: { settings: Profile; stats: Stats }) => {
+      const calls: Call[] = [];
+      (window as unknown as Record<string, unknown>).__calls = calls;
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
-        invoke: async (cmd: string) => {
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          calls.push({ cmd, args });
           if (cmd === "get_settings") return settings;
           if (cmd === "capture_store_stats") return stats;
           if (cmd === "list_displays") {
@@ -38,6 +47,15 @@ async function openSettings(page: Page, settings: Profile, stats: Stats): Promis
     { settings, stats },
   );
   await page.goto("/?view=settings");
+}
+
+/** The saved profiles the window wrote — one entry per `set_settings` call. */
+async function settingsWrites(page: Page): Promise<Record<string, unknown>[]> {
+  return await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__calls as Call[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => (call.args?.settings ?? {}) as Record<string, unknown>),
+  );
 }
 
 /** The `Local store` row's help line — the sentence R1 extends. */
@@ -69,4 +87,55 @@ test("draws the default cap for a profile that carries none", async ({ page }) =
   await expect(localStoreHelp(page)).toContainText(
     "512.0 MB of 5.0 GB across 1 capture · encrypted at rest.",
   );
+});
+
+test("persists the cap through set_settings", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, theme: "night", panel_open_as: "panel" },
+    { count: 2, bytes: 2 * GIB, oldest_ms: null },
+  );
+
+  const cap = page.getByLabel("Storage cap in GB");
+  await expect(cap).toHaveValue("5");
+  await cap.fill("0.5");
+  await page.getByRole("button", { name: "Save cap" }).click();
+
+  // R2: the whole profile goes over IPC, so fields this row never renders survive.
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  const [saved] = await settingsWrites(page);
+  expect(saved.quota_gb).toBe(0.5);
+  expect(saved.theme).toBe("night");
+  expect(saved.panel_open_as).toBe("panel");
+
+  // The row shows the saved cap beside the bytes, unrounded.
+  await expect(localStoreHelp(page)).toContainText("of 512.0 MB across 2 captures · encrypted at rest.");
+  await expect(cap).toHaveValue("0.5");
+});
+
+test("refuses the caps normalize rewrites", async ({ page }) => {
+  await openSettings(page, { quota_gb: 5 }, { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null });
+
+  const cap = page.getByLabel("Storage cap in GB");
+  const refusal = page.locator("#privacy [role='alert']");
+  const save = page.getByRole("button", { name: "Save cap" });
+
+  // R2: exactly what `settings.rs`'s `normalize` rewrites is refused, and the
+  // saved cap is left alone — nothing is written for any of the four.
+  for (const bad of ["0", "-2", "NaN", "Infinity"]) {
+    await cap.fill(bad);
+    await save.click();
+    await expect(refusal).toBeVisible();
+    await expect(refusal).toContainText("above 0 GB");
+    expect(await settingsWrites(page)).toHaveLength(0);
+    await expect(localStoreHelp(page)).toContainText("of 5.0 GB");
+  }
+
+  // A positive finite value is kept as typed, not rounded up or replaced.
+  await cap.fill("0.5");
+  await save.click();
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].quota_gb).toBe(0.5);
+  await expect(refusal).toHaveCount(0);
+  await expect(localStoreHelp(page)).toContainText("of 512.0 MB");
 });
