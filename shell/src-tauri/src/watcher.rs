@@ -233,6 +233,9 @@ pub enum DropReason {
     /// capture. The cause is in [`Presence`]; the reason a tray row shows is
     /// that the watch is idling, not that it is keeping up.
     Backoff,
+    /// The watch was stopped: its capture path is released, so a tick is not a
+    /// frame the budget refused but a tick there is no watch left to run (R6).
+    Stopped,
 }
 
 impl DropReason {
@@ -240,8 +243,65 @@ impl DropReason {
         match self {
             DropReason::Budget => "budget",
             DropReason::Backoff => "backoff",
+            DropReason::Stopped => "stopped",
         }
     }
+}
+
+/// What the tray says about a watch (R6): which window is being watched, how
+/// many frames it holds, and whether the stop control has anything to stop.
+/// Pure words, so the mark the tray draws and the test that reads it are one
+/// value rather than two states to keep in step.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WatchMark {
+    /// The window being watched; `None` is a watch that was stopped, which is
+    /// the same state as one that was never started.
+    pub target: Option<WatchTarget>,
+    pub frames: usize,
+    pub backing_off: bool,
+}
+
+impl WatchMark {
+    pub fn watching(&self) -> bool {
+        self.target.is_some()
+    }
+
+    /// Whether the stop control is live. A control that outlives the watch it
+    /// stops is a click with nothing behind it, so the mark carries the answer
+    /// instead of the tray guessing it from a second flag.
+    pub fn can_stop(&self) -> bool {
+        self.watching()
+    }
+
+    /// The mark in the words a menu row shows: the window by name, what the
+    /// buffer holds, and — while the watch is idling on a window nobody is
+    /// looking at — why it is not keeping up.
+    pub fn label(&self) -> String {
+        let Some(target) = self.target.as_ref() else {
+            return "Not watching a window".to_string();
+        };
+        let frames = match self.frames {
+            0 => "no frames yet".to_string(),
+            1 => "1 frame".to_string(),
+            n => format!("{n} frames"),
+        };
+        if self.backing_off {
+            format!("Watching {} · {frames} · backing off", target.label())
+        } else {
+            format!("Watching {} · {frames}", target.label())
+        }
+    }
+}
+
+/// What a stop gave up, in the open: the window that was released, how many
+/// frames were dropped, and the watch's own record of what it saw. The frames
+/// themselves are not in here — a stop hands back a count, never pixels, so
+/// nothing downstream can quietly save a watch the person stopped (R6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stopped {
+    pub target: WatchTarget,
+    pub frames_dropped: usize,
+    pub stats: WatchStats,
 }
 
 /// What the nominated window looked like at one tick. The caller observes this
@@ -400,6 +460,10 @@ pub struct Watcher {
     /// the settings the watch was opened with so the mode cannot change under
     /// a running watch.
     answer: AnswerMode,
+    /// Whether this watch still has a stream to read. [`Watcher::stop`] clears
+    /// it and drops the buffer; a stopped watch refuses every tick instead of
+    /// capturing again (R6).
+    watching: bool,
     last_capture_ms: Option<u64>,
     /// The presence last observed, so the poll delay the caller reads reflects
     /// the window as it is now rather than as it was when the watch opened.
@@ -416,6 +480,7 @@ impl Watcher {
             target,
             budget,
             answer: AnswerMode::default(),
+            watching: true,
             last_capture_ms: None,
             presence: Presence::Frontmost,
             stats: WatchStats::default(),
@@ -468,6 +533,40 @@ impl Watcher {
         self.buffer.clear();
     }
 
+    pub fn is_watching(&self) -> bool {
+        self.watching
+    }
+
+    /// The mark the tray draws for this watch: the window, what the buffer
+    /// holds, and whether the stop control is live.
+    pub fn mark(&self) -> WatchMark {
+        WatchMark {
+            target: if self.watching {
+                Some(self.target.clone())
+            } else {
+                None
+            },
+            frames: self.buffer.len(),
+            backing_off: self.is_backing_off(),
+        }
+    }
+
+    /// Stops the watch: the stream is released and every buffered frame is
+    /// dropped, so a stopped watch holds no pixel that could still be saved by
+    /// accident. What it saw travels out as a count and the stats — never as
+    /// frames, because this module has no store and R6 keeps a stop from
+    /// becoming a write (the only save is one the person asks for).
+    pub fn stop(&mut self) -> Stopped {
+        self.watching = false;
+        let frames_dropped = self.buffer.len();
+        self.drop_frames();
+        Stopped {
+            target: self.target.clone(),
+            frames_dropped,
+            stats: self.stats.clone(),
+        }
+    }
+
     /// Whether the watch is currently idling because its window is not
     /// frontmost — what a tray row shows instead of a frame count.
     pub fn is_backing_off(&self) -> bool {
@@ -497,6 +596,11 @@ impl Watcher {
     where
         F: FnOnce(&WatchTarget) -> Result<WatchedFrame, CaptureError>,
     {
+        // A stopped watch has no stream: the capture path is not reached at
+        // all, so nothing can land in a buffer that was dropped (R6).
+        if !self.watching {
+            return Step::Dropped(DropReason::Stopped);
+        }
         self.presence = presence;
         if self.is_backing_off() {
             *self.stats.dropped.entry(DropReason::Backoff).or_insert(0) += 1;
@@ -668,6 +772,102 @@ mod tests {
             taken.get(),
             3,
             "the capture never runs for a tick the window was not frontmost on"
+        );
+    }
+
+    /// R6: stopping a watch releases the stream and drops what it held. The
+    /// tray's mark loses its window and its stop control goes dead in the same
+    /// moment, and a tick afterwards never reaches the capture path — so a
+    /// stopped watch cannot put a pixel back in a buffer it no longer has. The
+    /// frames are dropped, not stored: the report is a count, not a picture,
+    /// and this module has no store to write one to.
+    #[test]
+    fn stopping_the_watch_drops_the_buffer() {
+        let mut watcher = Watcher::new(nominated(), FrameBudget::new(DEFAULT_FRAME_INTERVAL_MS));
+        for tick in 0..=2u64 {
+            watcher.step(tick * 2_000, Presence::Frontmost, |_target| {
+                Ok(frame(1920, 1080))
+            });
+        }
+        assert_eq!(
+            watcher.buffer().len(),
+            3,
+            "the watch holds the frames it took"
+        );
+        assert!(
+            watcher.mark().can_stop(),
+            "a running watch offers its stop control"
+        );
+        assert!(
+            watcher.mark().label().contains("League of Legends"),
+            "the tray mark names the window being watched"
+        );
+
+        let stopped = watcher.stop();
+        assert_eq!(
+            stopped.frames_dropped, 3,
+            "the stop reports how many frames it dropped"
+        );
+        assert_eq!(stopped.target, nominated());
+        assert!(
+            watcher.buffer().is_empty(),
+            "the buffer is dropped, not paused"
+        );
+        assert!(!watcher.is_watching());
+        let mark = watcher.mark();
+        assert!(
+            !mark.can_stop(),
+            "a stopped watch has no control left to press twice"
+        );
+        assert_eq!(mark.label(), "Not watching a window");
+
+        // Released, not idle: the next tick never reaches the capture path.
+        let taken = Cell::new(0u32);
+        let step = watcher.step(4_000, Presence::Frontmost, |_target| {
+            taken.set(taken.get() + 1);
+            Ok(frame(1920, 1080))
+        });
+        assert!(matches!(step, Step::Dropped(DropReason::Stopped)));
+        assert_eq!(
+            taken.get(),
+            0,
+            "the capture path is released, not merely skipped"
+        );
+        assert!(
+            watcher.buffer().is_empty(),
+            "nothing a stopped watch does puts a frame back in the buffer"
+        );
+    }
+
+    /// The mark is the tray's whole state for the watch: the row says which
+    /// window and what the buffer holds, and the stop control's liveness comes
+    /// from the same value so a stopped watch cannot leave a click behind.
+    #[test]
+    fn the_watch_mark_names_the_window_and_its_stop() {
+        let idle = WatchMark::default();
+        assert_eq!(idle.label(), "Not watching a window");
+        assert!(!idle.can_stop(), "nothing to stop before a watch exists");
+
+        let running = WatchMark {
+            target: Some(nominated()),
+            frames: 2,
+            backing_off: false,
+        };
+        assert_eq!(
+            running.label(),
+            "Watching League of Legends — Game · 2 frames"
+        );
+        assert!(running.can_stop(), "a running watch offers its stop control");
+
+        let empty = WatchMark {
+            target: Some(nominated()),
+            frames: 0,
+            backing_off: true,
+        };
+        assert_eq!(
+            empty.label(),
+            "Watching League of Legends — Game · no frames yet · backing off",
+            "an idle watch says it is idling instead of showing a stale count"
         );
     }
 
