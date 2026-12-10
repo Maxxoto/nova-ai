@@ -1388,3 +1388,74 @@ def test_selection_reaches_the_model_as_rewrite_context() -> None:
         if part.get("type") == "text"
     ]
     assert plain_parts == [{"type": "text", "text": "what is this"}]
+
+
+def _prompt_only_server():  # noqa: ANN202 - a test fixture, not public API
+    """A server whose only live dependency is the prompt builder.
+
+    ``_build_messages`` reads the memory digest and the episodic window; both
+    are emptied here so the system prompt is exactly what the base prompt plus
+    the answer-length line produce, with no turn from another test in it.
+    """
+    from app.interfaces.sidecar.server import SidecarServer
+
+    server = SidecarServer.__new__(SidecarServer)
+    server._turns = []
+
+    async def digest() -> str:
+        return ""
+
+    server._memory_digest = digest  # type: ignore[method-assign]
+    return server
+
+
+def _ask_prompt(answer_length: str | None) -> str:
+    import asyncio
+
+    from app.interfaces.sidecar.envelopes import AskParams
+
+    kwargs: dict[str, object] = {"transcript": "why did it fail"}
+    if answer_length is not None:
+        kwargs["answer_length"] = answer_length
+    messages = asyncio.run(_prompt_only_server()._build_messages(AskParams(**kwargs)))
+    return str(messages[0]["content"])
+
+
+def test_answer_length_normal_asks_for_a_paragraph() -> None:
+    """R2: ``normal`` turns the one length line into a longer answer.
+
+    The switch is useless if ``normal`` still reads the sentence ``short``
+    reads: this asserts the longer line reaches the model, and that the short
+    line does not.
+    """
+    system = _ask_prompt("normal")
+    assert "reasons or steps" in system, system
+    assert "up to a short paragraph" in system, system
+    assert "one or two sentences" not in system, system
+
+
+def test_answer_length_short_is_the_default() -> None:
+    """R2: no field at all, and an unrecognised value, both ask for short.
+
+    The shell always sends a normalised value, but a stored setting that is
+    neither position still reaches the brain as a string, so the brain has to
+    treat everything else as the default rather than fall back to no line.
+    """
+    short = _ask_prompt("short")
+    assert "one or two sentences" in short, short
+    assert "up to a short paragraph" not in short, short
+    assert _ask_prompt(None) == short, "an absent length must read as short"
+    assert _ask_prompt("verbose") == short, "an unknown length must read as short"
+
+
+def test_answer_length_appears_exactly_once() -> None:
+    """R2: the base prompt no longer asserts a length of its own.
+
+    Two length claims in one prompt — the old ``concise`` in the base sentence
+    and the switch's line — is the bug this requirement removes, so the count
+    is asserted for both positions rather than the presence of either.
+    """
+    for length in ("short", "normal"):
+        system = _ask_prompt(length)
+        assert system.count("Answer length:") == 1, system
+        assert "concise" not in system.lower(), system

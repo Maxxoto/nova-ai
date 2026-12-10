@@ -234,6 +234,17 @@ pub fn ask_params_with_selection(transcript: &str, selection: Option<&str>) -> V
     params
 }
 
+/// R1: the answer length the person picked, set on the params a send site has
+/// already built. `capture_ids` and `selection` are never rewritten here — this
+/// only adds the one field. A stored value that is neither `short` nor `normal`
+/// leaves as `short`, the shell's default, so a hand-edited `settings.json`
+/// cannot send the brain a length it does not know.
+pub fn with_answer_length(params: Value, length: &str) -> Value {
+    let mut params = params;
+    params["answer_length"] = json!(if length == "normal" { "normal" } else { "short" });
+    params
+}
+
 fn recorder_slot() -> std::sync::MutexGuard<'static, Option<crate::voice::Recording>> {
     // A poisoned lock still owns a usable slot; recover instead of panicking.
     ASK_RECORDER.lock().unwrap_or_else(|e| e.into_inner())
@@ -372,7 +383,8 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
             eprintln!("ruoxi: ask transcript: {transcript}");
             emit(app, "panel:transcript", json!({ "text": transcript }));
             let brain = app.state::<crate::brain::BrainLink>();
-            if let Err(e) = brain.send("session.ask", ask_params(&transcript)) {
+            let length = crate::settings::load(app).answer_length;
+            if let Err(e) = brain.send("session.ask", with_answer_length(ask_params(&transcript), &length)) {
                 eprintln!("ruoxi: ask send failed: {e}");
             }
         }
@@ -631,6 +643,22 @@ mod tests {
         let second = claim_ask(&mut ask_slot()).expect("re-claim");
         assert!(second > first);
         assert!(cancel_state(&mut ask_slot()));
+    }
+
+    #[test]
+    fn answer_length_rides_on_the_site_payload_without_touching_it() {
+        let payload = json!({ "transcript": "why did it fail", "capture_ids": ["cap_1"] });
+        let with_length = with_answer_length(payload, "normal");
+        assert_eq!(with_length["answer_length"], "normal");
+        assert_eq!(with_length["transcript"], "why did it fail");
+        assert_eq!(with_length["capture_ids"], json!(["cap_1"]));
+    }
+
+    #[test]
+    fn answer_length_reads_an_unknown_stored_value_as_short() {
+        let payload = json!({ "transcript": "why did it fail", "capture_ids": [] });
+        let with_length = with_answer_length(payload, "verbose");
+        assert_eq!(with_length["answer_length"], "short");
     }
 
     #[test]

@@ -527,9 +527,15 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             eprintln!("ruoxi: transcript: {transcript}");
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
+            // R1: the hotkey ask carries the length too. Its `capture_ids: []`
+            // stays as it is — scope is a separate question (§5 of the PRD).
+            let length = settings::load(&handle).answer_length;
             let _ = brain.send(
                 "session.ask",
-                serde_json::json!({ "transcript": transcript, "capture_ids": [] }),
+                ask::with_answer_length(
+                    serde_json::json!({ "transcript": transcript, "capture_ids": [] }),
+                    &length,
+                ),
             );
             panel::show(&handle);
         }

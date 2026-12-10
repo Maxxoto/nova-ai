@@ -1199,7 +1199,7 @@ export default function SettingsWindow({
           />
           <Row
             label="Answer length"
-            help="Short by default. The panel offers more."
+            help="Short answers unless you pick Normal."
             side={
               <Segmented
                 ariaLabel="Answer length"

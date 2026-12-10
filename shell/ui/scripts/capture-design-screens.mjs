@@ -34,6 +34,12 @@
  *             shell behind the window, so the group seeds `stt_catalog` and
  *             `get_settings` through the same invoke boundary; the row and its
  *             words are the shipping `SttRow`.
+ *   answer-length → ui-answer-length.png — Settings → Voice and answers with
+ *             Answer length on `Normal`, so the switch and the help line beside
+ *             it are read together (`docs/prd/make-the-answer-length-count.md`,
+ *             R4). The browser has no shell behind the window, so the group
+ *             seeds the saved `answer_length` through the same invoke boundary;
+ *             the section and its words are the shipping `SettingsWindow`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -348,6 +354,63 @@ async function openModels(browser, { baseUrl, language, selected, colorScheme })
   }
 }
 
+/** Settings → Voice and answers with the saved `answer_length`, in the theme the
+ *  page's own `prefers-color-scheme` branch picks. In the app the shell answers
+ *  `get_settings`; in the browser there is no shell, so the group seeds that one
+ *  saved value through the same `__TAURI_INTERNALS__.invoke` boundary the e2e
+ *  harness stubs. The section, the segmented control and the help line beside it
+ *  are the shipping `SettingsWindow`.
+ */
+async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ answerLength }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              answer_length: answerLength,
+              stt: { language: "auto" },
+              tts: { engine: "system", voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_list_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { answerLength },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#voice");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -540,6 +603,19 @@ const GROUPS = {
     return [
       { name: "ui-language-row.png", png: composeRows([[whisper], [parakeet], [parakeetNight]]) },
     ];
+  },
+
+  /** The Answer length switch on `Normal` and the help line R3 writes, in the
+   *  dawn theme — the state the person sees after moving the switch
+   *  (`docs/prd/make-the-answer-length-count.md`, R4). */
+  async "answer-length"(browser, baseUrl) {
+    const voice = await openVoice(browser, {
+      baseUrl,
+      answerLength: "normal",
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
   },
 };
 
