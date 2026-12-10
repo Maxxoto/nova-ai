@@ -91,11 +91,12 @@ Make detection produce a decision and recording produce a visible state:
   - Serves: "a recording can start and nothing on screen says so".
   - Gate: `cd shell/src-tauri && cargo test --lib the_indicator_names_counts_and_stops` → `1 passed`
   - evidence: docs/evidence/2026-12-10/notice-a-meeting/R2.md
-- [ ] R3 — When the user answers **Not now**, the app shall remember that answer
+- [x] R3 — When the user answers **Not now**, the app shall remember that answer
   for the matched rule for the rest of the session, and shall not prompt again
   until that meeting ends and a new one matches.
   - Serves: a prompt that nags until it is dismissed reflexively.
   - Gate: `cd shell/src-tauri && cargo test --lib not_now_is_remembered_per_rule_for_the_session` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R3.md
 - [ ] R4 — The prompt and the indicator shall not appear while captures are
   paused or while the app is offline, and shall state which of the two stopped
   them if a match arrives in that state.
@@ -149,3 +150,6 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
 - 2026-12-10 — R2: a recording now raises a pill above every window — the
   meeting's title, the clock and Stop — from the recorder's own indicator, on the
   panel's full-screen raise path and without taking the keyboard.
+- 2026-12-10 — R3: **Not now** is remembered per rule for the session, and the
+  answer expires when that rule stops matching a window, so a new meeting asks
+  again (`SessionDeclines`).

@@ -14,11 +14,13 @@
 //! meeting's name, the clock and one **Stop** — so a recording is never a
 //! microphone running under an unchanged desktop.
 //!
-//! R1 and R2 of `docs/prd/notice-a-meeting.md`. The remembered *Not now* is R3,
-//! the paused/offline refusal is R4, the pill's own stop keeping the partial
+//! R1, R2 and R3 of `docs/prd/notice-a-meeting.md`: the prompt, the pill, and
+//! the *Not now* that is remembered per rule until that meeting is gone. The
+//! paused/offline refusal is R4, the pill's own stop keeping the partial
 //! transcript is R5, and one window per surface with dismissal at the end is
 //! R6 — none of them live here yet.
 
+use std::collections::BTreeSet;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -91,6 +93,19 @@ pub fn prompt_for(
     rules: &[MeetingRule],
     recording: bool,
 ) -> Option<MeetingPrompt> {
+    prompt_for_with(windows, rules, recording, &SessionDeclines::default())
+}
+
+/// The same offer, minus the rules this session already answered **Not now**
+/// for: a dismissed prompt does not return on the next five-second poll, and a
+/// decline that stopped matching a window has been pruned, so a new meeting of
+/// that kind is asked about again.
+pub fn prompt_for_with(
+    windows: &[WindowMeta],
+    rules: &[MeetingRule],
+    recording: bool,
+    declines: &SessionDeclines,
+) -> Option<MeetingPrompt> {
     if recording {
         return None;
     }
@@ -99,9 +114,78 @@ pub fn prompt_for(
         if title.is_empty() {
             return None;
         }
-        matching_rule(&window.app, &window.title, rules)
-            .map(|rule| MeetingPrompt::new(title, rule))
+        let rule = matching_rule(&window.app, &window.title, rules)?;
+        if declines.is_declined(&rule) {
+            return None;
+        }
+        Some(MeetingPrompt::new(title, rule))
     })
+}
+
+/// The rules this session has been told **Not now** about, and the answer's
+/// lifetime: until the meeting that was declined stops matching a window.
+///
+/// A prompt per poll would nag — the poll is every five seconds and a call has
+/// many windows — so the answer outlives the prompt that carried it. It is not
+/// remembered forever, though: a product whose prompt never returns has
+/// silently turned itself off, which is the same silence this PRD opens with.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SessionDeclines {
+    rules: BTreeSet<String>,
+}
+
+impl SessionDeclines {
+    /// Remember **Not now** for the rule the offer named.
+    pub fn decline(&mut self, rule: &str) {
+        self.rules.insert(rule.to_string());
+    }
+
+    /// Whether the user already said **Not now** about this rule's meeting.
+    pub fn is_declined(&self, rule: &str) -> bool {
+        self.rules.contains(rule)
+    }
+
+    /// How many answers are currently held — the rule count the prompt is
+    /// filtered by, exposed so the state can be read without peeking inside.
+    pub fn len(&self) -> usize {
+        self.rules.len()
+    }
+
+    /// Drops every answer whose meeting is no longer on screen: the rule is
+    /// remembered exactly as long as the window it matched still matches. Called
+    /// with each poll's window list, before the offer is computed, so a meeting
+    /// that ended and a new one that starts are two different questions.
+    pub fn prune(&mut self, windows: &[WindowMeta], rules: &[MeetingRule]) {
+        let present: BTreeSet<String> = windows
+            .iter()
+            .filter_map(|window| matching_rule(&window.app, &window.title, rules))
+            .collect();
+        self.rules.retain(|rule| present.contains(rule));
+    }
+}
+
+/// The session's answers, shared with the poll thread and the prompt's command:
+/// a *Not now* answered in one thread must silence the next poll in the other.
+static DECLINES: Mutex<Option<SessionDeclines>> = Mutex::new(None);
+
+fn declines_slot() -> std::sync::MutexGuard<'static, Option<SessionDeclines>> {
+    DECLINES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn declines() -> SessionDeclines {
+    declines_slot().clone().unwrap_or_default()
+}
+
+fn decline_rule(rule: &str) {
+    declines_slot()
+        .get_or_insert_with(SessionDeclines::default)
+        .decline(rule);
+}
+
+fn prune_declines(windows: &[WindowMeta], rules: &[MeetingRule]) {
+    if let Some(held) = declines_slot().as_mut() {
+        held.prune(windows, rules);
+    }
 }
 
 /// What an answer means, as the start path reads it: **Record** chooses to
@@ -143,7 +227,10 @@ pub fn watch(app: tauri::AppHandle) {
             match crate::capture::windows() {
                 Ok(windows) => {
                     reported = false;
-                    if let Some(prompt) = prompt_for(&windows, &[], false) {
+                    // A decline expires with the meeting it declined, so the
+                    // prune runs on every list and the offer sees the result.
+                    prune_declines(&windows, &[]);
+                    if let Some(prompt) = prompt_for_with(&windows, &[], false, &declines()) {
                         show(&app, prompt);
                     }
                 }
@@ -425,6 +512,13 @@ pub fn meeting_prompt_answer(
     let offer = offered();
     hide(&app);
 
+    // **Not now** is an answer the session keeps: the rule that asked is
+    // remembered so the next poll does not ask it again, and the poll's prune
+    // forgets it once that meeting is gone.
+    if let (false, Some(prompt)) = (record, offer.as_ref()) {
+        decline_rule(&prompt.rule);
+    }
+
     let Some(title) = chosen_title(offer.as_ref(), record) else {
         return Ok(None);
     };
@@ -492,12 +586,18 @@ mod tests {
         // The window it draws in: above full-screen apps (top level plus the
         // panel's full-screen-auxiliary collection behaviour) and never the
         // keyboard, which is the rule R2 states in words.
-        assert!(PILL_WINDOW.always_on_top, "the pill is above ordinary windows");
+        assert!(
+            PILL_WINDOW.always_on_top,
+            "the pill is above ordinary windows"
+        );
         assert!(
             PILL_WINDOW.joins_fullscreen_spaces,
             "a call in a full-screen app still shows its indicator"
         );
-        assert!(!PILL_WINDOW.takes_focus, "the pill is read, never typed into");
+        assert!(
+            !PILL_WINDOW.takes_focus,
+            "the pill is read, never typed into"
+        );
         assert_eq!(INDICATOR_LABEL, "meeting-indicator");
 
         // A meeting that has ended has no pill, even before the recorder is
@@ -531,7 +631,10 @@ mod tests {
         assert_eq!(prompt.rule, "Google Meet");
         assert_eq!(prompt.record_action(), RECORD_ACTION);
         assert_eq!(prompt.not_now_action(), NOT_NOW_ACTION);
-        assert_eq!(prompt.actions, ["Record".to_string(), "Not now".to_string()]);
+        assert_eq!(
+            prompt.actions,
+            ["Record".to_string(), "Not now".to_string()]
+        );
 
         // Deciding is not starting: the recorder slot is exactly as it was, so
         // no microphone is open while the prompt is on screen.
@@ -562,5 +665,81 @@ mod tests {
         assert!(prompt_for(&[window("zoom.us", "   ")], &[], false).is_none());
 
         drop(recorder);
+    }
+
+    #[test]
+    fn not_now_is_remembered_per_rule_for_the_session() {
+        let meet = [window(
+            "Google Chrome",
+            "Meet - abc-defg-hij - Google Chrome",
+        )];
+        let zoom = [window("zoom.us", "Zoom Meeting")];
+        let none = [window("Finder", "Documents")];
+
+        let mut declines = SessionDeclines::default();
+        assert_eq!(declines.len(), 0, "a fresh session has answered nothing");
+
+        // The meeting is on screen and nobody has answered yet, so it is asked
+        // about.
+        let offer = prompt_for_with(&meet, &[], false, &declines)
+            .expect("an unanswered meeting is offered");
+        assert_eq!(offer.rule, "Google Meet");
+
+        // **Not now** is remembered for the rule that asked. The next poll sees
+        // the same meeting and stays quiet instead of nagging every five
+        // seconds.
+        declines.decline(&offer.rule);
+        assert!(declines.is_declined("Google Meet"));
+        declines.prune(&meet, &[]);
+        assert!(
+            declines.is_declined("Google Meet"),
+            "the meeting still runs"
+        );
+        assert!(
+            prompt_for_with(&meet, &[], false, &declines).is_none(),
+            "a dismissed prompt does not return while its meeting is open"
+        );
+
+        // It is per rule, not per session: a different call app is still asked
+        // about, and its own answer is remembered separately.
+        let other = prompt_for_with(&zoom, &[], false, &declines)
+            .expect("another rule's meeting is a separate question");
+        assert_eq!(other.rule, "Zoom");
+        declines.decline(&other.rule);
+        assert_eq!(declines.len(), 2);
+        assert!(prompt_for_with(&zoom, &[], false, &declines).is_none());
+
+        // A user rule answers under its own name, so a decline names it too.
+        let rules = [MeetingRule::new("Whereby", "")];
+        let ruled = prompt_for_with(
+            &[window("Whereby", "Daily standup")],
+            &rules,
+            false,
+            &declines,
+        )
+        .expect("an unanswered user rule is offered");
+        assert_eq!(ruled.rule, "Whereby");
+        declines.decline(&ruled.rule);
+        assert!(prompt_for_with(
+            &[window("Whereby", "Daily standup")],
+            &rules,
+            false,
+            &declines
+        )
+        .is_none());
+
+        // Both meetings end: no window matches either rule any more, so the
+        // answers expire with the meetings they declined.
+        declines.prune(&none, &[]);
+        assert_eq!(
+            declines.len(),
+            0,
+            "a decline lasts only as long as its meeting"
+        );
+
+        // A new match is a new question, and recording still outranks asking.
+        assert!(prompt_for_with(&meet, &[], false, &declines).is_some());
+        assert!(prompt_for_with(&meet, &[], true, &declines).is_none());
+        assert!(prompt_for_with(&zoom, &[], false, &declines).is_some());
     }
 }
