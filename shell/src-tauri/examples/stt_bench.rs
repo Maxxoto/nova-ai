@@ -117,24 +117,27 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
 /// The backend this build actually has. Metal arrives with the `metal`
 /// feature (R2) and the runtime choice with `stt_backend` (R3); until then a
 /// request the build cannot honour is an error, never a mislabelled number.
-fn resolve_backend(choice: Choice) -> Result<(&'static str, String), String> {
-    // `metal` is this crate's own feature (R2), forwarding to
-    // `whisper-rs/metal`; the default build has it off.
-    const METAL_COMPILED: bool = cfg!(feature = "metal");
-    match (choice, METAL_COMPILED) {
-        (Choice::Auto, true) => Ok(("metal", "auto: metal compiled into this build".into())),
-        (Choice::Auto, false) => Ok(("blas", "auto: metal not compiled in this build".into())),
-        (Choice::Metal, true) => Ok(("metal", "forced: --backend metal".into())),
-        (Choice::Metal, false) => Err(
+/// The backend this build actually has, resolved by the same code the engine
+/// uses (PRD R3): `auto` reads the build, the recorded verdict and Low Power
+/// Mode; `metal` and `blas` force one. A requested backend the build cannot
+/// honour is an error here, never a mislabelled number — the app may fall back
+/// on a Mac without the feature, a measurement may not.
+fn resolve_backend(
+    choice: Choice,
+) -> Result<(nova_shell::stt_backend::SttBackend, String), String> {
+    let requested = match choice {
+        Choice::Auto => "auto",
+        Choice::Metal => "metal",
+        Choice::Blas => "blas",
+    };
+    let backend = nova_shell::stt_backend::resolve_for_engine(requested);
+    if choice == Choice::Metal && backend != nova_shell::stt_backend::SttBackend::Metal {
+        return Err(
             "metal is not compiled into this build — rebuild with `cargo build --features metal`"
                 .into(),
-        ),
-        (Choice::Blas, true) => Err(
-            "forcing blas needs the runtime selection (`stt_backend`), which is not built yet"
-                .into(),
-        ),
-        (Choice::Blas, false) => Ok(("blas", "forced: --backend blas".into())),
+        );
     }
+    Ok((backend, format!("--backend {requested}")))
 }
 
 fn run(args: &Args) -> Result<(), String> {
@@ -161,7 +164,7 @@ fn run(args: &Args) -> Result<(), String> {
         "stt_bench: model={} file={model_mb:.1} MB",
         args.model.display()
     );
-    println!("stt_bench: backend={backend} ({reason})");
+    println!("stt_bench: backend={} ({reason})", backend.name());
 
     let before = resident_mb();
     let mut wall_ms = Vec::with_capacity(args.runs);
@@ -169,7 +172,7 @@ fn run(args: &Args) -> Result<(), String> {
     let mut transcript = String::new();
     for pass in 0..args.runs {
         let started = Instant::now();
-        transcript = voice::transcribe_with(&args.model, &samples)?;
+        transcript = voice::transcribe_with_backend(&args.model, &samples, backend)?;
         wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         if pass == 0 {
             after_load = resident_mb();

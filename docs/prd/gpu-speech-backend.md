@@ -81,12 +81,13 @@ this PRD asks for a defensible number, not for Metal.
   · evidence: docs/evidence/2026-12-10/gpu-speech-backend/R2.md
   - Serves: the build never asked for the GPU.
   - Gate: `cd shell/src-tauri && cargo build --features metal --lib` → exit 0, and `cargo build --lib` still exits 0
-- [ ] R3 — When the engine initialises, it shall resolve `stt_backend`
+- [x] R3 — When the engine initialises, it shall resolve `stt_backend`
   (`auto` | `metal` | `blas`, default `auto`) to a concrete backend from what is
   compiled, the recorded verdict, and Low Power Mode, and `auto` shall resolve
   to `blas` when Metal is not compiled in.
   - Serves: a backend nobody chose.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_backend_auto_falls_back_when_metal_is_not_compiled` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/gpu-speech-backend/R3.md
 - [ ] R4 — When the engine initialises, it shall log one line naming the chosen
   backend and the reason, and shall never log the device enumeration without it.
   - Serves: `no GPU found` on a machine with a GPU, with no explanation.
@@ -138,3 +139,8 @@ shipped.
   feature, `cargo build` is still the CPU/BLAS build, and the Metal build embeds
   its kernels in `__DATA,__ggml_metallib` and links `ggml-metal` statically, so
   nothing in the packaging path changed (`docs/evidence/2026-12-10/gpu-speech-backend/R2.md`).
+- 2026-12-10 — R3 landed: `stt.backend` ships as `auto` in the profile, a pure
+  resolver picks one of `Metal`/`Blas` from what the build compiled, the
+  recorded verdict and Low Power Mode, and both engine loaders set `use_gpu`
+  from that answer instead of hardcoding `true`
+  (`docs/evidence/2026-12-10/gpu-speech-backend/R3.md`).

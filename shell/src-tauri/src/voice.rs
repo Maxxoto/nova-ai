@@ -200,7 +200,8 @@ pub fn transcribe(app: &tauri::AppHandle, samples: &[f32]) -> Result<String, Str
     if samples.is_empty() {
         return Ok(String::new());
     }
-    transcribe_with(&resolve_model_path(app)?, samples)
+    let backend = crate::stt_backend::resolve_for_engine(&settings::load(app).stt.backend);
+    transcribe_with_backend(&resolve_model_path(app)?, samples, backend)
 }
 
 /// Loader owner for a model file, resolved from the catalog by file name.
@@ -226,16 +227,34 @@ fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
 /// Routes by catalog family: parakeet has its own library in whisper.cpp
 /// ≥1.9, every other STT family goes through the whisper loader.
 pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
-    if family_for_path(path) == crate::models::ModelFamily::Parakeet {
-        return transcribe_parakeet(path, samples);
-    }
-    transcribe_whisper(path, samples)
+    // No profile here (the examples call this directly), so the engine makes
+    // the `auto` decision: the build, the recorded verdict, Low Power Mode.
+    let backend = crate::stt_backend::resolve_for_engine("auto");
+    transcribe_with_backend(path, samples, backend)
 }
 
-fn transcribe_whisper(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
+/// The one path both entry points take: the backend was resolved before the
+/// engine was created (PRD `gpu-speech-backend` R3, RFC-0012 §4.2), so a
+/// recording never loads a model on one backend and runs it on another.
+pub fn transcribe_with_backend(
+    path: &std::path::Path,
+    samples: &[f32],
+    backend: crate::stt_backend::SttBackend,
+) -> Result<String, String> {
+    if family_for_path(path) == crate::models::ModelFamily::Parakeet {
+        return transcribe_parakeet(path, samples, backend);
+    }
+    transcribe_whisper(path, samples, backend)
+}
+
+fn transcribe_whisper(
+    path: &std::path::Path,
+    samples: &[f32],
+    backend: crate::stt_backend::SttBackend,
+) -> Result<String, String> {
     let mut params =
         whisper_rs::WhisperContextParameters::new();
-    params.use_gpu = true;
+    params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
     let path_str = path.display().to_string();
     let context = whisper_rs::WhisperContext::new_with_params(
         &path_str,
@@ -513,13 +532,19 @@ mod parakeet_ffi {
 
 /// Parakeet TDT route (English-only; whisper.cpp's sibling library).
 /// Model loads per call, mirroring the whisper lifecycle.
-fn transcribe_parakeet(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
+fn transcribe_parakeet(
+    path: &std::path::Path,
+    samples: &[f32],
+    backend: crate::stt_backend::SttBackend,
+) -> Result<String, String> {
     use parakeet_ffi::*;
     let path_c = std::ffi::CString::new(path.display().to_string())
         .map_err(|e| format!("path: {e}"))?;
     unsafe {
         let mut ctx_params = parakeet_context_default_params();
-        ctx_params.use_gpu = true;
+        // The resolved backend, not a hardcoded `true`: with Metal compiled
+        // out this stops asking ggml for a device it does not have.
+        ctx_params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
         let ctx = parakeet_init_from_file_with_params(path_c.as_ptr(), ctx_params);
         if ctx.is_null() {
             return Err("load parakeet model: InitError".to_string());
