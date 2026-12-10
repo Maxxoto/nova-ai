@@ -130,10 +130,12 @@ pub const CATALOG: &[SttModel] = &[
         zh: "good",
         note: "largest multilingual model here; 574 MB download",
         // Measured on the reference Mac by `examples/stt_bench.rs --runs 5`:
-        // RSS at the end of the pass, 101.5 MB. It is the only row whose cost
-        // is stated because it is the only row that leaves the RFC-0004 §4.7
-        // envelope by 3.8×, and the only one a person must be warned about
-        // before a 574 MB download (`docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md`).
+        // RSS at the end of the pass, 101.5 MB — inside the RFC-0004 §4.7
+        // 150 MB envelope. It is the only row whose cost is stated because it
+        // is the only row that asks for a 574 MB download and the only one
+        // measured to miss §4.6's latency (7031 ms p50 for a 3.219 s clip), so
+        // it is the row a person must be warned about
+        // (`docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md`).
         resident_mb: Some(101.5),
     },
     SttModel {
@@ -597,6 +599,54 @@ mod tests {
         assert_eq!(
             file_sha256(&path).expect("hash"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// R1 (`offer-whisper-large-v3-turbo`): the catalogue carries a fourth
+    /// speech-to-text row — the largest multilingual one — so an Indonesian or
+    /// mixed meeting is not transcribed by Small for want of anything better to
+    /// pick. The row names the published ggml file and its real byte count, and it
+    /// serves what a Whisper model serves: detection, English, Indonesian.
+    ///
+    /// It lives in `models::tests` beside the catalogue it pins: the PRD's gate
+    /// names the full `models::tests::...` path, so `-- --exact` selects it here.
+    #[test]
+    fn catalog_carries_the_large_turbo_row() {
+        use crate::models::{catalog_entry, ModelFamily, ModelKind};
+        let row = catalog_entry("whisper-large-v3-turbo-q5")
+            .expect("the large-v3-turbo row is in the catalogue");
+        assert_eq!(row.kind, ModelKind::Stt);
+        assert_eq!(row.family, ModelFamily::Whisper);
+        assert_eq!(row.file, "ggml-large-v3-turbo-q5_0.bin");
+        assert_eq!(row.size_bytes, 574_041_195);
+        assert_eq!(row.info(false, false).languages, vec!["auto", "en", "id"]);
+    }
+
+    /// R2 (`offer-whisper-large-v3-turbo`): the row adds a 574 MB download to a
+    /// list whose other rows are 60–190 MB, and on this engine it costs ~102 MB of
+    /// RAM and ~7 s per 3.2 s clip. A row that does not say that is a trap: the
+    /// price is discovered after the download, in a slow transcript. The row
+    /// therefore carries the download size and the resident bytes R5 measured,
+    /// and an empty `stt.model` still marks nothing as selected — the base model
+    /// is applied when a recording resolves a file, not by ticking a row.
+    ///
+    /// Read through the serialized row because that is what the screen receives:
+    /// a value the JSON does not carry is a value the screen cannot state.
+    #[test]
+    fn large_turbo_row_states_its_cost() {
+        use crate::models::{catalog_entry, row_selected};
+        let entry = catalog_entry("whisper-large-v3-turbo-q5")
+            .expect("the large-v3-turbo row is in the catalogue");
+        let json = serde_json::to_value(entry.info(false, row_selected("", entry.id)))
+            .expect("a catalog row serialises for the screen");
+        assert_eq!(json["size_bytes"], 574_041_195, "the row states its download");
+        assert_eq!(
+            json["resident_mb"], 101.5,
+            "the row states the resident cost R5 measured"
+        );
+        assert_eq!(
+            json["selected"], false,
+            "an empty setting marks no row selected"
         );
     }
 }

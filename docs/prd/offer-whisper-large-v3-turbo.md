@@ -107,24 +107,24 @@ PRD's, and this PRD does not change the engine.
   `whisper-large-v3-turbo-q5`, whose file is `ggml-large-v3-turbo-q5_0.bin`, whose
   size is `574_041_195`, and which reports the languages `auto`, `en` and `id`.
   - Serves: the ceiling in §1 that no row can raise.
-  - Gate: `cd shell/src-tauri && cargo test --lib catalog_carries_the_large_turbo_row -- --exact` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib models::tests::catalog_carries_the_large_turbo_row -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R1.md
 - [x] R2 — When the Models screen lists speech models, the new row shall state its
   download size and its measured resident cost, and shall not be marked selected
   while the setting is empty.
   - Serves: a person choosing a 574 MB model without being told what it costs.
-  - Gate: `cd shell/src-tauri && cargo test --lib large_turbo_row_states_its_cost -- --exact` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib models::tests::large_turbo_row_states_its_cost -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R2.md
 - [x] R3 — While the `stt.model` setting is empty, `resolve_model_path` shall still
   resolve `whisper-base-q5`, so adding the row cannot move the default.
   - Serves: a default that changed because a row was added, not because anyone decided it.
-  - Gate: `cd shell/src-tauri && cargo test --lib empty_selection_still_resolves_the_base_model -- --exact` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib voice::model_tests::empty_selection_still_resolves_the_base_model -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R3.md
 - [x] R4 — When the new row is selected, `resolve_model_path` shall resolve
   `ggml-large-v3-turbo-q5_0.bin` under the models directory and shall refuse with
   the existing "no voice model downloaded" message when the file is absent.
   - Serves: a selection that saves but transcribes with the previous model.
-  - Gate: `cd shell/src-tauri && cargo test --lib resolve_model_path_finds_the_large_turbo_file -- --exact` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib voice::model_tests::resolve_model_path_finds_the_large_turbo_file -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R4.md
 - [x] R5 — The PRD shall record, for `base`, `small` and the new row on the
   reference Mac, the real-time factor and the resident bytes with the model
