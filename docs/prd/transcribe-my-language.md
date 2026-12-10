@@ -89,9 +89,9 @@ that language say so before it is used:
   · evidence: docs/evidence/2026-12-10/transcribe-my-language/R3.md
   - Serves: English text for Indonesian speech with no warning.
   - Gate: `cd shell/src-tauri && cargo test --lib parakeet_refuses_a_language_it_cannot_serve` → `1 passed`
-- [ ] R4 — When a meeting note is written, it shall record the language the
+- [x] R4 — When a meeting note is written, it shall record the language the
   transcript was taken in, and shall mark a note whose chunks used more than one
-  language.
+  language. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R4.md
   - Serves: a confident note in the wrong language.
   - Gate: `uv run pytest -q tests/unit/test_meeting_note.py -k the_note_records_its_language` → `1 passed`
 - [ ] R5 — The Settings voice row shall show the current language and shall mark
@@ -138,6 +138,10 @@ once R5 lands.
 - 2026-12-10 — R2: the profile's language reaches the Whisper params instead of
   the hardcoded `auto`; the loader prints the language it set before the model
   loads, and `auto` is still handed as whisper's own detection spelling.
+- 2026-12-10 — R4: the note's front matter records the language it was read in
+  (`en`, `mixed (en, id)` when the windows disagreed, `unknown` when nobody said
+  one) and a mixed note is marked above its sections; `TranscriptChunk.language`
+  is the field it reads.
 - 2026-12-10 — R3: a model that cannot serve the pinned language is refused
   before anything loads, naming the model, the language and the Whisper
   alternative; `ModelFamily::stt_languages()` is the one list of what a family
