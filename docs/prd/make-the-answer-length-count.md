@@ -238,13 +238,14 @@ today. The Settings caption is corrected to describe what the control does.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell frames a `session.ask`, from any of the three send
+- [x] R1 — When the shell frames a `session.ask`, from any of the three send
   sites (the typed command, the voice ask, and the push-to-talk hotkey path in
   `lib.rs`), the params shall carry the answer length that `settings::load`
   returned, and a stored value that is neither `short` nor `normal` shall leave
   as `short` — never as the stored string.
   - Serves: a stored preference no code reads.
   - Gate: `cd shell/src-tauri && cargo test --lib answer_length 2>&1 | grep -q 'test result: ok. 2 passed' && for f in src/ask.rs src/brain.rs src/lib.rs; do grep -q 'settings::load' "$f" && grep -q '\.answer_length' "$f" || exit 1; done` → `test result: ok. 2 passed`, then exit 0
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R1.md
 - [ ] R2 — When the brain builds the messages for an ask, the system prompt
   shall state the answer length exactly once: `normal` asks for the answer plus
   the reasons or steps that matter in up to a short paragraph, `short` (the
@@ -335,3 +336,8 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   `settings::load` + `.answer_length` per send site and asserts the test count
   instead of tailing the output, §4 states the image tradeoff plainly, and the
   "nothing reads `mode`" claim is backed by a wider grep.
+
+- 2026-12-10 — R1 landed: `ask::with_answer_length` adds the setting to the
+  payload each site already builds, and the typed, voice and push-to-talk sends
+  all read `settings::load(...).answer_length`; an unknown stored value leaves
+  as `short`. Evidence: `docs/evidence/2026-12-10/make-the-answer-length-count/R1.md`.
