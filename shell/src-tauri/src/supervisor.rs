@@ -240,6 +240,18 @@ async fn stream_ask(
                 }
                 AskSignal::Complete { answer, draw_ops } => {
                     emit(app, "panel:complete", serde_json::json!({ "answer": answer }));
+                    // R5 of `docs/prd/coach-the-game.md`: the guide this answer
+                    // cites is remembered for the one keystroke that opens it,
+                    // and an answer that cites none clears the last one so the
+                    // key cannot open a guide the answer on screen does not name.
+                    match crate::guide::remember(&answer) {
+                        Some(link) => emit(
+                            app,
+                            "guide:cited",
+                            serde_json::json!({ "url": link.url() }),
+                        ),
+                        None => emit(app, "guide:cited", serde_json::json!({ "url": null })),
+                    }
                     // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
                     // is handed the drawing too, so a label is named in the order
                     // its op is drawn instead of the voice running ahead of it.

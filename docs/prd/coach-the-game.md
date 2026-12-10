@@ -84,8 +84,8 @@ focused" serves both.
   round-trip through `Settings`. · evidence: docs/evidence/2026-12-10/coach-the-game/R4.md
   - Serves: a guide the user has to alt-tab to read.
   - Gate: `cd shell/src-tauri && cargo test --lib hud_mode_round_trips_through_settings` → `1 passed`
-- [ ] R5 — When the answer cites a guide URL, a single keystroke shall open it in
-  the default browser, and only `http(s)` URLs shall be openable.
+- [x] R5 — When the answer cites a guide URL, a single keystroke shall open it in
+  the default browser, and only `http(s)` URLs shall be openable. · evidence: docs/evidence/2026-12-10/coach-the-game/R5.md
   - Serves: a walkthrough the user cannot reach without leaving the game.
   - Gate: `cd shell/src-tauri && cargo test --lib guide_link_opens_only_http_urls` → `1 passed`
 - [ ] R6 — While watching, a tray mark and a stop control shall be visible;
@@ -125,6 +125,9 @@ R4 lands.
 
 - 2026-12-10 — PRD written. Milestone 2: the same capture path, watching instead
   of shooting.
+- 2026-12-10 — R5 landed: the answer's cited `http(s)` guide is remembered and
+  opened by `Alt+Shift+G`, through a `GuideLink` that no unvalidated string can
+  become.
 - 2026-12-10 — R3 landed: the watch keeps a four-frame ring buffer and the ask
   answers from it inline, so a coach ask captures nothing and crops nothing.
 - 2026-12-10 — R1: the frame budget and its drop record
