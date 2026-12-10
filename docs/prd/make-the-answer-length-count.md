@@ -254,11 +254,12 @@ today. The Settings caption is corrected to describe what the control does.
   - Serves: every answer is short whatever the switch says.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k answer_length` → `3 passed`
   · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R2.md
-- [ ] R3 — When Settings draws the Answer length control, the help line shall
+- [x] R3 — When Settings draws the Answer length control, the help line shall
   describe what the switch does and shall not name an affordance the panel does
   not have.
   - Serves: a caption that sends the person looking for something that is not there.
   - Gate: `grep -c 'Short answers unless you pick Normal.' shell/ui/src/components/settings/SettingsWindow.tsx && ! grep -q 'The panel offers more' shell/ui/src/components/settings/SettingsWindow.tsx` → `1`, then exit 0
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R3.md
 - [ ] R4 — The PRD shall show the Settings section this change rewrites.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/make-the-answer-length-count/ui-answer-length.png` → exit 0
@@ -347,3 +348,7 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   `_build_messages` appends exactly one of `_ANSWER_LENGTH_LINES` while the base
   sentence drops `concise`. Evidence:
   `docs/evidence/2026-12-10/make-the-answer-length-count/R2.md`.
+- 2026-12-10 — R3 landed: the **Answer length** help line becomes `Short
+  answers unless you pick Normal.`, dropping the false claim that the panel
+  offers more. Evidence:
+  `docs/evidence/2026-12-10/make-the-answer-length-count/R3.md`.
