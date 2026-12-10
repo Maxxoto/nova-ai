@@ -1,0 +1,153 @@
+---
+feature: offer-whisper-large-v3-turbo
+branch: feat/offer-whisper-large-v3-turbo
+base: stage
+surface: shell
+visual: true
+order: 100
+depends: []
+---
+
+# Offer Whisper large-v3-turbo
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** `shell/src-tauri/src/models.rs:91` (`CATALOG`, the three rows this adds
+  a fourth to) · `:93`, `:104`, `:115` (`whisper-base-q5`, `whisper-small-q5`,
+  `parakeet-tdt-0.6b`) · `shell/src-tauri/src/voice.rs:382` (`resolve_model_path`)
+  and `:385` (the `whisper-base-q5` fallback) · `vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp:399`
+  (`g_aheads_large_v3_turbo`) and `:413` (`WHISPER_AHEADS_LARGE_V3_TURBO`, so the
+  vendored engine already knows this architecture) · RFC-0004 §4.6 (≤ 800 ms p50,
+  ≤ 2 s p95 for ≤ 10 s) and §4.7 (< 150 MB with the model resident) ·
+  `shell/src-tauri/examples/stt_bench.rs` (the measurement this PRD reuses) ·
+  `shell/ui/scripts/capture-design-screens.mjs:258` (the `LANGUAGE_MODELS` fixture
+  the Settings screenshot is taken from)
+
+## 1. Problem
+
+The catalogue offers two multilingual models and neither is a large one. The best
+Whisper row in the app is Small:
+
+```
+$ sed -n '91,130p' shell/src-tauri/src/models.rs | grep -E 'id:|size_bytes:'
+id: "whisper-base-q5"      size_bytes: 59_707_625
+id: "whisper-small-q5"     size_bytes: 190_085_487
+id: "parakeet-tdt-0.6b"    size_bytes: 427_494_308
+```
+
+Parakeet is English only, so a meeting in Indonesian or a mixed English-Indonesian
+call is transcribed by Small, always. The accuracy ceiling is not set by the
+hardware or by the user's patience — it is set by which rows exist in a Rust
+array. A person who wants a better transcript has nothing to click, and no way to
+say why.
+
+The engine in this tree can already run the model that would raise that ceiling.
+The vendored whisper.cpp is 1.9.4 and carries the large-v3-turbo heads:
+
+```
+$ grep -n 'large_v3_turbo' shell/src-tauri/vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp
+399:static const whisper_ahead g_aheads_large_v3_turbo[]  = { {2, 4}, {2, 11}, {3, 3}, {3, 6}, {3, 11}, {3, 14} };
+413:    { WHISPER_AHEADS_LARGE_V3_TURBO, { 6, g_aheads_large_v3_turbo } },
+```
+
+The weights are published for this exact ggml format: `ggml-large-v3-turbo-q5_0.bin`
+is 574,041,195 bytes, sha256
+`394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2`, in
+[ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp). Nothing in
+this repository names it.
+
+The reason it is not a one-line addition is the second half of the problem.
+RFC-0004 §4.7 holds the app to a **< 150 MB envelope with the model resident**,
+and it reaches that number with `base` loaded. This model's file alone is 3.8×
+the envelope before a single compute buffer is allocated. Adding a row without
+measuring it would quietly retire a written limit and call it a feature.
+
+## 2. Solution
+
+Add the row, keep the default, and record the number. `whisper-large-v3-turbo-q5`
+becomes a fourth catalogue entry that a person can choose, downloads on demand
+like the other three, and never becomes the default on its own. The PRD ships
+with a measurement of resident bytes and real-time factor for `base`, `small` and
+this row on the reference Mac, so the envelope question is answered with a figure
+instead of a shrug, and the row states its cost before the download starts.
+
+| Rejected | Reason |
+| --- | --- |
+| Make it the default because it is the best model | 574 MB resident on every Mac that installs the app, to replace a 60 MB default that answers most questions. RFC-0004 §4.7 says the envelope is measured with the model loaded; a default is the one row a person cannot avoid. |
+| Ship `q8_0` (874.2 MB) or `f16` (1624.6 MB) instead of `q5_0` | Both are also published, and both make the envelope problem worse for a change nobody measured. `q5_0` is the smallest published large-v3-turbo quantization and therefore the cheapest way to answer "is a large model worth it here". |
+| Bundle the weights in the app | The installer goes from tens of megabytes to over half a gigabyte for a model most users will not select. RFC-0004 §4.3 already decided first-run download with consent; this row follows it. |
+| Use `ggml-large-v3-turbo-encoder.mlmodelc.zip` (1173.4 MB from the same repo) | That is Apple's CoreML encoder for whisper.cpp's CoreML path, not a ggml model. It needs a different runtime and a different build flag, and it does not make the catalogue row smaller. |
+| Raise the envelope in this PRD | A limit is raised by whoever changed the number, with the measurement in hand. Doing it here would hide the finding inside a feature. |
+| Only document the model in the README | A README line is not a selection, a download, a verification or a transcript. |
+
+## 3. Requirements
+
+- [ ] R1 — The catalogue shall carry a fourth speech-to-text row whose id is
+  `whisper-large-v3-turbo-q5`, whose file is `ggml-large-v3-turbo-q5_0.bin`, whose
+  size is `574_041_195`, and which reports the languages `auto`, `en` and `id`.
+  - Serves: the ceiling in §1 that no row can raise.
+  - Gate: `cd shell/src-tauri && cargo test --lib catalog_carries_the_large_turbo_row -- --exact` → `1 passed`
+- [ ] R2 — When the Models screen lists speech models, the new row shall state its
+  download size and its measured resident cost, and shall not be marked selected
+  while the setting is empty.
+  - Serves: a person choosing a 574 MB model without being told what it costs.
+  - Gate: `cd shell/src-tauri && cargo test --lib large_turbo_row_states_its_cost -- --exact` → `1 passed`
+- [ ] R3 — While the `stt.model` setting is empty, `resolve_model_path` shall still
+  resolve `whisper-base-q5`, so adding the row cannot move the default.
+  - Serves: a default that changed because a row was added, not because anyone decided it.
+  - Gate: `cd shell/src-tauri && cargo test --lib empty_selection_still_resolves_the_base_model -- --exact` → `1 passed`
+- [ ] R4 — When the new row is selected, `resolve_model_path` shall resolve
+  `ggml-large-v3-turbo-q5_0.bin` under the models directory and shall refuse with
+  the existing "no voice model downloaded" message when the file is absent.
+  - Serves: a selection that saves but transcribes with the previous model.
+  - Gate: `cd shell/src-tauri && cargo test --lib resolve_model_path_finds_the_large_turbo_file -- --exact` → `1 passed`
+- [ ] R5 — The PRD shall record, for `base`, `small` and the new row on the
+  reference Mac, the real-time factor and the resident bytes with the model
+  loaded, produced by `examples/stt_bench.rs` over at least five runs.
+  - Serves: "is a large model worth 574 MB here" answered with a number.
+  - Gate: `test -s docs/evidence/<YYYY-MM-DD>/offer-whisper-large-v3-turbo/R5.md` → exit 0
+- [ ] R6 — The PRD shall show Settings → Models with all four speech rows, the new
+  one included, captured from the `language` group of the screen harness.
+  - Serves: a review of a visual change nobody can see.
+  - Gate: `test -s docs/evidence/2026-12-10/offer-whisper-large-v3-turbo/ui-language-row.png` → exit 0
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate:
+`bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS`. R1–R4 are Rust,
+so `cd shell/src-tauri && cargo test --lib` is part of that gate already. R6 needs
+the fixture in `shell/ui/scripts/capture-design-screens.mjs:258` extended with the
+new row, or the screenshot shows three.
+
+## 4. Visual
+
+![Settings → Models with Whisper large-v3-turbo listed below Small](docs/evidence/2026-12-10/offer-whisper-large-v3-turbo/ui-language-row.png)
+
+The Models card with a fourth speech row: its name, its 574.0 MB download size and
+its languages. Captured from the shipping screen once R6 lands, with the fixture in
+`shell/ui/scripts/capture-design-screens.mjs:258` carrying the row.
+
+```bash
+node shell/ui/scripts/capture-design-screens.mjs \
+  --only language --out docs/evidence/2026-12-10/offer-whisper-large-v3-turbo
+```
+
+A mockup of the row belongs in `docs/design-screens` while this is still a
+proposal.
+
+## 5. Out of scope
+
+- Making large-v3-turbo the default, for anyone, on any machine.
+- `q8_0`, `f16` and the CoreML encoder for the same architecture.
+- Changing the RFC-0004 §4.7 envelope. R5 produces the number; whoever changes the
+  limit cites it.
+- Pinning an expected digest per model. `models.rs:258-268` computes a sha256,
+  writes it beside the file and logs it — it does not compare against a published
+  value, and this PRD does not add that.
+- Any change to Parakeet, to the transcription pipeline, or to the backend choice.
+- The upstream digest table itself: the sha256 in §1 is recorded here for the
+  reviewer, not wired into the download.
+
+## 6. History
+
+- 2026-12-10 — PRD written.
