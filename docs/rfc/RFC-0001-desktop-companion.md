@@ -3,6 +3,7 @@
 - **Status:** Draft for review
 - **Author:** Dani
 - **Companion doc:** [Business PRD](../ruoxi_prd.md)
+- **Covers (PRD):** [`capture-system-audio`](../prd/capture-system-audio.md) · [`coach-the-game`](../prd/coach-the-game.md) · [`live-companion`](../prd/live-companion.md) · [`meeting-secretary`](../prd/meeting-secretary.md) · [`notice-a-meeting`](../prd/notice-a-meeting.md) · [`research-assistant`](../prd/research-assistant.md) · [`shop-keeper`](../prd/shop-keeper.md) — no component RFC records their decision yet, so the umbrella is their parent until one is written
 - **Scope:** MVP v0 (macOS + Windows)
 
 > **⚠️ Amendment — 2026-09-17:** The app shell changed from **Electron → Tauri 2**.

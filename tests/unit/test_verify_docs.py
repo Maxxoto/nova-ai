@@ -12,6 +12,7 @@ the checker fails for the reasons it claims.
 from __future__ import annotations
 
 import importlib.util
+import shutil
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -66,12 +67,14 @@ def test_a_prd_with_no_rfc_is_reported(tmp_path):
 
 def test_a_prd_whose_rfc_is_not_there_is_reported(tmp_path):
     root = tree(tmp_path)
-    (root / "docs" / "rfc" / "RFC-0013-measure-the-backend.md").unlink()
+    (root / "docs" / "prd" / "demo.md").write_text(
+        GOOD_PRD.replace("RFC-0013-measure-the-backend.md", "RFC-0014-missing.md")
+    )
 
     problems = verify_docs.check(root)
 
     assert problems == [
-        "docs/prd/demo.md: rfc `docs/rfc/RFC-0013-measure-the-backend.md` does not exist"
+        "docs/prd/demo.md: rfc `docs/rfc/RFC-0014-missing.md` does not exist"
     ]
 
 
@@ -108,3 +111,69 @@ def test_a_file_name_must_carry_the_heading_number(tmp_path):
     problems = verify_docs.check(root)
 
     assert "docs/rfc/RFC-0014-measure-the-backend.md: the file name does not carry RFC-0013" in problems
+
+
+def test_a_missing_prd_directory_is_reported_not_skipped(tmp_path):
+    root = tree(tmp_path)
+    shutil.rmtree(root / "docs" / "prd")
+
+    problems = verify_docs.check(root)
+
+    assert problems == [
+        "docs/prd: no PRDs found — a missing directory is a problem, not a pass"
+    ]
+
+
+def test_a_missing_rfc_directory_is_reported_not_skipped(tmp_path):
+    root = tree(tmp_path)
+    shutil.rmtree(root / "docs" / "rfc")
+
+    problems = verify_docs.check(root)
+
+    assert "docs/rfc: no RFCs found — a missing directory is a problem, not a pass" in problems
+
+
+def test_a_prd_whose_rfc_heading_has_another_number_is_reported(tmp_path):
+    root = tree(tmp_path)
+    (root / "docs" / "rfc" / "RFC-0013-measure-the-backend.md").write_text(
+        GOOD_RFC.replace("RFC-0013", "RFC-0014")
+    )
+
+    problems = verify_docs.check(root)
+
+    assert (
+        "docs/prd/demo.md: rfc `docs/rfc/RFC-0013-measure-the-backend.md` "
+        "carries a different number in its heading" in problems
+    )
+
+
+def test_only_the_first_heading_counts_as_the_rfc_title(tmp_path):
+    root = tree(tmp_path)
+    (root / "docs" / "rfc" / "RFC-0013-measure-the-backend.md").write_text(
+        "# Measure the backend\n\nProse.\n\n"
+        "```bash\n# RFC-0013 — inside a code fence, not the title\n```\n"
+    )
+
+    problems = verify_docs.check(root)
+
+    assert (
+        "docs/rfc/RFC-0013-measure-the-backend.md: no `# RFC-<NNNN> — <title>` heading"
+        in problems
+    )
+
+
+def test_an_rfc_path_without_the_docs_prefix_is_not_a_path(tmp_path):
+    root = tree(tmp_path)
+    (root / "docs" / "prd" / "demo.md").write_text(
+        GOOD_PRD.replace(
+            "docs/rfc/RFC-0013-measure-the-backend.md",
+            "rfc/RFC-0013-measure-the-backend.md",
+        )
+    )
+
+    problems = verify_docs.check(root)
+
+    assert problems == [
+        "docs/prd/demo.md: rfc `rfc/RFC-0013-measure-the-backend.md` is not a "
+        "`docs/rfc/RFC-<NNNN>-<slug>.md` path"
+    ]
