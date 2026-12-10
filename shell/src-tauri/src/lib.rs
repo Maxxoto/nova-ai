@@ -28,6 +28,7 @@ pub mod reflect;
 pub mod panel;
 pub mod permissions;
 pub mod settings;
+pub mod stt_bench;
 pub mod supervisor;
 pub mod timeline;
 pub mod tts;

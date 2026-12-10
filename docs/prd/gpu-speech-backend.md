@@ -68,10 +68,11 @@ this PRD asks for a defensible number, not for Metal.
 
 ## 3. Requirements
 
-- [ ] R1 — A benchmark binary shall report, for one audio file, the backend it
+- [x] R1 — A benchmark binary shall report, for one audio file, the backend it
   ran on, the model's resident bytes, wall time, real-time factor and p50/p95
   over at least five runs, and shall exit non-zero when the file is missing or
   the model cannot load.
+  · evidence: docs/evidence/2026-12-10/gpu-speech-backend/R1.md
   - Serves: "Metal is faster" as a belief rather than a number.
   - Gate: `cd shell/src-tauri && cargo run --example stt_bench -- --help` → exit 0 and prints `--backend auto|metal|blas`
 - [ ] R2 — The crate shall build a Metal-enabled speech engine behind a single
@@ -129,3 +130,6 @@ shipped.
 
 - 2026-12-10 — PRD written with RFC-0012, from the backend enumeration observed
   on an M4 Pro and the build flags in the vendored `whisper-rs-sys`.
+- 2026-12-10 — R1 landed: `examples/stt_bench.rs` reports backend + reason,
+  resident bytes, wall time, RTF and p50/p95 over five passes, and exits
+  non-zero on a missing clip or an unloadable model (`docs/evidence/2026-12-10/gpu-speech-backend/R1.md`).
