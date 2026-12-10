@@ -19,6 +19,7 @@ pub mod login_item;
 pub mod meeting;
 pub mod meeting_capture;
 pub mod meeting_note;
+pub mod meeting_notice;
 pub mod meeting_recorder;
 pub mod meeting_session;
 pub mod meeting_audio;
@@ -136,6 +137,10 @@ pub fn run() {
             overlay::start_region_capture,
             overlay::capture_region_commit,
             meeting_recorder::meeting_indicator,
+            meeting_notice::meeting_prompt_state,
+            meeting_notice::meeting_prompt_answer,
+            meeting_notice::meeting_indicator_state,
+            meeting_notice::meeting_indicator_stop,
             meeting_capture::meeting_start,
             meeting_capture::meeting_stop
         ])
@@ -311,6 +316,10 @@ pub fn run() {
                     std::thread::sleep(std::time::Duration::from_millis(700));
                     panel::show(&launch);
                 });
+
+                // A window rule matching is the app's chance to ask before a
+                // meeting is recorded; the prompt never starts one itself.
+                meeting_notice::watch(app.handle().clone());
             }
 
             // Settings changes recycle the brain: offline/model/key are read

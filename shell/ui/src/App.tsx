@@ -8,6 +8,10 @@ import { parseRitualStep } from "./components/onboarding/types";
 import type { RitualStep } from "./components/onboarding/types";
 import CaptureOverlay from "./components/overlay/CaptureOverlay";
 import type { OverlaySelection } from "./components/overlay/CaptureOverlay";
+import MeetingPrompt from "./components/meeting/MeetingPrompt";
+import type { MeetingPromptOffer } from "./components/meeting/MeetingPrompt";
+import MeetingPill from "./components/meeting/MeetingPill";
+import type { MeetingPillState } from "./components/meeting/MeetingPill";
 import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
@@ -261,7 +265,35 @@ export default function App() {
   const overlayView = params.get("view") === "overlay";
   const settingsView = params.get("view") === "settings";
   const timelineView = params.get("view") === "timeline";
+  /* The meeting prompt's window loads ?view=meeting-prompt; its title and rule
+     come from the shell, and from the query only so the design gallery can
+     render the card without a meeting on screen. */
+  const promptView = params.get("view") === "meeting-prompt";
+  const promptPreview: MeetingPromptOffer | undefined =
+    promptView && !window.__TAURI_INTERNALS__?.invoke
+      ? {
+          title: params.get("title") ?? "Meet with Andi",
+          rule: params.get("rule") ?? "Google Meet",
+          actions: ["Record", "Not now"],
+        }
+      : undefined;
   const timelineDemo = timelineView && params.get("demo") === "1";
+  /* The running indicator's window loads ?view=meeting-indicator; the meeting,
+     its start and its control come from the shell, and from the query only so
+     the design gallery can render the pill without a meeting on screen. */
+  const indicatorView = params.get("view") === "meeting-indicator";
+  const indicatorPreview: MeetingPillState | undefined =
+    indicatorView && !window.__TAURI_INTERNALS__?.invoke
+      ? {
+          title: params.get("title") ?? "Meet with Andi",
+          started_ms: parseDimension(params.get("meeting_started"), DEMO_MEETING_STARTED_MS),
+          control: params.get("control") ?? "Stop",
+          shortcut: params.get("shortcut") ?? "\u2325\u21e7D",
+        }
+      : undefined;
+  const indicatorNowParam = params.get("meeting_at")
+    ? parseDimension(params.get("meeting_at"), Date.now())
+    : undefined;
   const overlaySelection = parseOverlaySelection(params.get("sel"));
   const meetingTitle = params.get("meeting");
   const meetingNowParam = params.get("meeting_at");
@@ -312,21 +344,23 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView) {
-      root.classList.remove("panel-view", "overlay-view");
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView) {
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
       return;
     }
     if (panelView) root.classList.add("panel-view");
     if (overlayView) root.classList.add("overlay-view");
+    if (promptView) root.classList.add("meeting-prompt-view");
+    if (indicatorView) root.classList.add("meeting-indicator-view");
     return () => {
-      root.classList.remove("panel-view", "overlay-view");
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView]);
+  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
   useEffect(() => {
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView) {
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !promptView && !indicatorView) {
       document.documentElement.classList.remove("dark");
       return;
     }
@@ -370,7 +404,7 @@ export default function App() {
       if (detachMq) detachMq();
       root.classList.remove("dark");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, timelineView, isTauri]);
+  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, isTauri]);
 
   useEffect(() => {
     if (!panelView || !isTauri) return;
@@ -542,6 +576,14 @@ export default function App() {
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [isTauri, onboardingView]);
+
+  if (promptView) {
+    return <MeetingPrompt preview={promptPreview} />;
+  }
+
+  if (indicatorView) {
+    return <MeetingPill preview={indicatorPreview} now={indicatorNowParam} />;
+  }
 
   if (overlayView) {
     return <CaptureOverlay selection={overlaySelection} reducedMotion={reducedMotion} />;

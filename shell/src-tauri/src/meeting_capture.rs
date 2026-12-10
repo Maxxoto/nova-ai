@@ -376,7 +376,11 @@ pub fn meeting_start(
             ));
             install_capture(capture);
             eprintln!("ruoxi: meeting started ({title}) under {}", root.display());
-            Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
+            // The recording is now visible: a call that runs behind an
+            // unchanged desktop is the trust problem this PRD removes (R2).
+            let indicator = meeting_recorder::indicator();
+            crate::meeting_notice::show_indicator(&app, &indicator);
+            Ok(meeting_recorder::state_of(&indicator))
         }
         Err(e) => {
             let _ = meeting_recorder::stop_active(crate::capture_store::now_ms());
@@ -422,6 +426,37 @@ pub fn stop_capture() {
     }
 }
 
+/// The one stop every control performs: the tray's **Stop Meeting**, the
+/// pill's **Stop** and the panel's stop all end a meeting here, so no route can
+/// keep a different transcript or file a different note.
+///
+/// The microphone goes first: a block delivered after the close would be refused
+/// by the session, and the seconds before the press would be lost. Then the
+/// session closes with everything already heard, and `file_note` receives that
+/// closed record — the shell passes the vault, a test passes a temp folder — so
+/// the note is written from the record the stop produced instead of from a
+/// second read of the meeting.
+///
+/// The voice seam is an argument rather than a call so the pill's stop can be
+/// driven without a running app; `meeting_stop` is the shell's only caller and
+/// fills it in with [`file_note`].
+pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> MeetingState {
+    stop_capture();
+    let closing = meeting_recorder::stop_active(ended_ms);
+    let record = match closing {
+        Some(Err(reason)) => {
+            eprintln!("ruoxi: meeting stop failed: {reason}");
+            None
+        }
+        Some(Ok(record)) => Some(record),
+        None => None,
+    };
+    if let Some(record) = record.as_ref() {
+        file_note(record);
+    }
+    meeting_recorder::state_of(&meeting_recorder::indicator())
+}
+
 /// R8's stop, plus the note the meeting owes: closes the running meeting, writes
 /// its section into the vault when one is configured, and answers the idle state
 /// the panel redraws from.
@@ -436,29 +471,23 @@ pub fn meeting_stop(
     now_ms: Option<u64>,
 ) -> std::result::Result<MeetingState, String> {
     let ended_ms = now_ms.unwrap_or_else(crate::capture_store::now_ms);
-    // The microphone goes first: a block delivered after the close would be
-    // refused by the session, and the seconds before the press would be lost.
-    stop_capture();
-    let closing = meeting_recorder::stop_active(ended_ms);
-    let record = match closing {
-        Some(Err(reason)) => {
-            eprintln!("ruoxi: meeting stop failed: {reason}");
-            None
-        }
-        Some(Ok(record)) => Some(record),
-        None => None,
-    };
-    if let Some(record) = record.as_ref() {
-        finalize(&app, record);
-    }
-    Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
+    let state = stop_meeting(ended_ms, |record| file_note(&app, record));
+    // The tray and the panel end a meeting here too, so the pill raised for it
+    // is dismissed from this one place instead of from the pill's own stop only:
+    // a stop that leaves an indicator behind names a meeting nobody is in (R6).
+    crate::meeting_notice::settle(
+        &app,
+        &crate::meeting_notice::MeetingNotice::Idle,
+        &state.indicator,
+    );
+    Ok(state)
 }
 
 /// Writes the note a closed meeting owes, if this Mac has a vault.
 ///
 /// Everything here is a report, never an error: the caller has already stopped
 /// the meeting, and nothing it can say would make the meeting run again.
-fn finalize(app: &tauri::AppHandle, record: &SessionRecord) {
+pub(crate) fn file_note(app: &tauri::AppHandle, record: &SessionRecord) {
     let vault = match settings::load(app).vault_path {
         Some(vault) => vault,
         None => {

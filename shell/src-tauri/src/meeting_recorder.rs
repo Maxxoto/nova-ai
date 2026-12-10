@@ -357,6 +357,26 @@ pub fn take_active() -> Option<MeetingRecorder> {
     active_slot().take()
 }
 
+/// The recorder slot itself, for a test that asserts a decision opened nothing:
+/// holding it makes another case's install wait instead of racing the assertion.
+#[cfg(test)]
+pub fn slot_for_test() -> std::sync::MutexGuard<'static, Option<MeetingRecorder>> {
+    active_slot()
+}
+
+/// One case at a time may drive the shell's recorder slot.
+///
+/// The slot is one slot for the whole process, and a case that installs a
+/// meeting and then stops it gives the slot back *while its own assertions
+/// still read the shell*, so a second case would start from a state another
+/// case is halfway through setting. This turn is taken before the slot, never
+/// after it, so two cases cannot hold one and wait for the other.
+#[cfg(test)]
+pub fn exclusive_slot() -> std::sync::MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// What the panel draws: the indicator, flattened into one object, plus the
 /// line the surfaces say it in. The words come from `MeetingIndicator::label`,
 /// never from the view, so the tray and the panel cannot drift apart.
@@ -677,6 +697,7 @@ mod tests {
 
     #[test]
     fn a_second_meeting_is_refused_while_one_is_recording() {
+        let _slot = exclusive_slot();
         let first = tempfile::tempdir().expect("tempdir");
         let second = tempfile::tempdir().expect("tempdir");
         install(started(first.path())).expect("install");

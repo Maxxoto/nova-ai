@@ -78,40 +78,47 @@ Make detection produce a decision and recording produce a visible state:
 
 ## 3. Requirements
 
-- [ ] R1 — When the window rules match a meeting and no meeting is recording,
+- [x] R1 — When the window rules match a meeting and no meeting is recording,
   the app shall show a prompt above all windows with the matched title and the
   actions **Record** and **Not now**, and shall start nothing until Record is
   chosen.
   - Serves: "the app never asks".
   - Gate: `cd shell/src-tauri && cargo test --lib a_match_offers_a_prompt_and_starts_nothing` → `1 passed`
-- [ ] R2 — While a meeting records, the app shall show an indicator that names
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R1.md
+- [x] R2 — While a meeting records, the app shall show an indicator that names
   the meeting, counts the elapsed time and offers **Stop**, above full-screen
   apps and without taking keyboard focus.
   - Serves: "a recording can start and nothing on screen says so".
   - Gate: `cd shell/src-tauri && cargo test --lib the_indicator_names_counts_and_stops` → `1 passed`
-- [ ] R3 — When the user answers **Not now**, the app shall remember that answer
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R2.md
+- [x] R3 — When the user answers **Not now**, the app shall remember that answer
   for the matched rule for the rest of the session, and shall not prompt again
   until that meeting ends and a new one matches.
   - Serves: a prompt that nags until it is dismissed reflexively.
   - Gate: `cd shell/src-tauri && cargo test --lib not_now_is_remembered_per_rule_for_the_session` → `1 passed`
-- [ ] R4 — The prompt and the indicator shall not appear while captures are
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R3.md
+- [x] R4 — The prompt and the indicator shall not appear while captures are
   paused or while the app is offline, and shall state which of the two stopped
   them if a match arrives in that state.
   - Serves: an offer to record in a state the user already switched off.
   - Gate: `cd shell/src-tauri && cargo test --lib no_offer_while_paused_or_offline` → `1 passed`
-- [ ] R5 — The indicator shall stop the meeting from its own control, and that
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R4.md
+- [x] R5 — The indicator shall stop the meeting from its own control, and that
   stop shall keep the partial transcript and file the note exactly as the tray
   route does.
   - Serves: a stop control that loses what was already heard.
   - Gate: `cd shell/src-tauri && cargo test --lib indicator_stop_keeps_the_partial_transcript` → `1 passed`
-- [ ] R6 — The prompt and the indicator shall be drawn by one window each, shall
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R5.md
+- [x] R6 — The prompt and the indicator shall be drawn by one window each, shall
   never take focus, and shall be dismissed without a second click when the
   meeting ends.
   - Serves: `README.md` — "never takes keyboard focus".
   - Gate: `cd shell/src-tauri && cargo test --lib the_notice_windows_never_take_focus` → `1 passed`
-- [ ] R7 — The PRD shall show the prompt and the running indicator.
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R6.md
+- [x] R7 — The PRD shall show the prompt and the running indicator.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/notice-a-meeting/ui-meeting-notice.png` → exit 0
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R7.md
 
 ### Baseline gate
 
@@ -141,3 +148,30 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
 
 - 2026-12-10 — PRD written from the gap the README states: a tray menu item is
   the only sign that a meeting is being recorded, and nothing asks first.
+- 2026-12-10 — R1: a match now raises a prompt above every window with the
+  matched title, Record and Not now; the offer opens no microphone, and Record
+  is the only path to a start (`meeting_notice`).
+- 2026-12-10 — R2: a recording now raises a pill above every window — the
+  meeting's title, the clock and Stop — from the recorder's own indicator, on the
+  panel's full-screen raise path and without taking the keyboard.
+- 2026-12-10 — R3: **Not now** is remembered per rule for the session, and the
+  answer expires when that rule stops matching a window, so a new meeting asks
+  again (`SessionDeclines`).
+- 2026-12-10 — R4: a match in a paused or offline shell now raises no prompt and
+  no pill, and says which of the two refused it on the tray line — paused named
+  first, because that is the switch that resumes recording (`NoticeHold`,
+  `MeetingNotice`).
+- 2026-12-10 — R5: the pill's **Stop** ends the meeting through one stop the tray
+  also uses — `meeting_capture::stop_meeting`, which takes the note as an argument
+  — so the partial transcript is kept and the note is filed from the same closed
+  record either way, and the stop is runnable without a live app
+  (`stop_from_pill`).
+- 2026-12-10 — R6: both windows are one `NoticeWindow` each with its own label, so
+  a repeat raises the window it has; neither takes focus through a builder literal,
+  they read their constants; and `on_screen`/`settle` dismiss alike from the poll's
+  `Idle` and `Held` and from every stop — the tray's and the panel's stop now take
+  the pill with them, which the pill's own control was the only one doing.
+- 2026-12-10 — R7: the two windows are shown — `capture-design-screens.mjs` grows a
+  `notice` group that renders `?view=meeting-prompt` and `?view=meeting-indicator` in the
+  shipping components at the windows' own sizes, in the dawn and the night theme, and
+  composes them into `ui-meeting-notice.png` beside R7's evidence.
