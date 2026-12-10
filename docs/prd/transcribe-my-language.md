@@ -73,31 +73,34 @@ that language say so before it is used:
 
 ## 3. Requirements
 
-- [ ] R1 — `stt_language` (`auto` | `en` | `id`, default `auto`) shall round-trip
+- [x] R1 — `stt_language` (`auto` | `en` | `id`, default `auto`) shall round-trip
   through `Settings`, and an unknown value shall fall back to `auto` rather than
-  reach the engine.
+  reach the engine. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R1.md
   - Serves: no way to pin a language.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_language_round_trips_and_rejects_unknown` → `1 passed`
-- [ ] R2 — When a Whisper model transcribes, the language shall come from
+- [x] R2 — When a Whisper model transcribes, the language shall come from
   `stt_language` and not from the hardcoded `auto`, and `auto` shall still ask
-  Whisper to detect.
+  Whisper to detect. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R2.md
   - Serves: `voice.rs:249` for every utterance.
   - Gate: `cd shell/src-tauri && cargo test --lib the_setting_reaches_the_whisper_params` → `1 passed`
-- [ ] R3 — When Parakeet is the selected model and `stt_language` is a language
+- [x] R3 — When Parakeet is the selected model and `stt_language` is a language
   it does not support, model resolution shall fail with a message that names the
   model, the language and the Whisper alternative, and nothing shall transcribe.
+  · evidence: docs/evidence/2026-12-10/transcribe-my-language/R3.md
   - Serves: English text for Indonesian speech with no warning.
   - Gate: `cd shell/src-tauri && cargo test --lib parakeet_refuses_a_language_it_cannot_serve` → `1 passed`
-- [ ] R4 — When a meeting note is written, it shall record the language the
+- [x] R4 — When a meeting note is written, it shall record the language the
   transcript was taken in, and shall mark a note whose chunks used more than one
-  language.
+  language. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R4.md
   - Serves: a confident note in the wrong language.
   - Gate: `uv run pytest -q tests/unit/test_meeting_note.py -k the_note_records_its_language` → `1 passed`
-- [ ] R5 — The Settings voice row shall show the current language and shall mark
+- [x] R5 — The Settings voice row shall show the current language and shall mark
   Parakeet as English only before the model is selected, not after it fails.
+  · evidence: docs/evidence/2026-12-10/transcribe-my-language/R5.md
   - Serves: a model row that hides its only limitation.
   - Gate: `cd shell/src-tauri && cargo test --lib the_model_row_reports_its_languages` → `1 passed`
-- [ ] R6 — The PRD shall show the language row and the Parakeet refusal.
+- [x] R6 — The PRD shall show the language row and the Parakeet refusal.
+  · evidence: docs/evidence/2026-12-10/transcribe-my-language/R6.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/transcribe-my-language/ui-language-row.png` → exit 0
 
@@ -132,3 +135,24 @@ once R5 lands.
 
 - 2026-12-10 — PRD written after an Indonesian meeting produced English text:
   `set_language(Some("auto"))` is hardcoded and Parakeet cannot serve Indonesian.
+- 2026-12-10 — R6 captured: the Settings row in three states (Whisper + Indonesian,
+  Parakeet + Indonesian, and the night theme) from a `language` group in the repo's
+  own screenshot generator, because the claim is what the row shows, not that a
+  field exists.
+- 2026-12-10 — R1: `stt_language` is a setting the profile stores and a closed
+  `SttLanguage` the engine is handed; an unknown value reads as `auto`.
+- 2026-12-10 — R2: the profile's language reaches the Whisper params instead of
+  the hardcoded `auto`; the loader prints the language it set before the model
+  loads, and `auto` is still handed as whisper's own detection spelling.
+- 2026-12-10 — R4: the note's front matter records the language it was read in
+  (`en`, `mixed (en, id)` when the windows disagreed, `unknown` when nobody said
+  one) and a mixed note is marked above its sections; `TranscriptChunk.language`
+  is the field it reads.
+- 2026-12-10 — R3: a model that cannot serve the pinned language is refused
+  before anything loads, naming the model, the language and the Whisper
+  alternative; `ModelFamily::stt_languages()` is the one list of what a family
+  can transcribe.
+- 2026-12-10 — R5: a catalog row carries the languages it serves, so Settings
+  shows the language next to the model, marks Parakeet as English only in the
+  picker before it is chosen, and repeats the shell's refusal sentence when the
+  current pair cannot work.

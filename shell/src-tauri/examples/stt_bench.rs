@@ -174,7 +174,14 @@ fn run(args: &Args) -> Result<(), String> {
     let mut transcript = String::new();
     for pass in 0..args.runs {
         let started = Instant::now();
-        transcript = voice::transcribe_with_backend(&args.model, &samples, decision)?;
+        // A benchmark measures speed, not language: the model detects it, as
+        // the app's default does (PRD `transcribe-my-language` R2).
+        transcript = voice::transcribe_with_backend(
+            &args.model,
+            &samples,
+            decision,
+            nova_shell::stt_language::SttLanguage::Auto,
+        )?;
         wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         if pass == 0 {
             after_load = resident_mb();
