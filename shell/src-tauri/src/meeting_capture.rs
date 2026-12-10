@@ -35,10 +35,11 @@ use std::sync::mpsc::{sync_channel, Receiver, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use crate::meeting_recorder::{self, MeetingRecorder, MeetingState, Transcribe};
+use crate::meeting_audio::MeetingAudio;
+use crate::meeting_recorder::{self, MeetingRecorder, MeetingSources, MeetingState, Transcribe};
 use crate::meeting_session::SessionRecord;
 use crate::settings;
-use crate::voice::TARGET_RATE;
+use crate::system_audio::{self, TapFactory, TapShape};
 
 /// The rule a meeting the person started records under. Detection names a
 /// window rule (`meeting::MeetingRule`'s app and title); a meeting started from
@@ -56,8 +57,39 @@ pub const DEFAULT_TITLE: &str = "Meeting";
 /// block is 100 ms, and 32 of them is three seconds of slack.
 const QUEUE_BLOCKS: usize = 32;
 
-/// How long a stop waits for the forwarder to finish the block it holds.
-const DRAIN_MS: u64 = 2_000;
+/// The system-audio tap one meeting holds, if any.
+///
+/// A tap is a live ScreenCaptureKit stream: while it is held, a second one on the
+/// same display is refused, so releasing it is part of the meeting's lifecycle
+/// rather than a tidy-up. Both [`stop`](Self::stop) and `Drop` release it, so no
+/// path — a clean stop, an error after a start, a replaced capture — leaves a
+/// stream running behind the next meeting's back.
+pub struct TapOwner(Option<Box<dyn system_audio::SystemAudioTap>>);
+
+impl TapOwner {
+    fn new(tap: Option<Box<dyn system_audio::SystemAudioTap>>) -> Self {
+        Self(tap)
+    }
+
+    /// Stops and releases the stream. Idempotent: a second stop has nothing left
+    /// to release.
+    pub fn stop(&mut self) {
+        if let Some(tap) = self.0.take() {
+            tap.stop();
+        }
+    }
+
+    /// Whether this meeting is still holding a stream.
+    pub fn holds(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl Drop for TapOwner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
 
 /// The microphone of one recording meeting.
 ///
@@ -67,6 +99,12 @@ const DRAIN_MS: u64 = 2_000;
 pub struct MeetingCapture {
     stop: Arc<AtomicBool>,
     forwarder: Option<JoinHandle<()>>,
+    /// The system-audio tap this meeting holds, when one opened. It is kept here
+    /// so the stream outlives the forwarder and is released by the stop, never by
+    /// the drop of a local.
+    tap: TapOwner,
+    /// Whether the meeting is hearing the other side of the call.
+    hears_system_audio: bool,
 }
 
 impl MeetingCapture {
@@ -80,6 +118,13 @@ impl MeetingCapture {
         if let Some(forwarder) = self.forwarder.take() {
             let _ = forwarder.join();
         }
+        self.tap.stop();
+    }
+
+    /// Whether this meeting hears the other side of the call. A meeting whose tap
+    /// was refused hears only the microphone, and its state says so.
+    pub fn hears_system_audio(&self) -> bool {
+        self.hears_system_audio
     }
 }
 
@@ -91,17 +136,30 @@ impl Drop for MeetingCapture {
         if let Some(forwarder) = self.forwarder.take() {
             let _ = forwarder.join();
         }
+        self.tap.stop();
     }
 }
 
-/// Opens the default input device and forwards every block it hears into the
-/// running meeting.
+/// Why a meeting's forwarder waits before looking at the tap again. A block is
+/// 100 ms; this only bounds how long a tap block can sit behind a quiet
+/// microphone, and it is a wait on a channel, not a sleep in a test.
+const BLOCK_WAIT_MS: u64 = 40;
+
+/// Opens the default input device, the system-audio tap, and the one timeline
+/// they are mixed into.
 ///
 /// `Err` when there is no microphone, the device will not provide f32 input, or
 /// the stream cannot be opened — the same failures `voice::Recording::start`
 /// reports in the same words, because a person reading them is looking at the
-/// same device.
+/// same device. A tap that will not open is *not* an error: the meeting records
+/// the microphone and says which side it hears.
 pub fn start() -> Result<MeetingCapture, String> {
+    start_with(system_audio::start)
+}
+
+/// [`start`] with the tap given as a seam, so the timeline and the refused-tap
+/// path are proven by `cargo test --lib` instead of by a real meeting.
+pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let host = cpal::default_host();
@@ -126,11 +184,11 @@ pub fn start() -> Result<MeetingCapture, String> {
     let (tx, rx) = sync_channel::<Vec<f32>>(QUEUE_BLOCKS);
     let stopped = Arc::new(AtomicBool::new(false));
 
-    // The callback owns the downmix and the resample cursor and nothing else;
-    // the block it produces leaves through the channel, which does not block the
-    // device thread for long and never holds the recorder's lock.
-    let cursor = Arc::new(std::sync::Mutex::new(0.0f64));
-    let sink_cursor = Arc::clone(&cursor);
+    // The callback owns the downmix and nothing else; the block it produces
+    // leaves through the channel, which does not block the device thread for long
+    // and never holds the recorder's lock. Resampling happens once, in the
+    // timeline, for both sides: a second cursor here would resample the
+    // microphone into a different phase from the call it is mixed with.
     let sink_tx = tx.clone();
     let sink_stopped = Arc::clone(&stopped);
     let input_rate = config.sample_rate;
@@ -142,18 +200,10 @@ pub fn start() -> Result<MeetingCapture, String> {
                     return;
                 }
                 let mono = crate::mixer::downmix(data, channels as usize);
-                let mut cursor = match sink_cursor.lock() {
-                    Ok(cursor) => cursor,
-                    // A poisoned cursor costs phase, not the block; the device
-                    // thread must not panic while the meeting runs.
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let block = crate::mixer::resample(&mono, input_rate, TARGET_RATE, &mut cursor);
-                drop(cursor);
-                if block.is_empty() {
+                if mono.is_empty() {
                     return;
                 }
-                match sink_tx.try_send(block) {
+                match sink_tx.try_send(mono) {
                     Ok(()) | Err(TrySendError::Full(_)) => {}
                     // The forwarder is gone: the meeting was stopped.
                     Err(TrySendError::Disconnected(_)) => {}
@@ -167,28 +217,88 @@ pub fn start() -> Result<MeetingCapture, String> {
         .play()
         .map_err(|e| format!("start microphone: {e}"))?;
 
+    // The other side of the call. A tap that will not open is not a failed
+    // meeting: the microphone records and the state says which side is heard.
+    let (timeline, tap, tap_rx, hears_system_audio) = open_inputs(input_rate, tap);
+
     let stopped_for_thread = Arc::clone(&stopped);
     let forwarder = std::thread::Builder::new()
         .name("meeting-audio".to_string())
-        .spawn(move || forward(rx, &stopped_for_thread, stream))
+        .spawn(move || forward(rx, tap_rx, timeline, &stopped_for_thread, stream))
         .map_err(|e| format!("meeting audio thread: {e}"))?;
 
     Ok(MeetingCapture {
         stop: Arc::clone(&stopped),
         forwarder: Some(forwarder),
+        tap,
+        hears_system_audio,
     })
 }
 
-/// Moves every block to the recorder until the capture is stopped.
+/// The meeting's two sources, decided before any of them is forwarded: the
+/// timeline it will fill, the tap it holds (if one opened), the channel the call
+/// arrives on, and whether the other side is being heard at all.
 ///
-/// The stream lives here on purpose: cpal's macOS stream is not `Send`, so it
-/// cannot travel in the returned value, and dropping it on this thread stops it
-/// on the thread that started it — the same shape `voice.rs` uses.
-fn forward(rx: Receiver<Vec<f32>>, stopped: &AtomicBool, stream: cpal::Stream) {
+/// Split out of [`start_with`] because it is the whole of "what does a meeting
+/// hear when the tap is refused" — a question a test can ask without a
+/// microphone and without Apple answering.
+fn open_inputs(
+    microphone_rate: u32,
+    tap: TapFactory,
+) -> (MeetingAudio, TapOwner, Receiver<Vec<f32>>, bool) {
+    let shape = TapShape::meeting();
+    let (tap_tx, tap_rx) = sync_channel::<Vec<f32>>(system_audio::QUEUE_BLOCKS);
+    let opened = tap(shape, tap_tx);
+    let timeline = match &opened {
+        Ok(_) => MeetingAudio::new(microphone_rate, shape.sample_rate),
+        Err(reason) => {
+            eprintln!("ruoxi: meeting system audio: {reason}");
+            MeetingAudio::microphone_only(microphone_rate)
+        }
+    };
+    let hears_system_audio = timeline.hears_system_audio();
+    (timeline, TapOwner::new(opened.ok()), tap_rx, hears_system_audio)
+}
+
+/// Moves every mixed block to the recorder until the capture is stopped.
+///
+/// The microphone and the call arrive on two channels at two rates, and the
+/// recorder reads one timeline, so this thread owns the [timeline] and hands it
+/// both sides: the call first (it is what a drain is usually waiting on), then
+/// the microphone, then whatever the timeline can mix. The stream lives here on
+/// purpose: cpal's macOS stream is not `Send`, so it cannot travel in the
+/// returned value, and dropping it on this thread stops it on the thread that
+/// started it — the same shape `voice.rs` uses.
+///
+/// [timeline]: MeetingAudio
+fn forward(
+    microphone: Receiver<Vec<f32>>,
+    call: Receiver<Vec<f32>>,
+    mut timeline: MeetingAudio,
+    stopped: &AtomicBool,
+    stream: cpal::Stream,
+) {
     while !stopped.load(Ordering::SeqCst) {
-        match rx.recv_timeout(std::time::Duration::from_millis(DRAIN_MS)) {
+        // Everything the call has handed us since the last block. Its blocks are
+        // already mono at the tap's rate.
+        loop {
+            match call.try_recv() {
+                Ok(block) => {
+                    let mixed = timeline.push_system(&block, 1);
+                    if !mixed.is_empty() {
+                        meeting_recorder::push_audio(&mixed);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        match microphone.recv_timeout(std::time::Duration::from_millis(BLOCK_WAIT_MS)) {
             Ok(block) => {
-                meeting_recorder::push_audio(&block);
+                let mixed = timeline.push_microphone(&block);
+                if !mixed.is_empty() {
+                    meeting_recorder::push_audio(&mixed);
+                }
             }
             // A quiet device did not stop the meeting: keep waiting.
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -196,9 +306,20 @@ fn forward(rx: Receiver<Vec<f32>>, stopped: &AtomicBool, stream: cpal::Stream) {
         }
     }
     // Still holding the last blocks queued before the stop: the seconds a person
-    // spoke just before pressing stop are the seconds they will look for.
-    while let Ok(block) = rx.try_recv() {
-        meeting_recorder::push_audio(&block);
+    // spoke just before pressing stop are the seconds they will look for. The
+    // call is drained first so the microphone's tail is mixed with it rather
+    // than left waiting for a side that will not deliver again.
+    while let Ok(block) = call.try_recv() {
+        let mixed = timeline.push_system(&block, 1);
+        if !mixed.is_empty() {
+            meeting_recorder::push_audio(&mixed);
+        }
+    }
+    while let Ok(block) = microphone.try_recv() {
+        let mixed = timeline.push_microphone(&block);
+        if !mixed.is_empty() {
+            meeting_recorder::push_audio(&mixed);
+        }
     }
     drop(stream);
 }
@@ -250,9 +371,16 @@ pub fn meeting_start(
     // than reported as running.
     match start() {
         Ok(capture) => {
+            meeting_recorder::set_sources(MeetingSources::from_hears_system_audio(
+                capture.hears_system_audio(),
+            ));
             install_capture(capture);
             eprintln!("ruoxi: meeting started ({title}) under {}", root.display());
-            Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
+            // The recording is now visible: a call that runs behind an
+            // unchanged desktop is the trust problem this PRD removes (R2).
+            let indicator = meeting_recorder::indicator();
+            crate::meeting_notice::show_indicator(&app, &indicator);
+            Ok(meeting_recorder::state_of(&indicator))
         }
         Err(e) => {
             let _ = meeting_recorder::stop_active(crate::capture_store::now_ms());
@@ -298,6 +426,37 @@ pub fn stop_capture() {
     }
 }
 
+/// The one stop every control performs: the tray's **Stop Meeting**, the
+/// pill's **Stop** and the panel's stop all end a meeting here, so no route can
+/// keep a different transcript or file a different note.
+///
+/// The microphone goes first: a block delivered after the close would be refused
+/// by the session, and the seconds before the press would be lost. Then the
+/// session closes with everything already heard, and `file_note` receives that
+/// closed record — the shell passes the vault, a test passes a temp folder — so
+/// the note is written from the record the stop produced instead of from a
+/// second read of the meeting.
+///
+/// The voice seam is an argument rather than a call so the pill's stop can be
+/// driven without a running app; `meeting_stop` is the shell's only caller and
+/// fills it in with [`file_note`].
+pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> MeetingState {
+    stop_capture();
+    let closing = meeting_recorder::stop_active(ended_ms);
+    let record = match closing {
+        Some(Err(reason)) => {
+            eprintln!("ruoxi: meeting stop failed: {reason}");
+            None
+        }
+        Some(Ok(record)) => Some(record),
+        None => None,
+    };
+    if let Some(record) = record.as_ref() {
+        file_note(record);
+    }
+    meeting_recorder::state_of(&meeting_recorder::indicator())
+}
+
 /// R8's stop, plus the note the meeting owes: closes the running meeting, writes
 /// its section into the vault when one is configured, and answers the idle state
 /// the panel redraws from.
@@ -312,29 +471,23 @@ pub fn meeting_stop(
     now_ms: Option<u64>,
 ) -> std::result::Result<MeetingState, String> {
     let ended_ms = now_ms.unwrap_or_else(crate::capture_store::now_ms);
-    // The microphone goes first: a block delivered after the close would be
-    // refused by the session, and the seconds before the press would be lost.
-    stop_capture();
-    let closing = meeting_recorder::stop_active(ended_ms);
-    let record = match closing {
-        Some(Err(reason)) => {
-            eprintln!("ruoxi: meeting stop failed: {reason}");
-            None
-        }
-        Some(Ok(record)) => Some(record),
-        None => None,
-    };
-    if let Some(record) = record.as_ref() {
-        finalize(&app, record);
-    }
-    Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
+    let state = stop_meeting(ended_ms, |record| file_note(&app, record));
+    // The tray and the panel end a meeting here too, so the pill raised for it
+    // is dismissed from this one place instead of from the pill's own stop only:
+    // a stop that leaves an indicator behind names a meeting nobody is in (R6).
+    crate::meeting_notice::settle(
+        &app,
+        &crate::meeting_notice::MeetingNotice::Idle,
+        &state.indicator,
+    );
+    Ok(state)
 }
 
 /// Writes the note a closed meeting owes, if this Mac has a vault.
 ///
 /// Everything here is a report, never an error: the caller has already stopped
 /// the meeting, and nothing it can say would make the meeting run again.
-fn finalize(app: &tauri::AppHandle, record: &SessionRecord) {
+pub(crate) fn file_note(app: &tauri::AppHandle, record: &SessionRecord) {
     let vault = match settings::load(app).vault_path {
         Some(vault) => vault,
         None => {
@@ -372,4 +525,128 @@ fn remembered_title() -> String {
         .unwrap_or_else(|e| e.into_inner())
         .clone()
         .unwrap_or_else(|| DEFAULT_TITLE.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::meeting_recorder::MeetingIndicator;
+
+    /// A tap that opened and does nothing: the seam's stand-in for Apple's.
+    struct SilentTap;
+
+    impl system_audio::SystemAudioTap for SilentTap {
+        fn stop(self: Box<Self>) {}
+    }
+
+    fn tone(len: usize, rate: u32) -> Vec<f32> {
+        (0..len)
+            .map(|i| {
+                let phase = std::f32::consts::TAU * 440.0 * i as f32 / rate as f32;
+                phase.sin() * 0.5
+            })
+            .collect()
+    }
+
+    #[test]
+    fn meeting_without_the_tap_records_the_microphone_and_says_so() {
+        // R3: a refused tap is not a failed meeting. Screen Recording not
+        // granted, no display, an older macOS — all the same here: the
+        // microphone still records, and the state says which side it hears
+        // instead of claiming both.
+        let refused: TapFactory = |_shape, _sink| Err("Screen Recording is not granted".to_string());
+        let (mut audio, tap, _call, hears_system_audio) = open_inputs(48_000, refused);
+        assert!(!tap.holds(), "a refused tap holds nothing");
+        assert!(!hears_system_audio);
+        assert!(!audio.hears_system_audio());
+
+        // The room still reaches the timeline the recorder reads.
+        let mixed = audio.push_microphone(&tone(4_800, 48_000));
+        assert_eq!(mixed.len(), 1_600, "the microphone must still be recorded");
+        assert!(mixed.iter().any(|s| s.abs() > 0.0));
+
+        // And the state says one side, in the words the panel shows.
+        let one_side = MeetingIndicator {
+            active: true,
+            title: "Meet with Andi".to_string(),
+            sources: MeetingSources::from_hears_system_audio(hears_system_audio),
+            ..MeetingIndicator::idle()
+        };
+        let state = meeting_recorder::state_of(&one_side);
+        assert_eq!(state.sources, "Microphone only — allow Screen Recording");
+        assert!(
+            state.label.contains("Meet with Andi"),
+            "the label is unchanged by the sources, saw {:?}",
+            state.label
+        );
+
+        // A tap that does open says both — the state is the capture's answer,
+        // not a constant.
+        let opened: TapFactory = |_shape, _sink| Ok(Box::new(SilentTap));
+        let (audio, mut tap, _call, hears_system_audio) = open_inputs(48_000, opened);
+        assert!(tap.holds(), "an opened tap is held by the meeting");
+        assert!(audio.hears_system_audio());
+        let both = MeetingIndicator {
+            sources: MeetingSources::from_hears_system_audio(hears_system_audio),
+            ..one_side
+        };
+        assert_eq!(
+            meeting_recorder::state_of(&both).sources,
+            "Microphone + call audio"
+        );
+    }
+
+    #[test]
+    fn stopping_a_meeting_releases_the_tap() {
+        // R4: a tap is a live stream, and a display hosts one at a time. A
+        // meeting that stops without releasing it makes the next meeting deaf.
+        static HELD: AtomicBool = AtomicBool::new(false);
+
+        struct HeldTap;
+
+        impl system_audio::SystemAudioTap for HeldTap {
+            fn stop(self: Box<Self>) {
+                HELD.store(false, Ordering::SeqCst);
+            }
+        }
+
+        let one_at_a_time: TapFactory = |_shape, _sink| {
+            if HELD.swap(true, Ordering::SeqCst) {
+                return Err("a stream is already held".to_string());
+            }
+            Ok(Box::new(HeldTap))
+        };
+
+        let (_, mut tap, _call, hears_system_audio) = open_inputs(48_000, one_at_a_time);
+        assert!(hears_system_audio && tap.holds());
+
+        // A second meeting while the first still holds the stream is refused —
+        // the failure this requirement exists to prevent.
+        let (second_audio, second_tap, _call, second_hears) = open_inputs(48_000, one_at_a_time);
+        assert!(!second_tap.holds());
+        assert!(!second_hears);
+        assert!(!second_audio.hears_system_audio());
+
+        // Releasing the first makes the next start hear the call again, and a
+        // second stop has nothing left to release.
+        tap.stop();
+        assert!(!tap.holds());
+        tap.stop();
+
+        let (_, mut next, _call, next_hears) = open_inputs(48_000, one_at_a_time);
+        assert!(next_hears && next.holds());
+
+        // Dropping the owner is the same teardown: an error path that never
+        // reaches `stop` must not leak the stream either.
+        drop(next);
+        assert!(
+            !HELD.load(Ordering::SeqCst),
+            "dropping the capture must release the stream"
+        );
+
+        let (_, mut again, _call, again_hears) = open_inputs(48_000, one_at_a_time);
+        assert!(again_hears && again.holds(), "a released tap can be re-opened");
+        again.stop();
+        assert!(!HELD.load(Ordering::SeqCst));
+    }
 }

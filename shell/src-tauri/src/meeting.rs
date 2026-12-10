@@ -35,6 +35,16 @@ impl MeetingRule {
     pub fn is_empty(&self) -> bool {
         self.app.trim().is_empty() && self.title.trim().is_empty()
     }
+
+    /// The rule in the words a surface shows: the fields the user filled in,
+    /// joined, so a prompt can say *why* it asked. A blank rule has no words.
+    pub fn label(&self) -> String {
+        [self.app.trim(), self.title.trim()]
+            .into_iter()
+            .filter(|field| !field.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
 }
 
 /// Browsers run Google Meet, Zoom and Teams from a tab, where the app name is
@@ -63,10 +73,31 @@ pub fn meeting_active(windows: &[WindowMeta], user_rules: &[MeetingRule]) -> boo
 /// The decision for one window: user rules first, then Google Meet, Zoom and
 /// Teams.
 pub fn window_is_a_meeting(app: &str, title: &str, user_rules: &[MeetingRule]) -> bool {
-    if user_rules.iter().any(|rule| rule.matches(app, title)) {
-        return true;
+    matching_rule(app, title, user_rules).is_some()
+}
+
+/// The rule that made a window a meeting, in the words a surface shows — the
+/// same decision as [`window_is_a_meeting`], carrying *which* rule answered so
+/// a prompt can name it instead of asking about an anonymous match.
+pub fn matching_rule(app: &str, title: &str, user_rules: &[MeetingRule]) -> Option<String> {
+    if let Some(rule) = user_rules.iter().find(|rule| rule.matches(app, title)) {
+        return Some(rule.label());
     }
-    default_rules_match(app, title)
+    if default_rules_match(app, title) {
+        return Some(default_rule_label(app, title));
+    }
+    None
+}
+
+/// The name of the call app the built-in rules recognised, for the prompt.
+fn default_rule_label(app: &str, title: &str) -> String {
+    if contains(app, "zoom.us") || contains(title, "Zoom Meeting") {
+        return "Zoom".to_string();
+    }
+    if contains(app, "Microsoft Teams") || contains(app, "MSTeams") || contains(title, "teams.") {
+        return "Microsoft Teams".to_string();
+    }
+    "Google Meet".to_string()
 }
 
 fn default_rules_match(app: &str, title: &str) -> bool {

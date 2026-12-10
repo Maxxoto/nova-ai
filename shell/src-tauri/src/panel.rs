@@ -411,6 +411,11 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
                 );
                 let (placement, anchor, custom) = placement_prefs(&win.app_handle());
                 (capture_rect, placement, anchor, custom)
+            } else if label == crate::meeting_notice::INDICATOR_LABEL {
+                // The pill is a state, not an answer: it belongs at the top of
+                // the screen, where a person glances for it, instead of over
+                // the middle of the work it is reporting on.
+                (None, "fixed".to_string(), "tc".to_string(), None)
             } else {
                 (None, String::new(), String::new(), None)
             };

@@ -257,6 +257,19 @@ html.panel-view body {
   background: transparent;
 }
 
+/* The panel window is sized by the shell — 424×480 for the card, 44×44 for the
+   mini mark — and the document inside it must never scroll. An entrance
+   animation, a shadow or a 1px rounding error grows the scroll area past the
+   window, and macOS then paints an overlay scrollbar in a 44 px mark that has
+   nothing to scroll. Window-level scrolling is off; the card body keeps its own
+   `.panel-scroll`, which is the one place scrolling is meant to happen. */
+html.panel-view,
+html.panel-view body,
+html.panel-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 /* panel-shell surface: DESIGN.md vibrancy — surface at 78% + blur(24px)
    saturate(140%); fallback = 97% opacity, no blur (RFC-0002 risk #3). */
 .panel-surface {
@@ -1348,4 +1361,50 @@ html.overlay-view body {
    adds, so the ok chip goes transparent. */
 .dark .app-tag-ok {
   background: transparent;
+}
+
+/* ------------------------------------------------------------------ */
+/* Meeting prompt (R1 of docs/prd/notice-a-meeting.md)                 */
+/* ------------------------------------------------------------------ */
+
+/* The Tauri `meeting-prompt` window loads ?view=meeting-prompt. Like the panel
+   it paints no page background (transparent window over a vibrancy card), and
+   the document never scrolls: the window is sized to the card, so an entrance
+   animation or a stray margin would put a scrollbar inside an offer. */
+html.meeting-prompt-view,
+html.meeting-prompt-view body {
+  background: transparent;
+}
+
+html.meeting-prompt-view,
+html.meeting-prompt-view body,
+html.meeting-prompt-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* The card sits in the window with its shadow room around it: the window is
+   transparent, so the padding is what keeps the shadow from being clipped. */
+.meeting-prompt-shell {
+  padding: 6px;
+}
+
+/* The Tauri `meeting-indicator` window loads ?view=meeting-indicator: the pill
+   a running meeting puts above every window. Same rules as the prompt — no page
+   paint, no scrolling — because the window is sized to the pill and a scrollbar
+   inside an indicator reads as a broken app. */
+html.meeting-indicator-view,
+html.meeting-indicator-view body {
+  background: transparent;
+}
+
+html.meeting-indicator-view,
+html.meeting-indicator-view body,
+html.meeting-indicator-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.meeting-indicator-shell {
+  padding: 4px;
 }

@@ -65,20 +65,21 @@ Owner: Maxxoto
 | body | the problem, then the mechanism, then the proof |
 | proof | `Req: R<n>` + `Gate: <command> (<result>)` for a PRD requirement; `Proof:` + the commands and their counts for hand work |
 | trailer | `Owner: Maxxoto` — on every commit, no exceptions |
-| author | `nova-ruoxi <nova-ruoxi@users.noreply.github.com>` — author and committer, on every commit |
+| author | `Maxxoto <ahmatdanis24@gmail.com>` — author and committer, on every commit |
 
 Never write `wip`, `update stuff`, `fixes`, or a subject that lists files. If you cannot say
 in two sentences which problem the commit removes, the change is not one commit yet.
 
-The commit and its pull request carry the **same** identity: `nova-ruoxi`, never `Maxxoto` and
-never the work account. They come from different tools — `gh` sets the pull request's author and
-`git` sets the commit's — so a commit made without saying who made it lands under whatever
-`user.name` the checkout carries, which puts a `Maxxoto` commit under a `nova-ruoxi` pull
+The commit and its pull request carry the **same** identity: `Maxxoto`, never the work
+account and never the reviewer. They come from different tools — `gh` sets the pull request's
+author and `git` sets the commit's — so a commit made without saying who made it lands under
+whatever `user.name` the checkout carries, which puts a stray author under a `Maxxoto` pull
 request. Check before the first commit, and read it back after:
 
 ```bash
-git config user.name                 # nova-ruoxi
-git log -1 --format='%an <%ae>'      # nova-ruoxi <nova-ruoxi@users.noreply.github.com>
+git config user.name                 # Maxxoto
+git config user.email                # ahmatdanis24@gmail.com
+git log -1 --format='%an <%ae>'      # Maxxoto <ahmatdanis24@gmail.com>
 ```
 
 The wrong author is fixed with `git commit --amend --reset-author` **before** the commit is
@@ -90,25 +91,55 @@ re-authoring it would rewrite shared history.
 The PR title is the commit subject, with no PR number — GitHub appends `(#n)`.
 
 ```bash
-git push upstream HEAD:refs/heads/<branch>     # the repo itself, as nova-ruoxi
-gh pr create --repo Maxxoto/nova-ai --base stage --head Maxxoto:<branch> \
-  --title "<commit subject>" --body-file <body> --reviewer Maxxoto
+git-as Maxxoto push https://github.com/Maxxoto/nova-ai.git HEAD:refs/heads/<branch>
+gh-personal pr create --repo Maxxoto/nova-ai --base stage --head <branch> \
+  --title "<commit subject>" --body-file <body> --reviewer nova-ruoxi
 ```
 
-- **Author:** `nova-ruoxi`, always — never the work account, never `Maxxoto`, and on the
-  commit as well as the pull request (§2). It has write
-  access, so branches are pushed to this repository; there is no fork and no
-  cross-repository pull request. Use `~/.orca/automations/nova-ai-loop/publish.sh` / `publish-prd.sh` when
-  the change came from the loop, and `~/.orca/automations/nova-ai-loop/gh-account.sh` to switch back after.
-- **Reviewer:** `Maxxoto`. The standing global rule asks review from `nova-ruoxi`, but
-  `nova-ruoxi` is the author here and GitHub refuses to add the author as its own reviewer —
-  the request goes to the owner, and the PR says so.
+- **Author:** `Maxxoto`, always — never the work account, never the reviewer, and on the
+  commit as well as the pull request (§2). It owns the repository, so branches are pushed to
+  it; there is no fork and no cross-repository pull request. Use
+  `~/.orca/automations/nova-ai-loop/publish.sh` / `publish-prd.sh` when the change came from
+  the loop, and `~/.orca/automations/nova-ai-loop/gh-account.sh` to switch back after.
+- **Reviewer:** `nova-ruoxi`, always. GitHub refuses to add the author as its own reviewer, so
+  the request goes to the other account; it has write access and is the identity the automated
+  review already uses.
 - **Merging:** the owner merges. An agent never merges its own PR, and the loop never merges
   at all.
+
+### The identities, and the tools that carry them
+
+This Mac has three GitHub accounts. Never switch the global `gh` account by hand and never
+switch it back — a switch is global state that another session moves underneath you. One
+command carries the identity it needs:
+
+| Command | Account | Use it for |
+| --- | --- | --- |
+| `gh` | whatever `gh auth switch` last selected (here: `dani-tyrads`, the work account) | nothing in this repository |
+| `gh-personal …` | `Maxxoto` | the pull request, its body, its review request and repo settings |
+| `gh-ruoxi …` | `nova-ruoxi` | reading and writing a review as the reviewer |
+| `git-as <account> …` | that account, over HTTPS | `git-as Maxxoto push …` |
+
+The four are scripts in `~/.local/bin/` (`gh-as`, `gh-personal`, `gh-ruoxi`, `git-as`), on
+`PATH`, so they work in `bash -c` and in an automation's non-interactive shell as well as in an
+interactive zsh. A shell function in `~/.zshrc` does not reach those shells, which is why they
+are scripts.
+
+Two facts that make the scripts necessary on this machine:
+
+- A global `url.git@github.com:.insteadOf https://github.com/` rewrite turns an HTTPS URL into
+  SSH, so the SSH key picks the identity and no token is read. `git-as` pins the owner's HTTPS
+  prefix with an identity mapping, which wins over the rewrite by prefix length.
+- `git` **appends** credential helpers, so `osxkeychain` answers first with whichever account it
+  stored last. `git-as` clears the list (`-c credential.helper=`) before adding its own.
+
+The commit's author is not any of these: it is `git config user.name` (§2), which is
+`Maxxoto` in this checkout. `gh` and `git-as` decide who talks to GitHub; the commit decides
+who wrote the change.
 - **Review automation:** a separate Orca automation ("nova-ai PR review") reviews the open
   pull requests. Its front door is `~/.orca/automations/nova-ai-loop/pr-review.sh`, its
   contract is `REVIEW.md` next to it, and the work list and brief come from that script —
-  never a hand-picked pull request. It reads and writes as `Maxxoto` through a per-call
+  never a hand-picked pull request. It reads and writes as `nova-ruoxi` through a per-call
   `GH_TOKEN` (never `gh auth switch` — the feature loop switches the same global account),
   and it has no write path: no push, no merge, no branch edit, and neither automation
   approves its own work.
@@ -143,7 +174,8 @@ gate itself is wrong, that is a separate `fix/` PR naming the gate and why.
   LLM key lives in settings or the environment, never in the tree.
 - Never force-push a shared branch, never rebase `stage` or `main`, never rewrite history
   another agent runs on. `--force-with-lease` is only for the loop's own branches.
-- Do not push as any account other than `nova-ruoxi`, and never commit on `stage` or `main`.
+- Do not push as any account other than `Maxxoto`, never approve a pull request you authored,
+  and never commit on `stage` or `main`.
 - Do not touch `~/.orca/automations/nova-ai-loop/STOP`, the lock, or a run's branch while a run is in flight.
 
 ## 6. Definition of done
@@ -156,10 +188,14 @@ A task is finished when every line is true, and the report names the command tha
 - [ ] Every ticked PRD box has its `docs/evidence/...` file
 - [ ] The commit carries the problem, the proof and `Owner: Maxxoto`
 - [ ] The PR body names what this does not do and which rules got weaker
-- [ ] The commit is authored `nova-ruoxi`, the PR is authored as `nova-ruoxi`, and review is requested from `Maxxoto`
+- [ ] The commit is authored `Maxxoto`, the PR is authored as `Maxxoto`, and review is requested from `nova-ruoxi`
 
 ## 7. History
 
 - 2026-12-08 — adopted from `ruo-harness`'s contract so both repos use the same commit and
   pull-request conventions; adapted to `stage` as the integration branch, the loop's
-  `Req:`/`Gate:` trailers, and the same-repository PR flow `nova-ruoxi` now uses.
+  `Req:`/`Gate:` trailers, and the same-repository PR flow.
+- 2026-12-10 — the identity flipped: `Maxxoto` authors every commit and pull request, and
+  `nova-ruoxi` reviews. The automated review runs as `nova-ruoxi`, and GitHub will not let an
+  account review its own work, so the author had to become the owner and the reviewer the
+  automation's account.
