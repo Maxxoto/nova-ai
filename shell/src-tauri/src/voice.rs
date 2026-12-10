@@ -333,6 +333,78 @@ mod tests {
             ModelFamily::Whisper
         );
     }
+
+    /// The `[features]` table of a `Cargo.toml` as `(key, raw value)` pairs,
+    /// so a build-shape claim is read from the file cargo reads and not from a
+    /// second copy of it.
+    fn feature_entries(cargo: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut inside = false;
+        for line in cargo.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                inside = line == "[features]";
+                continue;
+            }
+            if !inside || line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                out.push((key.trim().to_string(), value.trim().to_string()));
+            }
+        }
+        out
+    }
+
+    /// R2: the Metal engine is reachable through exactly one feature and the
+    /// default build does not turn it on. A build with the GPU in it is a
+    /// decision (`--features metal`), never something a plain `cargo build`
+    /// acquires by accident.
+    #[test]
+    fn the_metal_engine_is_one_feature_and_off_by_default() {
+        let entries = feature_entries(include_str!("../Cargo.toml"));
+
+        let metal: Vec<_> = entries
+            .iter()
+            .filter(|(key, _)| key.contains("metal"))
+            .collect();
+        assert_eq!(
+            metal.len(),
+            1,
+            "the Metal engine must be exactly one feature of this crate, found {metal:?}"
+        );
+        let (_, value) = metal[0];
+        assert!(
+            value.contains("whisper-rs/metal"),
+            "`metal` must reach the speech engine it enables, got `{value}`"
+        );
+
+        let default = entries.iter().find(|(key, _)| key == "default");
+        if let Some((_, value)) = default {
+            assert!(
+                !value.contains("metal"),
+                "the default build must stay the CPU/BLAS one, got `default = {value}`"
+            );
+        }
+    }
+
+    /// R2: the Metal build links `ggml-metal` statically with its kernels
+    /// embedded, which is what keeps a `.metallib` out of the app bundle. The
+    /// vendored build script owns that pair of flags, so a vendor bump that
+    /// drops either one is caught here instead of at packaging time.
+    #[test]
+    fn the_metal_build_embeds_its_metallib_instead_of_shipping_one() {
+        let build = include_str!("../vendor/whisper-rs-sys/build.rs");
+        assert!(
+            build.contains("GGML_METAL_EMBED_LIBRARY"),
+            "the vendored engine no longer embeds its Metal library — packaging would need a \
+             sidecar .metallib"
+        );
+        assert!(
+            build.contains("cargo:rustc-link-lib=static=ggml-metal"),
+            "the vendored engine no longer links ggml-metal statically"
+        );
+    }
 }
 
 /// S5 corpus hook: dump a PTT utterance as 16-bit PCM WAV under `dir`.

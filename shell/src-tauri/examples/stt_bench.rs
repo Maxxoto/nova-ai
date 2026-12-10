@@ -118,9 +118,8 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
 /// feature (R2) and the runtime choice with `stt_backend` (R3); until then a
 /// request the build cannot honour is an error, never a mislabelled number.
 fn resolve_backend(choice: Choice) -> Result<(&'static str, String), String> {
-    // The `metal` feature arrives with R2; until it exists this condition is
-    // unknown to cargo, and the annotation goes when the feature lands.
-    #[allow(unexpected_cfgs)]
+    // `metal` is this crate's own feature (R2), forwarding to
+    // `whisper-rs/metal`; the default build has it off.
     const METAL_COMPILED: bool = cfg!(feature = "metal");
     match (choice, METAL_COMPILED) {
         (Choice::Auto, true) => Ok(("metal", "auto: metal compiled into this build".into())),

@@ -75,9 +75,10 @@ this PRD asks for a defensible number, not for Metal.
   · evidence: docs/evidence/2026-12-10/gpu-speech-backend/R1.md
   - Serves: "Metal is faster" as a belief rather than a number.
   - Gate: `cd shell/src-tauri && cargo run --example stt_bench -- --help` → exit 0 and prints `--backend auto|metal|blas`
-- [ ] R2 — The crate shall build a Metal-enabled speech engine behind a single
+- [x] R2 — The crate shall build a Metal-enabled speech engine behind a single
   feature without changing the default build, and shall link `ggml-metal`
   statically so packaging needs no sidecar `.metallib`.
+  · evidence: docs/evidence/2026-12-10/gpu-speech-backend/R2.md
   - Serves: the build never asked for the GPU.
   - Gate: `cd shell/src-tauri && cargo build --features metal --lib` → exit 0, and `cargo build --lib` still exits 0
 - [ ] R3 — When the engine initialises, it shall resolve `stt_backend`
@@ -133,3 +134,7 @@ shipped.
 - 2026-12-10 — R1 landed: `examples/stt_bench.rs` reports backend + reason,
   resident bytes, wall time, RTF and p50/p95 over five passes, and exits
   non-zero on a missing clip or an unloadable model (`docs/evidence/2026-12-10/gpu-speech-backend/R1.md`).
+- 2026-12-10 — R2 landed: `metal = ["whisper-rs/metal"]` is the crate's only
+  feature, `cargo build` is still the CPU/BLAS build, and the Metal build embeds
+  its kernels in `__DATA,__ggml_metallib` and links `ggml-metal` statically, so
+  nothing in the packaging path changed (`docs/evidence/2026-12-10/gpu-speech-backend/R2.md`).
