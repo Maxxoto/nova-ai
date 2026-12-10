@@ -120,11 +120,12 @@ PRD's, and this PRD does not change the engine.
   - Serves: a default that changed because a row was added, not because anyone decided it.
   - Gate: `cd shell/src-tauri && cargo test --lib empty_selection_still_resolves_the_base_model -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R3.md
-- [ ] R4 — When the new row is selected, `resolve_model_path` shall resolve
+- [x] R4 — When the new row is selected, `resolve_model_path` shall resolve
   `ggml-large-v3-turbo-q5_0.bin` under the models directory and shall refuse with
   the existing "no voice model downloaded" message when the file is absent.
   - Serves: a selection that saves but transcribes with the previous model.
   - Gate: `cd shell/src-tauri && cargo test --lib resolve_model_path_finds_the_large_turbo_file -- --exact` → `1 passed`
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R4.md
 - [x] R5 — The PRD shall record, for `base`, `small` and the new row on the
   reference Mac, the real-time factor and the resident bytes with the model
   loaded, produced by `examples/stt_bench.rs` over at least five runs.
@@ -179,4 +180,5 @@ proposal.
 - 2026-12-11 — R1 landed: the fourth catalogue row is in `models.rs`, and its test lives at the crate root because the gate's `-- --exact` matches the full `module::name` path that a `models::tests` test carries.
 - 2026-12-11 — R5 landed: `base`, `small` and the new row measured with `examples/stt_bench.rs` over five passes each on the reference Mac (M4, 16 GB, macOS 26.0.1), CPU/BLAS release build. Resident stays inside §4.7 (101.5 MB at end for the large row); the large row does not meet §4.6's latency on the CPU path — RTF p50 2.184, 7031 ms for a 3.219 s clip — and `small` misses the same p50 at 1435 ms. A first attempt under a competing speech bench measured 4.2× slower and is recorded as superseded in the evidence.
 - 2026-12-11 — R2 landed: the row carries `resident_mb` (measured 101.5 MB, R5's figure), the screen receives it and the speech-model list states it beside the download size; `row_selected` makes an empty `stt.model` tick no row, so adding the row cannot move the default by looking chosen.
+- 2026-12-11 — R4 landed: `resolve_model_path_finds_the_large_turbo_file` proves the selected large row resolves its own file and refuses with Settings' "no voice model downloaded" when it is not on disk. The rule needed no production change — R3's `resolve_model_path_in` already answers from the catalogue row and checks the file — so the requirement's deliverable is the proof for this row, with the guarantee demonstrated by mutating the selection back to a fixed id and watching the same command fail.
 - 2026-12-11 — R3 landed: the fallback an empty `stt.model` means is `voice::DEFAULT_MODEL_ID` (`whisper-base-q5`), and the rule moved behind `voice::resolve_model_path_in(models_dir, selected)` so it is a unit test instead of a claim about an app handle. The test writes a placeholder for every catalogued speech file, so only the rule can choose the row, and `catalog_carries_the_large_turbo_row`'s `-- --exact` address constraint applies here too: it lives at the crate root.

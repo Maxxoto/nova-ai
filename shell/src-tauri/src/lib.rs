@@ -685,3 +685,40 @@ fn empty_selection_still_resolves_the_base_model() {
         "an empty setting resolves whisper-base-q5, not the row this PRD adds"
     );
 }
+
+/// R4 (`offer-whisper-large-v3-turbo`): a row a person selected is the file a
+/// recording runs, and a row they selected but never downloaded refuses before
+/// the engine is opened — with the message Settings already shows, not an
+/// unknown-model error. The rule itself is `voice::resolve_model_path_in`,
+/// which R3 split out of the app handle so it is a unit test; this is the leg
+/// the PRD's own row needs proved, because a resolution that quietly fell back
+/// to the base model would transcribe with a model nobody chose.
+///
+/// Only the large row is on disk, so a fallback to `whisper-base-q5` or a
+/// lookup of Small's file refuses here instead of passing by accident.
+///
+/// At the crate root for the same `-- --exact` reason as the three tests above
+/// (see `catalog_carries_the_large_turbo_row`).
+#[cfg(test)]
+#[test]
+fn resolve_model_path_finds_the_large_turbo_file() {
+    const LARGE: &str = "ggml-large-v3-turbo-q5_0.bin";
+    let dir = tempfile::tempdir().expect("a temp models directory");
+    let on_disk = dir.path().join(LARGE);
+    std::fs::write(&on_disk, b"placeholder").expect("a placeholder for the large row");
+
+    let resolved = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
+        .expect("the selected large row resolves its own file under the models directory");
+    assert_eq!(
+        resolved, on_disk,
+        "the selected row resolves the file the catalogue names for it"
+    );
+
+    std::fs::remove_file(&on_disk).expect("remove the placeholder");
+    let refused = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
+        .expect_err("a selected row with no file on disk refuses");
+    assert_eq!(
+        refused, "no voice model downloaded — Settings → Voice input",
+        "the refusal is the message Settings shows, not an unknown-model error"
+    );
+}
