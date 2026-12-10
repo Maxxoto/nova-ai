@@ -11,7 +11,7 @@ depends: []
 # Make the shell build from a clean checkout
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 4/4 requirements ticked, merged in [#24](https://github.com/Maxxoto/nova-ai/pull/24); evidence in [`docs/evidence/2026-12-09/restore-the-shell-build/`](../evidence/2026-12-09/restore-the-shell-build/)
 - **Refs:** `shell/src-tauri/tauri.conf.json:40-42` (bundle resource) · `.gitignore:226`
   (the same path, ignored) · `shell/src-tauri/tests/sidecar_integration.rs:59` (stale `spawn`
   call) · `shell/src-tauri/src/supervisor.rs:410` (the two-argument signature) ·
@@ -196,3 +196,4 @@ above as well; R3's script is bash and needs no build.
 - 2026-12-08 — PRD written after `cargo test` failed on `stage` with `resource path
   `resources/brain` doesn't exist` (exit 101) and `cargo test --test sidecar_integration
   --no-run` failed with `error[E0061]` at `tests/sidecar_integration.rs:59`.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

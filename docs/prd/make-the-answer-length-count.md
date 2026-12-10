@@ -12,7 +12,7 @@ depends: []
 # Make the answer length reach the answer
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 4/4 requirements ticked, merged in [#89](https://github.com/Maxxoto/nova-ai/pull/89); evidence in [`docs/evidence/2026-12-10/make-the-answer-length-count/`](../evidence/2026-12-10/make-the-answer-length-count/)
 - **Refs:** `shell/src-tauri/src/settings.rs:186` (the field), `:243-245` (its
   normalisation), `:360-370` (`load` normalises before anyone reads it) ·
   `shell/ui/src/components/settings/SettingsWindow.tsx:1200-1214` (the control
@@ -359,3 +359,4 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   answers unless you pick Normal.`, dropping the false claim that the panel
   offers more. Evidence:
   `docs/evidence/2026-12-10/make-the-answer-length-count/R3.md`.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

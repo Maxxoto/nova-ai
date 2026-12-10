@@ -11,7 +11,7 @@ depends: []
 # Mark the memory refs of a deleted capture
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 4/4 requirements ticked, merged in [#30](https://github.com/Maxxoto/nova-ai/pull/30); evidence in [`docs/evidence/2026-12-09/mark-deleted-capture-refs/`](../evidence/2026-12-09/mark-deleted-capture-refs/)
 - **Refs:** `shell/src-tauri/src/capture_store.rs:310-341` (what a delete touches),
   `:577-590` (`capture_delete_all`) · `shell/src-tauri/src/memory.rs:47`
   (`source_refs`), `:308` (index join), `:552` (whitespace parse), `:640-650`
@@ -171,3 +171,4 @@ build, so each names its own `cargo test` command above as well.
 - 2026-12-09 — R4: `clear_local_store` joins the delete to the sweep and
   `capture_delete_all` calls it, so the timeline and the settings window clear the
   store in one pass and the notice they print is true.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

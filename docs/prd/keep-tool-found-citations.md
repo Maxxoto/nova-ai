@@ -11,7 +11,7 @@ depends: []
 # Keep the citations the memory tool found
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 3/3 requirements ticked, merged in [#14](https://github.com/Maxxoto/nova-ai/pull/14); evidence in [`docs/evidence/2026-12-08/keep-tool-found-citations/`](../evidence/2026-12-08/keep-tool-found-citations/)
 - **Refs:** `src/app/interfaces/sidecar/server.py:541`, `:562-563`, `:430-451` ·
   `src/app/infrastructure/tools/desktop.py:63-68` · RFC-0006 (citation guard),
   RFC-0011 F-10 (`memory_search`)
@@ -126,3 +126,4 @@ prints `GATE: PASS`.
 - 2026-12-08 — R3 done: `test_invented_citation_is_stripped` pins the guard end to end
   (`[mem_FAKE]` removed, `[mem_COLD]` kept) and fails on the pre-fix tree, so the run added
   no production code — the pin is the deliverable, and the guard stayed a guard.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

@@ -11,7 +11,7 @@ depends: []
 # Remember the panel conversation across a restart
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 4/4 requirements ticked, merged in [#22](https://github.com/Maxxoto/nova-ai/pull/22); evidence in [`docs/evidence/2026-12-09/remember-the-panel-conversation/`](../evidence/2026-12-09/remember-the-panel-conversation/)
 - **Refs:** `src/app/interfaces/sidecar/server.py:98` (the only turn store), `:456-465` (the
   episodic block, answers cut to 400 characters), `:523` (where it enters the system
   prompt), `:630` (the only write), `:229-233` (the workspace the sidecar already has) ·
@@ -157,3 +157,4 @@ prints `GATE: PASS`.
   `_turn_recorded` keeps one turn to one record. `Message.aborted` / `add_message(aborted=)`
   make the marker structured rather than inferred from text. Gate: `77 passed`,
   `GATE: PASS`.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
