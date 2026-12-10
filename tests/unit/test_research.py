@@ -36,6 +36,7 @@ from app.infrastructure.tools.web import (
 from app.interfaces.sidecar.research import (
     ResearchJob,
     run_research_job,
+    save_brief,
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -646,3 +647,136 @@ def test_a_brief_with_nothing_sourced_says_so() -> None:
     assert "sourced" in answer.lower() or "source" in answer.lower(), (
         f"the brief must say nothing could be sourced, saw {answer!r}"
     )
+
+
+# ---------------------------------------------------------------------------
+# R7 — a finished brief is kept: in memory with its sources, and in the vault
+# ---------------------------------------------------------------------------
+
+
+def test_brief_is_saved_with_its_sources(tmp_path: Path) -> None:
+    """R7: the brief lands in memory with its sources as provenance, and — when a
+    vault is configured — as one markdown file that never replaces a note.
+
+    Two saves of the same question are two notes: the second may not overwrite
+    the first, so the file it writes has a name of its own and the first is left
+    exactly as it was.
+    """
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    question = "How did adoption change this year?"
+    brief = (
+        "## Summary\n"
+        "Adoption grew.\n\n"
+        "## Findings\n"
+        "- Adoption grew 40% this year — [Annual report](https://example.org/report)\n\n"
+        "## Sources\n"
+        "- https://example.org/report\n"
+    )
+    saved: list[dict] = []
+
+    async def memory(entry: dict) -> dict:
+        saved.append(dict(entry))
+        return {"id": "mem_research_1", "created": True}
+
+    first = asyncio.run(
+        save_brief(question=question, brief=brief, memory=memory, vault=vault)
+    )
+
+    assert saved, "a finished brief is written to memory, not only streamed"
+    assert saved[0]["source_refs"] == ["https://example.org/report"], (
+        f"the pages the job read are the note's provenance, saw {saved[0]!r}"
+    )
+    assert "Adoption grew 40% this year" in str(saved[0]["body"]), (
+        f"memory keeps the brief itself, saw {saved[0]!r}"
+    )
+    assert first.memory_id == "mem_research_1"
+    assert first.note, "a configured vault gets a markdown note"
+    first_note = Path(first.note)
+    assert first_note.exists(), f"the note exists at {first_note}"
+    first_text = first_note.read_text(encoding="utf-8")
+    assert "Adoption grew 40% this year" in first_text
+    assert "https://example.org/report" in first_text, (
+        f"the note keeps its sources, saw {first_text!r}"
+    )
+
+    second = asyncio.run(
+        save_brief(
+            question=question,
+            brief=brief.replace("40%", "41%"),
+            memory=memory,
+            vault=vault,
+        )
+    )
+
+    assert second.note, "a second brief is saved too"
+    assert Path(second.note) != first_note, (
+        f"a second note must not take the first one's name, saw {second.note}"
+    )
+    assert first_note.read_text(encoding="utf-8") == first_text, (
+        "an existing note is never overwritten"
+    )
+
+
+def test_brief_is_saved_without_a_vault(tmp_path: Path) -> None:
+    """R7: no vault configured means memory only — nothing is written outside it."""
+    saved: list[dict] = []
+
+    async def memory(entry: dict) -> dict:
+        saved.append(dict(entry))
+        return {"id": "mem_research_2", "created": True}
+
+    record = asyncio.run(
+        save_brief(
+            question="What changed?",
+            brief=(
+                "## Findings\n- It changed — [Report](https://example.org/r)\n"
+                "\n## Sources\n- https://example.org/r\n"
+            ),
+            memory=memory,
+            vault=None,
+        )
+    )
+
+    assert saved, "memory is the destination when no vault is configured"
+    assert record.memory_id == "mem_research_2"
+    assert record.note is None, f"no vault, no note, saw {record.note!r}"
+    assert not any(tmp_path.iterdir()), "nothing is written outside the vault"
+
+
+def test_a_finished_job_files_its_brief_through_the_sidecar(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R7: the job's own save path — the env vault path and the memory write.
+
+    `_keep_brief` is what a finished `research.start` calls: the vault path the
+    shell injected at spawn, and `memory.save` upstream. A failure on either
+    side is reported and never eats the brief, so the record it answers is what
+    is asserted here rather than an exception.
+    """
+    import io
+
+    from app.interfaces.sidecar.server import SidecarServer
+
+    server = SidecarServer(io.StringIO(), io.StringIO())
+    written: list[dict] = []
+
+    async def memory(entry: dict) -> dict:
+        written.append(dict(entry))
+        return {"id": "mem_research_3", "created": True}
+
+    server._memory_save = memory  # type: ignore[method-assign]
+    monkeypatch.setenv("RUOXI_VAULT_PATH", str(tmp_path))
+
+    record = asyncio.run(
+        server._keep_brief(
+            "What changed?",
+            "## Findings\n- It changed — [Report](https://example.org/r)\n",
+        )
+    )
+
+    assert written, "the brief reaches memory through the sidecar's own path"
+    assert record["memory_id"] == "mem_research_3"
+    assert record["note"], "the injected vault path is where the note lands"
+    assert Path(str(record["note"])).exists()
+    assert Path(str(record["note"])).parent == tmp_path / "research"

@@ -109,11 +109,12 @@ provenance — and, when a vault is configured, written as a markdown file
   - Serves: a minute of nothing happening, then a wall of text.
   - Gate: `cd shell/src-tauri && cargo test --lib research_steps_reach_the_panel_and_abort_keeps_findings` → `1 passed`
   - evidence: docs/evidence/2026-12-10/research-assistant/R6.md
-- [ ] R7 — When a brief is saved, it shall land in memory with its sources as
+- [x] R7 — When a brief is saved, it shall land in memory with its sources as
   provenance, and — when a vault is configured — as one markdown file, never
   overwriting an existing note.
   - Serves: research that has to be re-done because it was never written down.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k brief_is_saved_with_its_sources` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/research-assistant/R7.md
 - [ ] R8 — The PRD shall show a running research job and the finished brief.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/research-assistant/ui-research-brief.png` → exit 0
@@ -168,3 +169,8 @@ Sources list. Captured from the shipping app once R6 and R5 land.
   ran, the brief as it streams — and Esc stops the job without discarding what it had
   already found. A job that ends `-32000` now ends `aborted`, not `error`; the ask path
   keeps the error it always showed, because an ask has no findings to keep.
+- 2026-12-10 — R7 landed: a finished brief is kept. It is written to the shell's memory
+  store through `memory.save` (RFC-0008:65) with the pages it cited as `source_refs`, and
+  filed in the vault the meetings already use as one note per brief under `research/`,
+  created exclusively so an existing note is never replaced. The shell hands the brain the
+  vault path it validated, as `RUOXI_VAULT_PATH` at spawn.

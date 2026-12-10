@@ -41,10 +41,12 @@ from app.interfaces.sidecar.envelopes import (
 )
 from app.interfaces.sidecar.research import (
     RESEARCH_STEP_BUDGET,
+    VAULT_ENV,
     ResearchJob,
     ResearchPlan,
     ResearchStep,
     run_research_job,
+    save_brief,
 )
 
 _STARTED_AT = time.monotonic()
@@ -455,6 +457,36 @@ class SidecarServer:
             ",".join(str(h.get("id", "?")) for h in hits[:3]),
         )
         return hits
+
+    async def _memory_save(self, entry: dict[str, object]) -> dict[str, object]:
+        """Ask the shell's memory store to keep a note, and return what it wrote.
+
+        `memory.save` is RFC-0008:65's `local-write` tool, routed in Rust beside
+        `memory.search`/`memory.digest`; the sidecar never touches the store's
+        files, so a save and a search cannot disagree about what is stored.
+        """
+        response = await self._request_upstream("memory.save", dict(entry))
+        result = response.get("result") if isinstance(response, dict) else None
+        return result if isinstance(result, dict) else {}
+
+    async def _keep_brief(self, question: str, brief: str) -> dict[str, object]:
+        """Save a finished brief: memory with its sources, and the vault note.
+
+        A brief that cannot be kept is still an answer the user waited for, so a
+        failed save is reported and never costs the turn; the vault path is the
+        one the shell resolved from Settings when it spawned this brain.
+        """
+        try:
+            record = await save_brief(
+                question=question,
+                brief=brief,
+                memory=self._memory_save,
+                vault=os.environ.get(VAULT_ENV) or None,
+            )
+            return record.as_params()
+        except Exception as exc:  # noqa: BLE001 — the answer outranks the save
+            LOG.warning("research brief | not saved: %s", exc)
+            return {}
 
     async def _reflect(self, params: dict[str, object]) -> dict[str, object]:
         """RFC-0011 D7: distil episodic entries into durable facts.
@@ -1057,6 +1089,7 @@ class SidecarServer:
             if brief is None or self._abort.is_set():
                 await self._send_aborted(request_id)
                 return
+            saved = await self._keep_brief(job.question, brief)
             await self._stream_text(answer_id, brief)
             LOG.info(
                 "research %s | %d/%d step(s), %d tool(s), %d chars",
@@ -1073,6 +1106,7 @@ class SidecarServer:
                         "steps": reported,
                         "tools_used": tools_used,
                         "aborted": False,
+                        "saved": saved,
                     },
                 )
             )

@@ -16,8 +16,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import tempfile
 from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -384,3 +388,152 @@ async def run_research_job(
             "research brief | dropped %d finding(s) with no fetched source", dropped
         )
     return brief, tools_used
+
+
+# ---------------------------------------------------------------------------
+# R7 — a finished brief is kept: memory with its sources, and a vault note
+# ---------------------------------------------------------------------------
+
+#: Where the shell's Settings put the Obsidian vault (meeting-secretary R5 owns
+#: the folder). The shell resolves it once and hands it to the sidecar at spawn,
+#: the way the search key travels, so the brain reads a path rather than a guess.
+VAULT_ENV = "RUOXI_VAULT_PATH"
+
+#: Research notes get a folder of their own inside the vault: a brief is not a
+#: meeting, and appending it to the day's note would mix two kinds of note.
+NOTE_FOLDER = "research"
+
+_SLUG_MAX_CHARS = 60
+
+#: The sidecar's upstream write: `memory.save` (RFC-0008:65) answers the written
+#: id, or the existing one when an identical note is already there (RFC-0011 D1).
+SaveBriefCallback = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+def cited_sources(brief: str) -> List[str]:
+    """The pages a brief cites, once each, in the order it cites them.
+
+    R5 has already dropped every finding that names anything but a page the job
+    fetched, so a URL left in the brief is provenance: these are the refs the
+    memory note carries. Two spellings of one page (a fragment, a trailing
+    slash) are one source; the first spelling the brief used is the one kept.
+    """
+    sources: Dict[str, str] = {}
+    for url in _CITED_URL_RE.findall(brief):
+        url = url.rstrip(".,;:")
+        key = _normalize_url(url)
+        if key and key not in sources:
+            sources[key] = url
+    return list(sources.values())
+
+
+def _slug(text: str) -> str:
+    """A file-name-safe stem from a question, short enough to read in a list."""
+    slug = "-".join(re.findall(r"[a-z0-9]+", text.lower()))[:_SLUG_MAX_CHARS]
+    return slug.strip("-") or "research"
+
+
+def render_brief_note(question: str, brief: str) -> str:
+    """One markdown note: the question as its title, the brief beneath it."""
+    title = " ".join(question.split())
+    return f"# {title}\n\n{brief.strip(chr(10))}\n"
+
+
+def write_vault_note(vault: Path | str, day: str, question: str, text: str) -> Path:
+    """Write one research note inside the vault, never over a note already there.
+
+    The note is created with `os.link` from a temp file written in the same
+    folder: the link is atomic and fails when the target exists, so an existing
+    note is never replaced and the collision is resolved by taking the next
+    free name instead (`-2`, `-3`, …). The folder is checked to resolve inside
+    the vault, so a symlink cannot walk the write out of it.
+    """
+    root = Path(vault)
+    if not root.is_dir():
+        raise ValueError(f"the vault {root} is not a directory that exists")
+    folder = root / NOTE_FOLDER
+    folder.mkdir(exist_ok=True)
+    if not folder.resolve().is_relative_to(root.resolve()):
+        raise ValueError(
+            f"{folder} resolves outside the vault {root}; refusing to write there"
+        )
+
+    base = f"{day}-{_slug(question)}"
+    handle, temp = tempfile.mkstemp(prefix=".research-", suffix=".tmp", dir=folder)
+    temp_path = Path(temp)
+    try:
+        with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        index = 1
+        while True:
+            name = f"{base}.md" if index == 1 else f"{base}-{index}.md"
+            target = folder / name
+            try:
+                os.link(temp_path, target)
+            except FileExistsError:
+                index += 1
+                continue
+            return target
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+@dataclass(frozen=True)
+class SavedBrief:
+    """What became of a finished brief: its memory id and, if written, its note."""
+
+    memory_id: Optional[str]
+    note: Optional[str]
+
+    def as_params(self) -> dict[str, object]:
+        return {"memory_id": self.memory_id, "note": self.note}
+
+
+async def save_brief(
+    *,
+    question: str,
+    brief: str,
+    memory: SaveBriefCallback,
+    vault: Optional[Path | str] = None,
+    day: Optional[str] = None,
+) -> SavedBrief:
+    """Keep a finished brief: in memory with its sources, and in the vault if one is set.
+
+    Memory is the destination the ask path already uses, so a brief is found
+    again the way an answer is; the sources R5 let survive are its `source_refs`,
+    which is what makes the saved note independently verifiable. The vault note
+    is one file per brief, never a rewrite of one already there.
+
+    A brief with no cited page has nothing to keep: R5 already replaced it with a
+    statement that nothing could be sourced, and storing it would be storing the
+    provenance-free answer this product refuses. A save that memory says it
+    already has (an identical note) is not filed again either.
+    """
+    sources = cited_sources(brief)
+    if not sources:
+        return SavedBrief(memory_id=None, note=None)
+    saved = await memory(
+        {
+            "title": " ".join(question.split()),
+            "body": brief,
+            "tags": ["research"],
+            "source_refs": sources,
+            "origin": "research",
+        }
+    )
+    memory_id = str(saved["id"]) if saved.get("id") else None
+    if saved.get("created") is False:
+        return SavedBrief(memory_id=memory_id, note=None)
+    note = None
+    if vault:
+        note = str(
+            write_vault_note(
+                vault,
+                day or date.today().isoformat(),
+                question,
+                render_brief_note(question, brief),
+            )
+        )
+    return SavedBrief(memory_id=memory_id, note=note)
