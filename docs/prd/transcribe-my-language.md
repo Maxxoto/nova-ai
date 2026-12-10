@@ -73,9 +73,9 @@ that language say so before it is used:
 
 ## 3. Requirements
 
-- [ ] R1 — `stt_language` (`auto` | `en` | `id`, default `auto`) shall round-trip
+- [x] R1 — `stt_language` (`auto` | `en` | `id`, default `auto`) shall round-trip
   through `Settings`, and an unknown value shall fall back to `auto` rather than
-  reach the engine.
+  reach the engine. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R1.md
   - Serves: no way to pin a language.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_language_round_trips_and_rejects_unknown` → `1 passed`
 - [ ] R2 — When a Whisper model transcribes, the language shall come from
@@ -132,3 +132,5 @@ once R5 lands.
 
 - 2026-12-10 — PRD written after an Indonesian meeting produced English text:
   `set_language(Some("auto"))` is hardcoded and Parakeet cannot serve Indonesian.
+- 2026-12-10 — R1: `stt_language` is a setting the profile stores and a closed
+  `SttLanguage` the engine is handed; an unknown value reads as `auto`.
