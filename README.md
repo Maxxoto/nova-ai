@@ -47,7 +47,7 @@ citation attached. The speech, voice and language-model choices stay on this Mac
 | **Read aloud** | Kokoro runs on this Mac. You can also select the macOS system voice. The panel shows a speaking state, and <kbd>Esc</kbd> stops the audio. |
 | **Keep it** | Each capture goes into a local store, sharded by date, with sha256 dedupe. The Timeline window shows the store. **Save to memory** keeps an answer and its capture as provenance. A second save says *Already saved* and offers a 4 s Undo. Settings, **Memory** lists, searches, archives and restores each remembered item. |
 | **Meetings** | One tray command records both sides of a call, transcribes it, and files the note in your Obsidian vault. |
-| **Your call** | Offline mode is on for a fresh install, so nothing leaves the Mac until you turn it off. Auto-capture is off for each app by default. |
+| **Your call** | Offline mode is on for a fresh install (`offline: true` in `shell/src-tauri/src/settings.rs`), so nothing leaves the Mac until you turn it off. Auto-capture is off for each app by default. |
 
 ---
 
@@ -73,8 +73,8 @@ Ruoxi is two processes and two stores.
    │  Tauri shell (Rust)                                        │
    │                                                            │
    │  tray · hotkeys · capture · overlay · panel                │
-   │  microphone (cpal) · speech to text (whisper.cpp)           │
-   │  text to speech (Kokoro / say) · capture store              │
+   │  microphone (cpal) · speech to text (whisper.cpp)          │
+   │  text to speech (Kokoro / say) · capture store             │
    └──────────────┬─────────────────────────────────────────────┘
                   │  stdio JSON-RPC
                   │  → session.ask · session.abort · memory.*
@@ -363,7 +363,7 @@ dependencies. On the target Mac:
    you want cloud answers.
 
 Two packaging gaps remain: signing with notarization (there is no Apple Developer
-account yet) and a bundled frozen Python runtime.
+account yet) and a bundled frozen Python runtime. Work item W6 tracks both.
 
 ### 🔐 Permissions and why each one exists
 
@@ -433,6 +433,8 @@ not use it.
   `python3 scripts/verify_design_md.py` to re-validate.
 - [System flow](docs/SYSTEM_FLOW.md): how capture, panel, brain and memory
   exchange data.
+- [Demo video](docs/demo): the HyperFrames composition behind the clip, rendered
+  over real captures.
 - [Shell README](shell/README.md): the dev harness, packaging and permissions.
 - [RFCs](docs/rfc): RFC-0002 platform shell, RFC-0004 voice, RFC-0007 memory,
   RFC-0012 speech on the GPU.
