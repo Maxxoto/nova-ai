@@ -12,7 +12,7 @@ depends: []
 # Say the day's brief on the first tray click
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2–R7 open
 - **Refs:** `docs/ruoxi_prd.md:99` (F-12, "Daily brief on tray click — Ambient
   value, zero prompting") · `docs/ruoxi_prd.md:153-158` (J6: "a one-line summary
   when I click the tray … so that I re-orient instantly") · `docs/DESIGN.md:275`
@@ -213,3 +213,4 @@ corrects the comment in the same change.
   through `one_line`, an unreadable highlight is dropped before the cap, the
   `DEFAULT_GREETING`/`QUIET_DAY` fallbacks are pinned by the test, and the
   quiet line reports on yesterday. Evidence: same file, review follow-up.
+- 2026-12-10 — status set to `In progress`: R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86), the rest open.

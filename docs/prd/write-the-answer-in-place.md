@@ -11,7 +11,7 @@ depends: []
 # Write the answer in place
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 9/9 requirements ticked, merged in [#45](https://github.com/Maxxoto/nova-ai/pull/45); evidence in [`docs/evidence/2026-12-09/write-the-answer-in-place/`](../evidence/2026-12-09/write-the-answer-in-place/) and [`docs/evidence/2026-12-10/write-the-answer-in-place/`](../evidence/2026-12-10/write-the-answer-in-place/)
 - **Refs:** `shell/src-tauri/src/capture.rs:65-72` (`WindowMeta.pid`) · `:85-87`
   (the pid is used for one thing: excluding our own window) · `:131-152`
   (`to_new_capture` keeps `app` and `title`, drops `pid`) ·
@@ -235,3 +235,4 @@ runs `cd shell/ui && pnpm build`.
   before it is called done, and a repair that cannot run is a log — never a
   refusal for text that landed. A session that cannot report its focus restores
   nothing on a guess.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

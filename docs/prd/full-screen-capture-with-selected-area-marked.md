@@ -11,7 +11,7 @@ depends: []
 # Send the whole screen, with the selection marked
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 4/4 requirements ticked, merged in [#26](https://github.com/Maxxoto/nova-ai/pull/26); evidence in [`docs/evidence/2026-12-09/full-screen-capture-with-selected-area-marked/`](../evidence/2026-12-09/full-screen-capture-with-selected-area-marked/)
 - **Refs:** `shell/src-tauri/src/overlay.rs:251-267` (the crop that is stored),
   `:193` (the full frame that is thrown away) · `shell/src-tauri/src/timeline.rs:217-230`
   (thumbnail path) · `src/app/interfaces/sidecar/server.py:550-557` (image handed to the
@@ -125,3 +125,4 @@ blocker rather than ticking a box.
   `crop_rect` now only rejects a stray click and anchors the panel.
 - 2026-12-08 — PRD written from the crop at `overlay.rs:251-255` and the un-downscaled handoff
   at `server.py:550-557`.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

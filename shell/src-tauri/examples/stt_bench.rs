@@ -138,13 +138,20 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
 /// on a Mac without the feature, a measurement may not.
 fn resolve_backend(
     choice: Choice,
+    flash_attn: bool,
 ) -> Result<(nova_shell::stt_backend::Decision, String), String> {
     let requested = match choice {
         Choice::Auto => "auto",
         Choice::Metal => "metal",
         Choice::Blas => "blas",
     };
-    let decision = nova_shell::stt_backend::decide_for_engine(requested);
+    // The arm forces both halves through the same resolver the app uses, so a
+    // measurement cannot label a run with a graph it did not build: `--flash-attn`
+    // reaches the decision, and the decision is what the print and the engine read.
+    let decision = nova_shell::stt_backend::decide_for_engine_with_flash(
+        requested,
+        if flash_attn { "on" } else { "off" },
+    );
     if choice == Choice::Metal
         && decision.backend != nova_shell::stt_backend::SttBackend::Metal
     {
@@ -163,7 +170,7 @@ fn run(args: &Args) -> Result<(), String> {
     if !args.model.is_file() {
         return Err(format!("model not found: {}", args.model.display()));
     }
-    let (decision, reason) = resolve_backend(args.backend)?;
+    let (decision, reason) = resolve_backend(args.backend, args.flash_attn)?;
 
     let samples = read_wav_mono_16k(&args.audio)?;
     let audio_ms = samples.len() as f64 * 1000.0 / f64::from(nova_shell::stt_bench::TARGET_RATE);
@@ -183,7 +190,7 @@ fn run(args: &Args) -> Result<(), String> {
     println!("stt_bench: backend={} ({reason})", decision.backend.name());
     println!(
         "stt_bench: flash-attn={}",
-        if args.flash_attn { "on" } else { "off" }
+        if decision.flash_attn { "on" } else { "off" }
     );
 
     let before = resident_mb();
@@ -198,9 +205,10 @@ fn run(args: &Args) -> Result<(), String> {
             &args.model,
             &samples,
             decision,
-            args.flash_attn,
+            decision.flash_attn,
             nova_shell::stt_language::SttLanguage::Auto,
-        )?;
+        )?
+        .text;
         wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         // Per-pass, not just the aggregate: a cold first pass (Metal pipeline
         // creation, shader compilation) hides inside a p50 and looks like

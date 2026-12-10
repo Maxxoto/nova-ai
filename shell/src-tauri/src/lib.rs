@@ -540,8 +540,21 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
     let _ = handle.emit("panel:transcribing", serde_json::json!({}));
     let started = std::time::Instant::now();
     let audio_secs = samples.len() as f64 / voice::TARGET_RATE as f64;
-    match voice::transcribe(&handle, &samples) {
-        Ok(transcript) if !transcript.is_empty() => {
+    match voice::transcribe_utterance(&handle, &samples) {
+        // The same gate as the ask path: a decode whisper gave up on is a
+        // guess, and a guess becomes a search query, a paid completion and
+        // something read aloud. The hotkey route is not a lower bar.
+        Ok(utterance) if !utterance.text.is_empty() && utterance.gave_up => {
+            eprintln!(
+                "ruoxi: stt gave up on this take ({}); not sending it as a question",
+                utterance.line()
+            );
+            if let Err(e) = handle.emit("panel:error", serde_json::json!({ "message": ask::GAVE_UP })) {
+                eprintln!("ruoxi: panel:error emit failed: {e}");
+            }
+        }
+        Ok(utterance) if utterance.usable() => {
+            let transcript = utterance.text;
             eprintln!(
                 "ruoxi: stt latency: {}ms for {:.1}s audio",
                 started.elapsed().as_millis(),

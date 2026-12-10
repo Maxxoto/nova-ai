@@ -11,7 +11,7 @@ depends: []
 # Make the launch-at-login switch do what it says
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-09) — 5/5 requirements ticked, merged in [#39](https://github.com/Maxxoto/nova-ai/pull/39); evidence in [`docs/evidence/2026-12-09/launch-at-login/`](../evidence/2026-12-09/launch-at-login/)
 - **Refs:** `docs/rfc/RFC-0002-platform-shell.md:70-71` (the promise) and
   `:121` (onboarding step 4) ·
   `shell/ui/src/components/onboarding/PreferencesStep.tsx:93` ("All four are
@@ -237,3 +237,4 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   which names `com.ruoxi.shell` — to the caller that saved, instead of logging
   and dropping it. An unset `HOME` or an unresolvable executable is an error,
   never a guess, so the agent cannot land where `launchd` will not read it.
+- 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
