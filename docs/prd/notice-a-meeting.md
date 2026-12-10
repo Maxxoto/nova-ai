@@ -103,11 +103,12 @@ Make detection produce a decision and recording produce a visible state:
   - Serves: an offer to record in a state the user already switched off.
   - Gate: `cd shell/src-tauri && cargo test --lib no_offer_while_paused_or_offline` → `1 passed`
   - evidence: docs/evidence/2026-12-10/notice-a-meeting/R4.md
-- [ ] R5 — The indicator shall stop the meeting from its own control, and that
+- [x] R5 — The indicator shall stop the meeting from its own control, and that
   stop shall keep the partial transcript and file the note exactly as the tray
   route does.
   - Serves: a stop control that loses what was already heard.
   - Gate: `cd shell/src-tauri && cargo test --lib indicator_stop_keeps_the_partial_transcript` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R5.md
 - [ ] R6 — The prompt and the indicator shall be drawn by one window each, shall
   never take focus, and shall be dismissed without a second click when the
   meeting ends.
@@ -158,3 +159,8 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   no pill, and says which of the two refused it on the tray line — paused named
   first, because that is the switch that resumes recording (`NoticeHold`,
   `MeetingNotice`).
+- 2026-12-10 — R5: the pill's **Stop** ends the meeting through one stop the tray
+  also uses — `meeting_capture::stop_meeting`, which takes the note as an argument
+  — so the partial transcript is kept and the note is filed from the same closed
+  record either way, and the stop is runnable without a live app
+  (`stop_from_pill`).

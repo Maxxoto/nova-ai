@@ -18,9 +18,11 @@
 //! the *Not now* that is remembered per rule until that meeting is gone. R4 is
 //! the third reason a match is not asked about — the user already switched
 //! captures off, or set the app offline — and it states which of the two did it
-//! instead of going quiet about the meeting it saw. The pill's own stop keeping
-//! the partial transcript is R5, and one window per surface with dismissal at
-//! the end is R6 — neither of them lives here yet.
+//! instead of going quiet about the meeting it saw. The pill's own **Stop** is
+//! R5: it ends the meeting through `meeting_capture::stop_meeting`, the one stop
+//! the tray's item uses, so the partial transcript is kept and the note is filed
+//! the same way from either route. One window per surface with dismissal at the
+//! end is R6 — that does not live here yet.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -642,10 +644,24 @@ pub fn meeting_indicator_state() -> Option<MeetingPill> {
 pub fn meeting_indicator_stop(
     app: tauri::AppHandle,
 ) -> std::result::Result<crate::meeting_recorder::MeetingState, String> {
-    let state = crate::meeting_capture::meeting_stop(app.clone(), None)?;
+    let state = stop_from_pill(crate::capture_store::now_ms(), |record| {
+        crate::meeting_capture::file_note(&app, record)
+    });
     hide_indicator(&app);
     crate::tray::refresh_meeting_line(&app);
     Ok(state)
+}
+
+/// The pill's stop without its window calls: the same
+/// [`crate::meeting_capture::stop_meeting`] the tray's **Stop Meeting** performs,
+/// with the note handed to `file_note` so the shell can fill in the vault and a
+/// test can fill in a temp folder. Taking the windows out is what makes the pill's
+/// stop provable without a running app; it changes nothing else about it.
+pub fn stop_from_pill(
+    ended_ms: u64,
+    file_note: impl FnOnce(&crate::meeting_session::SessionRecord),
+) -> crate::meeting_recorder::MeetingState {
+    crate::meeting_capture::stop_meeting(ended_ms, file_note)
 }
 
 /// The prompt the view draws on mount — the window is built after the offer is
@@ -766,6 +782,9 @@ mod tests {
 
     #[test]
     fn a_match_offers_a_prompt_and_starts_nothing() {
+        // The case installs nothing, but it reads the slot twice, so it takes
+        // the same turn every case that drives the slot takes.
+        let _turn = crate::meeting_recorder::exclusive_slot();
         // Holding the recorder slot makes another case's install wait instead
         // of racing the assertion: if offering touched the recorder, this
         // guard would see it, and if it left one behind, the slot would not be
@@ -991,5 +1010,96 @@ mod tests {
         assert!(prompt_for_with(&meet, &[], false, &declines).is_some());
         assert!(prompt_for_with(&meet, &[], true, &declines).is_none());
         assert!(prompt_for_with(&zoom, &[], false, &declines).is_some());
+    }
+
+    /// A 440 Hz tone at half scale: loud enough that the recorder treats the
+    /// window as speech instead of room tone.
+    fn tone(seconds: f32) -> Vec<f32> {
+        use std::f32::consts::TAU;
+        let rate = crate::voice::TARGET_RATE as f32;
+        let count = (seconds * rate) as usize;
+        (0..count)
+            .map(|i| (TAU * 440.0 * i as f32 / rate).sin() * 0.5)
+            .collect()
+    }
+
+    #[test]
+    fn indicator_stop_keeps_the_partial_transcript() {
+        // The shell has one recorder slot and this case fills it, so it takes
+        // the test-only turn every case that installs a meeting waits for.
+        let _slot = crate::meeting_recorder::exclusive_slot();
+
+        let store = tempfile::tempdir().expect("store root");
+        let vault = tempfile::tempdir().expect("vault");
+        let started_ms = 1_767_000_000_000u64;
+        let title = "Meet with Andi";
+
+        // A meeting the pill is naming: the model seam is a stub, so the lines
+        // the transcript holds are the ones this case put there.
+        let transcribe: crate::meeting_recorder::Transcribe =
+            Box::new(|_: &[f32]| "we ship on Friday".to_string());
+        let mut recorder = crate::meeting_recorder::MeetingRecorder::start(
+            store.path(),
+            crate::meeting_capture::MANUAL_RULE,
+            title,
+            started_ms,
+            transcribe,
+        )
+        .expect("a meeting starts");
+        let id = recorder.id().to_string();
+        recorder
+            .push_audio(&tone(10.0))
+            .expect("ten seconds of audio");
+        assert_eq!(
+            recorder.indicator().transcript_chunks,
+            1,
+            "the transcript is partial while the call runs, never held in memory"
+        );
+        let running = pill_for(recorder.indicator()).expect("a running meeting has a pill");
+        assert_eq!(running.control, STOP_ACTION, "the pill offers its own stop");
+        assert_eq!(running.title, title);
+        crate::meeting_recorder::install(recorder).expect("the shell takes the meeting");
+
+        // Four more seconds nobody has heard yet: the seconds between the last
+        // full window and the press are what a stop has to keep.
+        crate::meeting_recorder::push_audio(&tone(4.0));
+        assert!(crate::meeting_recorder::is_recording());
+
+        // The pill's own control ends the meeting. The note the stop owes is
+        // filed from the closed record, the way the tray's stop files it.
+        let ended_ms = started_ms + 14_000;
+        let mut noted: Option<std::path::PathBuf> = None;
+        let state = stop_from_pill(ended_ms, |record| {
+            noted = Some(
+                crate::meeting_note::write(store.path(), vault.path(), title, record)
+                    .expect("the stop files the note"),
+            );
+        });
+
+        // It stopped, and it released the shell: no meeting is left running
+        // behind a pill that is no longer on screen.
+        assert!(!state.indicator.active, "the meeting ended: {state:?}");
+        assert_eq!(state.label, "Not recording");
+        assert!(
+            !crate::meeting_recorder::is_recording(),
+            "the pill's stop releases the recorder slot"
+        );
+
+        // The partial transcript survived, and the tail nobody had heard before
+        // the press was transcribed on the way out: both lines are on disk, in
+        // the order they were heard, which is what a stop must never trade away.
+        let kept = crate::meeting_note::transcript(store.path(), &id).expect("transcript");
+        assert_eq!(kept.len(), 2, "nothing heard before the stop was lost");
+        assert!(kept[0].text.contains("we ship on Friday"));
+        assert!(kept[1].text.contains("we ship on Friday"));
+
+        // And the note is filed from that record: the day's note carries the
+        // meeting's section and the lines the pill's stop kept, exactly as the
+        // tray's stop writes it.
+        let path = noted.expect("the pill's stop files the note");
+        let note = std::fs::read_to_string(&path).expect("the note is on disk");
+        assert!(note.contains("## Meet with Andi"), "{note}");
+        assert!(note.contains("- we ship on Friday [00:00]"), "{note}");
+        assert!(note.contains("- we ship on Friday [00:08]"), "{note}");
     }
 }
