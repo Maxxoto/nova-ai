@@ -204,6 +204,18 @@ pub struct Settings {
     pub tts: TtsSettings,
     #[serde(default = "default_llm")]
     pub llm: LlmSettings,
+    /// How the answer's drawings are painted — colour, stroke width and
+    /// lifetime (R5 of `docs/prd/annotate-the-screen.md`). Absent from an
+    /// older `settings.json` reads as the built-in defaults: red, medium,
+    /// six seconds.
+    #[serde(default)]
+    pub annotation: crate::annotations::AnnotationSettings,
+    /// How hard a watched window is polled (R1 of
+    /// `docs/prd/coach-the-game.md`): the frame budget, one frame per two
+    /// seconds by default. Absent from an older `settings.json` reads as that
+    /// default.
+    #[serde(default)]
+    pub watch: crate::watcher::WatchSettings,
     /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
     /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
     /// window" is the opt-in part); absent from an older `settings.json` reads
@@ -252,6 +264,8 @@ impl Settings {
         if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
             self.quota_gb = default_quota_gb();
         }
+        self.annotation.normalize();
+        self.watch.normalize();
     }
 
     /// The soft cap the capture store trims to, in bytes.
@@ -301,6 +315,8 @@ impl Default for Settings {
             stt: default_stt(),
             tts: default_tts(),
             llm: default_llm(),
+            annotation: crate::annotations::AnnotationSettings::default(),
+            watch: crate::watcher::WatchSettings::default(),
             retention_days: None,
             quota_gb: default_quota_gb(),
             vault_path: None,
@@ -598,6 +614,10 @@ mod tests {
         assert_eq!(settings.panel_custom_y, None);
         assert_eq!(settings.fullscreen_display_id, None);
         assert_eq!(settings.ptt_hotkey, "Alt+Shift+V");
+        assert_eq!(
+            settings.watch.interval_ms, 2_000,
+            "a fresh profile watches at the default frame budget"
+        );
         assert_eq!(settings.tts.rate, 1.0);
         assert_eq!(
             settings.vault_path, None,
@@ -642,6 +662,15 @@ mod tests {
                 vision_model: "vision-test".to_string(),
                 api_key_set: true,
             },
+            annotation: crate::annotations::AnnotationSettings {
+                color: "amber".to_string(),
+                width: "thick".to_string(),
+                ttl_ms: 9_000,
+            },
+            watch: crate::watcher::WatchSettings {
+                interval_ms: 5_000,
+                ..Default::default()
+            },
             retention_days: Some(14),
             quota_gb: 2.5,
             vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
@@ -672,6 +701,10 @@ mod tests {
         assert_eq!(back.llm.model, "gpt-test");
         assert!(back.llm.api_key_set);
         assert_eq!(back.retention_days, Some(14));
+        assert_eq!(
+            back.watch.interval_ms, 5_000,
+            "the configured frame budget survives the round-trip"
+        );
         assert_eq!(back.quota_bytes(), 2_684_354_560);
         assert_eq!(
             back.vault_path.as_deref(),
@@ -684,6 +717,83 @@ mod tests {
             crate::capture_store::RetentionPolicy {
                 window_days: Some(14),
                 quota_bytes: 2_684_354_560,
+            }
+        );
+    }
+
+    /// R4 of `docs/prd/coach-the-game.md`: the answer reaches the person in one
+    /// of two modes, and which one is the person's setting — not a decision the
+    /// render path makes again on every answer, which would lose the choice at
+    /// the next launch.
+    #[test]
+    fn hud_mode_round_trips_through_settings() {
+        use crate::watcher::{AnswerMode, Delivery, WatchSettings, WatchTarget, Watcher};
+
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.watch.answer,
+            AnswerMode::Hud,
+            "a fresh profile draws the answer in the HUD above the watched window"
+        );
+
+        settings.watch.answer = AnswerMode::Voice;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(
+            text.contains(r#""answer":"voice""#),
+            "the mode is written as the word the settings file carries: {text}"
+        );
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            back.watch.answer,
+            AnswerMode::Voice,
+            "voice only survives a restart instead of reading back as the HUD"
+        );
+
+        // A `settings.json` written before this key existed configured a watch
+        // whose answers were drawn; the upgraded profile draws them too.
+        let legacy: Settings =
+            serde_json::from_str(r#"{"watch":{"interval_ms":3000}}"#).unwrap();
+        assert_eq!(legacy.watch.answer, AnswerMode::Hud);
+        assert_eq!(
+            legacy.watch.interval_ms, 3_000,
+            "the rest of the watch settings are untouched by the missing key"
+        );
+
+        // The mode decides where the answer goes, and the two paths never fall
+        // back to each other.
+        assert_eq!(
+            WatchSettings::default().delivery(" Vault the ledge "),
+            Delivery::Hud {
+                text: "Vault the ledge".to_string()
+            }
+        );
+        assert_eq!(
+            WatchSettings {
+                answer: AnswerMode::Voice,
+                ..WatchSettings::default()
+            }
+            .delivery("Vault the ledge"),
+            Delivery::Voice {
+                text: "Vault the ledge".to_string()
+            },
+            "voice only says it and paints nothing over the game"
+        );
+
+        // A running watch carries the mode it was opened with, so an answer is
+        // delivered the way the person chose for this watch.
+        let watched = Watcher::from_settings(
+            WatchTarget {
+                pid: 7,
+                app: "Game".to_string(),
+                title: "Match".to_string(),
+            },
+            &settings,
+        );
+        assert_eq!(watched.answer_mode(), AnswerMode::Voice);
+        assert_eq!(
+            watched.delivery("Save it"),
+            Delivery::Voice {
+                text: "Save it".to_string()
             }
         );
     }

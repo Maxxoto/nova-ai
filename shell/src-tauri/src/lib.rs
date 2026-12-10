@@ -6,12 +6,15 @@
 //! - Settings persisted as JSON in the app data dir.
 //! - Brain sidecar supervised per RFC-0002 §4.7 (W5 counterpart).
 
+pub mod annotations;
 pub mod ask;
 pub mod brain;
 pub mod capture;
 pub mod capture_store;
+pub mod coach;
 pub mod memory;
 pub mod displays;
+pub mod guide;
 pub mod hotkeys;
 pub mod insert;
 pub mod llm;
@@ -30,6 +33,7 @@ pub mod supervisor;
 pub mod timeline;
 pub mod tts;
 pub mod voice;
+pub mod watcher;
 
 #[cfg(target_os = "macos")]
 pub mod ptt;
@@ -82,6 +86,8 @@ pub fn run() {
             panel::show_panel,
             panel::hide_panel,
             panel::set_panel_mode,
+            annotations::show_annotations,
+            annotations::dismiss_annotations,
             panel::begin_panel_drag,
             ask::voice_ask_start,
             ask::voice_ask_stop,
@@ -325,7 +331,12 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel");
+                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel and annotations");
+                                    // A drawing is dismissible the same way as
+                                    // the panel: ⌥⇧D clears it now, without
+                                    // waiting out the lifetime the op asked
+                                    // for (R6 of `docs/prd/annotate-the-screen.md`).
+                                    annotations::clear_now(app);
                                     panel::hide(app);
                                 }
                             })
@@ -334,6 +345,41 @@ pub fn run() {
                         }
                     }
                     Err(e) => eprintln!("ruoxi: dismiss hotkey {dismiss:?} invalid: {e}"),
+                }
+            }
+
+            // The guide an answer cites is one keystroke away (R5 of
+            // `docs/prd/coach-the-game.md`): the answer path remembers the
+            // citation, and this key opens it without leaving the game. The
+            // shell only ever hands the browser a validated `http(s)` link, so
+            // a hostile answer cannot turn this key into a launcher.
+            {
+                use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+                let accel = guide::GUIDE_ACCELERATOR;
+                match accel.parse::<Shortcut>() {
+                    Ok(shortcut) => {
+                        if let Err(e) = app.global_shortcut().on_shortcut(
+                            shortcut,
+                            |_app, s, event| {
+                                if event.state == ShortcutState::Pressed {
+                                    match guide::open_last(guide::open_in_browser) {
+                                        Some(Ok(())) => {
+                                            eprintln!("ruoxi: hotkey {s} -> opened the cited guide")
+                                        }
+                                        Some(Err(e)) => {
+                                            eprintln!("ruoxi: hotkey {s} -> guide not opened: {e}")
+                                        }
+                                        None => {
+                                            eprintln!("ruoxi: hotkey {s} -> no guide cited")
+                                        }
+                                    }
+                                }
+                            },
+                        ) {
+                            eprintln!("ruoxi: guide hotkey {accel:?} register failed: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("ruoxi: guide hotkey {accel:?} invalid: {e}"),
                 }
             }
 

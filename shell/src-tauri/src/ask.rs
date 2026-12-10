@@ -208,9 +208,53 @@ pub fn current_capture() -> Option<CurrentCapture> {
     capture_slot().clone()
 }
 
+/// The frames of a live watch: the window the person nominated and the last few
+/// seconds of it the watcher holds. This is what a coach ask answers from — a
+/// question about a game does not get its own screenshot, because by the time
+/// one could be drawn the moment is gone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WatchedAsk {
+    pub target: crate::watcher::WatchTarget,
+    pub frames: Vec<crate::watcher::WatchedFrame>,
+}
+
+static WATCH_SLOT: Mutex<Option<WatchedAsk>> = Mutex::new(None);
+
+fn watch_slot() -> std::sync::MutexGuard<'static, Option<WatchedAsk>> {
+    // A poisoned lock still owns a usable slot; recover instead of panicking.
+    WATCH_SLOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Publishes the frames the running watch holds. The watch loop calls this on
+/// every tick it captures, so the ask always reads the newest buffer rather
+/// than a copy taken when the watch opened.
+pub fn set_watch(target: crate::watcher::WatchTarget, frames: Vec<crate::watcher::WatchedFrame>) {
+    *watch_slot() = Some(WatchedAsk { target, frames });
+}
+
+/// Forgets the watch and its frames, so the next ask goes back to the capture
+/// path instead of answering about a window nobody is watching.
+pub fn clear_watch() {
+    *watch_slot() = None;
+}
+
+pub fn current_watch() -> Option<WatchedAsk> {
+    watch_slot().clone()
+}
+
 /// `session.ask` params: the current capture id when one is set, `[]` when
 /// the panel has none (RFC-0002: an unscoped ask is still a valid ask).
+///
+/// While a window is being watched the buffered frames win over any capture:
+/// the coach ask is answered from the last few seconds the watch already holds,
+/// with no screen capture and no crop step of its own (R3 of
+/// `docs/prd/coach-the-game.md`).
 pub fn ask_params(transcript: &str) -> Value {
+    if let Some(watch) = current_watch() {
+        if !watch.frames.is_empty() {
+            return watch_ask_params(transcript, &watch);
+        }
+    }
     // R4: what the user has selected in the captured app is this ask's context,
     // and the range the answer will replace. A read that fails costs the
     // rewrite, not the ask.
@@ -221,6 +265,35 @@ pub fn ask_params(transcript: &str) -> Value {
         transcript,
         selection.as_ref().map(|selected| selected.text.as_str()),
     )
+}
+
+/// The coach ask's wire shape: the question, the window it is about, and the
+/// watched frames inline as base64 PNGs, oldest first. `capture_ids` is empty
+/// on purpose — a buffered frame is in memory, not in the capture store, so
+/// nothing is looked up, resampled from disk, or cropped on the way out.
+pub fn watch_ask_params(transcript: &str, watch: &WatchedAsk) -> Value {
+    let frames: Vec<Value> = watch
+        .frames
+        .iter()
+        .map(|frame| {
+            json!({
+                "png_b64": crate::timeline::base64_encode(&frame.png),
+                "w_px": frame.w_px,
+                "h_px": frame.h_px,
+                "at_ms": frame.at_ms,
+            })
+        })
+        .collect();
+    json!({
+        "transcript": transcript,
+        "capture_ids": [],
+        "watch": {
+            "pid": watch.target.pid,
+            "app": watch.target.app,
+            "title": watch.target.title,
+        },
+        "frames": frames,
+    })
 }
 
 /// The same params with the selection passed in, so the shape is pinned without
@@ -541,6 +614,93 @@ mod tests {
         set_current_capture(&record("region", 1, 1), (0.0, 0.0));
         assert_eq!(ask_params("hi")["capture_ids"], json!(["cap_test"]));
         clear_current_capture();
+    }
+
+    /// The coach ask: while a window is being watched, the hotkey question is
+    /// answered from the frames the watch already holds. Nothing is captured for
+    /// it and no region is drawn, so the ask costs no screen capture and no crop
+    /// — the two things that made asking about a live game unusable.
+    #[test]
+    fn ask_uses_the_buffered_frames() {
+        use std::cell::Cell;
+
+        use crate::watcher::{
+            FrameBudget, Presence, Step, WatchTarget, WatchedFrame, Watcher,
+            DEFAULT_FRAME_INTERVAL_MS,
+        };
+
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        clear_watch();
+
+        let target = WatchTarget {
+            pid: 4321,
+            app: "League of Legends".to_string(),
+            title: "Game".to_string(),
+        };
+        let mut watcher = Watcher::new(target, FrameBudget::new(DEFAULT_FRAME_INTERVAL_MS));
+        // Every frame a different PNG, so the ask's payload can be matched back
+        // to the buffer entry it came from instead of to "some" frame.
+        let ticks = Cell::new(0u64);
+        let captures = Cell::new(0u32);
+        for tick in 0..=40u64 {
+            let step = watcher.step(tick * 100, Presence::Frontmost, |_target| {
+                captures.set(captures.get() + 1);
+                ticks.set(tick);
+                Ok(WatchedFrame {
+                    png: vec![0x89, b'P', b'N', b'G', tick as u8],
+                    w_px: 1920,
+                    h_px: 1080,
+                    at_ms: 0,
+                })
+            });
+            assert!(matches!(step, Step::Captured(_) | Step::Dropped(_)));
+        }
+        assert_eq!(
+            watcher.buffer().len(),
+            3,
+            "four seconds on a two-second budget is three buffered frames"
+        );
+        let buffered = watcher.buffer().snapshot();
+        let captures_before_ask = captures.get();
+
+        set_watch(watcher.target().clone(), watcher.buffer().snapshot());
+        let params = ask_params("what just happened?");
+
+        assert_eq!(
+            captures.get(),
+            captures_before_ask,
+            "the ask captures nothing: the frames it answers from are already in memory"
+        );
+        assert_eq!(
+            params["capture_ids"],
+            json!([]),
+            "no stored capture is involved, so there is no crop step to run"
+        );
+        let frames = params["frames"].as_array().expect("frames travel inline");
+        assert_eq!(frames.len(), buffered.len(), "every buffered frame travels");
+        for (sent, held) in frames.iter().zip(buffered.iter()) {
+            assert_eq!(
+                sent["png_b64"].as_str().expect("png travels as base64"),
+                crate::timeline::base64_encode(&held.png),
+                "the frame sent is the frame the watch buffered, not a fresh capture"
+            );
+            assert_eq!(sent["at_ms"], json!(held.at_ms), "the frame keeps its tick");
+            assert_eq!(sent["w_px"], json!(held.w_px));
+            assert_eq!(sent["h_px"], json!(held.h_px));
+        }
+        assert_eq!(
+            params["watch"],
+            json!({ "pid": 4321, "app": "League of Legends", "title": "Game" }),
+            "the answer is scoped to the window being watched"
+        );
+
+        clear_watch();
+        assert_eq!(
+            ask_params("hi")["capture_ids"],
+            json!([]),
+            "with nothing watched the ask falls back to the capture path"
+        );
     }
 
     #[test]

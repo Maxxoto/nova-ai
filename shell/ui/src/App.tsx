@@ -6,6 +6,7 @@ import MenuBar from "./components/MenuBar";
 import OnboardingRitual from "./components/onboarding/OnboardingRitual";
 import { parseRitualStep } from "./components/onboarding/types";
 import type { RitualStep } from "./components/onboarding/types";
+import AnnotationLayer from "./components/overlay/AnnotationLayer";
 import CaptureOverlay from "./components/overlay/CaptureOverlay";
 import type { OverlaySelection } from "./components/overlay/CaptureOverlay";
 import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
@@ -259,6 +260,7 @@ export default function App() {
   const isTauri = !!window.__TAURI_INTERNALS__?.invoke;
   const onboardingView = params.get("view") === "onboarding";
   const overlayView = params.get("view") === "overlay";
+  const annotationView = params.get("view") === "annotation";
   const settingsView = params.get("view") === "settings";
   const timelineView = params.get("view") === "timeline";
   const timelineDemo = timelineView && params.get("demo") === "1";
@@ -536,6 +538,12 @@ export default function App() {
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [isTauri, onboardingView]);
+
+  if (annotationView) {
+    // The shell's click-through drawing layer (R4): a transparent page, so the
+    // window never falls through to the trace board below.
+    return <AnnotationLayer />;
+  }
 
   if (overlayView) {
     return <CaptureOverlay selection={overlaySelection} reducedMotion={reducedMotion} />;

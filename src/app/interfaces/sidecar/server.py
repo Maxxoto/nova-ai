@@ -21,7 +21,14 @@ import time
 import uuid
 from typing import Any, Iterable, TextIO
 
+from app.interfaces.sidecar.annotations import (
+    DRAW_OPS_INSTRUCTIONS,
+    parse_draw_ops,
+)
 from app.interfaces.sidecar.capture_image import for_model as capture_image_for_model
+from app.interfaces.sidecar.capture_image import (
+    for_model_bytes as capture_image_for_model_bytes,
+)
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
     ScriptedLLMClient,
@@ -100,6 +107,18 @@ def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
     return "\n".join([*kept, "", marker])
 
 
+def _decode_watch_frame(encoded: str) -> bytes | None:
+    """One watched frame's PNG bytes, or ``None`` when the shell sent junk.
+
+    A frame that cannot be decoded is dropped with a log line rather than
+    failing the ask: the question is still answerable, just without that frame.
+    """
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        return None
+
+
 class SidecarServer:
     """JSON-RPC peer over stdio: serves the shell's requests and issues
     upstream requests (Rust-backed tools) back over the same transport."""
@@ -119,6 +138,13 @@ class SidecarServer:
         # both, however many abort paths (stream, tool loop, cancellation) fire.
         self._turn_recorded = False
         self._script_cursor = 0
+        # The draw operations of the turn in flight: the answer's second
+        # channel, emitted beside its text and never inside it. `_draw_ops_dropped`
+        # is the count of ops the parser refused this turn: R2 requires them to be
+        # counted, not drawn approximately, so the shell can say how many were
+        # dropped instead of showing a guess at where the op meant to point.
+        self._draw_ops: list[dict[str, object]] = []
+        self._draw_ops_dropped = 0
         self._latencies: deque[float] = deque(maxlen=200)
         self._ask_started = 0.0
         self._timing: dict[str, float] = {}
@@ -646,7 +672,8 @@ class SidecarServer:
         content: list[dict[str, object]] = [{"type": "text", "text": params.transcript}]
         # A rewrite ask carries the text the shell read from the user's
         # selection: the model has to see it to answer with its replacement.
-        if params.selection and params.selection.strip():
+        rewrite = bool(params.selection and params.selection.strip())
+        if rewrite:
             content.append(
                 {
                     "type": "text",
@@ -674,11 +701,43 @@ class SidecarServer:
                         "image_url": {"url": f"data:image/png;base64,{encoded}"},
                     }
                 )
+        # R3 of `docs/prd/coach-the-game.md`: a watched window's last few
+        # seconds arrive as frames the shell already holds in memory — there is
+        # no id to look up, no path to read and no crop to run. They are
+        # attached oldest first, so the model reads them as a sequence.
+        watched = 0
+        for frame in params.frames:
+            raw = _decode_watch_frame(frame.png_b64)
+            if raw is None:
+                LOG.warning("watched frame is not base64; dropped")
+                continue
+            image = capture_image_for_model_bytes(raw)
+            if image is None:
+                continue
+            encoded = base64.b64encode(image).decode("ascii")
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                }
+            )
+            watched += 1
         system = (
             "You are Ruoxi, a concise zh/en study companion. "
             "Answer in the user's language; when a screenshot is attached, "
             "read it and answer about what matters in it."
         )
+        if watched:
+            system = system + (
+                "\n\nThe attached images are the last few seconds of the window "
+                "the user is watching, oldest first. Answer about what is "
+                "happening in them — the user asked without leaving that window."
+            )
+        # The drawing channel is advertised to every answer except a rewrite:
+        # that one is text written back over a selection, so an op block there
+        # would land in the user's own words.
+        if not rewrite:
+            system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
             system = system + "\n\n" + capture_block
@@ -698,6 +757,8 @@ class SidecarServer:
     async def _agent_answer(self, params: AskParams, answer_id: str) -> str | None:
         self._ask_started = time.monotonic()
         self._turn_recorded = False
+        self._draw_ops = []
+        self._draw_ops_dropped = 0
         self._timing = {"retrieval": 0.0, "tools": 0.0, "llm": 0.0, "steps": 0.0}
         LOG.info(
             "ask %s | transcript=%r captures=%d",
@@ -796,6 +857,18 @@ class SidecarServer:
             if bogus:
                 logging.getLogger(__name__).warning(
                     "stripped %d bogus citation(s) from answer", bogus
+                )
+            # Split the drawing off before the panel sees anything: the prose is
+            # the answer, the block is data for the overlay, and the panel must
+            # not print the JSON as if it were words.
+            drawn = parse_draw_ops(text)
+            text = drawn.text
+            self._draw_ops = [op.to_payload() for op in drawn.ops]
+            self._draw_ops_dropped = drawn.dropped
+            if drawn.ops or drawn.dropped:
+                LOG.info(
+                    "ask %s | draw ops=%d dropped=%d",
+                    answer_id, len(drawn.ops), drawn.dropped,
                 )
             await self._stream_text(answer_id, text)
             # Esc means the user rejected this answer: appending it would make
@@ -934,6 +1007,10 @@ class SidecarServer:
                         "answer_id": answer_id,
                         "answer": answer,
                         "steps": [],
+                        # R1: the answer's second channel, beside its text.
+                        "draw_ops": self._draw_ops,
+                        # R2: refused ops are counted, never drawn approximately.
+                        "draw_ops_dropped": self._draw_ops_dropped,
                         "aborted": False,
                     },
                 )
