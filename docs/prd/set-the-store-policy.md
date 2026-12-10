@@ -194,7 +194,7 @@ picked.
   - Serves: the only way to set the cap today is a hand edit of `settings.json`, and `normalize` would silently replace a mistaken value with 5 GiB.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the cap"` → `1 passed`
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "refuses the caps normalize rewrites"` → `1 passed`
-- [ ] R3 — When the person picks a `Keep captures` window, the row shall
+- [x] R3 — When the person picks a `Keep captures` window, the row shall
   persist it as `retention_days` through `set_settings` — `null` over IPC for
   `Forever` (stored as the key's absence, `settings.rs:268-269`), and the chosen
   day count otherwise — and shall show the picked window after the save. A
@@ -204,6 +204,7 @@ picked.
   one. A stored `0` shall render as `0 days` — it is what the trim reads, and
   the cutoff is `now` (`capture_store.rs:744-751`) — and shall not be offered
   as a choice, so that value can be seen and replaced but never newly picked.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R3.md
   - Serves: the opt-in auto-delete window RFC-0003 §4.7 describes has no way to be opted into.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the window"` → `1 passed`
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows a window outside the list"` → `1 passed`
@@ -294,3 +295,10 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   rest.`), read from the saved profile's `quota_gb` and falling back to the 5 GiB
   default for a profile that carries none or a value `normalize` rewrites. The
   controls R2 and R3 add are not built yet, so their boxes stay open.
+- 2026-12-11 — R3 landed: the `Local store` row gains a `Keep captures` select
+  (`Forever`, `7 days`, `30 days`, `90 days`) writing `retention_days` through
+  `set_settings`, with `Forever` as `null` over IPC. A stored window outside the
+  list renders as its own choice instead of snapping to one, and a stored `0`
+  renders as a disabled `0 days` that can be replaced but never newly picked.
+  `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts` is 8
+  passed. R4 stays open.

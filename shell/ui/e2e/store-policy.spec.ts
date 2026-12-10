@@ -139,3 +139,87 @@ test("refuses the caps normalize rewrites", async ({ page }) => {
   await expect(refusal).toHaveCount(0);
   await expect(localStoreHelp(page)).toContainText("of 512.0 MB");
 });
+
+test("persists the window through set_settings", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, theme: "night", panel_open_as: "panel" },
+    { count: 2, bytes: 2 * GIB, oldest_ms: null },
+  );
+
+  const window = page.getByLabel("Keep captures");
+  // A profile that carries no `retention_days` keeps everything, the same way
+  // the shell's `Option<u32>` reads an absent key.
+  await expect(window).toHaveValue("forever");
+
+  await window.selectOption("30");
+
+  // R3: the whole profile goes over IPC, and the picked window is the value
+  // saved — not the one the row displayed before.
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  const [saved] = await settingsWrites(page);
+  expect(saved.retention_days).toBe(30);
+  expect(saved.theme).toBe("night");
+  expect(saved.panel_open_as).toBe("panel");
+  await expect(window).toHaveValue("30");
+
+  // Forever is `null` over IPC, which `settings.rs` stores as the key's absence.
+  await window.selectOption("forever");
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(2);
+  const writes = await settingsWrites(page);
+  expect(writes[1].retention_days).toBe(null);
+  await expect(window).toHaveValue("forever");
+});
+
+test("shows a window outside the list", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, retention_days: 14 },
+    { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null },
+  );
+
+  const window = page.getByLabel("Keep captures");
+  // R3: a hand-edited window renders as its own day count and is offered as a
+  // choice, so the row neither hides it nor snaps it to a listed one.
+  await expect(window).toHaveValue("14");
+  expect(await window.locator("option").allTextContents()).toEqual([
+    "Forever",
+    "7 days",
+    "14 days",
+    "30 days",
+    "90 days",
+  ]);
+
+  // Replacing it with a listed window drops the out-of-list entry: the row
+  // shows the window the person picked, and nothing else.
+  await window.selectOption("90");
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].retention_days).toBe(90);
+  expect(await window.locator("option").allTextContents()).toEqual([
+    "Forever",
+    "7 days",
+    "30 days",
+    "90 days",
+  ]);
+});
+
+test("shows the zero window without offering it", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, retention_days: 0 },
+    { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null },
+  );
+
+  const window = page.getByLabel("Keep captures");
+  // R3: a stored `0` is what the trim reads — the cutoff is `now` — so the row
+  // shows it and lets it be replaced, but never lists it as a new choice.
+  await expect(window).toHaveValue("0");
+  const zero = window.locator('option[value="0"]');
+  await expect(zero).toHaveText("0 days");
+  await expect(zero).toHaveAttribute("disabled", "");
+
+  await window.selectOption("7");
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].retention_days).toBe(7);
+  await expect(window.locator('option[value="0"]')).toHaveCount(0);
+});

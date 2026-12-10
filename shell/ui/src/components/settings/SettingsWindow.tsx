@@ -74,6 +74,13 @@ type Settings = {
    * what `settings.rs`'s `normalize` does.
    */
   quota_gb: number;
+  /**
+   * RFC-0009 §5 `retention_days` — how many days the store keeps a capture
+   * before trimming it; `null` keeps everything. An absent key reads as `null`,
+   * the same way `settings.rs`'s `Option<u32>` does, and nothing normalises the
+   * stored number, so a hand-edited value is shown as it is.
+   */
+  retention_days: number | null;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -95,6 +102,7 @@ const DEFAULT_SETTINGS: Settings = {
   ping_interval_secs: 5,
   vault_path: null,
   quota_gb: 5,
+  retention_days: null,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -404,6 +412,15 @@ function normalizeSettings(raw: unknown): Settings {
       record.quota_gb > 0
         ? record.quota_gb
         : DEFAULT_SETTINGS.quota_gb,
+    /* Nothing normalises the window (`settings.rs` guards only `quota_gb`), so
+       this reads the stored number back unchanged — `0` and a value outside the
+       list included — and only a non-number or a negative reads as `Forever`. */
+    retention_days:
+      typeof record.retention_days === "number" &&
+      Number.isInteger(record.retention_days) &&
+      record.retention_days >= 0
+        ? record.retention_days
+        : null,
   };
 }
 
@@ -467,6 +484,41 @@ function capProblem(raw: string): string | null {
     return "Enter a size above 0 GB. The store replaces 0, a negative, NaN and Infinity with 5 GB, so this cap was not saved.";
   }
   return null;
+}
+
+/** R3 — the windows the `Keep captures` list offers, in days. */
+const RETENTION_CHOICES = [7, 30, 90] as const;
+
+/**
+ * R3 — the `Keep captures` options: `Forever`, the listed windows, and the
+ * stored window when it is not one of them, in day order. A stored window
+ * outside the list is shown as its own day count, so the row never snaps it to
+ * a listed one. A stored `0` is shown too, and disabled: it is what the trim
+ * reads — the cutoff is `now` (`capture_store.rs:744-751`) — so it can be seen
+ * and replaced, but never newly picked.
+ */
+function retentionOptions(stored: number | null): {
+  value: string;
+  label: string;
+  disabled: boolean;
+}[] {
+  const days = new Set<number>(RETENTION_CHOICES);
+  if (stored !== null) days.add(stored);
+  return [
+    { value: "forever", label: "Forever", disabled: false },
+    ...[...days]
+      .sort((left, right) => left - right)
+      .map((count) => ({
+        value: String(count),
+        label: `${count} day${count === 1 ? "" : "s"}`,
+        disabled: count === 0,
+      })),
+  ];
+}
+
+/** R3 — what the list shows for a stored window: `Forever` or its day count. */
+function retentionValue(stored: number | null): string {
+  return stored === null ? "forever" : String(stored);
 }
 
 function applyThemeClass(theme: Theme) {
@@ -937,6 +989,13 @@ export default function SettingsWindow({
     setField({ quota_gb: Number(raw.trim()) });
   };
 
+  /* R3 — the `Keep captures` window. Picking one persists `retention_days`
+     through `set_settings`, with `Forever` sent as `null` so the shell stores
+     the key's absence (`settings.rs:268-269`). */
+  const commitRetention = (value: string) => {
+    setField({ retention_days: value === "forever" ? null : Number(value) });
+  };
+
   const refreshStats = () => {
     const pending = invokeTauriAsync("capture_store_stats");
     if (!pending) {
@@ -1212,6 +1271,23 @@ export default function SettingsWindow({
                 <button type="button" onClick={commitCap} className={CHANGE_BUTTON}>
                   Save cap
                 </button>
+                <div className="flex items-center gap-1">
+                  <span aria-hidden="true" className="font-ui text-[11px] text-muted-foreground">
+                    Keep
+                  </span>
+                  <select
+                    aria-label="Keep captures"
+                    value={retentionValue(settings.retention_days)}
+                    onChange={(event) => commitRetention(event.target.value)}
+                    className={`h-7 rounded-sm border border-border bg-card px-1 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+                  >
+                    {retentionOptions(settings.retention_days).map((option) => (
+                      <option key={option.value} value={option.value} disabled={option.disabled}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <button type="button" onClick={() => setConfirmOpen(true)} className={DANGER_BUTTON}>
                   Delete all…
                 </button>
