@@ -34,6 +34,7 @@ pub mod permissions;
 pub mod settings;
 pub mod stt_backend;
 pub mod stt_bench;
+pub mod stt_language;
 pub mod supervisor;
 pub mod timeline;
 pub mod tts;

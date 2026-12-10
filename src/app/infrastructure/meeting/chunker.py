@@ -59,6 +59,11 @@ class TranscriptChunk:
     start: float
     end: float
     text: str
+    #: The language this window was transcribed in, as the engine named it —
+    #: `en`, `id`, or empty when nobody said (an older transcript, or a model
+    #: that reports no language). R4 of `docs/prd/transcribe-my-language.md`:
+    #: the note records it, and marks a meeting whose windows disagreed.
+    language: str = ""
 
 
 def _samples(pcm: bytes) -> array:

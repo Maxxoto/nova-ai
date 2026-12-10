@@ -26,6 +26,14 @@
  *             group seeds one through the same `__TAURI_INTERNALS__.invoke`
  *             boundary the e2e harness stubs; the view and its paging are the
  *             shipping ones.
+ *   language → ui-language-row.png — the Settings speech-to-text row: the
+ *             language a transcript is taken in, the English-only mark on
+ *             Parakeet before it is picked, and the refusal when the pinned
+ *             language and the selected model disagree
+ *             (`docs/prd/transcribe-my-language.md`, R6). The browser has no
+ *             shell behind the window, so the group seeds `stt_catalog` and
+ *             `get_settings` through the same invoke boundary; the row and its
+ *             words are the shipping `SttRow`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -240,6 +248,106 @@ async function openTimeline(browser, { baseUrl, rows }) {
   return page;
 }
 
+/* ── the speech-to-text language row ──
+   In the app the shell answers `stt_catalog` and `get_settings`; in the browser
+   there is no shell, so the group seeds those two commands through the same
+   `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs
+   (`shell/ui/e2e/timeline.spec.ts`). The catalog rows and the saved
+   `stt_language` are the only supplied values — the language tag, the
+   English-only mark and the refusal sentence are the shipping `SttRow`. */
+const LANGUAGE_MODELS = [
+  {
+    id: "whisper-base-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Base",
+    file: "ggml-base-q5_1.bin",
+    size_bytes: 59_707_625,
+    zh: "marginal",
+    note: "RFC-0004 default for M1 bring-up",
+    languages: ["auto", "en", "id"],
+    downloaded: true,
+  },
+  {
+    id: "whisper-small-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Small",
+    file: "ggml-small-q5_1.bin",
+    size_bytes: 190_085_487,
+    zh: "decent",
+    note: "quality option; larger RAM envelope",
+    languages: ["auto", "en", "id"],
+    downloaded: false,
+  },
+  {
+    id: "parakeet-tdt-0.6b",
+    kind: "stt",
+    family: "parakeet",
+    name: "Parakeet 0.6B",
+    file: "ggml-parakeet-tdt-0.6b-v2-q5_0.bin",
+    size_bytes: 474_677_421,
+    zh: "none",
+    note: "English only; fastest on Apple silicon",
+    languages: ["auto", "en"],
+    downloaded: true,
+  },
+];
+
+/** Settings → Models with `selected` speech-to-text model and a pinned language. */
+async function openModels(browser, { baseUrl, language, selected, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ language, selected, models }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "stt_catalog") {
+            return models.map((model) => ({ ...model, selected: model.id === selected }));
+          }
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              stt: { language },
+              tts: { engine: "system", voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_list_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { language, selected, models: LANGUAGE_MODELS },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  /* The first row of Settings → Models is the speech-to-text row; the rows
+     beneath it (voice, rate, model endpoint) are the same card, not the claim. */
+  const row = page.locator("#models div.flex.items-start.justify-between").first();
+  await row.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await row.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -400,6 +508,37 @@ const GROUPS = {
        reads the offer and the running state in the theme their Mac picks. */
     return [
       { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
+    ];
+  },
+
+  /** The language a transcript is taken in (R6 of `docs/prd/transcribe-my-language.md`):
+   *  a Whisper model pinned to Indonesian, then Parakeet pinned to the same language —
+   *  English only, and refused in the shell's own words — then that same refusal in
+   *  the night theme. */
+  async language(browser, baseUrl) {
+    const [whisper, parakeet, parakeetNight] = await Promise.all([
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "whisper-base-q5",
+        colorScheme: "light",
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "parakeet-tdt-0.6b",
+        colorScheme: "light",
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "parakeet-tdt-0.6b",
+        colorScheme: "dark",
+      }),
+    ]);
+
+    return [
+      { name: "ui-language-row.png", png: composeRows([[whisper], [parakeet], [parakeetNight]]) },
     ];
   },
 };

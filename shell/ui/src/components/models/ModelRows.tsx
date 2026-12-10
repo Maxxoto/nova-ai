@@ -34,6 +34,8 @@ export type CatalogModel = {
   size_bytes: number;
   zh: string;
   note: string;
+  /** The `stt_language` names this model serves — `auto`, `en`, `id`. */
+  languages?: string[];
   downloaded: boolean;
   selected: boolean;
 };
@@ -61,6 +63,56 @@ export function hostLabel(url: string): string {
 export function familyLabel(family: string): string {
   if (!family) return "Models";
   return family.charAt(0).toUpperCase() + family.slice(1);
+}
+
+/** `stt_language` as a person reads it; `auto` is detection, not a language. */
+export function languageLabel(name: string): string {
+  if (name === "en") return "English";
+  if (name === "id") return "Indonesian";
+  if (name === "auto") return "detection";
+  return name;
+}
+
+/**
+ * The languages a model can transcribe, as the shipped catalog reports them.
+ * A row that lists none predates the field, so nothing is claimed about it.
+ */
+export function servedLanguages(entry?: CatalogModel | null): string[] {
+  return entry?.languages ?? [];
+}
+
+/**
+ * Pinned languages a model serves, spelled for a sentence: `auto` is a request
+ * to detect, so it is never what a model *only* speaks.
+ */
+export function pinnedLanguages(entry?: CatalogModel | null): string[] {
+  return servedLanguages(entry).filter((name) => name !== "auto");
+}
+
+/** A model whose only language is English — Parakeet, in today's catalog. */
+export function englishOnly(entry?: CatalogModel | null): boolean {
+  const pinned = pinnedLanguages(entry);
+  return pinned.length === 1 && pinned[0] === "en";
+}
+
+/**
+ * Why a `(model, language)` pair cannot work, in the words the shell's own
+ * refusal uses (`voice.rs` `ensure_language_served`), so Settings says it
+ * before a recording fails instead of after (PRD `transcribe-my-language` R5).
+ * `null` when the pair is fine, including a model whose row lists no
+ * languages.
+ */
+export function languageRefusal(
+  entry: CatalogModel | null | undefined,
+  language: string,
+): string | null {
+  const served = servedLanguages(entry);
+  if (!entry || language === "auto" || served.length === 0) return null;
+  if (served.includes(language)) return null;
+  const names = pinnedLanguages(entry).map(languageLabel);
+  const serves = names.join(" or ");
+  const fallback = names[0] ?? "English";
+  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Voice input, or set the language to ${fallback}.`;
 }
 
 export type PickerOption = { value: string; label: string; disabled?: boolean };
@@ -201,6 +253,7 @@ export function useModelSetup() {
   const [kokoroVoices, setKokoroVoices] = useState<KokoroVoice[]>([]);
 
   const [sttChoice, setSttChoice] = useState<string | null>(null);
+  const [sttLanguage, setSttLanguage] = useState("auto");
   const [ttsRequested, setTtsRequested] = useState(false);
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
@@ -259,9 +312,13 @@ export function useModelSetup() {
       (raw) => {
         const settings = raw as {
           tts?: { engine?: string; voice?: string; rate?: number };
+          stt?: { language?: string };
           llm?: LlmConfig;
           search_key_set?: boolean;
         } | null;
+        if (typeof settings?.stt?.language === "string") {
+          setSttLanguage(settings.stt.language);
+        }
         if (settings?.tts) {
           setEngine(settings.tts.engine ?? "system");
           setVoice(settings.tts.voice ?? "");
@@ -557,7 +614,12 @@ export function useModelSetup() {
   for (const entry of sttModels) {
     const label = familyLabel(entry.family);
     const group = sttGroups.find((item) => item.label === label);
-    const option: PickerOption = { value: entry.id, label: entry.name };
+    // The limit belongs on the choice, not on the failure: a model that serves
+    // English only says so before it is picked (PRD `transcribe-my-language` R5).
+    const option: PickerOption = {
+      value: entry.id,
+      label: englishOnly(entry) ? `${entry.name} · English only` : entry.name,
+    };
     if (group) group.options.push(option);
     else sttGroups.push({ label, options: [option] });
   }
@@ -612,6 +674,7 @@ export function useModelSetup() {
     sttChosenId,
     sttChosen,
     sttChosenMissing,
+    sttLanguage,
     sttPct,
     kokoroReady,
     ttsDownloading,
@@ -655,17 +718,34 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
     sttChosenMissing,
     sttChosenId,
     sttGroups,
+    sttLanguage,
     cancelSttDownload,
     startSttDownload,
     pickSttModel,
   } = setup;
 
+  // The language the next transcript is taken in (PRD `transcribe-my-language`
+  // R1) sits next to the model, because the pair is what a recording is taken
+  // with — and the pair is what can be wrong.
+  const refusal = languageRefusal(sttChosen, sttLanguage);
+
   return (
     <Row
       label="Speech to text"
-      help="Whisper or Parakeet, running on this Mac."
+      help={
+        refusal ? (
+          <>
+            Whisper or Parakeet, running on this Mac.{" "}
+            <span className="text-destructive">{refusal}</span>
+          </>
+        ) : (
+          "Whisper or Parakeet, running on this Mac."
+        )
+      }
       side={
         <>
+          <Tag>{`Language: ${languageLabel(sttLanguage)}`}</Tag>
+          {englishOnly(sttChosen) ? <Tag tone="warn">English only</Tag> : null}
           {sttModels.length > 0 ? (
             sttDlId !== null ? (
               <DownloadProgress

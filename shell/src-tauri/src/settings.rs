@@ -80,7 +80,16 @@ fn default_stt() -> SttSettings {
     SttSettings {
         model: String::new(),
         backend: default_stt_backend(),
+        language: default_stt_language(),
     }
+}
+
+/// The language a transcript is taken in (PRD `transcribe-my-language` R1).
+/// `auto` asks the model to detect one, which is what every profile has done
+/// until now: the setting exists so a meeting in Indonesian can be pinned to
+/// `id` instead of re-detected per window.
+fn default_stt_language() -> String {
+    "auto".to_string()
 }
 
 /// Which ggml backend the speech engine runs on (PRD `gpu-speech-backend` R3).
@@ -136,6 +145,21 @@ pub struct SttSettings {
     /// PRD; this is the value that PRD would write.
     #[serde(default = "default_stt_backend")]
     pub backend: String,
+    /// `auto` | `en` | `id` (PRD `transcribe-my-language` R1). A closed list,
+    /// because the value reaches a speech engine that transcribes in whatever
+    /// it is handed: an unknown value reads as `auto` and `normalize` rewrites
+    /// it, so a typo can never pick a language nobody asked for.
+    #[serde(default = "default_stt_language")]
+    pub language: String,
+}
+
+impl SttSettings {
+    /// The language the engine will be handed, as the closed variant rather
+    /// than the stored string: `auto` for an unknown value, so nothing below
+    /// this line has to interpret a setting.
+    pub fn language(&self) -> crate::stt_language::SttLanguage {
+        crate::stt_language::SttLanguage::from_setting(&self.language)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -268,6 +292,9 @@ impl Settings {
         }
         if !matches!(self.stt.backend.as_str(), "auto" | "metal" | "blas") {
             self.stt.backend = default_stt_backend();
+        }
+        if !matches!(self.stt.language.as_str(), "auto" | "en" | "id") {
+            self.stt.language = default_stt_language();
         }
         if crate::hotkeys::ptt_keycode(&self.ptt_hotkey).is_none() {
             self.ptt_hotkey = default_ptt_hotkey();
@@ -604,6 +631,7 @@ pub fn resize_onboarding(app: tauri::AppHandle, height: f64, content_height: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stt_language::SttLanguage;
 
     #[test]
     fn partial_json_fills_defaults() {
@@ -640,6 +668,47 @@ mod tests {
     }
 
     #[test]
+    fn stt_language_round_trips_and_rejects_unknown() {
+        // A profile written before the setting existed speaks `auto`.
+        let fresh: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(fresh.stt.language, "auto");
+        assert_eq!(fresh.stt.language(), SttLanguage::Auto);
+
+        // A pinned language survives a save and a load unchanged, and the
+        // engine-facing accessor hands back the closed variant.
+        for (raw, expected) in [
+            ("auto", SttLanguage::Auto),
+            ("en", SttLanguage::En),
+            ("id", SttLanguage::Id),
+        ] {
+            let settings = Settings {
+                stt: SttSettings {
+                    language: raw.to_string(),
+                    ..Settings::default().stt
+                },
+                ..Settings::default()
+            };
+            let text = serde_json::to_string(&settings).unwrap();
+            let back: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.stt.language, raw, "{raw} must survive the round trip");
+            assert_eq!(back.stt.language(), expected);
+        }
+
+        // A typo never reaches the engine: the accessor answers `auto` even
+        // when nothing normalised the file, and normalize rewrites it so the
+        // next save is clean rather than carrying the typo forward.
+        let mut typo: Settings =
+            serde_json::from_str(r#"{"stt":{"language":"id-ID"}}"#).unwrap();
+        assert_eq!(
+            typo.stt.language(),
+            SttLanguage::Auto,
+            "an unknown language must resolve to auto, not pass through as a string"
+        );
+        typo.normalize();
+        assert_eq!(typo.stt.language, "auto");
+    }
+
+    #[test]
     fn settings_roundtrip_preserves_values() {
         let settings = Settings {
             launch_at_login: true,
@@ -664,6 +733,7 @@ mod tests {
             stt: SttSettings {
                 model: "whisper-base-q5".to_string(),
                 backend: "metal".to_string(),
+                language: "id".to_string(),
             },
             tts: TtsSettings {
                 engine: "kokoro".to_string(),
