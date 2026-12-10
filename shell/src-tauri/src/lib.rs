@@ -608,3 +608,36 @@ fn large_turbo_row_states_its_cost() {
         "an empty setting marks no row selected"
     );
 }
+
+/// R3 (`offer-whisper-large-v3-turbo`): a better row is not a default. With no
+/// `stt.model` chosen, a recording still resolves the RFC-0004 §4.2 bring-up
+/// model — `whisper-base-q5` — so the catalogue can grow a 574 MB row without
+/// the app quietly loading it on a Mac whose person never picked it.
+///
+/// Every speech file the catalogue names is present in the directory, so the
+/// only thing that can choose the base row is the rule and not what happens to
+/// be downloaded: a resolution that followed the catalogue's best row would
+/// answer with `ggml-large-v3-turbo-q5_0.bin` here.
+///
+/// At the crate root for the same `-- --exact` reason R1 and R2 are (see
+/// `catalog_carries_the_large_turbo_row`).
+#[cfg(test)]
+#[test]
+fn empty_selection_still_resolves_the_base_model() {
+    use crate::models::{ModelKind, CATALOG};
+
+    let dir = tempfile::tempdir().expect("a temp models directory");
+    for entry in CATALOG.iter().filter(|m| m.kind == ModelKind::Stt) {
+        std::fs::write(dir.path().join(entry.file), b"placeholder")
+            .expect("a placeholder for every catalogued speech model");
+    }
+
+    let resolved = crate::voice::resolve_model_path_in(dir.path(), "")
+        .expect("an empty stt.model resolves the base model");
+
+    assert_eq!(
+        resolved,
+        dir.path().join("ggml-base-q5_1.bin"),
+        "an empty setting resolves whisper-base-q5, not the row this PRD adds"
+    );
+}

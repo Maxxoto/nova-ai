@@ -631,21 +631,43 @@ fn transcribe_whisper(
     Ok(utterance)
 }
 
-pub(crate) fn resolve_model_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let selected = settings::load(app).stt.model;
+/// Which row an unset `stt.model` means. The RFC-0004 §4.2 bring-up model,
+/// named once so the fallback the catalogue depends on is not a string
+/// scattered through the file resolution.
+pub(crate) const DEFAULT_MODEL_ID: &str = "whisper-base-q5";
+
+/// The file a recording resolves to, from the profile's `stt.model` and the
+/// directory the downloads land in. Split out of `resolve_model_path` so the
+/// rule is a unit test rather than a claim about an app handle (R3
+/// `offer-whisper-large-v3-turbo`): an empty selection is
+/// [`DEFAULT_MODEL_ID`], never the newest or the largest row — a catalogue
+/// that grows must not move the model an unconfigured profile loads.
+///
+/// The missing-file refusal is here too, so "the row is selected" and "the
+/// row is on disk" are answered by one function (R4).
+pub(crate) fn resolve_model_path_in(
+    models_dir: &std::path::Path,
+    selected: &str,
+) -> Result<std::path::PathBuf, String> {
     let id = if selected.is_empty() {
-        "whisper-base-q5"
+        DEFAULT_MODEL_ID
     } else {
-        selected.as_str()
+        selected
     };
     let entry = crate::models::any_entry(id)
         .filter(|m| m.kind == crate::models::ModelKind::Stt)
         .ok_or_else(|| format!("unknown stt model: {id}"))?;
-    let path = crate::models::models_dir(app)?.join(entry.file);
+    let path = models_dir.join(entry.file);
     if !path.is_file() {
         return Err("no voice model downloaded — Settings → Voice input".to_string());
     }
     Ok(path)
+}
+
+pub(crate) fn resolve_model_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let selected = settings::load(app).stt.model;
+    let models_dir = crate::models::models_dir(app)?;
+    resolve_model_path_in(&models_dir, &selected)
 }
 
 #[cfg(test)]
