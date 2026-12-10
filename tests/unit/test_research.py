@@ -11,6 +11,8 @@ while the ask keeps its three.
 R3 — the job writes its plan before it looks anything up.
 R4 — the fetcher reads an http(s) page from a public host, and at most one page of
 bytes from it.
+R5 — every finding in the brief cites a page the job actually fetched, and one that
+cannot is dropped instead of printed uncited.
 """
 
 from __future__ import annotations
@@ -482,3 +484,165 @@ def test_fetch_caps_the_bytes_it_reads_per_source() -> None:
         _read_capped(SimpleNamespace(content=_FakeBody(b"a page"), charset="utf-8"))
     )
     assert (small, cut) == ("a page", False), "a body under the cap is read whole"
+
+
+# ---------------------------------------------------------------------------
+# R5 — a finding that cannot be tied to a page the job read is not a finding
+# ---------------------------------------------------------------------------
+
+
+class _PagesRegistry:
+    """A registry whose ``web_fetch`` answers with the page it would have read.
+
+    A search result is a URL the job *saw*; a fetched page is one it *read*. The
+    difference is the whole requirement, so the fake answers them differently:
+    the search lists two URLs and the fetch reads one.
+    """
+
+    def __init__(self) -> None:
+        self.executed: list[tuple[str, dict]] = []
+
+    def get_definitions(self) -> list[dict]:
+        return []
+
+    async def execute(self, name: str, arguments: dict) -> str:
+        self.executed.append((name, dict(arguments)))
+        if name == "web_search":
+            return (
+                "1. Annual report\n   URL: https://example.org/report\n   numbers\n"
+                "2. Blog post\n   URL: https://example.org/blog\n   a rumour\n"
+            )
+        url = str(arguments.get("url", ""))
+        if url.rstrip("/#") == "https://example.org/report":
+            return (
+                "Title: Annual report\n\nURL: https://example.org/report\n\n"
+                "Adoption grew 40% this year."
+            )
+        return f"Error: HTTP 599 when fetching {url}"
+
+
+class _FetchesThenBriefs:
+    """A scripted model: a plan, one fetch, then the brief it wants to print."""
+
+    def __init__(self, plan: str, fetch_url: str, brief: str) -> None:
+        self.calls: list[dict] = []
+        self._plan = plan
+        self._fetch_url = fetch_url
+        self._brief = brief
+
+    async def chat_completion(
+        self,
+        messages: list[dict],
+        thread_id: str | None = None,
+        model: str | None = None,
+        streaming: bool | None = False,
+        tools: list[dict] | None = None,
+    ) -> dict:
+        self.calls.append({"messages": [dict(m) for m in messages], "tools": tools})
+        index = len(self.calls) - 1
+        if index == 0:
+            return {"response": self._plan, "tool_calls": [], "reasoning_content": None}
+        if index == 1:
+            return {
+                "response": "",
+                "tool_calls": [
+                    _ToolCall("c1", "web_fetch", {"url": self._fetch_url})
+                ],
+                "reasoning_content": None,
+            }
+        return {
+            "response": self._brief,
+            "tool_calls": [],
+            "reasoning_content": None,
+        }
+
+
+def _run_job(client: object, registry: object) -> str:
+    brief, _tools = asyncio.run(
+        run_research_job(
+            job=ResearchJob(question="how did adoption change this year"),
+            llm_client=client,
+            tool_registry=registry,
+            messages=[{"role": "user", "content": "how did adoption change this year"}],
+        )
+    )
+    assert brief is not None, "a job that was not aborted returns a brief"
+    return brief
+
+
+def test_every_finding_cites_a_fetched_url() -> None:
+    """R5: the brief may only cite a page the job actually fetched.
+
+    The model is scripted to print three findings and two sources: the page it
+    fetched, a page it only saw in a result list, and one it invented with no
+    source at all. Only a fetched page is a source, so the two uncited findings
+    are dropped rather than printed, and the Sources list is rebuilt from what
+    survived — a brief with no provenance is exactly what this product refuses
+    to ship.
+    """
+    brief = (
+        "## Summary\n"
+        "Adoption grew, and the programme was reorganised.\n\n"
+        "## Findings\n"
+        "- Adoption grew 40% this year — [Annual report](https://example.org/report)\n"
+        "- The board was replaced in 2019 — [Blog post](https://example.org/blog)\n"
+        "- It is the largest programme in the country — no source given\n\n"
+        "## Sources\n"
+        "- [Annual report](https://example.org/report)\n"
+        "- [Blog post](https://example.org/blog)\n"
+    )
+    client = _FetchesThenBriefs(
+        plan=json.dumps({"sub_questions": ["How did adoption change?"]}),
+        fetch_url="https://example.org/report",
+        brief=brief,
+    )
+    registry = _PagesRegistry()
+
+    answer = _run_job(client, registry)
+
+    assert "Adoption grew 40% this year" in answer, (
+        f"a finding with a fetched source survives, saw {answer!r}"
+    )
+    assert "The board was replaced in 2019" not in answer, (
+        f"a page only seen in a search is not a source, saw {answer!r}"
+    )
+    assert "It is the largest programme in the country" not in answer, (
+        f"a fact with no source is dropped, not printed uncited, saw {answer!r}"
+    )
+    assert "example.org/blog" not in answer, (
+        f"a URL the job never fetched must not reach the brief, saw {answer!r}"
+    )
+    sources = answer.split("## Sources", 1)[1]
+    assert "https://example.org/report" in sources, (
+        f"the Sources list names the page that was read, saw {sources!r}"
+    )
+
+
+def test_a_brief_with_nothing_sourced_says_so() -> None:
+    """R5: when no finding survives, the brief says that instead of printing one.
+
+    Dropping every finding silently would leave a summary asserting facts with
+    no source, which is the same defect with fewer words.
+    """
+    brief = (
+        "## Summary\n"
+        "Everything changed.\n\n"
+        "## Findings\n"
+        "- A fact from a page nobody read — [Blog](https://example.org/blog)\n"
+        "- Another fact with no citation at all\n"
+    )
+    client = _FetchesThenBriefs(
+        plan=json.dumps({"sub_questions": ["What changed?"]}),
+        fetch_url="https://example.org/report",
+        brief=brief,
+    )
+
+    answer = _run_job(client, _PagesRegistry())
+
+    assert "Everything changed." not in answer, (
+        f"a summary of dropped findings must not be printed as a brief, saw {answer!r}"
+    )
+    assert "A fact from a page nobody read" not in answer, f"saw {answer!r}"
+    assert "sourced" in answer.lower() or "source" in answer.lower(), (
+        f"the brief must say nothing could be sourced, saw {answer!r}"
+    )

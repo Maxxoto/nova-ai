@@ -98,11 +98,12 @@ provenance — and, when a vault is configured, written as a markdown file
   - Serves: a research job that follows whatever it is told to.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k fetch_refuses_non_http_and_private_hosts` → `1 passed`
   - evidence: docs/evidence/2026-12-10/research-assistant/R4.md
-- [ ] R5 — When the brief is emitted, every finding shall cite a URL that the job
+- [x] R5 — When the brief is emitted, every finding shall cite a URL that the job
   actually fetched, and a fact with no fetched source shall be dropped rather than
   emitted uncited.
   - Serves: the answer with no provenance.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k every_finding_cites_a_fetched_url` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/research-assistant/R5.md
 - [ ] R6 — While the job runs, the panel shall show the current step and its tool;
   Esc shall abort it, and an aborted job shall keep the findings it already had.
   - Serves: a minute of nothing happening, then a wall of text.
@@ -156,3 +157,8 @@ Sources list. Captured from the shipping app once R6 and R5 land.
   the request and each redirect — must be `http(s)` and resolve only to public addresses, and
   the body is read up to `WEB_FETCH_MAX_BYTES` (2 MB). A loopback page that the old fetcher
   read is now refused; the test names the private hop and asserts it is never requested.
+- 2026-12-10 — R5 landed: a research brief now has provenance or it is not printed. The job
+  records the pages it actually read (the `web_fetch` header the fetcher itself writes, after
+  every redirect hop) and drops every finding that cites anything else — a search result, a
+  page's prose, or the model's memory. Sources are rebuilt from the survivors, and a brief
+  with no sourced finding says so instead of printing a summary of the facts just dropped.

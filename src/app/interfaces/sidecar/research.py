@@ -18,7 +18,8 @@ import json
 import logging
 import re
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, List, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
+from urllib.parse import urlparse
 
 from app.application.services.tool_loop import run_tool_loop
 
@@ -47,6 +48,171 @@ class ResearchStep:
 
 
 StepCallback = Callable[[ResearchStep], Awaitable[None]]
+
+
+# ---------------------------------------------------------------------------
+# R5 — provenance: a brief may only cite a page the job actually read
+# ---------------------------------------------------------------------------
+
+# A tool answers a read page with this header before its text
+# (``infrastructure/tools/web.py``: ``Title: …\n\nURL: …\n\n<body>``). The
+# header is the only place a *fetched* URL comes from: a search result and a
+# page's own prose both contain URLs, and neither is a source.
+_READ_PAGE_RE = re.compile(r"\ATitle:[^\n]*\n+URL:\s*(\S+)\s*\n")
+
+# A URL as the brief may carry it: a markdown link target or a bare one. The
+# character class excludes the closing bracket so a link's target ends cleanly.
+_CITED_URL_RE = re.compile(r"https?://[^\s<>\"'()\[\]]+")
+
+# One finding is one bullet, however the model chose to number it.
+_FINDING_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.*\S)\s*$")
+
+_NOTHING_SOURCED = (
+    "This job could not produce a sourced brief. None of what it found could "
+    "be tied to a page it actually read, and a finding with no source is not "
+    "one this app will print."
+)
+
+
+def _normalize_url(url: str) -> str:
+    """Two ways of writing one page are one source.
+
+    A fragment is the reader's position in a page, not a different page, and a
+    trailing slash is the same path spelled twice. The scheme and host are
+    case-insensitive; the path and query are not.
+    """
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return ""
+    path = parsed.path.rstrip("/") or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}{query}"
+
+
+class FetchedPages:
+    """The pages a job actually read, in the order it read them.
+
+    Filled from the tool results the loop shows the model, so a page the job
+    only saw in a search result is never in here — the difference between the
+    two lists is what the brief is checked against.
+    """
+
+    def __init__(self) -> None:
+        self._pages: Dict[str, str] = {}
+
+    def record(self, tool_name: str, tool_result: str) -> None:
+        if tool_name != "web_fetch":
+            return
+        match = _READ_PAGE_RE.match(tool_result or "")
+        if match is None:
+            return  # a refusal, an HTTP error or a network failure read nothing
+        key = _normalize_url(match.group(1))
+        if key and key not in self._pages:
+            # The URL the fetcher ended at, after every redirect hop.
+            self._pages[key] = match.group(1)
+
+    def has(self, url: str) -> bool:
+        return _normalize_url(url) in self._pages
+
+    def source(self, url: str) -> str:
+        return self._pages[_normalize_url(url)]
+
+    def urls(self) -> List[str]:
+        return list(self._pages.values())
+
+
+def _split_sections(brief: str) -> List[Tuple[str, List[str]]]:
+    """A brief as (heading, body lines), with the preamble under an empty heading."""
+    sections: List[Tuple[str, List[str]]] = [("", [])]
+    for line in brief.splitlines():
+        if line.lstrip().startswith("#"):
+            sections.append((line, []))
+        else:
+            sections[-1][1].append(line)
+    return sections
+
+
+def _named(heading: str, word: str) -> bool:
+    """Whether a heading is about ``word``, tolerating numbering and case."""
+    return word in heading.lstrip("#").strip().lower()
+
+
+def _cited_urls(line: str) -> List[str]:
+    return [match.rstrip(".,;:") for match in _CITED_URL_RE.findall(line)]
+
+
+def enforce_citations(brief: str, pages: FetchedPages) -> Tuple[str, int]:
+    """Drop every finding the job cannot tie to a page it read, then rebuild sources.
+
+    A finding is a bullet: it states one fact and names where it came from. It
+    survives only when at least one URL it names is a page the job fetched — a
+    URL from a search result, a page's prose, or the model's memory is not a
+    source, and printing it would be the uncited answer this product refuses to
+    ship. The Sources list is rebuilt from the survivors, so it can never offer
+    a link the findings do not use. A brief left with no findings at all is
+    replaced by a statement of that, rather than a summary asserting the facts
+    that were just dropped.
+
+    Returns the brief and how many findings were dropped.
+    """
+    sections = _split_sections(brief)
+    scoped = [i for i, (heading, _) in enumerate(sections) if _named(heading, "finding")]
+    # A model that ignored the shape still gets its bullets checked: the whole
+    # brief is scanned when no findings heading names the place to look.
+    scan = scoped or list(range(len(sections)))
+
+    kept: Dict[int, List[str]] = {}
+    cited: List[str] = []
+    dropped = 0
+    seen_finding = False
+    for index in scan:
+        for line in sections[index][1]:
+            match = _FINDING_RE.match(line)
+            if match is None:
+                continue
+            seen_finding = True
+            sources = [url for url in _cited_urls(line) if pages.has(url)]
+            if not sources:
+                dropped += 1
+                continue
+            kept.setdefault(index, []).append(line)
+            for url in sources:
+                if pages.source(url) not in cited:
+                    cited.append(pages.source(url))
+
+    if not seen_finding:
+        # No bullet in the brief: there is no finding to police, and a prose
+        # answer is left exactly as the model wrote it.
+        return brief, 0
+
+    if not kept:
+        return _NOTHING_SOURCED, dropped
+
+    rebuilt: List[str] = []
+    sources_done = any(_named(heading, "source") for heading, _ in sections)
+    for index, (heading, body) in enumerate(sections):
+        if index == 0 and not heading:
+            rebuilt.extend(body)
+            continue
+        rebuilt.append(heading)
+        if _named(heading, "source") and cited:
+            rebuilt.extend(f"- {url}" for url in cited)
+            sources_done = True
+            continue
+        if index in kept:
+            rebuilt.extend(kept[index])
+            continue
+        if index in scan and _named(heading, "finding"):
+            continue  # every finding in this section was dropped
+        rebuilt.extend(body)
+
+    if cited and not sources_done:
+        rebuilt.extend(["", "## Sources", *(f"- {url}" for url in cited)])
+
+    cleaned = "\n".join(rebuilt)
+    if brief.endswith("\n"):
+        cleaned += "\n"
+    return cleaned, dropped
 
 
 @dataclass(frozen=True)
@@ -189,6 +355,7 @@ async def run_research_job(
         await on_plan(plan)
 
     reported = 0
+    pages = FetchedPages()
 
     async def report(tool_name: str) -> None:
         nonlocal reported
@@ -196,12 +363,24 @@ async def run_research_job(
         if on_step is not None:
             await on_step(ResearchStep(step=reported, of=job.budget, tool=tool_name))
 
-    return await run_tool_loop(
+    async def record(tool_name: str, tool_result: str) -> None:
+        pages.record(tool_name, tool_result)
+
+    brief, tools_used = await run_tool_loop(
         llm_client=llm_client,
         tool_registry=tool_registry,
         messages=[*messages, {"role": "system", "content": plan.block()}],
         max_iterations=job.budget,
         on_progress=report,
+        on_tool_result=record,
         wrap_up_on_exhaustion=True,
         should_stop=should_stop,
     )
+    if brief is None:
+        return None, tools_used  # the caller's Esc: nothing is emitted
+    brief, dropped = enforce_citations(brief, pages)
+    if dropped:
+        logger.info(
+            "research brief | dropped %d finding(s) with no fetched source", dropped
+        )
+    return brief, tools_used

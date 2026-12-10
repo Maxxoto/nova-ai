@@ -1140,14 +1140,22 @@ def _err(code: ErrorCode, message: str) -> RpcError:
     return RpcError(code=int(code), message=message)
 
 
-# The job's brief: what it is for, and what it must not do with its budget.
+# The job's brief: what it is for, what shape it must have, and what it must
+# not do with its budget. The shape is not decoration: `research.enforce_citations`
+# reads the Findings bullets and drops the ones that do not cite a page this job
+# actually fetched, so a brief written as prose has no provenance to check.
 _RESEARCH_INSTRUCTION = (
     "You are Ruoxi running a research job. Answer the user's question from "
     "sources you actually looked up, not from memory: use web_search to find "
     "them and web_fetch to read them. Spend your tool steps on a plan — decide "
     "what to look up before you look it up — and prefer a source you read over "
     "one you only saw in a result list. The job has a fixed step budget: when it "
-    "is spent you must answer from what you already gathered. Answer in the "
+    "is spent you must answer from what you already gathered. Write the brief as "
+    "markdown with exactly these sections: `## Summary` (two or three sentences), "
+    "`## Findings` (one bullet per fact, each ending with a markdown link to the "
+    "page you read it on), and `## Sources` (one bullet per URL you fetched). "
+    "Every finding must cite a page you fetched with web_fetch: a fact you "
+    "cannot cite must be left out, not printed without a source. Answer in the "
     "user's language."
 )
 
