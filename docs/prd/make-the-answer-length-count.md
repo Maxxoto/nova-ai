@@ -2,6 +2,7 @@
 feature: make-the-answer-length-count
 branch: feat/make-the-answer-length-count
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: shell
 visual: true
 order: 170

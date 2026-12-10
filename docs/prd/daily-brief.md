@@ -2,6 +2,7 @@
 feature: daily-brief
 branch: feat/daily-brief
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 visual: true
 order: 165

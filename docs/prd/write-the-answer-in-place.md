@@ -2,6 +2,7 @@
 feature: write-the-answer-in-place
 branch: feat/write-the-answer-in-place
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: shell
 order: 90
 depends: []

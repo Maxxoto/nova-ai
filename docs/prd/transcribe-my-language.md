@@ -2,6 +2,7 @@
 feature: transcribe-my-language
 branch: feat/transcribe-my-language
 base: stage
+rfc: docs/rfc/RFC-0004-voice-input-stt.md
 surface: shell
 visual: true
 order: 105

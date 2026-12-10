@@ -2,6 +2,7 @@
 feature: launch-at-login
 branch: feat/launch-at-login
 base: stage
+rfc: docs/rfc/RFC-0002-platform-shell.md
 surface: shell
 order: 80
 depends: []

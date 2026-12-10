@@ -2,6 +2,7 @@
 feature: capture-system-audio
 branch: feat/capture-system-audio
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: shell
 visual: true
 order: 145
@@ -153,3 +154,4 @@ UI once R3 lands.
   is not refused by the first one's stream.
 - 2026-12-10 — R5 landed: the panel's band shows the sources, and
   `docs/evidence/2026-12-10/capture-system-audio/ui-system-audio.png` shows both states.
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.

@@ -2,6 +2,7 @@
 feature: mlx-speech-engine
 branch: feat/mlx-speech-engine
 base: stage
+rfc: docs/rfc/RFC-0012-gpu-speech-backends.md
 surface: shell
 visual: false
 order: 200

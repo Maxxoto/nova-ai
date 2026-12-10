@@ -2,6 +2,7 @@
 feature: notice-the-trim-in-the-tray
 branch: feat/notice-the-trim-in-the-tray
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 70
 depends: [trim-the-capture-store]

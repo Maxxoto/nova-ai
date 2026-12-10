@@ -2,6 +2,7 @@
 feature: full-screen-capture-with-selected-area-marked
 branch: feat/full-screen-capture-with-selected-area-marked
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: shell
 order: 40
 depends: []

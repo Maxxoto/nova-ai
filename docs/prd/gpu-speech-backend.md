@@ -2,6 +2,7 @@
 feature: gpu-speech-backend
 branch: feat/gpu-speech-backend
 base: stage
+rfc: docs/rfc/RFC-0012-gpu-speech-backends.md
 surface: shell
 visual: false
 order: 90

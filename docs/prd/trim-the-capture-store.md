@@ -2,6 +2,7 @@
 feature: trim-the-capture-store
 branch: feat/trim-the-capture-store
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: shell
 order: 60
 depends: []

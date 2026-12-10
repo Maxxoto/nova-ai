@@ -2,6 +2,7 @@
 feature: meeting-secretary
 branch: feat/meeting-secretary
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: shell
 visual: true
 order: 100
@@ -219,3 +220,4 @@ and R5 land.
   nothing is recording. `shell/ui/scripts/capture-design-screens.mjs` renders the shipping
   build and composes the PRD's image from it — the panel in the dawn and the night theme
   beside the Settings vault row (`docs/evidence/2026-12-10/meeting-secretary/R9.md`).
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.

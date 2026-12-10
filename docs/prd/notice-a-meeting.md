@@ -2,6 +2,7 @@
 feature: notice-a-meeting
 branch: feat/notice-a-meeting
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: shell
 visual: true
 order: 95
@@ -175,3 +176,4 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   `notice` group that renders `?view=meeting-prompt` and `?view=meeting-indicator` in the
   shipping components at the windows' own sizes, in the dawn and the night theme, and
   composes them into `ui-meeting-notice.png` beside R7's evidence.
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.

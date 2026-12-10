@@ -2,6 +2,7 @@
 feature: digest-trim-at-a-line-boundary
 branch: feat/digest-trim-at-a-line-boundary
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: sidecar
 order: 25
 depends: []
