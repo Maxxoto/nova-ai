@@ -225,7 +225,7 @@ dedupe means asking twice about the same window does not write a second row.
   · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R5.md
   - Serves: a permission prompt turning a question into a failure.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_refused_capture_still_asks` → `1 passed`
-- [ ] R6 — The PRD shall show the panel scoped to the capture an unboxed ask took, for both
+- [x] R6 — The PRD shall show the panel scoped to the capture an unboxed ask took, for both
   settings: the context row naming the scope and its pixel size.
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-11/honour-the-default-scope/ui-default-scope.png` → exit 0
@@ -338,3 +338,11 @@ that adds the image, with a `### History` line naming the date.
   that cannot open is the same refusal without a grab. Pinned by
   `ask::tests::a_refused_capture_still_asks`, which fails when the `Err` arm stops answering
   `None`. The refusal itself is R2's, so this requirement adds the proof, not a second path.
+- 2026-12-11 — R6 landed: the `default-scope` group in
+  `shell/ui/scripts/capture-design-screens.mjs` shoots the shipping result panel at
+  `?view=panel&state=complete&scope=window` and `&scope=fullscreen` and composes one image,
+  `docs/evidence/2026-12-11/honour-the-default-scope/ui-default-scope.png` — `Context · Window`
+  at `1440 × 900 px` beside `Context · Whole screen` at `2560 × 1600 px`. Nothing in the app
+  changed for this requirement: the row is `ContextRow.tsx` and the scope comes from the
+  panel's existing dev-QA `?scope=` seeding, because a browser has no screen to capture. This
+  closes the PRD: R1–R6 are ticked with their evidence.

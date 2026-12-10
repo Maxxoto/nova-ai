@@ -40,6 +40,12 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   default-scope → ui-default-scope.png — the result panel's context row for
+ *             both values of Settings' Default capture scope: the active
+ *             window, then the whole screen
+ *             (`docs/prd/honour-the-default-scope.md`, R6). The row is the
+ *             shipping `ContextRow`; the scope comes from the panel's dev-QA
+ *             `?scope=` query, because a browser has no screen to capture.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -616,6 +622,38 @@ const GROUPS = {
     });
 
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** The result panel's context row for both values of the Default capture
+   *  scope switch (`docs/prd/honour-the-default-scope.md`, R6): the active
+   *  window, then the whole screen. `?scope=` is the panel's dev-QA seeding —
+   *  in the app the row is filled from the `panel:capture` an unboxed ask
+   *  emitted, and a browser has no screen to capture. */
+  async "default-scope"(browser, baseUrl) {
+    const panel = (scope) => ({
+      view: "panel",
+      state: "complete",
+      scope,
+    });
+
+    const [window, fullscreen] = await Promise.all([
+      shot(browser, {
+        baseUrl,
+        query: panel("window"),
+        selector: ".panel-surface",
+        colorScheme: "light",
+        size: PANEL_SIZE,
+      }),
+      shot(browser, {
+        baseUrl,
+        query: panel("fullscreen"),
+        selector: ".panel-surface",
+        colorScheme: "light",
+        size: PANEL_SIZE,
+      }),
+    ]);
+
+    return [{ name: "ui-default-scope.png", png: compose({ top: [window, fullscreen] }) }];
   },
 };
 
