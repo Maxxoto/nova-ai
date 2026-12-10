@@ -35,10 +35,11 @@ use std::sync::mpsc::{sync_channel, Receiver, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use crate::meeting_audio::MeetingAudio;
 use crate::meeting_recorder::{self, MeetingRecorder, MeetingState, Transcribe};
 use crate::meeting_session::SessionRecord;
 use crate::settings;
-use crate::voice::TARGET_RATE;
+use crate::system_audio::{self, TapFactory, TapShape};
 
 /// The rule a meeting the person started records under. Detection names a
 /// window rule (`meeting::MeetingRule`'s app and title); a meeting started from
@@ -56,9 +57,6 @@ pub const DEFAULT_TITLE: &str = "Meeting";
 /// block is 100 ms, and 32 of them is three seconds of slack.
 const QUEUE_BLOCKS: usize = 32;
 
-/// How long a stop waits for the forwarder to finish the block it holds.
-const DRAIN_MS: u64 = 2_000;
-
 /// The microphone of one recording meeting.
 ///
 /// Dropping it stops the device and joins the forwarder, so a meeting that ended
@@ -67,6 +65,12 @@ const DRAIN_MS: u64 = 2_000;
 pub struct MeetingCapture {
     stop: Arc<AtomicBool>,
     forwarder: Option<JoinHandle<()>>,
+    /// The system-audio tap this meeting holds, when one opened. It is kept here
+    /// so the stream outlives the forwarder and is released by the stop, never by
+    /// the drop of a local.
+    tap: Option<Box<dyn system_audio::SystemAudioTap>>,
+    /// Whether the meeting is hearing the other side of the call.
+    hears_system_audio: bool,
 }
 
 impl MeetingCapture {
@@ -80,6 +84,15 @@ impl MeetingCapture {
         if let Some(forwarder) = self.forwarder.take() {
             let _ = forwarder.join();
         }
+        if let Some(tap) = self.tap.take() {
+            tap.stop();
+        }
+    }
+
+    /// Whether this meeting hears the other side of the call. A meeting whose tap
+    /// was refused hears only the microphone, and its state says so.
+    pub fn hears_system_audio(&self) -> bool {
+        self.hears_system_audio
     }
 }
 
@@ -91,17 +104,32 @@ impl Drop for MeetingCapture {
         if let Some(forwarder) = self.forwarder.take() {
             let _ = forwarder.join();
         }
+        if let Some(tap) = self.tap.take() {
+            tap.stop();
+        }
     }
 }
 
-/// Opens the default input device and forwards every block it hears into the
-/// running meeting.
+/// Why a meeting's forwarder waits before looking at the tap again. A block is
+/// 100 ms; this only bounds how long a tap block can sit behind a quiet
+/// microphone, and it is a wait on a channel, not a sleep in a test.
+const BLOCK_WAIT_MS: u64 = 40;
+
+/// Opens the default input device, the system-audio tap, and the one timeline
+/// they are mixed into.
 ///
 /// `Err` when there is no microphone, the device will not provide f32 input, or
 /// the stream cannot be opened — the same failures `voice::Recording::start`
 /// reports in the same words, because a person reading them is looking at the
-/// same device.
+/// same device. A tap that will not open is *not* an error: the meeting records
+/// the microphone and says which side it hears.
 pub fn start() -> Result<MeetingCapture, String> {
+    start_with(system_audio::start)
+}
+
+/// [`start`] with the tap given as a seam, so the timeline and the refused-tap
+/// path are proven by `cargo test --lib` instead of by a real meeting.
+pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let host = cpal::default_host();
@@ -126,11 +154,11 @@ pub fn start() -> Result<MeetingCapture, String> {
     let (tx, rx) = sync_channel::<Vec<f32>>(QUEUE_BLOCKS);
     let stopped = Arc::new(AtomicBool::new(false));
 
-    // The callback owns the downmix and the resample cursor and nothing else;
-    // the block it produces leaves through the channel, which does not block the
-    // device thread for long and never holds the recorder's lock.
-    let cursor = Arc::new(std::sync::Mutex::new(0.0f64));
-    let sink_cursor = Arc::clone(&cursor);
+    // The callback owns the downmix and nothing else; the block it produces
+    // leaves through the channel, which does not block the device thread for long
+    // and never holds the recorder's lock. Resampling happens once, in the
+    // timeline, for both sides: a second cursor here would resample the
+    // microphone into a different phase from the call it is mixed with.
     let sink_tx = tx.clone();
     let sink_stopped = Arc::clone(&stopped);
     let input_rate = config.sample_rate;
@@ -142,18 +170,10 @@ pub fn start() -> Result<MeetingCapture, String> {
                     return;
                 }
                 let mono = crate::mixer::downmix(data, channels as usize);
-                let mut cursor = match sink_cursor.lock() {
-                    Ok(cursor) => cursor,
-                    // A poisoned cursor costs phase, not the block; the device
-                    // thread must not panic while the meeting runs.
-                    Err(poisoned) => poisoned.into_inner(),
-                };
-                let block = crate::mixer::resample(&mono, input_rate, TARGET_RATE, &mut cursor);
-                drop(cursor);
-                if block.is_empty() {
+                if mono.is_empty() {
                     return;
                 }
-                match sink_tx.try_send(block) {
+                match sink_tx.try_send(mono) {
                     Ok(()) | Err(TrySendError::Full(_)) => {}
                     // The forwarder is gone: the meeting was stopped.
                     Err(TrySendError::Disconnected(_)) => {}
@@ -167,28 +187,73 @@ pub fn start() -> Result<MeetingCapture, String> {
         .play()
         .map_err(|e| format!("start microphone: {e}"))?;
 
+    // The other side of the call. A tap that will not open is not a failed
+    // meeting: the microphone records and the state says which side is heard.
+    let shape = TapShape::meeting();
+    let (tap_tx, tap_rx) = sync_channel::<Vec<f32>>(system_audio::QUEUE_BLOCKS);
+    let tap = tap(shape, tap_tx);
+    let timeline = match &tap {
+        Ok(_) => MeetingAudio::new(input_rate, shape.sample_rate),
+        Err(reason) => {
+            eprintln!("ruoxi: meeting system audio: {reason}");
+            MeetingAudio::microphone_only(input_rate)
+        }
+    };
+    let hears_system_audio = timeline.hears_system_audio();
+
     let stopped_for_thread = Arc::clone(&stopped);
     let forwarder = std::thread::Builder::new()
         .name("meeting-audio".to_string())
-        .spawn(move || forward(rx, &stopped_for_thread, stream))
+        .spawn(move || forward(rx, tap_rx, timeline, &stopped_for_thread, stream))
         .map_err(|e| format!("meeting audio thread: {e}"))?;
 
     Ok(MeetingCapture {
         stop: Arc::clone(&stopped),
         forwarder: Some(forwarder),
+        tap: tap.ok(),
+        hears_system_audio,
     })
 }
 
-/// Moves every block to the recorder until the capture is stopped.
+/// Moves every mixed block to the recorder until the capture is stopped.
 ///
-/// The stream lives here on purpose: cpal's macOS stream is not `Send`, so it
-/// cannot travel in the returned value, and dropping it on this thread stops it
-/// on the thread that started it — the same shape `voice.rs` uses.
-fn forward(rx: Receiver<Vec<f32>>, stopped: &AtomicBool, stream: cpal::Stream) {
+/// The microphone and the call arrive on two channels at two rates, and the
+/// recorder reads one timeline, so this thread owns the [timeline] and hands it
+/// both sides: the call first (it is what a drain is usually waiting on), then
+/// the microphone, then whatever the timeline can mix. The stream lives here on
+/// purpose: cpal's macOS stream is not `Send`, so it cannot travel in the
+/// returned value, and dropping it on this thread stops it on the thread that
+/// started it — the same shape `voice.rs` uses.
+///
+/// [timeline]: MeetingAudio
+fn forward(
+    microphone: Receiver<Vec<f32>>,
+    call: Receiver<Vec<f32>>,
+    mut timeline: MeetingAudio,
+    stopped: &AtomicBool,
+    stream: cpal::Stream,
+) {
     while !stopped.load(Ordering::SeqCst) {
-        match rx.recv_timeout(std::time::Duration::from_millis(DRAIN_MS)) {
+        // Everything the call has handed us since the last block. Its blocks are
+        // already mono at the tap's rate.
+        loop {
+            match call.try_recv() {
+                Ok(block) => {
+                    let mixed = timeline.push_system(&block, 1);
+                    if !mixed.is_empty() {
+                        meeting_recorder::push_audio(&mixed);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => break,
+            }
+        }
+        match microphone.recv_timeout(std::time::Duration::from_millis(BLOCK_WAIT_MS)) {
             Ok(block) => {
-                meeting_recorder::push_audio(&block);
+                let mixed = timeline.push_microphone(&block);
+                if !mixed.is_empty() {
+                    meeting_recorder::push_audio(&mixed);
+                }
             }
             // A quiet device did not stop the meeting: keep waiting.
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -196,9 +261,20 @@ fn forward(rx: Receiver<Vec<f32>>, stopped: &AtomicBool, stream: cpal::Stream) {
         }
     }
     // Still holding the last blocks queued before the stop: the seconds a person
-    // spoke just before pressing stop are the seconds they will look for.
-    while let Ok(block) = rx.try_recv() {
-        meeting_recorder::push_audio(&block);
+    // spoke just before pressing stop are the seconds they will look for. The
+    // call is drained first so the microphone's tail is mixed with it rather
+    // than left waiting for a side that will not deliver again.
+    while let Ok(block) = call.try_recv() {
+        let mixed = timeline.push_system(&block, 1);
+        if !mixed.is_empty() {
+            meeting_recorder::push_audio(&mixed);
+        }
+    }
+    while let Ok(block) = microphone.try_recv() {
+        let mixed = timeline.push_microphone(&block);
+        if !mixed.is_empty() {
+            meeting_recorder::push_audio(&mixed);
+        }
     }
     drop(stream);
 }
