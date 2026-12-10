@@ -246,6 +246,10 @@ export default function TimelineView({
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [shown, setShown] = useState(RENDER_STEP);
+  /* Paging: the store answers pages, and a page shorter than it asked for is
+     the store saying there is nothing older left. */
+  const [paging, setPaging] = useState(false);
+  const [exhausted, setExhausted] = useState(false);
   const requestedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -261,6 +265,7 @@ export default function TimelineView({
     }
     let active = true;
     setMode("loading");
+    setExhausted(false);
     const list = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT } });
     if (!list) {
       setMode("fallback");
@@ -269,7 +274,9 @@ export default function TimelineView({
     list.then(
       (raw) => {
         if (!active) return;
-        setRows(normalizeCaptureRows(raw));
+        const page = normalizeCaptureRows(raw);
+        setRows(page);
+        setExhausted(page.length < LOAD_LIMIT);
         setMode("ready");
       },
       () => {
@@ -344,6 +351,35 @@ export default function TimelineView({
       active = false;
     };
   }, [thumbTargets, thumbSignature, demo, isTauri]);
+
+  /* Older captures are one more page at the offset already on screen. The rows
+     arrive newest-first, so appending keeps the day groups in order; a page that
+     comes back short ends the list instead of asking again. */
+  const loadOlder = () => {
+    if (paging || exhausted) return;
+    const pending = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT, offset: rows.length } });
+    if (!pending) return;
+    setPaging(true);
+    pending.then(
+      (raw) => {
+        const older = normalizeCaptureRows(raw);
+        setRows((prev) => {
+          const seen = new Set(prev.map((row) => row.capture_id));
+          const fresh = older.filter((row) => !seen.has(row.capture_id));
+          if (fresh.length === 0) return prev;
+          return [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms);
+        });
+        if (older.length < LOAD_LIMIT) setExhausted(true);
+        /* The cards just read are the reason the person asked, so show them. */
+        setShown((n) => n + older.length);
+        setPaging(false);
+      },
+      () => {
+        setNotice("Could not read older captures. Nothing was changed.");
+        setPaging(false);
+      },
+    );
+  };
 
   const handleConfirmDelete = () => {
     setConfirmOpen(false);
@@ -470,6 +506,15 @@ export default function TimelineView({
                 className={`${SECONDARY_BUTTON} self-center`}
               >
                 Show {Math.min(RENDER_STEP, filtered.length - visible.length)} more of {filtered.length}
+              </button>
+            ) : rows.length > 0 && !exhausted ? (
+              <button
+                type="button"
+                onClick={loadOlder}
+                disabled={paging}
+                className={`${SECONDARY_BUTTON} self-center disabled:cursor-default disabled:opacity-70`}
+              >
+                {paging ? "Reading older captures…" : "Load older captures"}
               </button>
             ) : null}
           </>

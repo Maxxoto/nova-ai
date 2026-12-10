@@ -82,9 +82,10 @@ fetched one at a time — so a page costs one query, not one decode per row.
   docs/evidence/2026-12-10/reach-the-older-captures/R1.md
   - Serves: no caller can ask the timeline for capture 1001.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::the_query_carries_the_offset_it_was_asked_for` → `1 passed`
-- [ ] R2 — When the person asks for older captures at the end of the list, the timeline window
+- [x] R2 — When the person asks for older captures at the end of the list, the timeline window
   shall fetch the next page with the offset already loaded and append it to what is on screen;
   a page that comes back shorter than it asked for shall end the list instead of asking again.
+  · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R2.md
   - Serves: the window stops at the newest thousand and offers no way past them.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/timeline.spec.ts -g "loads the next page"` → `1 passed`
 - [ ] R3 — While the store holds more rows than the window has loaded, the window shall state
@@ -138,3 +139,6 @@ goes under `## Proof` in the pull request.
 - 2026-12-10 — R1 done: `TimelineQuery.offset` reaches `TimelineFilter.offset` instead of the
   hard-coded zero, so the store's `LIMIT ?4 OFFSET ?5` is now reachable from the desktop
   path. The window does not page yet — R2 owns the ask.
+- 2026-12-10 — R2 done: the window asks for the next page at the offset it already holds when
+  the person reaches the end of the loaded rows, appends it, and stops on a page shorter than
+  it asked for. R3 owns the line that says how many are left.
