@@ -127,13 +127,11 @@ hold the key, resamples to **16 kHz mono**, and closes the device on release. On
 mutex owns the microphone slot, so the global push-to-talk route and the panel's
 ask route can never open the input twice.
 
-The engine is **whisper.cpp** through `whisper-rs`, with a vendored
-`whisper-rs-sys` that also carries Parakeet. Two model families are available:
-
-| Family | Sizes | Languages |
-|---|---|---|
-| Whisper | `base`, `small` | Multilingual, language detected per window |
-| Parakeet TDT 0.6B | 0.6B | English only |
+The engine is **whisper.cpp 1.9.4** through `whisper-rs`, with a vendored
+`whisper-rs-sys` that also carries the parakeet library. Two model families are
+available: Whisper Base and Whisper Small, which are multilingual, and Parakeet
+TDT 0.6B v2, which is English only. Files, sizes and quantizations are in
+[Models](#-models).
 
 The language is a closed set, not a free string: `auto`, `en` or `id`. An
 unrecognised value becomes `auto` at the single place the setting is read, because
@@ -252,11 +250,51 @@ refused, the recorder still runs on the microphone alone and says so.
 
 ## 🧩 Models
 
-| Choice | Options | Runs |
-|---|---|---|
-| **Speech to text** | Whisper `base` or `small` (multilingual), or Parakeet TDT 0.6B (**English only**) | On this Mac |
-| **Text to speech** | Kokoro, or the macOS system voice | On this Mac |
-| **Language model** | Any OpenAI-compatible endpoint that you name | Cloud, or on this Mac with Offline mode |
+Every model below is a file that the app downloads once, after it shows the size,
+and keeps after a sha256 check. The ids and the exact byte counts are in
+[`shell/src-tauri/src/models.rs`](shell/src-tauri/src/models.rs).
+
+### 🎙 Speech to text
+
+The engine is **whisper.cpp 1.9.4**, vendored into
+`shell/src-tauri/vendor/whisper-rs-sys` and reached through `whisper-rs` 0.16.0 and
+`whisper-rs-sys` 0.15.0. ggml is **0.23.0**. That one build carries the parakeet
+library too (`whisper.cpp/src/parakeet.cpp`), which is how a single engine serves
+both model families.
+
+| Model | Version | File | Size | Quantization | Languages |
+|---|---|---|---|---|---|
+| **Whisper Base** (default) | whisper.cpp 1.9.4 ggml | `ggml-base-q5_1.bin` | 59.7 MB | q5_1 | Multilingual, `auto` / `en` / `id` |
+| **Whisper Small** | whisper.cpp 1.9.4 ggml | `ggml-small-q5_1.bin` | 190.1 MB | q5_1 | Multilingual, `auto` / `en` / `id` |
+| **NVIDIA Parakeet TDT 0.6B** | v2 | `ggml-parakeet-tdt-0.6b-v2-q5_0.bin` | 427.5 MB | q5_0 | English only, `auto` / `en` |
+
+Whisper weights come from [ggerganov/whisper.cpp on
+Hugging Face](https://huggingface.co/ggerganov/whisper.cpp). The Parakeet GGUF
+comes from
+[JoaoZaokk/parakeet-tdt-0.6b-v2-ggml](https://huggingface.co/JoaoZaokk/parakeet-tdt-0.6b-v2-ggml).
+
+### 🔊 Text to speech
+
+| Model | Version | File | Size | Voices |
+|---|---|---|---|---|
+| **Kokoro 82M** (default) | FP32 ONNX export | `kokoro-tiny.onnx` | 325.5 MB | 54 |
+| **Kokoro voicepacks** | v1.0 | `voices-v1.0.bin` | 28.2 MB | required by the model |
+| **macOS system voice** | the voices installed on your Mac | none | 0 | every voice in `say -v ?` |
+
+Kokoro runs through `kokoro-micro` 1.3.0, and `rodio` 0.22.2 plays the samples.
+The system voice path uses `/usr/bin/say` and needs no download.
+
+### 💬 Language model
+
+Ruoxi ships no language-model weights. You name the endpoint and the models.
+
+| Piece | What you provide |
+|---|---|
+| Base URL | Any OpenAI-compatible endpoint |
+| Text model | One model name |
+| Vision model | A model name for requests that carry a capture |
+
+---
 
 **For Indonesian, select a Whisper model.** Parakeet is an English-only model: it
 does not support Indonesian, and it returns English text for Indonesian speech.
