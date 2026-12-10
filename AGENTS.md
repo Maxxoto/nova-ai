@@ -120,7 +120,7 @@ command carries the identity it needs:
 
 | Command | Account | Use it for |
 | --- | --- | --- |
-| `gh` | whatever `gh auth switch` last selected (here: `dani-tyrads`, the work account) | nothing in this repository |
+| `gh` | whatever `gh auth switch` last selected — on this Mac, the employer account | nothing in this repository |
 | `gh-personal …` | `Maxxoto` | the pull request, its body, its review request and repo settings |
 | `gh-ruoxi …` | `nova-ruoxi` | reading and writing a review as the reviewer |
 | `git-as <account> …` | that account, over HTTPS | `git-as Maxxoto push …` |
@@ -190,6 +190,9 @@ gate itself is wrong, that is a separate `fix/` PR naming the gate and why.
   LLM key lives in settings or the environment, never in the tree.
 - Never force-push a shared branch, never rebase `stage` or `main`, never rewrite history
   another agent runs on. `--force-with-lease` is only for the loop's own branches.
+- Do not name the employer's GitHub account, its login or its email in this tree or in a
+  commit message. The contract names the role a command plays; which login this Mac
+  happens to have selected is machine state, not repository content.
 - Do not push as any account other than `Maxxoto`, never approve a pull request you authored,
   and never commit on `stage` or `main`.
 - Do not touch `~/.orca/automations/nova-ai-loop/STOP`, the lock, or a run's branch while a run is in flight.
