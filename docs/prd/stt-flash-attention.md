@@ -134,9 +134,11 @@ a case-or-punctuation condition.
   mechanism.
   - Serves: a shared constant nobody can audit from a log.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_backend::tests::the_line_names_the_family`
-    → `2 passed`, one test on the recorded-verdict path and one on an explicit
-    `stt_backend`, so the every-path clause has a test of its own rather than
-    leaning on a name that only covers the first path
+    → `2 passed`, and the two names it counts are
+    `the_line_names_the_family_from_the_recorded_verdict` (the `auto` path) and
+    `the_line_names_the_family_on_an_explicit_backend` (the override path), so
+    the count is auditable from the gate line rather than from a filter that
+    happens to match two tests
 - [ ] R3 — The transcript condition **flash attention** must meet on the Whisper
   family shall be written down before it is applied — "same words, same order,
   differences only in case or punctuation" — and flash attention shall be
@@ -149,23 +151,30 @@ a case-or-punctuation condition.
   `verdict: pass`, and shall stay `false` when it reads `verdict: fail`. Both
   halves of that "exactly when" live in the test, not in a reader's memory:
   `the_flash_constant_matches_the_recorded_verdict` reads `R4.md`, fails when
-  the file does not hold exactly one `verdict: (pass|fail)` line, and asserts
-  the constant agrees with the line it found — so a `verdict: fail` cannot ship
-  `true`, an appended second verdict goes red instead of leaving the read
-  ambiguous, and a later edit that moves the constant away from the record goes
-  red. The gate below counts the same lines in one shot; the test is what keeps
-  counting them after the gate has run.
+  the file is missing or unreadable — a read error is a red test, never a
+  skip — fails when it does not hold exactly one `verdict: (pass|fail)` line,
+  and asserts the constant agrees with the line it found — so a `verdict: fail`
+  cannot ship `true`, an appended second verdict goes red instead of leaving
+  the read ambiguous, and a later edit that moves the constant away from the
+  record goes red. The gate below counts the same lines in one shot; the test is
+  what keeps counting them after the gate has run, and it lands in the same
+  change as `R4.md`, so the implementation and the measurement the constant
+  rests on travel together instead of the test arriving after the number.
 
   What this bar does and does not decide, so neither is left to the reader. It
-  is written before the ten-chunk number exists, and it is not stricter than it
-  says: the matrix's own flash arm — `Capture` → `capture`, one character's case
-  — **meets it**, and the matrix says so in two checkable places
+  is written before the ten-chunk number exists. The matrix's own flash arm —
+  `Capture` → `capture`, one character's case — **meets it**, and the matrix
+  says so in two checkable places
   (`docs/evidence/2026-12-11/stt-flash-attention/matrix.md:175`,
   `words differing: [('Capture', 'capture')]`; `:243`, the byte-identical
   condition recorded as **fail** for that arm). So the matrix no longer refuses
-  flash by itself; the ten-chunk fixture is what the constant waits on. The bar
-  also stops at the Whisper family. Parakeet's Metal arm differs by a trailing
-  full stop
+  flash by itself; the ten-chunk fixture is what the constant waits on. It runs
+  RFC-0013 §4.3's model, not Parakeet's: `ggml-small-q5_1.bin`
+  (`docs/rfc/RFC-0013-stt-flash-attention.md:204`, and `:206` — "the Whisper
+  model the log in §1 came from, not Parakeet"), so the fixture is the family
+  the bar is written for rather than the one it excludes.
+  The bar also stops at the Whisper family. Parakeet's Metal arm differs by a
+  trailing full stop
   (`docs/evidence/2026-12-10/gpu-speech-backend/R5.md` §"Transcript equality"),
   which a case-or-punctuation condition would wave through, so R1's Parakeet
   rationale stays the byte-identical rule it was declined under and this bar
@@ -229,6 +238,19 @@ says. `visual: false`.
   two `matrix.md` lines the `Capture` → `capture` claim rests on, limited
   `R4.md` to one verdict line the way `grep -cx` now enforces, and closed the
   constant-to-record link with a test instead of leaving it to the reviewer.
+- 2026-12-11 — fourth review, six findings, all closed in the document. Every
+  citation the review could not see from the diff was re-read at `16c4f63`,
+  this branch's head, and all six hold unchanged: `matrix.md:175` and `:243`,
+  `stt_backend.rs:119`, `:146`, `:155`, `:198` and `:214`, `voice.rs:236` and
+  `:506`, `R5.md:156` §"Transcript equality", and the evidence directory's own
+  `matrix.md`, `R5.md` and `R6.md`. R3 names the model the re-measurement runs —
+  RFC-0013 §4.3's `ggml-small-q5_1.bin`, the Whisper artifact, so the fixture is
+  the family the bar is written for and not the one it excludes. R3 also says
+  the test fails on a missing or unreadable `R4.md` rather than skipping, and
+  that it lands with the evidence. The R2 gate lost its substring-shaped count:
+  it names `the_line_names_the_family_from_the_recorded_verdict` and
+  `the_line_names_the_family_on_an_explicit_backend`. R3's "not stricter than it
+  says" is gone; the `Capture` → `capture` citation already carries that point.
 - 2026-12-11 — third review, two edits and a checked list. Every citation the
   review could not see from the diff was re-read in the tree at `14d02dc`: five
   held exactly, and `Decision::line()`'s format string was at `:119`, not
