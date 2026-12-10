@@ -217,11 +217,12 @@ dedupe means asking twice about the same window does not write a second row.
   - Serves: a second screenshot of the same window, and a context row that moves under the
     person mid-answer.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_held_capture_is_not_recaptured` → `1 passed`
-- [ ] R5 — When the capture is refused — no Screen Recording grant, no frontmost window, a
+- [x] R5 — When the capture is refused — no Screen Recording grant, no frontmost window, a
   store that cannot open — the ask shall still be sent with `capture_ids: []`, no record shall
   be inserted and no `panel:capture` shall be emitted, and no error shall replace the answer;
   the test drives a source that returns `Err` through the same seam, so the refusal is a
   `None`, not a headless machine that refuses everything.
+  · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R5.md
   - Serves: a permission prompt turning a question into a failure.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_refused_capture_still_asks` → `1 passed`
 - [ ] R6 — The PRD shall show the panel scoped to the capture an unboxed ask took, for both
@@ -330,3 +331,10 @@ that adds the image, with a `### History` line naming the date.
   removed. `unboxed_ask` now takes `store: Option<&CaptureStore>`, because a held capture needs
   no store to be named; `run_ptt_transcription` no longer builds its own store-less payload,
   which had dropped a held capture to `capture_ids: []` whenever the store could not open.
+- 2026-12-11 — R5 landed: a refused capture costs the pixels and nothing else. The test drives
+  a source that returns `CaptureError::NoTarget` and asserts the ask still leaves with
+  `capture_ids: []`, no row is written, nothing is remembered as the panel's capture (so the
+  caller emits no `panel:capture`), and the question and its answer length survive; a store
+  that cannot open is the same refusal without a grab. Pinned by
+  `ask::tests::a_refused_capture_still_asks`, which fails when the `Err` arm stops answering
+  `None`. The refusal itself is R2's, so this requirement adds the proof, not a second path.

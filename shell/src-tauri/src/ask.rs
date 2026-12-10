@@ -825,6 +825,68 @@ mod tests {
         clear_current_capture();
     }
 
+    /// R5: a refused capture never becomes a failed ask. The source returns
+    /// the error a missing Screen Recording grant or a frontmost window that
+    /// is gone produces; the ask is still built with no capture named, no row
+    /// is written, and nothing is remembered as the panel's capture — which is
+    /// what makes the caller skip `panel:capture`. A store that cannot open is
+    /// refused the same way without even attempting the grab.
+    #[test]
+    fn a_refused_capture_still_asks() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "window".to_string();
+        settings.answer_length = "normal".to_string();
+
+        let calls = std::cell::Cell::new(0);
+        let refused = |_: crate::capture_store::Scope|
+         -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            calls.set(calls.get() + 1);
+            Err(crate::capture::CaptureError::NoTarget)
+        };
+
+        let asked = unboxed_ask(
+            &settings,
+            "why is this test failing?",
+            &refused,
+            Some(&store),
+        );
+        assert_eq!(calls.get(), 1, "the plan was attempted, so the refusal is real");
+        assert!(asked.capture.is_none(), "a refusal takes no capture");
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!([]),
+            "the ask is still sent, unscoped"
+        );
+        assert_eq!(
+            asked.params["transcript"], "why is this test failing?",
+            "no error replaces the question"
+        );
+        assert_eq!(asked.params["answer_length"], "normal");
+        assert!(
+            current_capture().is_none(),
+            "nothing is remembered, so the caller emits no panel:capture"
+        );
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "a refused capture writes no row"
+        );
+
+        // A store that cannot open is the same refusal one edge earlier: no
+        // grab is attempted, no record exists, and the question still leaves.
+        let unopenable = unboxed_ask(&settings, "and this?", &refused, None);
+        assert_eq!(calls.get(), 1, "no store means no grab is attempted");
+        assert!(unopenable.capture.is_none());
+        assert_eq!(unopenable.params["capture_ids"], json!([]));
+        assert_eq!(unopenable.params["transcript"], "and this?");
+        clear_current_capture();
+    }
+
     #[test]
     fn fullscreen_scope_maps_to_the_wire_screen_label() {
         assert_eq!(scope_label("fullscreen"), "screen");
