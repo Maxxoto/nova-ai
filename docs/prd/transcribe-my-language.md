@@ -83,9 +83,10 @@ that language say so before it is used:
   Whisper to detect. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R2.md
   - Serves: `voice.rs:249` for every utterance.
   - Gate: `cd shell/src-tauri && cargo test --lib the_setting_reaches_the_whisper_params` → `1 passed`
-- [ ] R3 — When Parakeet is the selected model and `stt_language` is a language
+- [x] R3 — When Parakeet is the selected model and `stt_language` is a language
   it does not support, model resolution shall fail with a message that names the
   model, the language and the Whisper alternative, and nothing shall transcribe.
+  · evidence: docs/evidence/2026-12-10/transcribe-my-language/R3.md
   - Serves: English text for Indonesian speech with no warning.
   - Gate: `cd shell/src-tauri && cargo test --lib parakeet_refuses_a_language_it_cannot_serve` → `1 passed`
 - [ ] R4 — When a meeting note is written, it shall record the language the
@@ -137,3 +138,7 @@ once R5 lands.
 - 2026-12-10 — R2: the profile's language reaches the Whisper params instead of
   the hardcoded `auto`; the loader prints the language it set before the model
   loads, and `auto` is still handed as whisper's own detection spelling.
+- 2026-12-10 — R3: a model that cannot serve the pinned language is refused
+  before anything loads, naming the model, the language and the Whisper
+  alternative; `ModelFamily::stt_languages()` is the one list of what a family
+  can transcribe.

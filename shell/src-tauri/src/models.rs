@@ -28,6 +28,21 @@ pub enum ModelFamily {
     Kokoro,
 }
 
+impl ModelFamily {
+    /// The languages a family can transcribe, spelled the way `stt_language`
+    /// spells them, and `auto` (let the model detect) only where detection is
+    /// real. Parakeet is English only, so it cannot serve `id` at all — the
+    /// refusal below is what stops an Indonesian meeting coming back as fluent
+    /// English text (PRD `transcribe-my-language` R3).
+    pub fn stt_languages(self) -> &'static [&'static str] {
+        match self {
+            ModelFamily::Whisper => &["auto", "en", "id"],
+            ModelFamily::Parakeet => &["auto", "en"],
+            ModelFamily::Kokoro => &[],
+        }
+    }
+}
+
 pub struct SttModel {
     pub id: &'static str,
     pub kind: ModelKind,

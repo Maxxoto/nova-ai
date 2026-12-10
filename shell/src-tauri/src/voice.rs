@@ -222,20 +222,60 @@ fn transcribe_with_settings(
 /// ggml's on-disk magic is shared by whisper and parakeet artifacts, so the
 /// family — not the bytes — picks the loader; uncatalogued files take the
 /// whisper route (keeps `transcribe_with` usable from the examples) and log.
-fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
+fn entry_for_path(path: &std::path::Path) -> Option<&'static crate::models::SttModel> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    match crate::models::CATALOG
+    crate::models::CATALOG
         .iter()
         .chain(crate::models::TTS_CATALOG.iter())
         .find(|m| m.file == name)
-        .map(|m| m.family)
-    {
+}
+
+fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
+    match entry_for_path(path).map(|m| m.family) {
         Some(family) => family,
         None => {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             eprintln!("ruoxi: uncatalogued model {name:?}; using the whisper loader");
             crate::models::ModelFamily::Whisper
         }
     }
+}
+
+/// Refuses a model that cannot serve the pinned language, before it is loaded
+/// (PRD `transcribe-my-language` R3). Parakeet is English only and its
+/// transcribe path takes no language at all, so the pair `parakeet` + `id`
+/// used to come back as fluent English text with nothing saying why. The
+/// refusal names the model, the language, and the model that would serve it;
+/// nothing is transcribed, so there is no wrong-language transcript to trust.
+fn ensure_language_served(
+    path: &std::path::Path,
+    language: crate::stt_language::SttLanguage,
+) -> Result<(), String> {
+    let served = family_for_path(path).stt_languages();
+    if served.contains(&language.name()) {
+        return Ok(());
+    }
+    let model = match entry_for_path(path) {
+        Some(entry) => entry.name.to_string(),
+        None => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("this model")
+            .to_string(),
+    };
+    let names: Vec<&str> = served
+        .iter()
+        .map(|name| crate::stt_language::SttLanguage::from_setting(name))
+        .filter(|served| *served != crate::stt_language::SttLanguage::Auto)
+        .map(|served| served.label())
+        .collect();
+    let fallback = names.first().copied().unwrap_or("English");
+    Err(format!(
+        "{model} cannot transcribe {}: it serves {} only. Pick a Whisper model in \
+         Settings → Voice input, or set the language to {fallback}.",
+        language.label(),
+        names.join(" or "),
+    ))
 }
 
 /// Routes by catalog family: parakeet has its own library in whisper.cpp
@@ -267,6 +307,10 @@ pub fn transcribe_with_backend(
     decision: crate::stt_backend::Decision,
     language: crate::stt_language::SttLanguage,
 ) -> Result<String, String> {
+    // R3: the language is checked against the model before the model is
+    // touched, so a pair that cannot work transcribes nothing instead of
+    // producing a confident transcript in the wrong language.
+    ensure_language_served(path, language)?;
     eprintln!("{}", decision.line());
     let backend = decision.backend;
     if family_for_path(path) == crate::models::ModelFamily::Parakeet {
@@ -368,6 +412,57 @@ mod tests {
     #[test]
     fn target_rate_is_whisper_native() {
         assert_eq!(TARGET_RATE, 16_000);
+    }
+
+    /// R3: parakeet is English only and its transcribe path takes no language,
+    /// so an Indonesian ask against it used to return fluent English text with
+    /// nothing saying why. The refusal is on the pair, before any model loads,
+    /// so the mismatched ask transcribes nothing at all.
+    #[test]
+    fn parakeet_refuses_a_language_it_cannot_serve() {
+        use crate::stt_language::SttLanguage;
+
+        let parakeet = std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin");
+        let whisper = std::path::Path::new("ggml-small-q5_1.bin");
+
+        let refusal = ensure_language_served(parakeet, SttLanguage::Id)
+            .expect_err("parakeet cannot transcribe Indonesian");
+        eprintln!("refusal: {refusal}");
+        assert!(refusal.contains("Parakeet"), "the model is named: {refusal}");
+        assert!(
+            refusal.contains("Indonesian"),
+            "the language is named: {refusal}"
+        );
+        assert!(
+            refusal.contains("Whisper"),
+            "the model that would serve it is named: {refusal}"
+        );
+
+        for served in [SttLanguage::En, SttLanguage::Auto] {
+            assert!(
+                ensure_language_served(parakeet, served).is_ok(),
+                "parakeet serves {served:?} today and must not be refused for it"
+            );
+        }
+        assert!(
+            ensure_language_served(whisper, SttLanguage::Id).is_ok(),
+            "a Whisper model serves Indonesian"
+        );
+
+        // The refusal is the whole transcription path, not just a message: a
+        // refused pair returns before the loader, so nothing is transcribed.
+        let decision = crate::stt_backend::decide_for_engine("auto");
+        let refused = transcribe_with_backend(
+            parakeet,
+            &[0.0, 0.1, 0.0, -0.1],
+            decision,
+            SttLanguage::Id,
+        )
+        .expect_err("a refused pair produced a transcript");
+        assert!(
+            refused.contains("cannot transcribe"),
+            "the refusal is what stopped the transcribe, not a missing model: {refused}"
+        );
     }
 
     /// R4: the line is not a value this test can read off a struct — it is

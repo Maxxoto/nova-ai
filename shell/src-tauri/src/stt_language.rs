@@ -42,6 +42,16 @@ impl SttLanguage {
             SttLanguage::Id => "id",
         }
     }
+
+    /// The language as a sentence names it, for a message a person reads
+    /// (`English only, cannot transcribe Indonesian`), never for a parameter.
+    pub fn label(self) -> &'static str {
+        match self {
+            SttLanguage::Auto => "detection",
+            SttLanguage::En => "English",
+            SttLanguage::Id => "Indonesian",
+        }
+    }
 }
 
 #[cfg(test)]
