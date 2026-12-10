@@ -246,13 +246,14 @@ today. The Settings caption is corrected to describe what the control does.
   - Serves: a stored preference no code reads.
   - Gate: `cd shell/src-tauri && cargo test --lib answer_length 2>&1 | grep -q 'test result: ok. 2 passed' && for f in src/ask.rs src/brain.rs src/lib.rs; do grep -q 'settings::load' "$f" && grep -q '\.answer_length' "$f" || exit 1; done` → `test result: ok. 2 passed`, then exit 0
   · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R1.md
-- [ ] R2 — When the brain builds the messages for an ask, the system prompt
+- [x] R2 — When the brain builds the messages for an ask, the system prompt
   shall state the answer length exactly once: `normal` asks for the answer plus
   the reasons or steps that matter in up to a short paragraph, `short` (the
   default, and every unrecognised value) asks for one or two sentences, and the
   base prompt shall no longer assert a length of its own.
   - Serves: every answer is short whatever the switch says.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k answer_length` → `3 passed`
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R2.md
 - [ ] R3 — When Settings draws the Answer length control, the help line shall
   describe what the switch does and shall not name an affordance the panel does
   not have.
@@ -341,3 +342,8 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   payload each site already builds, and the typed, voice and push-to-talk sends
   all read `settings::load(...).answer_length`; an unknown stored value leaves
   as `short`. Evidence: `docs/evidence/2026-12-10/make-the-answer-length-count/R1.md`.
+- 2026-12-10 — R2 landed: `AskParams` carries `answer_length` with one reader,
+  `AskParams.length`, which maps every unrecognised value to `short`, and
+  `_build_messages` appends exactly one of `_ANSWER_LENGTH_LINES` while the base
+  sentence drops `concise`. Evidence:
+  `docs/evidence/2026-12-10/make-the-answer-length-count/R2.md`.
