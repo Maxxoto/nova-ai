@@ -2,6 +2,7 @@
 feature: meeting-secretary
 branch: feat/meeting-secretary
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: shell
 visual: true
 order: 100
@@ -11,7 +12,7 @@ depends: []
 # Meeting secretary
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 9/9 requirements ticked, merged in [#53](https://github.com/Maxxoto/nova-ai/pull/53); evidence in [`docs/evidence/2026-12-10/meeting-secretary/`](../evidence/2026-12-10/meeting-secretary/)
 - **Refs:** `shell/src-tauri/src/voice.rs:1-4` (this module owns **the
   microphone** stream and the model) · `:65` (cpal callback down-samples the
   device rate to 16 kHz) · `shell/src-tauri/src/permissions.rs:9-13`
@@ -219,3 +220,5 @@ and R5 land.
   nothing is recording. `shell/ui/scripts/capture-design-screens.mjs` renders the shipping
   build and composes the PRD's image from it — the panel in the dawn and the night theme
   beside the Settings vault row (`docs/evidence/2026-12-10/meeting-secretary/R9.md`).
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

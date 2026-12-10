@@ -2,6 +2,7 @@
 feature: abort-cancels-the-turn
 branch: feat/abort-cancels-the-turn
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: sidecar
 order: 35
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Make Esc stop the turn it says it stopped
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 3/3 requirements ticked, merged in [#18](https://github.com/Maxxoto/nova-ai/pull/18); evidence in [`docs/evidence/2026-12-08/abort-cancels-the-turn/`](../evidence/2026-12-08/abort-cancels-the-turn/)
 - **Refs:** `src/app/interfaces/sidecar/server.py:687-690` (abort sets a flag and answers
   `{"aborting": true}`), `:725-733` (`_run_ask` checks that flag once), `:94`
   (`self._abort`), `src/app/application/services/tool_loop.py:40-48` (`run_tool_loop` takes
@@ -126,3 +127,4 @@ prints `GATE: PASS`.
 - 2026-12-08 — R3 done: the history append checks `_abort` at the append itself, so an answer
   that streamed before Esc reached the task is not kept, and the next ask's episodic block
   carries only turns the user kept.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

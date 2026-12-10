@@ -2,6 +2,7 @@
 feature: transcribe-my-language
 branch: feat/transcribe-my-language
 base: stage
+rfc: docs/rfc/RFC-0004-voice-input-stt.md
 surface: shell
 visual: true
 order: 105
@@ -11,7 +12,7 @@ depends: []
 # Transcribe my language
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 6/6 requirements ticked, merged in [#79](https://github.com/Maxxoto/nova-ai/pull/79), [#80](https://github.com/Maxxoto/nova-ai/pull/80); evidence in [`docs/evidence/2026-12-10/transcribe-my-language/`](../evidence/2026-12-10/transcribe-my-language/)
 - **Refs:** `shell/src-tauri/src/voice.rs:249` (`full.set_language(Some("auto"))`
   — the language is hardcoded for every model and every language) ·
   `:226-230` (`family_for_path` routes a Parakeet artefact to
@@ -156,3 +157,4 @@ once R5 lands.
   shows the language next to the model, marks Parakeet as English only in the
   picker before it is chosen, and repeats the shell's refusal sentence when the
   current pair cannot work.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

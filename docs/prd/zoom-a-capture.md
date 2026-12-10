@@ -2,6 +2,7 @@
 feature: zoom-a-capture
 branch: feat/zoom-a-capture
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: ui
 visual: true
 order: 160
@@ -11,7 +12,7 @@ depends: []
 # Zoom a capture
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** In progress — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2–R6 open
 - **Refs:** `shell/ui/src/components/timeline/TimelineView.tsx:317` (`thumbTargets` —
   the newest 12 cards get a **480 px thumbnail**, and that is the largest image
   the window ever shows) · `:306-313` (a row is a card, not a control: the only
@@ -132,3 +133,4 @@ Captured from the shipping UI once R1 and R2 land.
   the largest image the app renders is a 480 px thumbnail.
 - 2026-12-10 — R1 landed: `capture_original` serves the stored file byte for
   byte and refuses a record whose path leaves the store.
+- 2026-12-10 — status set to `In progress`: R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72), the rest open.

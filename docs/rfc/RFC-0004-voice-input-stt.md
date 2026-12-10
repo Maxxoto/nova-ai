@@ -1,6 +1,6 @@
 # RFC-0004 — Voice Input (Local STT)
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-12-10) — push-to-talk, the Whisper backend and the pinned language shipped in [#6](https://github.com/Maxxoto/nova-ai/pull/6), [#79](https://github.com/Maxxoto/nova-ai/pull/79), [#80](https://github.com/Maxxoto/nova-ai/pull/80); `offer-whisper-large-v3-turbo` (proposed in [#82](https://github.com/Maxxoto/nova-ai/pull/82)) is open work
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)

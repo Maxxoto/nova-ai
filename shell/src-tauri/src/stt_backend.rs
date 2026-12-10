@@ -68,7 +68,29 @@ pub struct BackendInputs {
 /// newer build must not crash a recording, and the app's own `normalize`
 /// rewrites it to the default on the next load.
 pub fn resolve(requested: &str, inputs: BackendInputs) -> SttBackend {
-    decide(requested, inputs).backend
+    resolve_backend(requested, inputs)
+}
+
+/// Resolves the `stt_flash_attn` setting to whisper.cpp's `flash_attn`
+/// parameter (RFC-0013 §4.5, §9 R6).
+///
+/// - `on` asks for whisper.cpp's `ggml_flash_attn_ext` graph on whatever
+///   backend the build resolved to. It is a whisper parameter: a request
+///   against a Parakeet model is reported and then ignored (`voice.rs`).
+/// - `off` is today's graph, the one every profile has decoded with.
+/// - `auto` (and anything unreadable) reads `RECORDED_FLASH_ATTN`, so what a
+///   fresh profile decodes with is one line of source rather than a wrapper
+///   default nobody chose (RFC-0013 §2).
+///
+/// The closed set is deliberate: an unknown value falls back to the recorded
+/// constant instead of guessing, and `settings::normalize` rewrites it to
+/// `auto`, so a typo in a profile cannot pin a graph nobody asked for.
+pub fn resolve_flash_attn(requested: &str) -> bool {
+    match requested {
+        "on" => true,
+        "off" => false,
+        _ => RECORDED_FLASH_ATTN,
+    }
 }
 
 /// A backend and the reason it was chosen, travelling together (PRD R4): the
@@ -78,30 +100,39 @@ pub fn resolve(requested: &str, inputs: BackendInputs) -> SttBackend {
 pub struct Decision {
     /// The backend the engine will run on.
     pub backend: SttBackend,
+    /// whisper.cpp's `flash_attn` for this load (RFC-0013 §5, §9 R5). It
+    /// travels with the backend so the line ggml's device enumeration sits
+    /// under names both halves of the graph it is about to build.
+    pub flash_attn: bool,
     /// Which input decided it. A fixed set of sentences with no newline in
     /// them, so the log line is one line a reader can compare.
     pub reason: &'static str,
 }
 
 impl Decision {
-    /// The single line the engine logs when it initialises (PRD R4). One
-    /// `backend=` for the machine and one `reason=` for the person, so the
-    /// device enumeration ggml prints on the next line has an answer above it.
+    /// The single line the engine logs when it initialises (PRD R4, RFC-0013
+    /// §9 R5). One `backend=` and one `flash=` for the machine, one `reason=`
+    /// for the person, so the device enumeration ggml prints on the next line
+    /// has an answer above it that names the whole graph.
     pub fn line(self) -> String {
         format!(
-            "ruoxi: stt backend={} reason={}",
+            "ruoxi: stt backend={} flash={} reason={}",
             self.backend.name(),
+            if self.flash_attn { "on" } else { "off" },
             self.reason
         )
     }
 }
 
-/// `resolve` plus the reason, so the decision and its explanation cannot be
-/// made separately and drift.
-pub fn decide(requested: &str, inputs: BackendInputs) -> Decision {
+/// `resolve` plus the reason and the flash half, so the decision and its
+/// explanation cannot be made separately and drift. Both settings travel in
+/// and one `Decision` travels out: the engine is handed the pair, never a
+/// backend with a graph chosen somewhere else.
+pub fn decide(requested: &str, flash_requested: &str, inputs: BackendInputs) -> Decision {
     let backend = resolve_backend(requested, inputs);
     Decision {
         backend,
+        flash_attn: resolve_flash_attn(flash_requested),
         reason: reason(requested, inputs, backend),
     }
 }
@@ -166,6 +197,22 @@ fn resolve_backend(requested: &str, inputs: BackendInputs) -> SttBackend {
 /// `auto` declines it.
 pub const RECORDED_VERDICT: Verdict = Verdict::CpuFaster;
 
+/// The flash-attention graph this repository has recorded from the measurement
+/// (RFC-0013 §4.3.4, §9 R6).
+///
+/// It is `false`, decided by the matrix in
+/// `docs/evidence/2026-12-11/stt-flash-attention/matrix.md`: on Metal, flash
+/// attention is 1.19× faster and changes the transcript at one character
+/// (`First, the Capture system` → `First, the capture system`), which fails
+/// RFC-0013 §4.2's byte-identical condition. So the constant stays off, and a
+/// profile that wants the faster graph says `stt_flash_attn = "on"` — the
+/// setting is per profile, the constant is what a profile that says nothing
+/// gets.
+///
+/// Flipping this is one line here, not a rebuild of the product (RFC-0013
+/// §4.5), once a PRD has decided the transcript condition it ships under.
+pub const RECORDED_FLASH_ATTN: bool = false;
+
 /// Whether this Mac is in Low Power Mode. The GPU path is the first thing the
 /// OS throttles there, so `auto` declines it — the feature is a battery story
 /// on an hour-long meeting as much as a latency story.
@@ -195,7 +242,15 @@ pub fn engine_inputs() -> BackendInputs {
 /// `decide` against this process. Called once per engine load, so an engine is
 /// never half on one backend.
 pub fn decide_for_engine(requested: &str) -> Decision {
-    decide(requested, engine_inputs())
+    decide_for_engine_with_flash(requested, "auto")
+}
+
+/// The same decision when a profile chooses both halves — `stt_backend` and
+/// `stt_flash_attn` — or when a measurement forces one arm of both (RFC-0013
+/// §4.3). One entry point so a caller cannot pick a backend without also
+/// stating which graph runs on it.
+pub fn decide_for_engine_with_flash(backend: &str, flash: &str) -> Decision {
+    decide(backend, flash, engine_inputs())
 }
 
 /// `decide_for_engine` when only the backend matters.
@@ -279,7 +334,7 @@ mod tests {
     #[test]
     fn the_backend_line_names_the_reason() {
         let line_for = |requested: &str, metal: bool, verdict: Verdict, low_power: bool| {
-            decide(requested, inputs(metal, verdict, low_power)).line()
+            decide(requested, "auto", inputs(metal, verdict, low_power)).line()
         };
 
         let not_compiled = line_for("auto", false, Verdict::MetalFaster, false);
@@ -441,5 +496,61 @@ mod tests {
             return;
         }
         assert_eq!(resolve_for_engine("auto"), SttBackend::Blas);
+    }
+
+    /// RFC-0013 §9 R6: the setting names the graph, and `auto` reads one
+    /// recorded constant rather than a second opinion assembled while the
+    /// engine loads — so changing what a silent profile decodes is one line
+    /// here and not a rebuild of the product (RFC-0013 §4.5).
+    #[test]
+    fn flash_attn_setting_resolves_to_the_graph_it_names() {
+        assert!(resolve_flash_attn("on"), "`on` asks for whisper's faster graph");
+        assert!(!resolve_flash_attn("off"), "`off` is today's graph");
+        assert_eq!(
+            resolve_flash_attn("auto"),
+            RECORDED_FLASH_ATTN,
+            "`auto` is the recorded constant, not a third opinion"
+        );
+        assert_eq!(
+            resolve_flash_attn("yes"),
+            RECORDED_FLASH_ATTN,
+            "an unreadable value takes the recorded graph; `normalize` rewrites it to auto"
+        );
+
+        // The recorded answer, named so flipping it is a deliberate edit and
+        // not a test that follows the constant to wherever it went: the matrix
+        // failed RFC-0013 §4.2's byte-identical condition by one capital letter
+        // (`First, the Capture system` → `First, the capture system`).
+        assert!(
+            !RECORDED_FLASH_ATTN,
+            "flash attention ships off until a PRD decides the transcript bar it passes"
+        );
+    }
+
+    /// R5: one line carries both halves of the graph, so a run that is slower
+    /// or different can be attributed to the graph rather than guessed at —
+    /// `backend=metal` alone cannot say which of whisper's two graphs ran.
+    #[test]
+    fn the_line_names_both_halves_of_the_graph() {
+        let on = decide("metal", "on", inputs(true, Verdict::CpuFaster, false));
+        let off = decide("metal", "off", inputs(true, Verdict::CpuFaster, false));
+        let auto = decide("auto", "auto", inputs(false, Verdict::Unmeasured, false));
+
+        assert_eq!(on.backend, SttBackend::Metal);
+        assert!(on.flash_attn, "the decision carries the graph, not only the device");
+        assert!(on.line().contains("backend=metal"), "got {:?}", on.line());
+        assert!(on.line().contains("flash=on"), "got {:?}", on.line());
+        assert!(off.line().contains("flash=off"), "got {:?}", off.line());
+        assert!(
+            auto.line().contains(&format!(
+                "flash={}",
+                if RECORDED_FLASH_ATTN { "on" } else { "off" }
+            )),
+            "`auto` logs the graph the constant records, got {:?}",
+            auto.line()
+        );
+        for line in [on.line(), off.line(), auto.line()] {
+            assert_eq!(line.lines().count(), 1, "still one line, got {line:?}");
+        }
     }
 }

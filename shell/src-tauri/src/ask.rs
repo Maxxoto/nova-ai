@@ -16,6 +16,13 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::capture_store::CaptureRecord;
 
+/// What a person sees when the engine itself declined the take. It says what
+/// happened in their terms — the words were not heard — instead of naming a
+/// log-probability they cannot act on, and it does not pretend the recording
+/// was silent.
+pub(crate) const GAVE_UP: &str =
+    "I couldn't make out the words in that recording — try again, closer to the microphone.";
+
 /// The capture the panel is showing; the ask is scoped to it. `scope` uses
 /// the wire labels (`region` | `window` | `screen`), not the store's
 /// `fullscreen` spelling.
@@ -156,6 +163,116 @@ pub fn scope_label(store_scope: &str) -> &str {
     }
 }
 
+/// R1: the capture an unboxed ask takes, from the scope the Settings switch
+/// names. `None` when a capture is already held — that capture is this ask's
+/// context. Pure: the loaded settings are an argument, and no store or screen
+/// is touched, so both mappings are a unit test. `settings::load` normalises
+/// every other string to `window` (`settings.rs`), so the fallback here is the
+/// stored default rather than a third, unscoped branch.
+pub fn unboxed_capture(
+    settings: &crate::settings::Settings,
+    held: bool,
+) -> Option<crate::capture_store::Scope> {
+    if held {
+        return None;
+    }
+    Some(match settings.default_scope.as_str() {
+        "fullscreen" => crate::capture_store::Scope::Fullscreen,
+        _ => crate::capture_store::Scope::Window,
+    })
+}
+
+/// R2: the capture an unboxed ask takes. Plans through [`unboxed_capture`],
+/// takes the planned scope through `source` — the same `capture_window` /
+/// `capture_fullscreen` pair the capture hotkeys call — inserts it under the
+/// settings' retention policy in the store the capture worker uses, and makes
+/// it the ask's capture, so `ask_params` carries exactly its id and the
+/// caller's `panel:capture` carries [`capture_event`]'s row.
+///
+/// Both edges are arguments, so a test drives a `Captured` it built and a
+/// `CaptureStore::open` on a temp directory instead of a screen, a permission
+/// grant or an app handle. A refused grab returns `None` rather than an error:
+/// the ask is still sent, unscoped.
+pub fn take_unboxed_capture(
+    settings: &crate::settings::Settings,
+    source: &dyn Fn(
+        crate::capture_store::Scope,
+    ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
+    store: &crate::capture_store::CaptureStore,
+) -> Option<CaptureRecord> {
+    let scope = unboxed_capture(settings, current_capture().is_some())?;
+    let captured = match source(scope) {
+        Ok(captured) => captured,
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture refused ({e}); asking unscoped");
+            return None;
+        }
+    };
+    // The origin travels beside the record (the store schema has no x/y), the
+    // same way the capture worker carries it to the panel's placement.
+    let origin = (captured.origin_x, captured.origin_y);
+    // The policy is read per capture, so a tighter cap saved in Settings
+    // bounds the very next insert — the capture worker's own rule.
+    store.set_policy(settings.retention_policy());
+    match store.insert(&crate::capture::to_new_capture(captured)) {
+        Ok(outcome) => {
+            set_current_capture(&outcome.record, origin);
+            Some(outcome.record)
+        }
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture store error: {e}");
+            None
+        }
+    }
+}
+
+/// R3: one unboxed ask, assembled from the settings it began with.
+///
+/// [`unboxed_ask`] hands it back so the caller can emit the record's
+/// `panel:capture` and send `params` without rebuilding either.
+pub struct UnboxedAsk {
+    /// The `session.ask` params: transcript, this ask's `capture_ids`, the
+    /// answer length, and the selection when there is one.
+    pub params: Value,
+    /// The capture this ask took; `None` when one was already held or the
+    /// grab was refused (the ask is then sent unscoped).
+    pub capture: Option<CaptureRecord>,
+}
+
+/// R3: builds an unboxed ask from settings the caller loaded *when the ask
+/// begins*, not at app start — `run_ptt_transcription` calls
+/// `settings::load(&handle)` inside its non-empty-transcript arm and passes
+/// the result here, so a scope saved in Settings applies to this ask with no
+/// relaunch, and a test can pass two settings and get two plans.
+///
+/// The capture half is [`take_unboxed_capture`] (R2); the payload half is
+/// [`ask_params`] (which now reads the capture just taken) plus this ask's
+/// length, so the route that has the panel hidden sends the same shape the
+/// panel route does.
+///
+/// R4: a capture already held is asked about and not retaken — the plan is
+/// `None`, so `source` is never called and no row is written, while the
+/// payload still names the held capture. The store is `Option` because it is
+/// only where a *taken* capture goes: a store that cannot open removes the
+/// capture, never the answer, and never a capture the ask already holds.
+pub fn unboxed_ask(
+    settings: &crate::settings::Settings,
+    transcript: &str,
+    source: &dyn Fn(
+        crate::capture_store::Scope,
+    ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
+    store: Option<&crate::capture_store::CaptureStore>,
+) -> UnboxedAsk {
+    let capture = match store {
+        Some(store) => take_unboxed_capture(settings, source, store),
+        None => None,
+    };
+    UnboxedAsk {
+        params: with_answer_length(ask_params(transcript), &settings.answer_length),
+        capture,
+    }
+}
+
 fn px_dim(value: i64) -> u32 {
     value.clamp(0, u32::MAX as i64) as u32
 }
@@ -231,6 +348,17 @@ pub fn ask_params_with_selection(transcript: &str, selection: Option<&str>) -> V
     if let Some(selection) = selection {
         params["selection"] = json!(selection);
     }
+    params
+}
+
+/// R1: the answer length the person picked, set on the params a send site has
+/// already built. `capture_ids` and `selection` are never rewritten here — this
+/// only adds the one field. A stored value that is neither `short` nor `normal`
+/// leaves as `short`, the shell's default, so a hand-edited `settings.json`
+/// cannot send the brain a length it does not know.
+pub fn with_answer_length(params: Value, length: &str) -> Value {
+    let mut params = params;
+    params["answer_length"] = json!(if length == "normal" { "normal" } else { "short" });
     params
 }
 
@@ -338,10 +466,23 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
     emit(app, "panel:transcribing", json!({}));
     let samples = recording.stop();
     eprintln!(
-        "ruoxi: ask captured {} samples ({:.1}s)",
+        "ruoxi: ask captured {} samples ({:.1}s) rms={:.4}",
         samples.len(),
-        samples.len() as f64 / crate::voice::TARGET_RATE as f64
+        samples.len() as f64 / crate::voice::TARGET_RATE as f64,
+        crate::voice::rms(&samples)
     );
+
+    // The take is the only evidence of what the engine was handed, and the one
+    // thing that cannot be reconstructed after a bad transcript (
+    // `avg_logprobs = -5.06` on a 1.7 s clip left nothing to re-run with another
+    // model or without flash attention). Opt-in, so a normal run writes nothing:
+    // `RUOXI_STT_CORPUS_DIR=/tmp/corpus`.
+    if let Some(dir) = crate::voice::corpus_dir() {
+        match crate::voice::write_corpus_wav(&dir, &samples) {
+            Ok(path) => eprintln!("ruoxi: corpus wrote {}", path.display()),
+            Err(e) => eprintln!("ruoxi: corpus write failed: {e}"),
+        }
+    }
 
     if !generation_live(generation) {
         eprintln!("ruoxi: ask {generation} cancelled while recording; dropping samples");
@@ -358,7 +499,7 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
         settle(&mut state, generation);
         return Ok(());
     }
-    let transcription = crate::voice::transcribe(app, &samples);
+    let transcription = crate::voice::transcribe_utterance(app, &samples);
     // The result leaves under the state lock: a cancel either lands before
     // this block (nothing goes out) or after the ask was already sent, so a
     // re-check followed by an unlocked emit cannot lose an Esc race.
@@ -368,11 +509,28 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     match transcription {
-        Ok(transcript) if !transcript.is_empty() => {
-            eprintln!("ruoxi: ask transcript: {transcript}");
-            emit(app, "panel:transcript", json!({ "text": transcript }));
+        // The engine rated this decode as failed and kept it anyway
+        // (`avg_logprob < -1.00` and it is not silence). Sending it asks a
+        // question nobody asked: it becomes a search query, a paid completion
+        // and something read aloud in the wrong language.
+        Ok(utterance) if !utterance.text.is_empty() && utterance.gave_up => {
+            eprintln!(
+                "ruoxi: ask: whisper gave up on this take ({}); not sending it as a question",
+                utterance.line()
+            );
+            emit(
+                app,
+                "panel:error",
+                json!({ "message": GAVE_UP }),
+            );
+            emit(app, "panel:ask_cancelled", json!({}));
+        }
+        Ok(utterance) if utterance.usable() => {
+            eprintln!("ruoxi: ask transcript: {}", utterance.text);
+            emit(app, "panel:transcript", json!({ "text": utterance.text }));
             let brain = app.state::<crate::brain::BrainLink>();
-            if let Err(e) = brain.send("session.ask", ask_params(&transcript)) {
+            let length = crate::settings::load(app).answer_length;
+            if let Err(e) = brain.send("session.ask", with_answer_length(ask_params(&utterance.text), &length)) {
                 eprintln!("ruoxi: ask send failed: {e}");
             }
         }
@@ -475,6 +633,294 @@ mod tests {
         assert_eq!(event["scope"], json!("region"));
         assert_eq!(event["width"], json!(640));
         assert_eq!(event["height"], json!(480));
+    }
+
+    #[test]
+    fn the_switch_names_the_capture_to_take() {
+        let mut window = crate::settings::Settings::default();
+        window.default_scope = "window".to_string();
+        assert_eq!(
+            unboxed_capture(&window, false),
+            Some(crate::capture_store::Scope::Window),
+            "\"window\" plans a window capture"
+        );
+
+        let mut fullscreen = crate::settings::Settings::default();
+        fullscreen.default_scope = "fullscreen".to_string();
+        assert_eq!(
+            unboxed_capture(&fullscreen, false),
+            Some(crate::capture_store::Scope::Fullscreen),
+            "\"fullscreen\" plans a whole-screen capture"
+        );
+
+        // A capture already held is the context: the planner takes no second one.
+        assert_eq!(unboxed_capture(&window, true), None);
+        assert_eq!(unboxed_capture(&fullscreen, true), None);
+    }
+
+    /// A `Captured` whose pixels are a tiny PNG, so two captures get different
+    /// sha256s without a screen or a permission grant.
+    fn captured_with(scope: crate::capture_store::Scope, fill: u8) -> crate::capture::Captured {
+        crate::capture::Captured {
+            scope,
+            png: crate::capture::encode_png(&[fill; 4 * 4 * 4], 4, 4).expect("small png"),
+            w_px: 4,
+            h_px: 4,
+            scale: 2.0,
+            app: Some("Terminal".to_string()),
+            title: Some("zsh".to_string()),
+            display_id: Some(1),
+            origin_x: 100.0,
+            origin_y: 50.0,
+            selection: None,
+            target_pid: Some(4242),
+        }
+    }
+
+    #[test]
+    fn an_unboxed_ask_carries_the_capture_it_took() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        // "window": the record the plan takes is a store row, the panel's
+        // capture, and the one id `session.ask` carries.
+        let mut window = crate::settings::Settings::default();
+        window.default_scope = "window".to_string();
+        window.retention_days = Some(3);
+        let window_source = |scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            assert_eq!(scope, crate::capture_store::Scope::Window);
+            Ok(captured_with(scope, 0x11))
+        };
+        let record = take_unboxed_capture(&window, &window_source, &store)
+            .expect("a window capture");
+        assert_eq!(record.scope, "window");
+        assert_eq!((record.w_px, record.h_px), (4, 4));
+        assert!(
+            store.lookup(&record.capture_id).expect("lookup").is_some(),
+            "the capture is stored, not only shipped"
+        );
+        assert_eq!(
+            store.policy(),
+            window.retention_policy(),
+            "the insert trims under the settings' retention policy"
+        );
+        assert_eq!(
+            current_capture().expect("the ask's capture").id,
+            record.capture_id
+        );
+        assert_eq!(capture_event(&record)["id"], json!(record.capture_id));
+        assert_eq!(
+            ask_params("why is this failing?")["capture_ids"],
+            json!([record.capture_id.clone()])
+        );
+
+        // "fullscreen": a second ask under the other setting takes its own row.
+        clear_current_capture();
+        let mut fullscreen = crate::settings::Settings::default();
+        fullscreen.default_scope = "fullscreen".to_string();
+        let fullscreen_source = |scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            assert_eq!(scope, crate::capture_store::Scope::Fullscreen);
+            Ok(captured_with(scope, 0x22))
+        };
+        let second = take_unboxed_capture(&fullscreen, &fullscreen_source, &store)
+            .expect("a fullscreen capture");
+        assert_eq!(second.scope, "fullscreen");
+        assert_ne!(second.capture_id, record.capture_id);
+        assert_eq!(capture_event(&second)["scope"], json!("screen"));
+        assert_eq!(
+            ask_params("and now?")["capture_ids"],
+            json!([second.capture_id.clone()])
+        );
+
+        clear_current_capture();
+    }
+
+    /// R3: the settings an ask begins with decide that ask. Two settings read
+    /// at two ask times give two plans, so a switch moved in Settings applies
+    /// to the next unboxed ask with no relaunch — the ask holds no copy taken
+    /// at startup.
+    #[test]
+    fn the_scope_is_read_at_ask_time() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        // What Settings holds when the first ask begins.
+        let mut before = crate::settings::Settings::default();
+        before.default_scope = "window".to_string();
+        before.answer_length = "short".to_string();
+        let first_planned = std::cell::RefCell::new(None);
+        let first = unboxed_ask(
+            &before,
+            "why is this failing?",
+            &|scope| {
+                *first_planned.borrow_mut() = Some(scope);
+                Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x33))
+            },
+            Some(&store),
+        );
+
+        // The person moves the switch and the length; nothing restarts.
+        clear_current_capture();
+        let mut after = crate::settings::Settings::default();
+        after.default_scope = "fullscreen".to_string();
+        after.answer_length = "normal".to_string();
+        let second_planned = std::cell::RefCell::new(None);
+        let second = unboxed_ask(
+            &after,
+            "and now?",
+            &|scope| {
+                *second_planned.borrow_mut() = Some(scope);
+                Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x44))
+            },
+            Some(&store),
+        );
+
+        assert_eq!(
+            *first_planned.borrow(),
+            Some(crate::capture_store::Scope::Window),
+            "the first ask plans from the settings it began with"
+        );
+        assert_eq!(
+            *second_planned.borrow(),
+            Some(crate::capture_store::Scope::Fullscreen),
+            "the next ask plans from the settings saved after it"
+        );
+        assert_eq!(first.params["answer_length"], json!("short"));
+        assert_eq!(second.params["answer_length"], json!("normal"));
+        assert_ne!(
+            first.params["capture_ids"],
+            second.params["capture_ids"],
+            "each ask carries its own capture, not the first one's"
+        );
+        clear_current_capture();
+    }
+
+    /// R4: a capture already held is this ask's context. The plan is `None`,
+    /// the source is never asked for a second screenshot, no row is written,
+    /// and the payload names the held capture — with or without a store,
+    /// because the store is only where a *taken* capture goes.
+    #[test]
+    fn a_held_capture_is_not_recaptured() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "the store starts empty"
+        );
+
+        let held = record("window", 640, 400);
+        set_current_capture(&held, (10.0, 20.0));
+
+        let calls = std::cell::Cell::new(0);
+        let source = |scope: crate::capture_store::Scope| {
+            calls.set(calls.get() + 1);
+            Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x55))
+        };
+
+        // The switch says "fullscreen"; the held capture still wins.
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "fullscreen".to_string();
+
+        let asked = unboxed_ask(&settings, "what does this say?", &source, Some(&store));
+        assert_eq!(calls.get(), 0, "a held capture is asked about, not retaken");
+        assert!(asked.capture.is_none(), "the plan is None");
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!(["cap_test"]),
+            "the payload names the held capture"
+        );
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "no row is inserted for an ask that took no capture"
+        );
+
+        // A store that cannot open is no reason to drop a capture already
+        // held: naming it needs no store, so the same ask still carries it.
+        let without_store = unboxed_ask(&settings, "and this?", &source, None);
+        assert_eq!(calls.get(), 0, "no store never means a capture either");
+        assert!(without_store.capture.is_none());
+        assert_eq!(without_store.params["capture_ids"], json!(["cap_test"]));
+
+        // With nothing held, no store means an unscoped ask — the answer is
+        // still sent, exactly as before this PRD.
+        clear_current_capture();
+        let unscoped = unboxed_ask(&settings, "nothing held?", &source, None);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(unscoped.params["capture_ids"], json!([]));
+
+        clear_current_capture();
+    }
+
+    /// R5: a refused capture never becomes a failed ask. The source returns
+    /// the error a missing Screen Recording grant or a frontmost window that
+    /// is gone produces; the ask is still built with no capture named, no row
+    /// is written, and nothing is remembered as the panel's capture — which is
+    /// what makes the caller skip `panel:capture`. A store that cannot open is
+    /// refused the same way without even attempting the grab.
+    #[test]
+    fn a_refused_capture_still_asks() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "window".to_string();
+        settings.answer_length = "normal".to_string();
+
+        let calls = std::cell::Cell::new(0);
+        let refused = |_: crate::capture_store::Scope|
+         -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            calls.set(calls.get() + 1);
+            Err(crate::capture::CaptureError::NoTarget)
+        };
+
+        let asked = unboxed_ask(
+            &settings,
+            "why is this test failing?",
+            &refused,
+            Some(&store),
+        );
+        assert_eq!(calls.get(), 1, "the plan was attempted, so the refusal is real");
+        assert!(asked.capture.is_none(), "a refusal takes no capture");
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!([]),
+            "the ask is still sent, unscoped"
+        );
+        assert_eq!(
+            asked.params["transcript"], "why is this test failing?",
+            "no error replaces the question"
+        );
+        assert_eq!(asked.params["answer_length"], "normal");
+        assert!(
+            current_capture().is_none(),
+            "nothing is remembered, so the caller emits no panel:capture"
+        );
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "a refused capture writes no row"
+        );
+
+        // A store that cannot open is the same refusal one edge earlier: no
+        // grab is attempted, no record exists, and the question still leaves.
+        let unopenable = unboxed_ask(&settings, "and this?", &refused, None);
+        assert_eq!(calls.get(), 1, "no store means no grab is attempted");
+        assert!(unopenable.capture.is_none());
+        assert_eq!(unopenable.params["capture_ids"], json!([]));
+        assert_eq!(unopenable.params["transcript"], "and this?");
+        clear_current_capture();
     }
 
     #[test]
@@ -634,6 +1080,22 @@ mod tests {
     }
 
     #[test]
+    fn answer_length_rides_on_the_site_payload_without_touching_it() {
+        let payload = json!({ "transcript": "why did it fail", "capture_ids": ["cap_1"] });
+        let with_length = with_answer_length(payload, "normal");
+        assert_eq!(with_length["answer_length"], "normal");
+        assert_eq!(with_length["transcript"], "why did it fail");
+        assert_eq!(with_length["capture_ids"], json!(["cap_1"]));
+    }
+
+    #[test]
+    fn answer_length_reads_an_unknown_stored_value_as_short() {
+        let payload = json!({ "transcript": "why did it fail", "capture_ids": [] });
+        let with_length = with_answer_length(payload, "verbose");
+        assert_eq!(with_length["answer_length"], "short");
+    }
+
+    #[test]
     fn is_active_tracks_recording_and_transcribing() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         *ask_slot() = fresh_state();
@@ -644,5 +1106,30 @@ mod tests {
         assert!(is_active(), "transcription is still an in-flight ask");
         assert!(cancel_state(&mut ask_slot()));
         assert!(!is_active());
+    }
+
+    /// The refusal a person sees when the engine declined the take says what
+    /// happened in their terms. It must not repeat the engine's vocabulary back
+    /// at them: `avg_logprob` and `no_speech` are for the log, not the panel.
+    #[test]
+    fn the_gave_up_message_is_for_a_person_not_a_log() {
+        assert!(
+            GAVE_UP.contains("couldn't make out"),
+            "it says what went wrong: {GAVE_UP}"
+        );
+        assert!(
+            GAVE_UP.contains("try again"),
+            "it says what to do next: {GAVE_UP}"
+        );
+        assert!(
+            !GAVE_UP.contains("logprob") && !GAVE_UP.contains("no_speech"),
+            "no engine vocabulary reaches the panel: {GAVE_UP}"
+        );
+        // Silence is not this message: a silent take is "no speech detected",
+        // and telling a person the model misheard nothing would be a lie.
+        assert!(
+            !GAVE_UP.contains("silence") && !GAVE_UP.contains("no speech"),
+            "a failed decode is not reported as silence: {GAVE_UP}"
+        );
     }
 }
