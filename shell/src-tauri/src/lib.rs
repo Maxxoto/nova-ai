@@ -16,6 +16,10 @@ pub mod hotkeys;
 pub mod insert;
 pub mod llm;
 pub mod login_item;
+pub mod meeting;
+pub mod meeting_recorder;
+pub mod meeting_session;
+pub mod mixer;
 pub mod models;
 pub mod overlay;
 pub mod reflect;
@@ -68,6 +72,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
             settings::set_settings,
+            settings::set_vault_path,
             settings::show_settings,
             settings::show_onboarding,
             settings::hide_onboarding,
@@ -125,7 +130,9 @@ pub fn run() {
             displays::list_displays,
             overlay::overlay_cancel,
             overlay::start_region_capture,
-            overlay::capture_region_commit
+            overlay::capture_region_commit,
+            meeting_recorder::meeting_indicator,
+            meeting_recorder::meeting_stop
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
