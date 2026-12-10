@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "export:tray-icons": "node scripts/export-tray-icons.mjs"
+    "test:motion": "playwright test",
+    "export:tray-icons": "node scripts/export-tray-icons.mjs",
+    "capture:screens": "node scripts/capture-design-screens.mjs"
   },
   "dependencies": {
     "react": "^18.3.1",
@@ -17,6 +19,7 @@
     "@fontsource/inter": "^5.1.0",
     "@fontsource/jetbrains-mono": "^5.1.0",
     "@fontsource/nunito": "^5.1.0",
+    "@playwright/test": "1.62.1",
     "@resvg/resvg-js": "^2.6.2",
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",

@@ -3,7 +3,7 @@
 //! (RFC-0003 §4.1–4.2). Geometry is captured at physical pixels; the store
 //! keeps logical dimensions plus scale factor.
 
-use crate::capture_store::{NewCapture, Scope};
+use crate::capture_store::{NewCapture, Scope, Selection};
 
 #[derive(Debug)]
 pub enum CaptureError {
@@ -51,6 +51,19 @@ pub struct Captured {
     pub app: Option<String>,
     pub title: Option<String>,
     pub display_id: Option<u32>,
+    /// Capture origin in CG global top-left logical points — what the panel's
+    /// "near" placement anchors against. Set by each capture path; `(0, 0)`
+    /// means unknown and the panel falls back to centred.
+    pub origin_x: f64,
+    pub origin_y: f64,
+    /// The box the user dragged, when this path knew it. `None` for window and
+    /// fullscreen captures and for the system picker, which never reports its
+    /// rect; a region capture from the overlay always has it.
+    pub selection: Option<Selection>,
+    /// The process id of the window behind this capture. Only the window path
+    /// knows it; region, fullscreen and the system picker leave it `None`
+    /// rather than guessing at insert time.
+    pub target_pid: Option<u32>,
 }
 
 pub struct WindowMeta {
@@ -135,6 +148,8 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
         image: cap.png,
         ext: "png".to_string(),
         auto: false,
+        selection: cap.selection,
+        target_pid: cap.target_pid,
     }
 }
 
@@ -143,6 +158,21 @@ mod mac {
     use super::{Captured, CaptureError, WindowMeta};
     use crate::capture_store::Scope;
     use xcap::{Monitor, Window};
+
+    /// One `xcap` window as the rules and the picker read it. A field the
+    /// window server would not answer keeps the safe default: an unnamed window
+    /// is not a meeting and is not a capture target.
+    fn meta_of(window: &Window) -> WindowMeta {
+        WindowMeta {
+            pid: window.pid().unwrap_or(0),
+            app: window.app_name().unwrap_or_default(),
+            title: window.title().unwrap_or_default(),
+            minimized: window.is_minimized().unwrap_or(true),
+            focused: window.is_focused().unwrap_or(false),
+            w: window.width().unwrap_or(0),
+            h: window.height().unwrap_or(0),
+        }
+    }
 
     /// Cursor position in the global display coordinate space (logical points,
     /// top-left origin) — shared with the region overlay.
@@ -176,6 +206,12 @@ mod mac {
             app,
             title,
             display_id,
+            // Callers overwrite the origin with the path's real screen rect.
+            origin_x: 0.0,
+            origin_y: 0.0,
+            selection: None,
+            // Only the window path learns a pid; it sets this after the encode.
+            target_pid: None,
         })
     }
 
@@ -197,23 +233,18 @@ mod mac {
         let scale = monitor.scale_factor().unwrap_or(1.0);
         let display_id = monitor.id().ok();
         let image = monitor.capture_image()?;
-        encode_monitor_image(image, Scope::Fullscreen, None, None, display_id, scale)
+        let mut captured =
+            encode_monitor_image(image, Scope::Fullscreen, None, None, display_id, scale)?;
+        // The screen path's rect is the display itself: CGDisplayBounds
+        // origin, already logical top-left points.
+        captured.origin_x = monitor.x().unwrap_or(0) as f64;
+        captured.origin_y = monitor.y().unwrap_or(0) as f64;
+        Ok(captured)
     }
 
     pub fn capture_window(own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
-        let metas: Vec<WindowMeta> = windows
-            .iter()
-            .map(|w| WindowMeta {
-                pid: w.pid().unwrap_or(0),
-                app: w.app_name().unwrap_or_default(),
-                title: w.title().unwrap_or_default(),
-                minimized: w.is_minimized().unwrap_or(true),
-                focused: w.is_focused().unwrap_or(false),
-                w: w.width().unwrap_or(0),
-                h: w.height().unwrap_or(0),
-            })
-            .collect();
+        let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
         let window = &windows[idx];
         let image = window.capture_image()?;
@@ -222,14 +253,22 @@ mod mac {
             .and_then(|m| m.scale_factor())
             .unwrap_or(1.0);
         let display_id = window.current_monitor().ok().and_then(|m| m.id().ok());
-        encode_monitor_image(
+        let mut captured = encode_monitor_image(
             image,
             Scope::Window,
             Some(metas[idx].app.clone()),
             Some(metas[idx].title.clone()),
             display_id,
             scale,
-        )
+        )?;
+        // The window path's rect is the frontmost window: its kCGWindowBounds
+        // origin, already logical top-left points.
+        captured.origin_x = window.x().unwrap_or(0) as f64;
+        captured.origin_y = window.y().unwrap_or(0) as f64;
+        // `xcap` reports 0 when it cannot read the pid; that is not an address,
+        // so the record says it does not know one instead of naming pid 0.
+        captured.target_pid = Some(metas[idx].pid).filter(|pid| *pid != 0);
+        Ok(captured)
     }
 
     pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
@@ -263,15 +302,38 @@ mod mac {
             app: None,
             title: None,
             display_id: monitor.and_then(|m| m.id().ok()),
+            // The system picker never reports the rect it grabbed; the cursor
+            // at return time (the drag's release point) is the nearest anchor
+            // to the selection, so the panel still lands beside what was
+            // boxed rather than falling back to centred.
+            origin_x: x as f64,
+            origin_y: y as f64,
+            selection: None,
+            target_pid: None,
         })
+    }
+
+    /// Every window on screen, in z-order: what the meeting rules read on each
+    /// poll. Listing titles needs the same Screen Recording permission capture
+    /// does, so a refusal is reported once by the caller, not every tick.
+    pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
+        let windows = Window::all()?;
+        Ok(windows.iter().map(meta_of).collect())
     }
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{capture_fullscreen, capture_region_interactive, capture_window};
+pub use mac::{capture_fullscreen, capture_region_interactive, capture_window, windows};
 
 #[cfg(target_os = "macos")]
 pub(crate) use mac::cursor_point;
+
+/// The other platforms have no window list to offer: the rules never match, so
+/// nothing is ever offered for a meeting that cannot be seen.
+#[cfg(not(target_os = "macos"))]
+pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
+    Ok(Vec::new())
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_fullscreen(
@@ -304,6 +366,36 @@ mod tests {
             w,
             h,
         }
+    }
+
+    #[test]
+    fn a_window_capture_keeps_the_pid_it_came_from() {
+        fn captured(target_pid: Option<u32>, app: Option<&str>) -> Captured {
+            Captured {
+                scope: Scope::Window,
+                png: b"not really a png".to_vec(),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                app: app.map(|a| a.to_string()),
+                title: app.map(|a| format!("{a} window")),
+                display_id: Some(1),
+                origin_x: 0.0,
+                origin_y: 0.0,
+                selection: None,
+                target_pid,
+            }
+        }
+
+        // The window path is the one path that knows which application the
+        // capture came from, so it is the one that can carry an address.
+        let from_window = to_new_capture(captured(Some(4242), Some("Terminal")));
+        assert_eq!(from_window.target_pid, Some(4242));
+        assert_eq!(from_window.app.as_deref(), Some("Terminal"));
+
+        // A region or fullscreen frame has no single window behind it, and the
+        // record says so rather than naming the frontmost app at insert time.
+        assert_eq!(to_new_capture(captured(None, None)).target_pid, None);
     }
 
     #[test]

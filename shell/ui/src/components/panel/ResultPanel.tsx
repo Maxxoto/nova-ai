@@ -1,23 +1,82 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
 import { invokeTauriAsync } from "../../tauri";
+import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
+import MeetingBanner from "./MeetingBanner";
+import type { MeetingState } from "./meeting";
 import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
+import { canonicalStateOf } from "./types";
 import type { CaptureInfo, NetState, PanelState } from "./types";
+
+/** What the shell may offer for a finished answer — `insert::WriteAffordance`
+    (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
+    whether this process may write into another app is the OS's verdict. */
+export type WriteAffordance = {
+  primary: "insert" | "copy";
+  label: string;
+  trust: string;
+  missing_permission?: string | null;
+  settings_pane?: string | null;
+};
+
+function InsertGlyph(): ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-3.5 w-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="M12 4v12m0 0 4-4m-4 4-4-4" />
+      <path d="M5 20h14" />
+    </svg>
+  );
+}
+
+function CopyGlyph(): ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-3.5 w-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <rect x="9" y="9" width="11" height="11" rx="2" />
+      <path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" />
+    </svg>
+  );
+}
 
 export type ResultPanelProps = {
   state: PanelState;
   net: NetState;
+  inflight?: boolean;
   answer?: string;
   transcript?: string;
   capture?: CaptureInfo;
   hotkeyLabel?: string;
   reducedMotion?: boolean;
+  /** R9: the meeting recording now, or nothing. The band hides when idle. */
+  meeting?: MeetingState;
+  meetingNow?: number;
+  onStopMeeting?: () => void;
   onDismiss?: () => void;
   onEscape?: () => boolean;
-  onSaveMemory?: () => void;
+  onCollapse?: () => void;
   onRetry?: () => void;
+  onInsert?: (answer: string) => void;
+  onCopy?: (answer: string) => void;
+  onUndo?: () => void;
   onPttStart?: () => void;
   onPttStop?: () => void;
   onPttCancel?: () => void;
@@ -26,23 +85,51 @@ export type ResultPanelProps = {
 export default function ResultPanel({
   state,
   net,
+  inflight,
   answer,
   transcript,
   capture,
   hotkeyLabel,
   reducedMotion,
+  meeting,
+  meetingNow,
+  onStopMeeting,
   onDismiss,
   onEscape,
-  onSaveMemory,
+  onCollapse,
   onRetry,
+  onInsert,
+  onCopy,
+  onUndo,
   onPttStart,
   onPttStop,
   onPttCancel,
 }: ResultPanelProps) {
-  const [closing, setClosing] = useState(false);
   const [reading, setReading] = useState(false);
+  const [entering, setEntering] = useState(true);
+  const [leaving, setLeaving] = useState(false);
   const readingRef = useRef(false);
+  const leavingRef = useRef(false);
   const readTimerRef = useRef<number | null>(null);
+
+  /* The panel rises in once, on mount (`rise-in 200ms --ease-out`); the class
+     is dropped after the gesture so a later state change cannot replay it. */
+  useEffect(() => {
+    const timer = window.setTimeout(() => setEntering(false), 200);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  /* Fade out before hiding on a surface the webview itself owns — that is,
+     where no shell Esc handler is attached (the browser dev harness and the
+     review board). The Tauri shell hides the panel window itself via
+     `hide_panel` and the ⌥⇧D accelerator, and cannot await this transition, so
+     a shell-owned hide cuts instead of fading. */
+  const requestDismiss = useCallback(() => {
+    if (leavingRef.current) return;
+    leavingRef.current = true;
+    setLeaving(true);
+    window.setTimeout(() => onDismiss?.(), reducedMotion ? 0 : 120);
+  }, [onDismiss, reducedMotion]);
 
   const clearReadTimer = () => {
     if (readTimerRef.current !== null) {
@@ -83,12 +170,13 @@ export default function ResultPanel({
       if (e.key !== "Escape") return;
       if (onEscape?.()) return;
       stopReading();
-      setClosing(true);
-      window.setTimeout(() => onDismiss(), 120);
+      /* A bare Esc never dismisses the Tauri panel (the dismiss hotkey owns
+         hiding there); on a webview-owned surface it does, so it fades first. */
+      if (!onEscape) requestDismiss();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onDismiss, onEscape]);
+  }, [onDismiss, onEscape, requestDismiss]);
 
   useEffect(
     () => () => {
@@ -98,6 +186,108 @@ export default function ResultPanel({
     [],
   );
 
+  /* ⌘⏎ performs the panel's primary action. Which one that is belongs to the
+     shell (R7): with Accessibility granted it writes the finished answer back
+     into the app the capture came from — the target comes from the capture it
+     holds, never from what is frontmost — and without it the same gesture
+     copies, because a write would be refused. */
+  const [affordance, setAffordance] = useState<WriteAffordance | null>(null);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (state !== "complete") return;
+    const pending = invokeTauriAsync("panel_write_affordance");
+    if (!pending) return;
+    let live = true;
+    pending
+      .then((value) => {
+        if (live) setAffordance(value as WriteAffordance);
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+    };
+  }, [state]);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
+
+  const copyAnswer = useCallback(() => {
+    if (!answer || !answer.trim()) return;
+    setCopied(true);
+    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    copyTimer.current = window.setTimeout(() => {
+      copyTimer.current = null;
+      setCopied(false);
+    }, 2000);
+    if (onCopy) {
+      onCopy(answer);
+      return;
+    }
+    /* The browser harness has no shell, so the webview pasteboard is the only
+       one there. A rejection (no clipboard permission) leaves the label alone. */
+    void navigator.clipboard?.writeText(answer).catch(() => undefined);
+  }, [answer, onCopy]);
+
+  const runPrimary = useCallback(() => {
+    if (state !== "complete" || !answer || !answer.trim()) return;
+    if (affordance?.primary === "copy") {
+      copyAnswer();
+      return;
+    }
+    onInsert?.(answer);
+  }, [affordance, answer, copyAnswer, onInsert, state]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Enter" || !e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
+      if (state !== "complete" || !answer || !answer.trim()) return;
+      if (!onInsert && !onCopy) return;
+      e.preventDefault();
+      runPrimary();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [answer, onCopy, onInsert, runPrimary, state]);
+
+  /* The trust chip is the one place the panel says why it cannot write. It
+     opens the Privacy pane the shell resolves through `permissions.rs`'s map
+     (`pane_for`), never a pane name the UI made up. */
+  const openMissingPermission = () => {
+    if (!affordance?.missing_permission) return;
+    invokeTauriAsync("open_privacy_pane", { kind: affordance.missing_permission })?.catch(
+      () => undefined,
+    );
+  };
+
+  /* ⌘Z is the panel's own undo: it puts back the text the last ⌘⏎ replaced, in
+     the app that answer went to. The target app's undo stack is not involved —
+     nothing was typed there, so it never saw an edit it could name — and the
+     shell addresses the write from the span it recorded, never from what has
+     focus now. */
+  useEffect(() => {
+    if (!onUndo) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "z" || !e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
+      e.preventDefault();
+      onUndo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onUndo]);
+
+  /* The whole card is a drag surface; controls inside (buttons, the pill)
+     must keep their clicks, so the drag only begins off-controls. */
+  const beginDragIfNotControl = (e: React.MouseEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest("button, a, input, textarea, [role='button']")) return;
+    invokeTauriAsync("begin_panel_drag")?.catch(() => undefined);
+  };
+
   const caption = (
     <span className="font-ui text-[11px] font-medium leading-[1.4] text-muted-foreground">
       Three steps maximum · <span className="font-mono">Esc</span> aborts
@@ -105,19 +295,27 @@ export default function ResultPanel({
   );
   const inFlight =
     state === "ask" || state === "listening" || state === "transcribing" || state === "thinking" || state === "streaming";
+  const canonical = canonicalStateOf(state);
 
   return (
     <section
       role="group"
-      aria-label="Ruòxī result panel"
-      data-state={state}
-      style={{ transitionDuration: "120ms" }}
-      className={`panel-surface w-[400px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-e3 transition-opacity ${
-        closing ? "opacity-0" : "opacity-100"
-      }${reducedMotion ? " reduced-motion rm-halve" : ""}`}
+      aria-label="Ruoxi result panel"
+      data-tauri-drag-region="deep"
+      onMouseDown={beginDragIfNotControl}
+      data-state={canonical}
+      data-phase={state}
+      className={`panel-surface w-[400px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-e3${
+        entering ? " is-entering" : ""
+      }${leaving ? " is-leaving" : ""}${reducedMotion ? " reduced-motion" : ""}`}
     >
-      <PanelHeader state={state} net={net} />
-      <div className="panel-scroll max-h-[60vh] overflow-y-auto px-4 py-3.5">
+      <PanelHeader state={state} net={net} inflight={inflight} onCollapse={onCollapse} />
+      {meeting ? <MeetingBanner meeting={meeting} now={meetingNow} onStop={onStopMeeting} /> : null}
+      <div
+        data-tauri-drag-region="deep"
+        onMouseDown={beginDragIfNotControl}
+        className="panel-body panel-scroll max-h-[60vh] overflow-y-auto px-4 py-3.5"
+      >
         <AnswerStream
           state={state}
           answer={answer}
@@ -132,17 +330,48 @@ export default function ResultPanel({
         />
       </div>
       {inFlight ? (
-        <div className="flex items-center border-t border-border px-3 py-2.5">{caption}</div>
+        <div
+          data-tauri-drag-region="deep"
+          onMouseDown={beginDragIfNotControl}
+          className="flex items-center border-t border-border px-3 py-2.5"
+        >
+          {caption}
+        </div>
       ) : state === "complete" ? (
-        <div className="flex items-center justify-between gap-2 border-t border-border px-3 py-2.5">
-          {onSaveMemory ? (
-            <SaveMemoryButton onSaved={onSaveMemory} />
-          ) : (
-            <span className="min-w-0 flex-1 font-mono text-[11px] leading-[1.4] text-muted-foreground">
-              Saving to memory lands with M2 — nothing is saved yet.
-            </span>
-          )}
-          <ReadAloudButton reading={reading} onRead={startReading} onStop={stopReading} />
+        <div
+          data-tauri-drag-region="deep"
+          onMouseDown={beginDragIfNotControl}
+          className="flex flex-col gap-2 border-t border-border px-3 py-2.5"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <SaveMemoryButton answer={answer ?? ""} captureId={capture?.id} />
+            <div className="flex items-center gap-1.5">
+              <ReadAloudButton reading={reading} onRead={startReading} onStop={stopReading} />
+              {affordance ? (
+                <button
+                  type="button"
+                  onClick={runPrimary}
+                  title={`${affordance.label} · ⌘⏎`}
+                  className={`panel-primary-action ${FOCUS_RING}`}
+                >
+                  {affordance.primary === "copy" ? <CopyGlyph /> : <InsertGlyph />}
+                  <span>{copied ? "Copied" : affordance.label}</span>
+                  <kbd>⌘⏎</kbd>
+                </button>
+              ) : null}
+            </div>
+          </div>
+          {affordance?.missing_permission ? (
+            <button
+              type="button"
+              onClick={openMissingPermission}
+              title="Open Accessibility in System Settings"
+              className={`panel-trust-chip ${FOCUS_RING}`}
+            >
+              <span aria-hidden="true">!</span>
+              <span>{affordance.trust}</span>
+            </button>
+          ) : null}
         </div>
       ) : null}
     </section>

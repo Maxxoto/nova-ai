@@ -2,9 +2,15 @@
 //! RFC-0002 §4.2 — tray lifecycle configuration surface.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+
+use crate::login_item;
+
+fn default_dismiss_hotkey() -> String {
+    crate::hotkeys::DISMISS_ACCELERATOR.to_string()
+}
 
 fn default_sidecar_command() -> String {
     "python3".to_string()
@@ -12,6 +18,15 @@ fn default_sidecar_command() -> String {
 
 fn default_sidecar_args() -> Vec<String> {
     vec!["-m".to_string(), "app.interfaces.sidecar".to_string()]
+}
+
+impl Settings {
+    /// True while the sidecar config is still the untouched `python3 -m`
+    /// default — the signal to prefer the frozen brain bundled with the app.
+    pub fn sidecar_is_default(&self) -> bool {
+        self.sidecar_command == "python3"
+            && self.sidecar_args == vec!["-m".to_string(), "app.interfaces.sidecar".to_string()]
+    }
 }
 
 fn default_ping_interval_secs() -> u64 {
@@ -36,6 +51,25 @@ fn default_default_scope() -> String {
     "window".to_string()
 }
 
+/// Panel placement (settings.html "Panel placement"): "near" the capture or
+/// at a "fixed" anchor.
+fn default_panel_placement() -> String {
+    "near".to_string()
+}
+
+/// Fixed-position anchor cell of the 3×3 grid (design `is-<anchor>` classes).
+fn default_panel_anchor() -> String {
+    "tr".to_string()
+}
+
+/// The surface a capture opens as: the mini mark by default — a capture
+/// stays out of the way until asked for the full panel. (The design
+/// prototype opens as the panel; defaulting to mini is a deliberate product
+/// choice.)
+fn default_panel_open_as() -> String {
+    "mini".to_string()
+}
+
 /// Voice-ask chord per the design convention (⌥⇧V); stored settings keep
 /// their own binding, this only seeds fresh (or unrecoverable) profiles.
 fn default_ptt_hotkey() -> String {
@@ -45,7 +79,25 @@ fn default_ptt_hotkey() -> String {
 fn default_stt() -> SttSettings {
     SttSettings {
         model: String::new(),
+        backend: default_stt_backend(),
+        language: default_stt_language(),
     }
+}
+
+/// The language a transcript is taken in (PRD `transcribe-my-language` R1).
+/// `auto` asks the model to detect one, which is what every profile has done
+/// until now: the setting exists so a meeting in Indonesian can be pinned to
+/// `id` instead of re-detected per window.
+fn default_stt_language() -> String {
+    "auto".to_string()
+}
+
+/// Which ggml backend the speech engine runs on (PRD `gpu-speech-backend` R3).
+/// `auto` lets the build, the recorded verdict and Low Power Mode decide;
+/// `metal` and `blas` force one, the first for measurement and the second as
+/// the escape hatch.
+fn default_stt_backend() -> String {
+    "auto".to_string()
 }
 
 fn default_tts() -> TtsSettings {
@@ -71,10 +123,43 @@ fn default_llm() -> LlmSettings {
     }
 }
 
+/// Bytes in a gibibyte — the unit `formatBytes` shows capture sizes in, so a
+/// `quota_gb` of 5 reads as "5 GB" to the same person the Settings window
+/// reports the store's size to.
+const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// RFC-0003 §4.7's "default 5 GB" soft cap, in bytes.
+pub const DEFAULT_QUOTA_BYTES: u64 = 5 * 1024 * 1024 * 1024;
+
+fn default_quota_gb() -> f64 {
+    DEFAULT_QUOTA_BYTES as f64 / GIB
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SttSettings {
     #[serde(default)]
     pub model: String,
+    /// `auto` | `metal` | `blas` (PRD R3, RFC-0012 §4.2). Absent from an older
+    /// `settings.json` reads as `auto`, so an upgraded profile makes the same
+    /// decision a fresh one does. Exposing it as a Settings row is a later
+    /// PRD; this is the value that PRD would write.
+    #[serde(default = "default_stt_backend")]
+    pub backend: String,
+    /// `auto` | `en` | `id` (PRD `transcribe-my-language` R1). A closed list,
+    /// because the value reaches a speech engine that transcribes in whatever
+    /// it is handed: an unknown value reads as `auto` and `normalize` rewrites
+    /// it, so a typo can never pick a language nobody asked for.
+    #[serde(default = "default_stt_language")]
+    pub language: String,
+}
+
+impl SttSettings {
+    /// The language the engine will be handed, as the closed variant rather
+    /// than the stored string: `auto` for an unknown value, so nothing below
+    /// this line has to interpret a setting.
+    pub fn language(&self) -> crate::stt_language::SttLanguage {
+        crate::stt_language::SttLanguage::from_setting(&self.language)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -115,6 +200,10 @@ pub struct Settings {
     pub pause_captures: bool,
     #[serde(default = "default_true")]
     pub offline: bool,
+    #[serde(default = "default_true")]
+    pub needs_onboarding: bool,
+    #[serde(default = "default_dismiss_hotkey")]
+    pub dismiss_hotkey: String,
     #[serde(default)]
     pub read_aloud: bool,
     #[serde(default = "default_answer_length")]
@@ -123,6 +212,19 @@ pub struct Settings {
     pub theme: String,
     #[serde(default = "default_default_scope")]
     pub default_scope: String,
+    #[serde(default = "default_panel_placement")]
+    pub panel_placement: String,
+    #[serde(default = "default_panel_anchor")]
+    pub panel_anchor: String,
+    #[serde(default = "default_panel_open_as")]
+    pub panel_open_as: String,
+    /// Dragged panel origin in AppKit bottom-left logical points — exactly
+    /// the space `panel::place_panel` places in. Written by the native drag
+    /// watcher together with `panel_placement = "custom"`.
+    #[serde(default)]
+    pub panel_custom_x: Option<f64>,
+    #[serde(default)]
+    pub panel_custom_y: Option<f64>,
     /// Preferred whole-screen display (xcap monitor id); `None` keeps the
     /// original behavior — the display under the cursor.
     #[serde(default)]
@@ -141,6 +243,21 @@ pub struct Settings {
     pub tts: TtsSettings,
     #[serde(default = "default_llm")]
     pub llm: LlmSettings,
+    /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
+    /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
+    /// window" is the opt-in part); absent from an older `settings.json` reads
+    /// as `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retention_days: Option<u32>,
+    /// RFC-0009 §5 `quota_gb`: the soft cap on the capture store's bytes.
+    #[serde(default = "default_quota_gb")]
+    pub quota_gb: f64,
+    /// R5: the Obsidian vault a meeting note is written into. `None` means no
+    /// vault is configured, so nothing is written outside the capture store.
+    /// Set only through `set_vault_path`, which stores the absolute path it
+    /// validated — never re-derived from a relative string at write time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_path: Option<PathBuf>,
 }
 
 impl Settings {
@@ -156,13 +273,57 @@ impl Settings {
         if !matches!(self.default_scope.as_str(), "window" | "fullscreen") {
             self.default_scope = default_default_scope();
         }
+        if !matches!(self.panel_placement.as_str(), "near" | "fixed" | "custom") {
+            self.panel_placement = default_panel_placement();
+        }
+        if !is_panel_anchor(&self.panel_anchor) {
+            self.panel_anchor = default_panel_anchor();
+        }
+        if !matches!(self.panel_open_as.as_str(), "mini" | "panel") {
+            self.panel_open_as = default_panel_open_as();
+        }
         if !self.tts.rate.is_finite() || !(0.5..=2.0).contains(&self.tts.rate) {
             self.tts.rate = default_tts_rate();
         }
+        if !matches!(self.stt.backend.as_str(), "auto" | "metal" | "blas") {
+            self.stt.backend = default_stt_backend();
+        }
+        // The closed set is `SttLanguage`'s own: interpreting the string and
+        // writing its name back normalises any value in one place, so a fourth
+        // language is added to the enum and nowhere else (review, PR #79
+        // finding 5).
+        self.stt.language =
+            crate::stt_language::SttLanguage::from_setting(&self.stt.language)
+                .name()
+                .to_string();
         if crate::hotkeys::ptt_keycode(&self.ptt_hotkey).is_none() {
             self.ptt_hotkey = default_ptt_hotkey();
         }
+        if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
+            self.quota_gb = default_quota_gb();
+        }
     }
+
+    /// The soft cap the capture store trims to, in bytes.
+    pub fn quota_bytes(&self) -> u64 {
+        (self.quota_gb * GIB).round() as u64
+    }
+
+    /// The two retention keys as the capture store's own policy, so the cap
+    /// and the window the person configured are what an insert trims to.
+    pub fn retention_policy(&self) -> crate::capture_store::RetentionPolicy {
+        crate::capture_store::RetentionPolicy {
+            window_days: self.retention_days,
+            quota_bytes: self.quota_bytes(),
+        }
+    }
+}
+
+fn is_panel_anchor(anchor: &str) -> bool {
+    matches!(
+        anchor,
+        "tl" | "tc" | "tr" | "ml" | "mc" | "mr" | "bl" | "bc" | "br"
+    )
 }
 
 impl Default for Settings {
@@ -171,10 +332,17 @@ impl Default for Settings {
             launch_at_login: false,
             pause_captures: false,
             offline: true,
+            needs_onboarding: true,
+            dismiss_hotkey: default_dismiss_hotkey(),
             read_aloud: false,
             answer_length: default_answer_length(),
             theme: default_theme(),
             default_scope: default_default_scope(),
+            panel_placement: default_panel_placement(),
+            panel_anchor: default_panel_anchor(),
+            panel_open_as: default_panel_open_as(),
+            panel_custom_x: None,
+            panel_custom_y: None,
             fullscreen_display_id: None,
             ptt_hotkey: default_ptt_hotkey(),
             sidecar_command: default_sidecar_command(),
@@ -183,8 +351,33 @@ impl Default for Settings {
             stt: default_stt(),
             tts: default_tts(),
             llm: default_llm(),
+            retention_days: None,
+            quota_gb: default_quota_gb(),
+            vault_path: None,
         }
     }
+}
+
+/// R5 — a picked vault is a folder that already exists on this Mac, named by an
+/// absolute path. Checked where it is picked so a stale or wrong path is
+/// refused while the person is looking at the row that set it, instead of at
+/// write time, when the meeting is over and the transcript is already on disk.
+/// Returns the canonical absolute path the note writer should use.
+pub fn validate_vault_path(path: &Path) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err(format!(
+            "vault path must be absolute, got {}",
+            path.display()
+        ));
+    }
+    if !path.exists() {
+        return Err(format!("vault does not exist: {}", path.display()));
+    }
+    if !path.is_dir() {
+        return Err(format!("vault is not a directory: {}", path.display()));
+    }
+    path.canonicalize()
+        .map_err(|e| format!("vault path is unreadable: {} ({e})", path.display()))
 }
 
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
@@ -222,12 +415,58 @@ pub fn get_settings(app: tauri::AppHandle) -> Result<Settings, String> {
     Ok(load(&app))
 }
 
+/// R5 — the vault row in Settings. The picked folder is validated before it is
+/// saved, so a folder that is gone or a file that is not a folder comes back to
+/// the row that picked it, and the stored value is the absolute path the note
+/// writer will use. `None` (or an empty string, which is what an emptied field
+/// sends) clears the vault.
 #[tauri::command]
-pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
+pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Settings, String> {
+    let mut settings = load(&app);
+    settings.vault_path = match path.as_deref().map(str::trim) {
+        Some(picked) if !picked.is_empty() => Some(validate_vault_path(Path::new(picked))?),
+        _ => None,
+    };
     save(&app, &settings)?;
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
+    Ok(settings)
+}
+
+/// Whether a settings change moves where a visible panel sits (and so
+/// warrants a reposition). Pure so the decision is unit-testable.
+fn placement_changed(old: &Settings, new: &Settings) -> bool {
+    old.panel_placement != new.panel_placement || old.panel_anchor != new.panel_anchor
+}
+
+#[tauri::command]
+pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
+    // Read the previous values BEFORE the save overwrites them — the
+    // placement comparison below needs the pre-change state.
+    let previous = load(&app);
+    save(&app, &settings)?;
+    // The switch takes effect now, not at the next launch. A failure comes
+    // back to the caller that saved instead of being logged and dropped: the
+    // person who flipped the switch is the one who can act on it.
+    login_item::sync(settings.launch_at_login)?;
+    use tauri::Emitter;
+    let _ = app.emit("settings:changed", &settings);
+    if placement_changed(&previous, &settings) {
+        crate::panel::reposition(&app);
+    }
     Ok(())
+}
+
+/// The same apply against an explicit executable and agents directory, so a
+/// test of the failure path needs neither a login nor a home directory.
+///
+/// Test-only: the shipping path is [`login_item::sync`], which resolves the
+/// executable and the agents directory itself. Without this attribute every
+/// non-test build warns that the function is never used, and a build that warns
+/// on its own crate teaches its reader to skip warnings.
+#[cfg(test)]
+fn apply_login_item_at(settings: &Settings, exe: &Path, agents_dir: &Path) -> Result<(), String> {
+    login_item::sync_at(settings.launch_at_login, exe, agents_dir).map(|_| ())
 }
 
 pub const SETTINGS_LABEL: &str = "settings";
@@ -250,7 +489,7 @@ pub fn show(app: &tauri::AppHandle) {
         SETTINGS_LABEL,
         WebviewUrl::App("index.html?view=settings".into()),
     )
-    .title("Ruòxī — Settings")
+    .title("Ruoxi — Settings")
     .inner_size(900.0, 700.0)
     .min_inner_size(640.0, 480.0)
     .resizable(true)
@@ -273,6 +512,15 @@ pub fn show_settings(app: tauri::AppHandle) {
 #[tauri::command]
 pub fn hide_onboarding(app: tauri::AppHandle) {
     use tauri::Manager;
+    // Completing the ritual is what clears the first-run gate; a quit part
+    // way through leaves it set, so the next launch opens the ritual again.
+    let mut settings = load(&app);
+    if settings.needs_onboarding {
+        settings.needs_onboarding = false;
+        if let Err(e) = save(&app, &settings) {
+            eprintln!("ruoxi: failed to persist onboarding completion: {e}");
+        }
+    }
     if let Some(win) = app.get_webview_window(ONBOARDING_LABEL) {
         let _ = win.hide();
     }
@@ -296,7 +544,7 @@ pub fn show_onboarding_window(app: &tauri::AppHandle) {
         ONBOARDING_LABEL,
         WebviewUrl::App("index.html?view=onboarding".into()),
     )
-    .title("Ruòxī — Setup")
+    .title("Ruoxi — Setup")
     .inner_size(640.0, 620.0)
     .resizable(true)
     .decorations(true)
@@ -382,6 +630,7 @@ pub fn resize_onboarding(app: tauri::AppHandle, height: f64, content_height: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stt_language::SttLanguage;
 
     #[test]
     fn partial_json_fills_defaults() {
@@ -399,9 +648,76 @@ mod tests {
         assert_eq!(settings.answer_length, "short");
         assert_eq!(settings.theme, "system");
         assert_eq!(settings.default_scope, "window");
+        assert_eq!(settings.panel_placement, "near");
+        assert_eq!(settings.panel_anchor, "tr");
+        assert_eq!(settings.panel_open_as, "mini");
+        assert_eq!(settings.panel_custom_x, None);
+        assert_eq!(settings.panel_custom_y, None);
         assert_eq!(settings.fullscreen_display_id, None);
         assert_eq!(settings.ptt_hotkey, "Alt+Shift+V");
+        assert_eq!(
+            settings.stt.backend, "auto",
+            "a profile written before the backend setting existed runs the engine on auto"
+        );
         assert_eq!(settings.tts.rate, 1.0);
+        assert_eq!(
+            settings.vault_path, None,
+            "a fresh profile has no vault until the person picks one"
+        );
+    }
+
+    #[test]
+    fn stt_language_round_trips_and_rejects_unknown() {
+        // A profile written before the setting existed speaks `auto`.
+        let fresh: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(fresh.stt.language, "auto");
+        assert_eq!(fresh.stt.language(), SttLanguage::Auto);
+
+        // A pinned language survives a save and a load unchanged, and the
+        // engine-facing accessor hands back the closed variant.
+        for (raw, expected) in [
+            ("auto", SttLanguage::Auto),
+            ("en", SttLanguage::En),
+            ("id", SttLanguage::Id),
+        ] {
+            let settings = Settings {
+                stt: SttSettings {
+                    language: raw.to_string(),
+                    ..Settings::default().stt
+                },
+                ..Settings::default()
+            };
+            let text = serde_json::to_string(&settings).unwrap();
+            let back: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!(back.stt.language, raw, "{raw} must survive the round trip");
+            assert_eq!(back.stt.language(), expected);
+        }
+
+        // A typo never reaches the engine: the accessor answers `auto` even
+        // when nothing normalised the file, and normalize rewrites it so the
+        // next save is clean rather than carrying the typo forward.
+        let mut typo: Settings =
+            serde_json::from_str(r#"{"stt":{"language":"id-ID"}}"#).unwrap();
+        assert_eq!(
+            typo.stt.language(),
+            SttLanguage::Auto,
+            "an unknown language must resolve to auto, not pass through as a string"
+        );
+        typo.normalize();
+        assert_eq!(typo.stt.language, "auto");
+
+        // The alias spelling is not the served one: `from_setting` matches the
+        // lowercase names the engine takes, so `EN` falls back to the same
+        // default `normalize` used before the rewrite rather than becoming `en`
+        // (review, PR #80 finding 3).
+        let mut alias: Settings =
+            serde_json::from_str(r#"{"stt":{"language":"EN"}}"#).unwrap();
+        alias.normalize();
+        assert_eq!(
+            alias.stt.language,
+            default_stt_language(),
+            "a spelling the engine does not take normalises to the default"
+        );
     }
 
     #[test]
@@ -410,10 +726,17 @@ mod tests {
             launch_at_login: true,
             pause_captures: true,
             offline: false,
+            needs_onboarding: false,
+            dismiss_hotkey: "Alt+Shift+D".to_string(),
             read_aloud: true,
             answer_length: "normal".to_string(),
             theme: "night".to_string(),
             default_scope: "fullscreen".to_string(),
+            panel_placement: "custom".to_string(),
+            panel_anchor: "bl".to_string(),
+            panel_open_as: "panel".to_string(),
+            panel_custom_x: Some(120.5),
+            panel_custom_y: Some(88.0),
             fullscreen_display_id: Some(7),
             ptt_hotkey: "Cmd+Shift+Space".to_string(),
             sidecar_command: "uv".to_string(),
@@ -421,6 +744,8 @@ mod tests {
             ping_interval_secs: 2,
             stt: SttSettings {
                 model: "whisper-base-q5".to_string(),
+                backend: "metal".to_string(),
+                language: "id".to_string(),
             },
             tts: TtsSettings {
                 engine: "kokoro".to_string(),
@@ -434,6 +759,9 @@ mod tests {
                 vision_model: "vision-test".to_string(),
                 api_key_set: true,
             },
+            retention_days: Some(14),
+            quota_gb: 2.5,
+            vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
         };
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
@@ -445,9 +773,18 @@ mod tests {
         assert_eq!(back.answer_length, "normal");
         assert_eq!(back.theme, "night");
         assert_eq!(back.default_scope, "fullscreen");
+        assert_eq!(back.panel_placement, "custom");
+        assert_eq!(back.panel_anchor, "bl");
+        assert_eq!(back.panel_open_as, "panel");
+        assert_eq!(back.panel_custom_x, Some(120.5));
+        assert_eq!(back.panel_custom_y, Some(88.0));
         assert_eq!(back.fullscreen_display_id, Some(7));
         assert_eq!(back.ptt_hotkey, "Cmd+Shift+Space");
         assert_eq!(back.stt.model, "whisper-base-q5");
+        assert_eq!(
+            back.stt.backend, "metal",
+            "the backend the engine resolves is the one the profile stored"
+        );
         assert_eq!(back.tts.voice, "Tingting");
         assert_eq!(back.tts.engine, "kokoro");
         assert_eq!(back.tts.model, "kokoro-onnx-int8");
@@ -455,6 +792,58 @@ mod tests {
         assert_eq!(back.llm.base_url, "https://api.example.com/v1");
         assert_eq!(back.llm.model, "gpt-test");
         assert!(back.llm.api_key_set);
+        assert_eq!(back.retention_days, Some(14));
+        assert_eq!(back.quota_bytes(), 2_684_354_560);
+        assert_eq!(
+            back.vault_path.as_deref(),
+            Some(Path::new("/Users/me/Obsidian/Brain")),
+            "the vault row's path survives the round-trip as an absolute path"
+        );
+        // The store trims to these two keys, so the bridge has to carry both.
+        assert_eq!(
+            back.retention_policy(),
+            crate::capture_store::RetentionPolicy {
+                window_days: Some(14),
+                quota_bytes: 2_684_354_560,
+            }
+        );
+    }
+
+    #[test]
+    fn retention_defaults_keep_everything_under_a_five_gib_cap() {
+        // A `settings.json` written before the retention keys existed has to
+        // load with the RFC's defaults, not fail — an upgraded profile must
+        // not turn into `Settings::default()` and lose every other choice.
+        let legacy: Settings = serde_json::from_str(
+            r#"{"theme":"night","pause_captures":true,"ping_interval_secs":2}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.theme, "night");
+        assert!(legacy.pause_captures);
+        assert_eq!(legacy.retention_days, None);
+        assert_eq!(
+            legacy.retention_policy(),
+            crate::capture_store::RetentionPolicy::default(),
+            "an unconfigured profile trims to the RFC's defaults"
+        );
+        assert_eq!(legacy.quota_bytes(), 5_368_709_120);
+
+        // Nothing configured at all behaves the same way.
+        let fresh = Settings::default();
+        assert_eq!(fresh.retention_days, None);
+        assert_eq!(fresh.quota_bytes(), 5_368_709_120);
+
+        // A nonsense cap is the default cap, never a zero-byte store that
+        // trims every capture on the next insert.
+        let mut nonsense = Settings {
+            quota_gb: 0.0,
+            ..Settings::default()
+        };
+        nonsense.normalize();
+        assert_eq!(nonsense.quota_bytes(), 5_368_709_120);
+        nonsense.quota_gb = f64::NAN;
+        nonsense.normalize();
+        assert_eq!(nonsense.quota_gb, 5.0);
     }
 
     #[test]
@@ -463,6 +852,13 @@ mod tests {
             answer_length: "verbose".to_string(),
             theme: "noir".to_string(),
             default_scope: "display".to_string(),
+            panel_placement: "beside".to_string(),
+            panel_anchor: "top-right".to_string(),
+            panel_open_as: "huge".to_string(),
+            stt: SttSettings {
+                backend: "gpu".to_string(),
+                ..Settings::default().stt
+            },
             tts: TtsSettings {
                 rate: 9.0,
                 ..Settings::default().tts
@@ -473,12 +869,25 @@ mod tests {
         assert_eq!(invalid.answer_length, "short");
         assert_eq!(invalid.theme, "system");
         assert_eq!(invalid.default_scope, "window");
+        assert_eq!(invalid.panel_placement, "near");
+        assert_eq!(invalid.panel_anchor, "tr");
+        assert_eq!(invalid.panel_open_as, "mini");
+        assert_eq!(
+            invalid.stt.backend, "auto",
+            "an unreadable backend value falls back to the default, never to a fourth mode"
+        );
         assert_eq!(invalid.tts.rate, 1.0);
 
         let mut valid = Settings {
             answer_length: "normal".to_string(),
             theme: "dawn".to_string(),
             default_scope: "fullscreen".to_string(),
+            panel_placement: "fixed".to_string(),
+            panel_anchor: "mc".to_string(),
+            stt: SttSettings {
+                backend: "blas".to_string(),
+                ..Settings::default().stt
+            },
             tts: TtsSettings {
                 rate: 1.4,
                 ..Settings::default().tts
@@ -489,7 +898,53 @@ mod tests {
         assert_eq!(valid.answer_length, "normal");
         assert_eq!(valid.theme, "dawn");
         assert_eq!(valid.default_scope, "fullscreen");
+        assert_eq!(valid.panel_placement, "fixed");
+        assert_eq!(valid.panel_anchor, "mc");
+        assert_eq!(
+            valid.stt.backend, "blas",
+            "a forced CPU path survives normalize — it is a choice, not a typo"
+        );
         assert_eq!(valid.tts.rate, 1.4);
+
+        // A dragged position is a first-class placement: normalize must keep
+        // it (and its coordinates) verbatim.
+        let mut dragged = Settings {
+            panel_placement: "custom".to_string(),
+            panel_open_as: "panel".to_string(),
+            panel_custom_x: Some(120.5),
+            panel_custom_y: Some(88.0),
+            ..Settings::default()
+        };
+        dragged.normalize();
+        assert_eq!(dragged.panel_placement, "custom");
+        assert_eq!(dragged.panel_open_as, "panel");
+        assert_eq!(dragged.panel_custom_x, Some(120.5));
+        assert_eq!(dragged.panel_custom_y, Some(88.0));
+    }
+
+    #[test]
+    fn placement_changed_keys_only_off_placement_fields() {
+        let base = Settings::default();
+        assert!(!placement_changed(&base, &base));
+
+        let mut placement = base.clone();
+        placement.panel_placement = "fixed".to_string();
+        assert!(placement_changed(&base, &placement));
+
+        let mut anchor = base.clone();
+        anchor.panel_anchor = "bl".to_string();
+        assert!(placement_changed(&base, &anchor));
+
+        let mut both = base.clone();
+        both.panel_placement = "fixed".to_string();
+        both.panel_anchor = "bl".to_string();
+        assert!(placement_changed(&base, &both));
+
+        let mut unrelated = base.clone();
+        unrelated.theme = "night".to_string();
+        unrelated.ptt_hotkey = "Cmd+Shift+Space".to_string();
+        unrelated.tts.rate = 1.5;
+        assert!(!placement_changed(&base, &unrelated));
     }
 
     #[test]
@@ -514,5 +969,97 @@ mod tests {
         };
         valid.normalize();
         assert_eq!(valid.ptt_hotkey, "Cmd+Shift+Space");
+    }
+
+    #[test]
+    fn a_failed_login_item_apply_comes_back_to_the_saver() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let agents = home.path().join("Library/LaunchAgents");
+        let installed = Path::new("/Applications/Ruoxi.app/Contents/MacOS/ruoxi-shell");
+        let agent = agents.join("com.ruoxi.shell.plist");
+
+        // Saving the switch on installs the agent as part of the save, so the
+        // setting takes effect without a relaunch.
+        let on = Settings {
+            launch_at_login: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            apply_login_item_at(&on, installed, &agents),
+            Ok(()),
+            "saving the switch on must install the login item"
+        );
+        assert!(agent.exists(), "the agent file must exist after the save");
+
+        // Saving it off removes it.
+        let off = Settings {
+            launch_at_login: false,
+            ..Settings::default()
+        };
+        assert_eq!(apply_login_item_at(&off, installed, &agents), Ok(()));
+        assert!(!agent.exists(), "the switch off must remove the agent");
+
+        // The failure reaches the caller instead of being logged and dropped,
+        // and it names the login item that did not happen so the person can
+        // act on the message rather than on a silent no-op.
+        let blocker = home.path().join("blocker");
+        std::fs::write(&blocker, b"not a directory").expect("write the blocking file");
+        let error = apply_login_item_at(&on, installed, &blocker.join("LaunchAgents"))
+            .expect_err("an apply that could not write must not report success");
+        assert!(
+            error.contains("com.ruoxi.shell"),
+            "the error must name the login item, got {error:?}"
+        );
+    }
+
+    /// R5: the vault a meeting note lands in. A picked folder has to survive
+    /// `settings.json` as the absolute path it really is, and anything that is
+    /// not a folder on this Mac has to be refused where it was picked — not at
+    /// write time, when the meeting is over and the notes are already
+    /// transcribed.
+    #[test]
+    fn vault_path_must_be_an_existing_directory() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let vault = home.path().join("Obsidian/Brain");
+        fs::create_dir_all(&vault).expect("create the vault");
+
+        // A directory is a vault, stored as the absolute path it resolves to.
+        let accepted = validate_vault_path(&vault).expect("a directory is a vault");
+        assert!(accepted.is_absolute());
+        assert_eq!(accepted, vault.canonicalize().expect("canonical vault"));
+
+        // ...and it comes back out of `settings.json` exactly as it went in.
+        let settings = Settings {
+            vault_path: Some(accepted.clone()),
+            ..Settings::default()
+        };
+        let text = serde_json::to_string(&settings).expect("serialize");
+        let back: Settings = serde_json::from_str(&text).expect("deserialize");
+        assert_eq!(back.vault_path.as_deref(), Some(accepted.as_path()));
+        assert_eq!(
+            serde_json::from_str::<Settings>("{}")
+                .expect("an empty profile")
+                .vault_path,
+            None,
+            "a profile written before the vault existed has no vault"
+        );
+
+        // A folder that is not there is refused, and the message says why.
+        let missing = home.path().join("Obsidian/NotThere");
+        let error = validate_vault_path(&missing).expect_err("a missing folder is not a vault");
+        assert!(error.contains("does not exist"), "got {error:?}");
+
+        // A file is not a folder — a notebook marked down as a vault would put
+        // the note on top of the user's own file.
+        let file = home.path().join("notes.md");
+        fs::write(&file, b"# notes").expect("write the file");
+        let error = validate_vault_path(&file).expect_err("a file is not a vault");
+        assert!(error.contains("not a directory"), "got {error:?}");
+
+        // A relative path is refused before the filesystem is consulted: it
+        // would mean a different folder in every process that opened it.
+        let error = validate_vault_path(Path::new("Obsidian/Brain"))
+            .expect_err("a relative path is not a vault");
+        assert!(error.contains("absolute"), "got {error:?}");
     }
 }

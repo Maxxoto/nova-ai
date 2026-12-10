@@ -43,6 +43,17 @@ pub async fn run(app: tauri::AppHandle, link: BrainLink) {
     }
 }
 
+/// Bumped whenever the sidecar-relevant settings change; the pump loop
+/// watches it and recycles the brain so the new environment (offline flag,
+/// model endpoint, key) actually takes effect — spawn-time env otherwise
+/// sticks for the process' whole life.
+static BRAIN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Requests a brain respawn on the next pump tick.
+pub fn request_brain_restart() {
+    BRAIN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// One sidecar generation: spawn, pump until it dies, then kill it.
 async fn supervise_once(
     app: &tauri::AppHandle,
@@ -52,8 +63,34 @@ async fn supervise_once(
     let settings = settings::load(app);
     let interval = Duration::from_secs(settings.ping_interval_secs.max(1));
 
+    // Agent workspace: where the brain's file/shell tools are sandboxed. Lives
+    // inside our app data dir so the sandbox is self-contained and deletable.
+    let workspace = {
+        use tauri::Manager;
+        app.path()
+            .app_data_dir()
+            .ok()
+            .map(|dir| dir.join("workspace"))
+            .filter(|dir| std::fs::create_dir_all(dir).is_ok())
+    };
+
+    // Prefer the frozen brain shipped inside the app (no Python needed on
+    // this machine) whenever the sidecar config is still the default; an
+    // explicit `sidecar_command` override always wins (dev trees, venvs).
+    let mut effective = settings.clone();
+    if settings.sidecar_is_default() {
+        use tauri::Manager;
+        if let Ok(resource) = app.path().resource_dir() {
+            let brain = resource.join("brain").join("brain");
+            if brain.is_file() {
+                effective.sidecar_command = brain.to_string_lossy().into_owned();
+                effective.sidecar_args = Vec::new();
+            }
+        }
+    }
+
     link.set_online(false);
-    let mut sidecar = match SidecarProcess::spawn(&settings) {
+    let mut sidecar = match SidecarProcess::spawn(&effective, workspace) {
         Ok(sidecar) => match capture_router(app) {
             Some(router) => sidecar.with_router(router),
             None => sidecar,
@@ -69,8 +106,18 @@ async fn supervise_once(
     let mut ping = tokio::time::interval(interval);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut deferred: VecDeque<BrainRequest> = VecDeque::new();
+    let spawned_epoch = BRAIN_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
 
     loop {
+        // Recycle only at a quiet point: an epoch change with work already
+        // popped would drop that ask (the channel's un-taken requests survive
+        // the respawn; an in-flight one does not).
+        if deferred.is_empty()
+            && BRAIN_EPOCH.load(std::sync::atomic::Ordering::SeqCst) != spawned_epoch
+        {
+            eprintln!("ruoxi: brain settings changed — recycling sidecar");
+            break;
+        }
         let event = match deferred.pop_front() {
             Some(request) => PumpEvent::Request(request),
             None => tokio::select! {
@@ -360,18 +407,25 @@ pub struct SidecarProcess {
 }
 
 impl SidecarProcess {
-    pub fn spawn(settings: &settings::Settings) -> io::Result<Self> {
-        let mut child = Command::new(&settings.sidecar_command)
+    pub fn spawn(
+        settings: &settings::Settings,
+        workspace: Option<std::path::PathBuf>,
+    ) -> io::Result<Self> {
+        let mut command = Command::new(&settings.sidecar_command);
+        command
             .args(&settings.sidecar_args)
             .envs(crate::llm::env_for_sidecar(settings))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
-            .kill_on_drop(true)
-            .spawn()?;
+            .kill_on_drop(true);
+        if let Some(dir) = &workspace {
+            command.env("RUOXI_WORKSPACE", dir);
+        }
+        let mut child = command.spawn()?;
         eprintln!(
-            "ruoxi: brain sidecar spawned ({} {:?}, pid {:?})",
-            settings.sidecar_command, settings.sidecar_args, child.id()
+            "ruoxi: brain sidecar spawned ({} {:?}, pid {:?}, workspace {:?})",
+            settings.sidecar_command, settings.sidecar_args, child.id(), workspace
         );
         let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => (stdin, stdout),

@@ -1,0 +1,158 @@
+---
+feature: remember-the-panel-conversation
+branch: feat/remember-the-panel-conversation
+base: stage
+surface: sidecar
+order: 40
+depends: []
+---
+
+# Remember the panel conversation across a restart
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** `src/app/interfaces/sidecar/server.py:98` (the only turn store), `:456-465` (the
+  episodic block, answers cut to 400 characters), `:523` (where it enters the system
+  prompt), `:630` (the only write), `:229-233` (the workspace the sidecar already has) ·
+  `src/app/infrastructure/session/manager.py:14-45` (the repo's JSON session store) ·
+  `shell/src-tauri/src/supervisor.rs:66-73` (workspace handed to the sidecar), `:223`
+  ("brain restarted"), `:355-384` (the shell's episodic diary write) · RFC-0007 §4.2 layer 4
+  (line 73: "Episodic window — last N turns of this session — ~1200") and §4.9 (lines
+  142-146: "Keep JSON-file sessions … add `capture_ids`, `memory_refs`, latency samples per
+  turn …, and abort markers")
+
+## 1. Problem
+
+RFC-0007 §4.9 says the brain keeps JSON-file sessions, and §4.2 gives the episodic window a
+soft cap of ~1200 tokens. The sidecar does neither. Its whole conversation state is one
+in-memory deque created in `SidecarServer.__init__`:
+
+```python
+self._turns: deque[dict[str, str]] = deque(maxlen=6)     # server.py:98
+```
+
+Nothing writes it to disk, nothing reads it back, and `self._turns.append(...)` at `:630` is
+the only mutation. The sidecar is a child process the shell spawns on launch and respawns
+after a failure (`supervisor.rs:66-73`, `:223`), so `_turns` dies with the process.
+
+Measured on this tree with a two-process probe — spawn `python -m app.interfaces.sidecar`
+twice over one `RUOXI_WORKSPACE`, finish one ask in the first process, then build a server
+object per process and read its context block:
+
+```
+process A answered     : "[mock] Heard: 'my exam is on Friday' about 0 capture(s). "
+process A exited       : 0
+files left behind      : (none)
+process A context block: "\nRecent conversation (context only):\nUser: my exam is on Friday\nRuoxi: [mock] Heard: 'my exam is on Friday' about 0 capture(s). "
+process B context block: ''
+turn store             : deque(maxlen=6)
+```
+
+`files left behind: (none)` is the first cost: a finished turn leaves no trace in the
+workspace, so `.nova/sessions/` — the directory the brain's own `SessionManager` writes —
+does not exist for the desktop path at all. `process B context block: ''` is the second: the
+next process starts with an empty thread, so a follow-up that says *"and what about
+Thursday?"* has no antecedent to resolve against. The user either repeats the question or
+gets an answer about the wrong thing.
+
+Two things make this a real loss rather than a cosmetic one:
+
+1. **The shell restarts the brain mid-use.** `supervisor.rs:223` reports
+   `"brain restarted"` to the panel, and every app launch is a new process. The thread the
+   user was in the middle of — the one reason a companion panel is worth a window — is the
+   thing that does not survive.
+2. **The window is unbounded in the other direction.** `deque(maxlen=6)` caps the number of
+   turns, not their size, so six long answers can be thousands of tokens under a layer whose
+   RFC cap is ~1200; and `_episodic_block` cuts each answer with `turn['a'][:400]`
+   (`server.py:462`), which hands the model a sentence that stops mid-word and reads as if
+   the answer ended there.
+
+The episode text itself is not gone forever: on a completed ask the shell writes a diary
+entry (`supervisor.rs:355-384`, `log_episodic`), so a later `memory.search` *can* find the
+previous question and answer. That is a different thing from a thread — it costs one of the
+three tool steps, it depends on the model choosing to search, and a diary line cannot be
+restored as the turn the user was continuing.
+
+## 2. Solution
+
+Give the sidecar a session file it owns: on startup, load the turns from
+`<workspace>/sessions/panel_desktop.json` through the repo's existing JSON session pattern
+(`SessionManager`, key `panel:desktop`); on a completed turn, append one record carrying the
+question, the answer, the capture ids and the memory ids the answer could cite; build the
+episodic block from that file, newest turns kept, bounded by characters to the RFC's soft
+cap so a turn is dropped whole rather than cut mid-sentence; and when a turn is aborted,
+record an abort marker instead of an answer, which is never restored as context.
+
+| Rejected | Reason |
+| --- | --- |
+| Keep `_turns` in memory and let the model search the diary (today's shape) | The antecedent is missing on the very next ask, recovering it costs a tool step out of three, and a diary line is not a turn |
+| Persist the turn in the Rust shell instead | The shell has no turn state today; keeping conversation text in both the shell and the brain duplicates the contract and puts the thread where the model cannot read it |
+| Write the session after every streamed token | A file write per token, and a half-streamed answer restored as if it were finished |
+| Keep the window in the SQLite FTS memory store | That store is a search index with diary semantics and 12-month compaction; a thread needs order and exact turns |
+| Store the file in `~/.nova` instead of the sidecar's workspace | The shell already hands the sidecar `<app_data>/workspace` for state (`supervisor.rs:66-73`), and RFC-0009 asks for one data dir; a third location is one more place to miss when the user purges data |
+| Grow the deque and keep it in memory | A restart still empties it, and a bigger window makes the loss on restart larger |
+
+## 3. Requirements
+
+- [x] R1 — When a turn completes, the sidecar shall append it to the workspace session file,
+  carrying the question, the answer, the capture ids and the memory ids the answer was
+  allowed to cite.
+  - Serves: a finished turn leaving no trace in the workspace (`files left behind: (none)`).
+  - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k turn_is_written` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R1.md
+- [x] R2 — When the sidecar starts, it shall load the turns from that session file, so the
+  next ask's context carries what the previous process finished.
+  - Serves: the follow-up after a restart having no antecedent (`process B context block: ''`).
+  - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k restart_keeps_the_thread` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R2.md
+- [x] R3 — The episodic window shall be bounded by characters, keeping the newest whole turns
+  and dropping older ones entire, and shall never hand the model a truncated answer.
+  - Serves: a window whose size is unbounded by tokens and whose answers stop mid-sentence.
+  - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k episodic_window_is_bounded_and_whole` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R3.md
+- [x] R4 — When a turn is aborted, the session shall record an abort marker with no answer
+  text, and a later process shall not offer that turn as conversation context.
+  - Serves: an answer the user rejected coming back as context after a restart.
+  - Gate: `uv run pytest -q tests/unit/test_sidecar_session.py -k aborted_turn_is_marked_and_never_restored` → `1 passed`
+  - evidence: docs/evidence/2026-12-09/remember-the-panel-conversation/R4.md
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
+prints `GATE: PASS`.
+
+## 4. Out of scope
+
+- The panel showing a scrollback of earlier turns; this PRD is the brain's half only.
+- Moving the shell's episodic diary write (`supervisor.rs:355-384`) into the brain.
+- Session compaction or consolidation into memory (RFC-0006 §4.7).
+- Choosing between several sessions, per-capture threads, or cross-device sync.
+- Retention and purge UI for session files; RFC-0009's data-dir wipe already covers them.
+
+## 5. History
+
+- 2026-12-08 — PRD written from the two-process probe above: one completed turn leaves no
+  file in the workspace, and the next process starts with an empty episodic block.
+- 2026-12-09 — R1 landed: the sidecar owns `sessions/panel_desktop.json` in the workspace
+  (`key: panel:desktop`) and appends every finished turn to it with its `capture_ids` and
+  `memory_refs`, from all four completion paths; `Message`/`add_message` grew those two
+  optional fields (RFC-0007 §4.9). Gate: `73 passed`, `GATE: PASS`.
+- 2026-12-09 — R2 landed: startup rebuilds the episodic window from that file
+  (`_restore_turns`, pairing each question with the answer that followed it), so the process
+  the shell respawns mid-use has the thread the previous one finished; `SessionManager.path_for`
+  lets the restore check existence without creating anything. R2 also exposed that two sidecar
+  tests ran against the developer's real `~/.nova`; both now own a `RUOXI_WORKSPACE`. Gate:
+  `74 passed`, `GATE: PASS`.
+- 2026-12-09 — R3 landed: `_episodic_block` is bounded by characters (`_EPISODIC_CAP_CHARS =
+  4800`, RFC-0007 §4.2 layer 4's ~1200-token soft cap) instead of by `deque(maxlen=6)` alone,
+  keeps the newest turns whole, drops older ones entire and names how many did not fit; the
+  `turn['a'][:400]` cut is gone, so no answer reaches the model as a fragment. Gate:
+  `75 passed`, `GATE: PASS`.
+- 2026-12-09 — R4 landed: an aborted turn is recorded as a marker, never as an answer. The
+  session keeps the question and its captures, the assistant record carries `aborted: true`
+  and `[aborted by user: no answer]`, and `_restore_turns` skips it, so a restarted process
+  does not offer the rejected turn as context. `_record_abort` covers the paths Esc actually
+  takes — mid-stream, before the tool loop, and the task cancellation in `_run_ask` — and
+  `_turn_recorded` keeps one turn to one record. `Message.aborted` / `add_message(aborted=)`
+  make the marker structured rather than inferred from text. Gate: `77 passed`,
+  `GATE: PASS`.

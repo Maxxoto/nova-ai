@@ -28,6 +28,21 @@ pub enum ModelFamily {
     Kokoro,
 }
 
+impl ModelFamily {
+    /// The languages a family can transcribe, spelled the way `stt_language`
+    /// spells them, and `auto` (let the model detect) only where detection is
+    /// real. Parakeet is English only, so it cannot serve `id` at all — the
+    /// refusal below is what stops an Indonesian meeting coming back as fluent
+    /// English text (PRD `transcribe-my-language` R3).
+    pub fn stt_languages(self) -> &'static [&'static str] {
+        match self {
+            ModelFamily::Whisper => &["auto", "en", "id"],
+            ModelFamily::Parakeet => &["auto", "en"],
+            ModelFamily::Kokoro => &[],
+        }
+    }
+}
+
 pub struct SttModel {
     pub id: &'static str,
     pub kind: ModelKind,
@@ -38,6 +53,39 @@ pub struct SttModel {
     pub size_bytes: u64,
     pub zh: &'static str,
     pub note: &'static str,
+}
+
+impl SttModel {
+    /// The languages this row can transcribe, as the Languages the setting
+    /// spells, so a row can say "English only" before the model is chosen
+    /// rather than after an Indonesian meeting comes back in English (PRD
+    /// `transcribe-my-language` R5). The row carries them whatever its state:
+    /// a language limit is a property of the model, not of the download or of
+    /// the current selection.
+    pub fn languages(&self) -> Vec<&'static str> {
+        self.family.stt_languages().to_vec()
+    }
+
+    /// One catalog row as the UI receives it.
+    pub fn info(&self, downloaded: bool, selected: bool) -> SttModelInfo {
+        SttModelInfo {
+            id: self.id.to_string(),
+            kind: self.kind,
+            family: self.family,
+            name: self.name.to_string(),
+            file: self.file.to_string(),
+            size_bytes: self.size_bytes,
+            zh: self.zh.to_string(),
+            note: self.note.to_string(),
+            languages: self
+                .languages()
+                .into_iter()
+                .map(str::to_string)
+                .collect(),
+            downloaded,
+            selected,
+        }
+    }
 }
 
 pub const CATALOG: &[SttModel] = &[
@@ -114,6 +162,11 @@ pub struct SttModelInfo {
     pub size_bytes: u64,
     pub zh: String,
     pub note: String,
+    /// The `stt_language` names this model serves (`auto`, `en`, `id`). A row
+    /// that serves two of the three says so in the row, before the pair is
+    /// picked (PRD `transcribe-my-language` R5).
+    #[serde(default)]
+    pub languages: Vec<String>,
     pub downloaded: bool,
     pub selected: bool,
 }
@@ -307,18 +360,7 @@ fn catalog_list(
     let dir = models_dir(app)?;
     Ok(catalog
         .iter()
-        .map(|m| SttModelInfo {
-            id: m.id.to_string(),
-            kind: m.kind,
-            family: m.family,
-            name: m.name.to_string(),
-            file: m.file.to_string(),
-            size_bytes: m.size_bytes,
-            zh: m.zh.to_string(),
-            note: m.note.to_string(),
-            downloaded: dir.join(m.file).is_file(),
-            selected: selected == m.id,
-        })
+        .map(|m| m.info(dir.join(m.file).is_file(), selected == m.id))
         .collect())
 }
 
@@ -418,6 +460,33 @@ mod tests {
             .any(|m| m.id == KOKORO_VOICES_ID && m.kind == ModelKind::TtsVoices));
     }
 
+    /// Settings phrases a refusal as "it serves <names> only" (`ModelRows.tsx`
+    /// `languageRefusal`), and it skips a model that lists no language at all,
+    /// so the empty `<names>` that read "it serves  only" is reachable only
+    /// through a family that serves `auto` and nothing else. `auto` is a request
+    /// to detect, never a language a model *only* speaks, so no family may serve
+    /// it alone: the row keeps its sentence, and the shell keeps its own
+    /// "serves no language a transcript can be taken in" (review, PR #80
+    /// finding 2).
+    #[test]
+    fn a_family_that_serves_a_language_serves_one_a_sentence_can_name() {
+        for family in [
+            ModelFamily::Whisper,
+            ModelFamily::Parakeet,
+            ModelFamily::Kokoro,
+        ] {
+            let served = family.stt_languages();
+            let pinned = served
+                .iter()
+                .any(|name| *name != crate::stt_language::SttLanguage::Auto.name());
+            assert!(
+                served.is_empty() || pinned,
+                "{family:?} serves {served:?}: `auto` alone cannot be phrased as \"serves … \
+                 only\", and the Settings row would render the double space"
+            );
+        }
+    }
+
     #[test]
     fn catalog_ids_are_unique_and_files_map_back() {
         let mut ids: Vec<&str> = CATALOG.iter().map(|m| m.id).collect();
@@ -437,6 +506,45 @@ mod tests {
         let count = files.len();
         files.dedup();
         assert_eq!(files.len(), count);
+    }
+
+    /// R5: the Settings voice row has to say which language a model serves
+    /// while it is still a choice. Parakeet is English only, and that fact
+    /// belongs in the row before the model is selected — a user who picks it
+    /// with `stt_language: id` otherwise learns it from a failed recording.
+    #[test]
+    fn the_model_row_reports_its_languages() {
+        use crate::stt_language::SttLanguage;
+
+        let parakeet = catalog_entry("parakeet-tdt-0.6b").expect("parakeet in the catalog");
+        // Neither downloaded nor selected: exactly the state the row is in
+        // before the model is chosen, and the language list is already there.
+        let row = parakeet.info(false, false);
+        assert_eq!(row.languages, vec!["auto", "en"]);
+        assert!(
+            !row.languages.iter().any(|name| name == "id"),
+            "parakeet cannot transcribe Indonesian and the row must not imply it can"
+        );
+
+        let whisper = catalog_entry("whisper-base-q5").expect("whisper-base in the catalog");
+        assert_eq!(whisper.info(false, false).languages, vec!["auto", "en", "id"]);
+
+        // A language the row reports has to be one the setting can hold, in
+        // the spelling the engine is handed, or the row would name a language
+        // that reaches a model as an unknown string.
+        for entry in CATALOG {
+            for name in entry.info(true, true).languages {
+                assert_eq!(
+                    SttLanguage::from_setting(&name).name(),
+                    name.as_str(),
+                    "{} reports {name:?}, which is not a stt_language",
+                    entry.id
+                );
+            }
+        }
+
+        // The download and selection state change nothing about the languages.
+        assert_eq!(parakeet.info(true, true).languages, parakeet.languages());
     }
 
     #[test]

@@ -3,7 +3,10 @@ import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from "react";
 import { getPermissionsStatus } from "../../permissions";
 import type { PermissionKind, PermissionsStatus } from "../../permissions";
 import { invokeTauriAsync, listenTauri } from "../../tauri";
+import CloudIndicator from "../panel/CloudIndicator";
 import { KBD } from "../onboarding/styles";
+import AnchorPicker, { PANEL_ANCHORS } from "./AnchorPicker";
+import type { PanelAnchor } from "./AnchorPicker";
 import { ModelsSection } from "./ModelSetup";
 import {
   AppRow,
@@ -21,6 +24,7 @@ import {
   Tag,
   Toggle,
 } from "./primitives";
+import MemorySection from "./MemorySection";
 
 /** Mirrors the cross-window event name in `App.tsx`. */
 const THEME_EVENT = "ruoxi:theme";
@@ -31,6 +35,12 @@ const ANSWER_LENGTHS = ["short", "normal"] as const;
 type AnswerLength = (typeof ANSWER_LENGTHS)[number];
 const SCOPES = ["window", "fullscreen"] as const;
 type CaptureScope = (typeof SCOPES)[number];
+
+const PANEL_PLACEMENTS = ["near", "fixed", "custom"] as const;
+type PanelPlacement = (typeof PANEL_PLACEMENTS)[number];
+
+const PANEL_OPEN_AS = ["panel", "mini"] as const;
+type PanelOpenAs = (typeof PANEL_OPEN_AS)[number];
 
 /** The four modifiers the backend hotkey parser accepts (`global-hotkey`). */
 type HotkeyModifier = "Cmd" | "Ctrl" | "Alt" | "Shift";
@@ -47,11 +57,17 @@ type Settings = {
   answer_length: AnswerLength;
   theme: Theme;
   default_scope: CaptureScope;
+  panel_placement: PanelPlacement;
+  panel_anchor: PanelAnchor;
+  panel_open_as: PanelOpenAs;
   fullscreen_display_id: number | null;
   ptt_hotkey: string;
+  dismiss_hotkey: string;
   sidecar_command: string;
   sidecar_args: string[];
   ping_interval_secs: number;
+  /** R5 — the Obsidian vault a meeting note is written into; `null` = none. */
+  vault_path: string | null;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -62,11 +78,16 @@ const DEFAULT_SETTINGS: Settings = {
   answer_length: "short",
   theme: "system",
   default_scope: "window",
+  panel_placement: "near",
+  panel_anchor: "tr",
+  panel_open_as: "mini",
   fullscreen_display_id: null,
   ptt_hotkey: "F8",
+  dismiss_hotkey: "Alt+Shift+D",
   sidecar_command: "python3",
   sidecar_args: ["-m", "app.interfaces.sidecar"],
   ping_interval_secs: 5,
+  vault_path: null,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -208,6 +229,125 @@ function hotkeyErrorMessage(error: unknown): string {
   return "That hotkey can't be used — try another.";
 }
 
+function vaultErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim().length > 0) return error;
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
+  return "that path can't be read.";
+}
+
+/**
+ * R5 — the vault row. The shell validates the folder (absolute, exists, is a
+ * directory) and stores the absolute path it resolved, so a wrong path comes
+ * back to this row with the shell's reason instead of landing in
+ * `settings.json` — and the row then shows the path that was actually saved.
+ */
+function VaultRow({
+  vaultPath,
+  onSaved,
+}: {
+  vaultPath: string | null;
+  onSaved: (next: Settings) => void;
+}) {
+  const [draft, setDraft] = useState(vaultPath ?? "");
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ tone: "muted" | "error"; text: string } | null>(null);
+  const inputId = useId();
+
+  useEffect(() => {
+    setDraft(vaultPath ?? "");
+  }, [vaultPath]);
+
+  const commit = async (path: string | null) => {
+    const write = invokeTauriAsync("set_vault_path", { path });
+    if (!write) {
+      setNote({
+        tone: "muted",
+        text: "Choosing a vault needs the desktop app — this preview can't save one.",
+      });
+      return;
+    }
+    setBusy(true);
+    try {
+      const saved = normalizeSettings(await write);
+      onSaved(saved);
+      setDraft(saved.vault_path ?? "");
+      setNote(null);
+    } catch (error) {
+      setNote({ tone: "error", text: `That folder can't hold the notes — ${vaultErrorMessage(error)}` });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      <Row
+        label="Obsidian vault"
+        help="The folder meeting notes are written into. A real folder on this Mac; pasting a path outside your vault would put the notes somewhere you would not look."
+        side={
+          vaultPath ? (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void commit(null)}
+              className={CHANGE_BUTTON}
+            >
+              Clear
+            </button>
+          ) : (
+            <Tag>{busy ? "Checking…" : "Not set"}</Tag>
+          )
+        }
+      />
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={inputId} className="font-ui text-[12px] text-muted-foreground">
+          Vault path
+        </label>
+        <div className="flex flex-wrap gap-2">
+          <input
+            id={inputId}
+            value={draft}
+            spellCheck={false}
+            autoComplete="off"
+            placeholder="/Users/you/Obsidian/Brain"
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !busy && draft.trim().length > 0) void commit(draft.trim());
+            }}
+            className={`min-w-0 flex-1 rounded border border-border bg-card px-3 py-2 font-mono text-[12px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+          />
+          <button
+            type="button"
+            disabled={busy || draft.trim().length === 0}
+            onClick={() => void commit(draft.trim())}
+            className={PRIMARY_BUTTON_SM}
+          >
+            {busy ? "Checking…" : "Use this vault"}
+          </button>
+        </div>
+        {note ? (
+          <p
+            role={note.tone === "error" ? "alert" : undefined}
+            className={`font-ui text-[12px] leading-[1.5] ${
+              note.tone === "error" ? "text-destructive" : "text-muted-foreground"
+            }`}
+          >
+            {note.text}
+          </p>
+        ) : vaultPath ? (
+          <p className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground" title={vaultPath}>
+            {vaultPath}
+          </p>
+        ) : (
+          <p className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
+            No vault yet — a meeting's transcript stays in the capture store and no note is written.
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function normalizeSettings(raw: unknown): Settings {
   if (!raw || typeof raw !== "object") return DEFAULT_SETTINGS;
   const record = raw as Record<string, unknown>;
@@ -224,12 +364,19 @@ function normalizeSettings(raw: unknown): Settings {
     answer_length: pick(ANSWER_LENGTHS, record.answer_length, DEFAULT_SETTINGS.answer_length),
     theme: pick(THEMES, record.theme, DEFAULT_SETTINGS.theme),
     default_scope: pick(SCOPES, record.default_scope, DEFAULT_SETTINGS.default_scope),
+    panel_placement: pick(PANEL_PLACEMENTS, record.panel_placement, DEFAULT_SETTINGS.panel_placement),
+    panel_anchor: pick(PANEL_ANCHORS, record.panel_anchor, DEFAULT_SETTINGS.panel_anchor),
+    panel_open_as: pick(PANEL_OPEN_AS, record.panel_open_as, DEFAULT_SETTINGS.panel_open_as),
     fullscreen_display_id:
       typeof record.fullscreen_display_id === "number" ? record.fullscreen_display_id : null,
     ptt_hotkey:
       typeof record.ptt_hotkey === "string" && record.ptt_hotkey.trim().length > 0
         ? record.ptt_hotkey
         : DEFAULT_SETTINGS.ptt_hotkey,
+    dismiss_hotkey:
+      typeof record.dismiss_hotkey === "string" && record.dismiss_hotkey.trim().length > 0
+        ? record.dismiss_hotkey
+        : DEFAULT_SETTINGS.dismiss_hotkey,
     sidecar_command:
       typeof record.sidecar_command === "string" ? record.sidecar_command : DEFAULT_SETTINGS.sidecar_command,
     sidecar_args: isStringArray(record.sidecar_args) ? record.sidecar_args : DEFAULT_SETTINGS.sidecar_args,
@@ -237,6 +384,10 @@ function normalizeSettings(raw: unknown): Settings {
       typeof record.ping_interval_secs === "number"
         ? record.ping_interval_secs
         : DEFAULT_SETTINGS.ping_interval_secs,
+    vault_path:
+      typeof record.vault_path === "string" && record.vault_path.trim().length > 0
+        ? record.vault_path
+        : null,
   };
 }
 
@@ -308,7 +459,7 @@ function ThemeSwatch({
       type="button"
       aria-pressed={selected}
       onClick={onSelect}
-      className={`flex min-w-0 flex-1 basis-[30%] flex-col items-start gap-1.5 rounded border bg-card p-3 text-left transition-colors duration-200 ${FOCUS_RING} ${
+      className={`flex min-w-0 flex-1 basis-[30%] flex-col items-start gap-1.5 rounded border bg-card p-3 text-left transition-colors duration-[80ms] ${FOCUS_RING} ${
         selected ? "border-primary ring-2 ring-primary" : "border-border hover:border-border-strong"
       }`}
     >
@@ -407,13 +558,7 @@ function OfflineBanner({ offline }: { offline: boolean }) {
             : "Requests may reach the cloud when an answer needs it."}
         </p>
       </div>
-      <span className="inline-flex flex-none items-center gap-1.5 rounded-pill border border-border bg-card px-2.5 py-1 font-ui text-[11px] font-medium text-muted-foreground">
-        <span
-          aria-hidden="true"
-          className={`h-[7px] w-[7px] rounded-pill ${offline ? "bg-muted-foreground" : "bg-success"}`}
-        />
-        {offline ? "Offline" : "Local Only"}
-      </span>
+      <CloudIndicator net={offline ? "local_only" : "online"} />
     </div>
   );
 }
@@ -467,7 +612,7 @@ function ConfirmDeleteDialog({
             spellCheck={false}
             autoComplete="off"
             onChange={(event) => setTyped(event.target.value)}
-            className={`rounded border border-border bg-card px-3 py-2 font-ui text-[13px] text-foreground focus:border-primary ${FOCUS_RING}`}
+            className={`rounded border border-border bg-card px-3 py-2 font-ui text-[13px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
           />
         </div>
         <div className="mt-5 flex justify-end gap-2">
@@ -478,7 +623,7 @@ function ConfirmDeleteDialog({
             type="button"
             disabled={!canDelete}
             onClick={onConfirm}
-            className={`inline-flex h-8 items-center justify-center rounded border border-destructive bg-card px-3 font-ui text-[13px] font-semibold text-destructive transition-colors duration-200 hover:bg-destructive/10 disabled:cursor-default disabled:opacity-50 ${FOCUS_RING}`}
+            className={`inline-flex h-8 items-center justify-center rounded border border-destructive bg-card px-3 font-ui text-[13px] font-semibold text-destructive transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-destructive/10 disabled:cursor-default disabled:opacity-50 ${FOCUS_RING}`}
           >
             Delete all
           </button>
@@ -502,7 +647,10 @@ const PERMISSION_ROWS: { kind: PermissionKind; name: string; help: string }[] = 
   {
     kind: "accessibility",
     name: "Accessibility",
-    help: "Global hotkeys only. Ruòxī never clicks or types.",
+    /* The write path (R2–R7) puts answers back into the captured app, so the
+       row says that instead of the old "hotkeys only" line — the permission's
+       real cost is the one thing this row has to be honest about. */
+    help: "Writes answers back into the app you captured, and global hotkeys.",
   },
 ];
 
@@ -515,8 +663,7 @@ function permissionGranted(kind: PermissionKind, status: PermissionsStatus | nul
 
 function displayCaption(display: Display): string {
   const role = display.primary ? "Primary" : "Secondary";
-  const anchor = display.primary ? " · panel anchor" : "";
-  return `${role} · ${display.width} × ${display.height} · scale ${display.scale}×${anchor}`;
+  return `${role} · ${display.width} × ${display.height}`;
 }
 
 type HotkeyCommitResult = { ok: true } | { ok: false; message: string; tone: "error" | "muted" };
@@ -536,12 +683,20 @@ function HotkeyKeycaps({ caps }: { caps: readonly string[] }) {
   );
 }
 
-function PushToTalkRow({
+function HotkeyRow({
   value,
   onCommit,
+  label,
+  help,
+  prompt,
+  ariaLabel,
 }: {
   value: string;
   onCommit: (accel: string) => Promise<HotkeyCommitResult>;
+  label: string;
+  help: string;
+  prompt: string;
+  ariaLabel: string;
 }) {
   const [recording, setRecording] = useState(false);
   const [captured, setCaptured] = useState<string | null>(null);
@@ -633,7 +788,7 @@ function PushToTalkRow({
         ref={surfaceRef}
         tabIndex={0}
         role="group"
-        aria-label="Press the key you want to hold to talk. Modifiers optional. Escape cancels."
+        aria-label={ariaLabel}
         onKeyDown={onSurfaceKeyDown}
         onKeyUp={onSurfaceKeyUp}
         onBlur={() => setHeld([])}
@@ -642,7 +797,7 @@ function PushToTalkRow({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex min-w-0 flex-col gap-1">
             <span className="font-ui text-[14px] font-semibold leading-[1.4] text-foreground">
-              Press the key you want to hold to talk
+              {prompt}
             </span>
             <span className="font-ui text-[12px] leading-[1.4] text-muted-foreground">
               Modifiers optional · Tab moves on · Esc cancels
@@ -684,8 +839,8 @@ function PushToTalkRow({
   const caps = hotkeyKeycaps(value);
   return (
     <Row
-      label="Push-to-talk hotkey"
-      help="Hold to talk, release to send."
+      label={label}
+      help={help}
       side={
         <>
           {caps.length > 0 ? (
@@ -702,10 +857,21 @@ function PushToTalkRow({
   );
 }
 
-export default function SettingsWindow({ reducedMotion = false }: { reducedMotion?: boolean }) {
-  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+export default function SettingsWindow({
+  reducedMotion = false,
+  initialVaultPath = null,
+}: {
+  reducedMotion?: boolean;
+  /** Dev QA (`?vault=<path>`): the harness has no shell to read settings from,
+   *  so a capture can show the row as it stands once a vault is picked. The app
+   *  never passes this — the shell's `get_settings` does. */
+  initialVaultPath?: string | null;
+}) {
+  const [settings, setSettings] = useState<Settings>(() =>
+    initialVaultPath ? { ...DEFAULT_SETTINGS, vault_path: initialVaultPath } : DEFAULT_SETTINGS,
+  );
   /** Latest settings for event handlers, so writes never race a re-render. */
-  const settingsRef = useRef<Settings>(DEFAULT_SETTINGS);
+  const settingsRef = useRef<Settings>(settings);
   const [stats, setStats] = useState<CaptureStats | null>(null);
   const [displays, setDisplays] = useState<Display[] | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);
@@ -838,6 +1004,38 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
     return { ok: true };
   };
 
+  /* The dismiss key validates through its own command: captures, the PTT
+     key, and mappability. Persisted non-optimistically like push-to-talk. */
+  const commitDismissHotkey = async (accel: string): Promise<HotkeyCommitResult> => {
+    const validation = invokeTauriAsync("validate_dismiss_hotkey", { accel });
+    if (!validation) {
+      return {
+        ok: false,
+        tone: "muted",
+        message: "Saving a hotkey needs the desktop app — this preview can't validate or persist it.",
+      };
+    }
+    try {
+      await validation;
+    } catch (error) {
+      return { ok: false, tone: "error", message: hotkeyErrorMessage(error) };
+    }
+    const next = { ...settingsRef.current, dismiss_hotkey: accel };
+    const write = invokeTauriAsync("set_settings", { settings: next });
+    if (!write) return { ok: false, tone: "muted", message: "Saving a hotkey needs the desktop app." };
+    try {
+      await write;
+    } catch {
+      return {
+        ok: false,
+        tone: "error",
+        message: "Couldn't save that hotkey — your previous shortcut is unchanged.",
+      };
+    }
+    apply(next);
+    return { ok: true };
+  };
+
   const handleDeleteAll = () => {
     setConfirmOpen(false);
     const pending = invokeTauriAsync("capture_delete_all");
@@ -865,10 +1063,11 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
   };
 
   const storeHelp = stats === null ? "Reading the local store…" : storeSummary(stats);
+  const pttHotkey = hotkeyKeycaps(settings.ptt_hotkey).join("");
 
   return (
     <div
-      className={`mx-auto flex w-full max-w-[820px] flex-col gap-5 p-8${reducedMotion ? " reduced-motion rm-halve" : ""}`}
+      className={`mx-auto flex w-full max-w-[820px] flex-col gap-5 p-8${reducedMotion ? " reduced-motion" : ""}`}
     >
       <header className="flex flex-col gap-1">
         <span className="font-mono text-[11px] font-medium uppercase tracking-[0.09em] text-muted-foreground">
@@ -913,7 +1112,7 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
                     <button
                       type="button"
                       onClick={openTimeline}
-                      className={`font-ui text-[13px] font-medium text-muted-foreground underline decoration-border-strong underline-offset-2 transition-colors duration-200 hover:text-foreground ${FOCUS_RING}`}
+                      className={`font-ui text-[13px] font-medium text-muted-foreground underline decoration-border-strong underline-offset-2 transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:text-foreground ${FOCUS_RING}`}
                     >
                       Review captures →
                     </button>
@@ -968,7 +1167,22 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
 
       <Section id="voice" title="Voice and answers">
         <div className="flex flex-col">
-          <PushToTalkRow value={settings.ptt_hotkey} onCommit={commitHotkey} />
+          <HotkeyRow
+            label="Push-to-talk hotkey"
+            help="Hold to talk, release to send."
+            prompt="Press the key you want to hold to talk"
+            ariaLabel="Press the key you want to hold to talk. Modifiers optional. Escape cancels."
+            value={settings.ptt_hotkey}
+            onCommit={commitHotkey}
+          />
+          <HotkeyRow
+            label="Dismiss hotkey"
+            help="Hides the result panel. Esc stays reserved for stopping the read-aloud."
+            prompt="Press the key that should dismiss the panel"
+            ariaLabel="Press the key that should dismiss the panel. Modifiers optional. Escape cancels."
+            value={settings.dismiss_hotkey}
+            onCommit={commitDismissHotkey}
+          />
           <p className="pt-1 font-ui text-[12px] leading-[1.5] text-muted-foreground">
             Applies on the next start.
           </p>
@@ -976,32 +1190,26 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
             label="Read answers aloud"
             help="Esc always stops the audio."
             side={
-              <>
-                <Tag>Coming Soon</Tag>
-                <Toggle
-                  label="Read answers aloud"
-                  on={settings.read_aloud}
-                  onChange={(next) => setField({ read_aloud: next })}
-                />
-              </>
+              <Toggle
+                label="Read answers aloud"
+                on={settings.read_aloud}
+                onChange={(next) => setField({ read_aloud: next })}
+              />
             }
           />
           <Row
             label="Answer length"
             help="Short by default. The panel offers more."
             side={
-              <>
-                <Tag>Coming Soon</Tag>
-                <Segmented
-                  ariaLabel="Answer length"
-                  value={settings.answer_length}
-                  onChange={(next) => setField({ answer_length: next })}
-                  options={[
-                    { value: "short", label: "Short" },
-                    { value: "normal", label: "Normal" },
-                  ]}
-                />
-              </>
+              <Segmented
+                ariaLabel="Answer length"
+                value={settings.answer_length}
+                onChange={(next) => setField({ answer_length: next })}
+                options={[
+                  { value: "short", label: "Short" },
+                  { value: "normal", label: "Normal" },
+                ]}
+              />
             }
           />
         </div>
@@ -1011,6 +1219,16 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
         offline={settings.offline}
         onTurnOffOffline={() => setField({ offline: false })}
       />
+      <MemorySection />
+
+      <Section
+        id="notes"
+        title="Meetings"
+        description="A meeting is transcribed on this Mac. What it writes down goes into your own Obsidian vault."
+      >
+        <VaultRow vaultPath={settings.vault_path} onSaved={apply} />
+      </Section>
+
       <Section id="displays" title="Displays">
         <div className="flex flex-col gap-3">
           <Row
@@ -1052,8 +1270,50 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
         </div>
         <div className="flex flex-col">
           <Row
+            label="Result panel"
+            help="Where the floating panel appears. Near the capture keeps it beside what you pointed at."
+            side={
+              <Segmented
+                ariaLabel="Panel placement"
+                value={settings.panel_placement}
+                onChange={(next) => setField({ panel_placement: next })}
+                options={[
+                  { value: "near", label: "Near the capture" },
+                  { value: "fixed", label: "Fixed position" },
+                  { value: "custom", label: "Where I put it" },
+                ]}
+              />
+            }
+          />
+          {settings.panel_placement === "fixed" ? (
+            <Row
+              label="Fixed corner"
+              help="Where it sits when it is not following a capture."
+              side={<AnchorPicker value={settings.panel_anchor} onChange={(next) => setField({ panel_anchor: next })} />}
+            />
+          ) : settings.panel_placement === "custom" ? (
+            <p className="pt-1 font-ui text-[12px] leading-[1.5] text-muted-foreground">
+              Drag the mini mark anywhere on screen.
+            </p>
+          ) : null}
+          <Row
+            label="Open captures as"
+            help="Captures open as the small mark; click it to read the answer."
+            side={
+              <Segmented
+                ariaLabel="Open captures as"
+                value={settings.panel_open_as}
+                onChange={(next) => setField({ panel_open_as: next })}
+                options={[
+                  { value: "mini", label: "Mini" },
+                  { value: "panel", label: "Panel" },
+                ]}
+              />
+            }
+          />
+          <Row
             label="Default capture scope"
-            help="What a voice ask captures when you do not box anything."
+            help={`What ${pttHotkey} captures when you do not box anything.`}
             side={
               <Segmented
                 ariaLabel="Default capture scope"
@@ -1095,7 +1355,7 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
             />
           </div>
           <p className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
-            Ruòxī follows the system by default.
+            Ruoxi follows the system by default.
           </p>
         </div>
         <div className="flex flex-col">
@@ -1148,7 +1408,7 @@ export default function SettingsWindow({ reducedMotion = false }: { reducedMotio
         />
         <div className="flex min-w-0 flex-1 flex-col gap-2">
           <span className="font-ui text-[17px] font-semibold leading-[1.3] tracking-[-0.01em] text-foreground">
-            Ruòxī 若曦
+            Ruoxi
           </span>
           <p className="font-ui text-[13px] leading-[1.45] text-muted-foreground">
             A menu-bar assistant for macOS and Windows. Open source, MIT.

@@ -1,0 +1,1395 @@
+{
+  "generated_at": "2026-12-07T20:56:34.845Z",
+  "base": "http://localhost:5173",
+  "device_scale_factor": 2,
+  "window_sizes": {
+    "board": {
+      "width": 1440,
+      "height": 1000
+    },
+    "panel": {
+      "width": 424,
+      "height": 480
+    },
+    "mini": {
+      "width": 44,
+      "height": 44
+    },
+    "overlay": {
+      "width": 1440,
+      "height": 900
+    },
+    "onboarding": {
+      "width": 640,
+      "height": 620
+    },
+    "settings": {
+      "width": 900,
+      "height": 700
+    },
+    "timeline": {
+      "width": 980,
+      "height": 760
+    }
+  },
+  "count": 54,
+  "shots": [
+    {
+      "group": "board",
+      "file": "board/00-board.png",
+      "url": "/?",
+      "query": {},
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Review board: menu-bar marks, state sets, template compare",
+      "page": {
+        "w": 1440,
+        "h": 4856
+      },
+      "at": "2026-12-07T20:55:36.880Z"
+    },
+    {
+      "group": "board",
+      "file": "board/01-board-dark.png",
+      "url": "/?",
+      "query": {},
+      "viewport": {
+        "width": 1440,
+        "height": 1000
+      },
+      "colorScheme": "dark",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Review board, night theme",
+      "page": {
+        "w": 1440,
+        "h": 4856
+      },
+      "at": "2026-12-07T20:55:39.253Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/01-idle.png",
+      "url": "/?view=panel&state=idle&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "idle",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"idle\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:40.252Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/02-ask.png",
+      "url": "/?view=panel&state=ask&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "ask",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"ask\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:41.247Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/03-listening.png",
+      "url": "/?view=panel&state=listening&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "listening",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"listening\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:42.239Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/04-transcribing.png",
+      "url": "/?view=panel&state=transcribing&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "transcribing",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"transcribing\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:43.234Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/05-thinking.png",
+      "url": "/?view=panel&state=thinking&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "thinking",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"thinking\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:44.283Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/06-streaming.png",
+      "url": "/?view=panel&state=streaming&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "streaming",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"streaming\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:45.405Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/07-complete.png",
+      "url": "/?view=panel&state=complete&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"complete\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:46.415Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/08-speaking.png",
+      "url": "/?view=panel&state=speaking&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "speaking",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"speaking\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:47.439Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/09-error.png",
+      "url": "/?view=panel&state=error&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "error",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"error\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:48.504Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/10-degraded.png",
+      "url": "/?view=panel&state=degraded&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "degraded",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"degraded\" (local only)",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:49.514Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/101-complete-online.png",
+      "url": "/?view=panel&state=complete&net=online",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "net": "online"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Complete phase, trust chip \"online\"",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:50.588Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/102-complete-local_only.png",
+      "url": "/?view=panel&state=complete&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Complete phase, trust chip \"local_only\"",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:51.604Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/103-complete-offline.png",
+      "url": "/?view=panel&state=complete&net=offline",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "net": "offline"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Complete phase, trust chip \"offline\"",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:52.606Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/201-complete-scope-region.png",
+      "url": "/?view=panel&state=complete&scope=region",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "scope": "region"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Capture context row, scope \"region\"",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:53.632Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/202-complete-scope-window.png",
+      "url": "/?view=panel&state=complete&scope=window",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "scope": "window"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Capture context row, scope \"window\"",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:54.632Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/203-complete-scope-screen.png",
+      "url": "/?view=panel&state=complete&scope=screen",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "scope": "screen"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Capture context row, scope \"screen\"",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:55.709Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/30-mini.png",
+      "url": "/?view=panel&mode=mini&state=complete",
+      "query": {
+        "view": "panel",
+        "mode": "mini",
+        "state": "complete"
+      },
+      "viewport": {
+        "width": 44,
+        "height": 44
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Collapsed 44 px mini mark",
+      "page": {
+        "w": 46,
+        "h": 44
+      },
+      "at": "2026-12-07T20:55:56.788Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/31-mini-thinking.png",
+      "url": "/?view=panel&mode=mini&state=thinking",
+      "query": {
+        "view": "panel",
+        "mode": "mini",
+        "state": "thinking"
+      },
+      "viewport": {
+        "width": 44,
+        "height": 44
+      },
+      "colorScheme": "light",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Mini mark while thinking",
+      "page": {
+        "w": 45,
+        "h": 45
+      },
+      "at": "2026-12-07T20:55:57.786Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/401-complete-night.png",
+      "url": "/?view=panel&state=complete&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "complete",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "dark",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"complete\", night theme",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:58.801Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/402-thinking-night.png",
+      "url": "/?view=panel&state=thinking&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "thinking",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "dark",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"thinking\", night theme",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:55:59.849Z"
+    },
+    {
+      "group": "panel",
+      "file": "panel/403-listening-night.png",
+      "url": "/?view=panel&state=listening&net=local_only",
+      "query": {
+        "view": "panel",
+        "state": "listening",
+        "net": "local_only"
+      },
+      "viewport": {
+        "width": 424,
+        "height": 480
+      },
+      "colorScheme": "dark",
+      "transparent": true,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Panel phase \"listening\", night theme",
+      "page": {
+        "w": 424,
+        "h": 480
+      },
+      "at": "2026-12-07T20:56:00.864Z"
+    },
+    {
+      "group": "overlay",
+      "file": "overlay/00-overlay.png",
+      "url": "/?view=overlay",
+      "query": {
+        "view": "overlay"
+      },
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Region overlay, nothing selected",
+      "page": {
+        "w": 1440,
+        "h": 900
+      },
+      "at": "2026-12-07T20:56:01.883Z"
+    },
+    {
+      "group": "overlay",
+      "file": "overlay/01-overlay-selection.png",
+      "url": "/?view=overlay&sel=260,180,620,340",
+      "query": {
+        "view": "overlay",
+        "sel": "260,180,620,340"
+      },
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Region overlay with a mid-drag selection and live w × h chip",
+      "page": {
+        "w": 1440,
+        "h": 900
+      },
+      "at": "2026-12-07T20:56:02.922Z"
+    },
+    {
+      "group": "overlay",
+      "file": "overlay/02-overlay-selection-night.png",
+      "url": "/?view=overlay&sel=260,180,620,340",
+      "query": {
+        "view": "overlay",
+        "sel": "260,180,620,340"
+      },
+      "viewport": {
+        "width": 1440,
+        "height": 900
+      },
+      "colorScheme": "dark",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Region overlay with selection, night theme",
+      "page": {
+        "w": 1440,
+        "h": 900
+      },
+      "at": "2026-12-07T20:56:04.010Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/01-welcome.png",
+      "url": "/?view=onboarding&step=welcome",
+      "query": {
+        "view": "onboarding",
+        "step": "welcome"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual step \"welcome\" (window)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:05.131Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/card-01-welcome.png",
+      "url": "/?view=onboarding&step=welcome",
+      "query": {
+        "view": "onboarding",
+        "step": "welcome"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": "#root > div",
+      "clicks": [],
+      "note": "Setup ritual step \"welcome\" (card crop, no empty window background)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:06.175Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/02-permissions.png",
+      "url": "/?view=onboarding&step=permissions",
+      "query": {
+        "view": "onboarding",
+        "step": "permissions"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual step \"permissions\" (window)",
+      "page": {
+        "w": 640,
+        "h": 656
+      },
+      "at": "2026-12-07T20:56:07.215Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/card-02-permissions.png",
+      "url": "/?view=onboarding&step=permissions",
+      "query": {
+        "view": "onboarding",
+        "step": "permissions"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": "#root > div",
+      "clicks": [],
+      "note": "Setup ritual step \"permissions\" (card crop, no empty window background)",
+      "page": {
+        "w": 640,
+        "h": 656
+      },
+      "at": "2026-12-07T20:56:08.246Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/03-first-capture.png",
+      "url": "/?view=onboarding&step=first-capture",
+      "query": {
+        "view": "onboarding",
+        "step": "first-capture"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual step \"first-capture\" (window)",
+      "page": {
+        "w": 640,
+        "h": 1008
+      },
+      "at": "2026-12-07T20:56:09.249Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/card-03-first-capture.png",
+      "url": "/?view=onboarding&step=first-capture",
+      "query": {
+        "view": "onboarding",
+        "step": "first-capture"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": "#root > div",
+      "clicks": [],
+      "note": "Setup ritual step \"first-capture\" (card crop, no empty window background)",
+      "page": {
+        "w": 640,
+        "h": 1008
+      },
+      "at": "2026-12-07T20:56:10.275Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/04-preferences.png",
+      "url": "/?view=onboarding&step=preferences",
+      "query": {
+        "view": "onboarding",
+        "step": "preferences"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual step \"preferences\" (window)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:11.275Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/card-04-preferences.png",
+      "url": "/?view=onboarding&step=preferences",
+      "query": {
+        "view": "onboarding",
+        "step": "preferences"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": "#root > div",
+      "clicks": [],
+      "note": "Setup ritual step \"preferences\" (card crop, no empty window background)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:12.305Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/05-models.png",
+      "url": "/?view=onboarding&step=models",
+      "query": {
+        "view": "onboarding",
+        "step": "models"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual step \"models\" (window)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:13.317Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/card-05-models.png",
+      "url": "/?view=onboarding&step=models",
+      "query": {
+        "view": "onboarding",
+        "step": "models"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": "#root > div",
+      "clicks": [],
+      "note": "Setup ritual step \"models\" (card crop, no empty window background)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:14.361Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/06-ready.png",
+      "url": "/?view=onboarding&step=ready",
+      "query": {
+        "view": "onboarding",
+        "step": "ready"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual step \"ready\" (window)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:15.389Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/card-06-ready.png",
+      "url": "/?view=onboarding&step=ready",
+      "query": {
+        "view": "onboarding",
+        "step": "ready"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": "#root > div",
+      "clicks": [],
+      "note": "Setup ritual step \"ready\" (card crop, no empty window background)",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:16.437Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/07-welcome-night.png",
+      "url": "/?view=onboarding&step=welcome",
+      "query": {
+        "view": "onboarding",
+        "step": "welcome"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "dark",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual, welcome, night theme",
+      "page": {
+        "w": 640,
+        "h": 620
+      },
+      "at": "2026-12-07T20:56:17.423Z"
+    },
+    {
+      "group": "onboarding",
+      "file": "onboarding/08-permissions-night.png",
+      "url": "/?view=onboarding&step=permissions",
+      "query": {
+        "view": "onboarding",
+        "step": "permissions"
+      },
+      "viewport": {
+        "width": 640,
+        "height": 620
+      },
+      "colorScheme": "dark",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Setup ritual, permissions, night theme",
+      "page": {
+        "w": 640,
+        "h": 656
+      },
+      "at": "2026-12-07T20:56:18.432Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/00-settings.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Settings window, full scroll length",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:19.602Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/01-settings-night.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "dark",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Settings window, night theme",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:20.739Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/02-section-privacy.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": "#privacy",
+      "clip": null,
+      "clicks": [],
+      "note": "Settings section \"privacy\"",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:21.922Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/03-section-voice.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": "#voice",
+      "clip": null,
+      "clicks": [],
+      "note": "Settings section \"voice\"",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:23.101Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/04-section-displays.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": "#displays",
+      "clip": null,
+      "clicks": [],
+      "note": "Settings section \"displays\"",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:24.288Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/05-section-appearance.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": "#appearance",
+      "clip": null,
+      "clicks": [],
+      "note": "Settings section \"appearance\"",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:25.465Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/06-section-access.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": "#access",
+      "clip": null,
+      "clicks": [],
+      "note": "Settings section \"access\"",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:26.651Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/07-section-about.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": "#about",
+      "clip": null,
+      "clicks": [],
+      "note": "Settings section \"about\"",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:27.823Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/08-section-memory.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": "#memory",
+      "clip": null,
+      "clicks": [],
+      "note": "Settings section \"memory\"",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:28.994Z"
+    },
+    {
+      "group": "settings",
+      "file": "settings/20-dialog-delete-all.png",
+      "url": "/?view=settings",
+      "query": {
+        "view": "settings"
+      },
+      "viewport": {
+        "width": 900,
+        "height": 700
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [
+        "Delete all…"
+      ],
+      "note": "Confirm dialog behind the Local store row",
+      "page": {
+        "w": 900,
+        "h": 3362
+      },
+      "at": "2026-12-07T20:56:30.367Z"
+    },
+    {
+      "group": "timeline",
+      "file": "timeline/00-timeline-demo.png",
+      "url": "/?view=timeline&demo=1",
+      "query": {
+        "view": "timeline",
+        "demo": "1"
+      },
+      "viewport": {
+        "width": 980,
+        "height": 760
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Timeline with labelled sample rows (demo mode)",
+      "page": {
+        "w": 980,
+        "h": 1404
+      },
+      "at": "2026-12-07T20:56:31.439Z"
+    },
+    {
+      "group": "timeline",
+      "file": "timeline/01-timeline-demo-night.png",
+      "url": "/?view=timeline&demo=1",
+      "query": {
+        "view": "timeline",
+        "demo": "1"
+      },
+      "viewport": {
+        "width": 980,
+        "height": 760
+      },
+      "colorScheme": "dark",
+      "transparent": false,
+      "fullPage": true,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Timeline, sample rows, night theme",
+      "page": {
+        "w": 980,
+        "h": 1404
+      },
+      "at": "2026-12-07T20:56:32.507Z"
+    },
+    {
+      "group": "timeline",
+      "file": "timeline/02-timeline-empty.png",
+      "url": "/?view=timeline",
+      "query": {
+        "view": "timeline"
+      },
+      "viewport": {
+        "width": 980,
+        "height": 760
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [],
+      "note": "Timeline outside the app — the honest no-store state",
+      "page": {
+        "w": 980,
+        "h": 760
+      },
+      "at": "2026-12-07T20:56:33.505Z"
+    },
+    {
+      "group": "timeline",
+      "file": "timeline/03-timeline-dialog-delete-all.png",
+      "url": "/?view=timeline&demo=1",
+      "query": {
+        "view": "timeline",
+        "demo": "1"
+      },
+      "viewport": {
+        "width": 980,
+        "height": 760
+      },
+      "colorScheme": "light",
+      "transparent": false,
+      "fullPage": false,
+      "element": null,
+      "clip": null,
+      "clicks": [
+        "Delete all captures…"
+      ],
+      "note": "Timeline 'Delete everything' confirm dialog",
+      "page": {
+        "w": 980,
+        "h": 1404
+      },
+      "at": "2026-12-07T20:56:34.824Z"
+    }
+  ]
+}

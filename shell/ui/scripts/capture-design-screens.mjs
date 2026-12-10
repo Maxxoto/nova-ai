@@ -1,0 +1,570 @@
+#!/usr/bin/env node
+/**
+ * Capture a PRD's evidence image from the shipping UI.
+ *
+ *   pnpm --dir shell/ui dev                                    # one process
+ *   node shell/ui/scripts/capture-design-screens.mjs \
+ *     --only meeting --out docs/evidence/2026-12-10/meeting-secretary
+ *
+ * `LOOP.md` *Visual evidence* is the rule this serves: a requirement the user
+ * can see is proven by the image, not by a sentence about one. The pages are the
+ * real Vite build — the same components the shell loads — driven through the
+ * dev-QA query parameters `App.tsx` already reads (`?view=`, `?state=`,
+ * `?meeting=`, `?vault=`). Nothing here is a mock of the UI.
+ *
+ * Groups (`--only`), one file each:
+ *   meeting → ui-meeting-indicator.png — the panel recording a call in the dawn
+ *             theme and in the night theme, beside the Settings row that picks
+ *             the Obsidian vault (`docs/prd/meeting-secretary.md`, R9).
+ *   notice  → ui-meeting-notice.png — the meeting prompt and the running
+ *             indicator, each in the dawn theme and in the night theme
+ *             (`docs/prd/notice-a-meeting.md`, R7).
+ *   timeline → ui-timeline.png — the timeline past its first page: the count
+ *             line before and after the older rows are read, beside a day
+ *             older than the newest thousand (`docs/prd/reach-the-older-captures.md`,
+ *             R4). The browser has no Rust store behind the window, so the
+ *             group seeds one through the same `__TAURI_INTERNALS__.invoke`
+ *             boundary the e2e harness stubs; the view and its paging are the
+ *             shipping ones.
+ *   language → ui-language-row.png — the Settings speech-to-text row: the
+ *             language a transcript is taken in, the English-only mark on
+ *             Parakeet before it is picked, and the refusal when the pinned
+ *             language and the selected model disagree
+ *             (`docs/prd/transcribe-my-language.md`, R6). The browser has no
+ *             shell behind the window, so the group seeds `stt_catalog` and
+ *             `get_settings` through the same invoke boundary; the row and its
+ *             words are the shipping `SttRow`.
+ *
+ * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
+ * dependency) so the PRD embeds a single image, and the panel's clock is frozen
+ * at a fixed instant so the capture does not race the wall clock.
+ */
+import { mkdirSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
+
+import { Resvg } from "@resvg/resvg-js";
+import { chromium } from "@playwright/test";
+
+const PANEL_SIZE = { width: 480, height: 640 };
+const SETTINGS_SIZE = { width: 980, height: 900 };
+const BACKGROUND = "#e8e2d6";
+const PAD = 28;
+const GAP = 22;
+
+/** A fixed meeting clock: started 14 min 5 s before the shot is taken. */
+const MEETING_STARTED_MS = 1_767_000_000_000;
+const MEETING_AT_MS = MEETING_STARTED_MS + (14 * 60 + 5) * 1000;
+
+/* The notice windows are sized to their card and their pill — `PROMPT_W`/`PROMPT_H`
+   and `INDICATOR_W`/`INDICATOR_H` in `shell/src-tauri/src/meeting_notice.rs` — so the
+   shot's viewport is the window the shell would raise, not a wider one that would
+   leave the card stretched. */
+const PROMPT_SIZE = { width: 340, height: 148 };
+const PILL_SIZE = { width: 320, height: 52 };
+const PROMPT_TITLE = "Meet with Andi";
+const PROMPT_RULE = "Google Meet";
+
+function parseArgs(argv) {
+  const args = { only: null, out: null, baseUrl: "http://localhost:5173" };
+  for (let i = 0; i < argv.length; i += 1) {
+    const flag = argv[i];
+    const next = argv[i + 1];
+    if (flag === "--only") args.only = next;
+    else if (flag === "--out") args.out = next;
+    else if (flag === "--base-url") args.baseUrl = next;
+    else if (flag === "--help" || flag === "-h") {
+      process.stdout.write("usage: capture-design-screens.mjs --only <group> --out <dir> [--base-url <url>]\n");
+      process.exit(0);
+    } else {
+      process.stderr.write(`capture: unknown argument '${flag}'\n`);
+      process.exit(2);
+    }
+    i += 1;
+  }
+  if (!args.only || !args.out) {
+    process.stderr.write("capture: --only <group> and --out <dir> are required\n");
+    process.exit(2);
+  }
+  return args;
+}
+
+function url(base, query) {
+  return `${base.replace(/\/$/, "")}/?${new URLSearchParams(query).toString()}`;
+}
+
+/** One element of one page, at 2x, with the dev-QA selection applied. */
+async function shot(browser, { baseUrl, query, selector, colorScheme, size, transparent = false }) {
+  const page = await browser.newPage({
+    viewport: size,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  try {
+    const response = await page.goto(url(baseUrl, query), { waitUntil: "networkidle" });
+    if (!response || !response.ok()) {
+      throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+    }
+    const target = page.locator(selector).first();
+    await target.waitFor({ state: "visible", timeout: 15_000 });
+    /* The panel rises in over 200 ms and the fonts settle after it; a shot taken
+       before that is a blur, not the UI. */
+    await page.waitForTimeout(400);
+    /* The notice windows paint no page of their own — in the app they are
+       transparent windows over the desktop. Without `omitBackground` a dark
+       shot keeps the browser's own dark canvas and the tile arrives as a black
+       rectangle instead of the card the user would see. */
+    return await target.screenshot({ omitBackground: transparent });
+  } finally {
+    await page.close();
+  }
+}
+
+function base64(png) {
+  return png.toString("base64");
+}
+
+/** Stack the tiles into one image: the panels side by side, the row beneath. */
+function compose({ top, bottom }) {
+  return composeRows(bottom ? [top, [bottom]] : [top]);
+}
+
+/** One image from rows of tiles: each row side by side, rows centred and stacked. */
+function composeRows(rows) {
+  const rowWidths = rows.map((row) =>
+    row.reduce((sum, png, index) => sum + readWidth(png) + (index === 0 ? 0 : GAP), 0),
+  );
+  const rowHeights = rows.map((row) => Math.max(...row.map(readHeight)));
+  const contentWidth = Math.max(...rowWidths);
+  const width = contentWidth + PAD * 2;
+  const height = PAD * 2 + rowHeights.reduce((sum, row) => sum + row, 0) + GAP * (rows.length - 1);
+
+  const images = [];
+  let y = PAD;
+  rows.forEach((row, index) => {
+    let x = PAD + Math.round((contentWidth - rowWidths[index]) / 2);
+    for (const png of row) {
+      images.push({
+        png,
+        x,
+        y: y + Math.round((rowHeights[index] - readHeight(png)) / 2),
+        w: readWidth(png),
+        h: readHeight(png),
+      });
+      x += readWidth(png) + GAP;
+    }
+    y += rowHeights[index] + GAP;
+  });
+
+  const tiles = images
+    .map(
+      (tile) =>
+        `<image x="${tile.x}" y="${tile.y}" width="${tile.w}" height="${tile.h}" ` +
+        `href="data:image/png;base64,${base64(tile.png)}"/>`,
+    )
+    .join("\n  ");
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" ` +
+    `viewBox="0 0 ${width} ${height}">\n  ` +
+    `<rect width="${width}" height="${height}" fill="${BACKGROUND}"/>\n  ${tiles}\n</svg>`;
+
+  return new Resvg(svg, { fitTo: { mode: "original" } }).render().asPng();
+}
+
+/** PNG width/height, read from the IHDR chunk — no image library needed. */
+function readWidth(png) {
+  return png.readUInt32BE(16);
+}
+
+function readHeight(png) {
+  return png.readUInt32BE(20);
+}
+
+/* ── the timeline, seeded past one page ──
+   In the app the window asks the Rust store for each page; in the browser there
+   is no store, so the group seeds one through the same invoke boundary the e2e
+   harness stubs (`shell/ui/e2e/timeline.spec.ts`). Only the rows are supplied —
+   the view, the paging and the count line are the shipping components. */
+const TIMELINE_SIZE = { width: 1040, height: 760 };
+/** `LOAD_LIMIT` in `TimelineView.tsx`: the page the window asks for. */
+const TIMELINE_PAGE = 1000;
+const TIMELINE_TOTAL = TIMELINE_PAGE + 10;
+/** Fixed clock, so a day header never depends on the day the capture runs. The
+ *  phase puts a local midnight between `cap-999` and `cap-1000`, so the day
+ *  older than the first page starts at `cap-1000` and its header is what the
+ *  scrolled shot shows above rows the second page brought in. */
+const TIMELINE_ANCHOR = Date.UTC(2026, 11, 7, 15, 30, 0);
+
+/** A store of `count` rows, newest first, one capture every ten minutes. */
+function timelineStore(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    capture_id: `cap-${index}`,
+    ts_ms: TIMELINE_ANCHOR - index * 600_000,
+    scope: "region",
+    app: "Safari",
+    window_title: `Capture ${index}`,
+    w_px: 800,
+    h_px: 600,
+    scale: 2,
+    bytes: 120_000,
+  }));
+}
+
+/** The timeline window at 2x, answering `timeline_list` from a seeded store. */
+async function openTimeline(browser, { baseUrl, rows }) {
+  const page = await browser.newPage({
+    viewport: TIMELINE_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ rows }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd, args) => {
+          if (cmd === "timeline_list") {
+            const filter = (args && args.filter) || {};
+            const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
+            const offset = typeof filter.offset === "number" ? filter.offset : 0;
+            return rows.slice(offset, offset + limit);
+          }
+          if (cmd === "capture_store_stats") {
+            return {
+              count: rows.length,
+              bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+              oldest_ms: rows.length > 0 ? rows[rows.length - 1].ts_ms : null,
+            };
+          }
+          return null;
+        },
+      };
+    },
+    { rows },
+  );
+  const response = await page.goto(url(baseUrl, { view: "timeline" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  return page;
+}
+
+/* ── the speech-to-text language row ──
+   In the app the shell answers `stt_catalog` and `get_settings`; in the browser
+   there is no shell, so the group seeds those two commands through the same
+   `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs
+   (`shell/ui/e2e/timeline.spec.ts`). The catalog rows and the saved
+   `stt_language` are the only supplied values — the language tag, the
+   English-only mark and the refusal sentence are the shipping `SttRow`. */
+const LANGUAGE_MODELS = [
+  {
+    id: "whisper-base-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Base",
+    file: "ggml-base-q5_1.bin",
+    size_bytes: 59_707_625,
+    zh: "marginal",
+    note: "RFC-0004 default for M1 bring-up",
+    languages: ["auto", "en", "id"],
+    downloaded: true,
+  },
+  {
+    id: "whisper-small-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Small",
+    file: "ggml-small-q5_1.bin",
+    size_bytes: 190_085_487,
+    zh: "decent",
+    note: "quality option; larger RAM envelope",
+    languages: ["auto", "en", "id"],
+    downloaded: false,
+  },
+  {
+    id: "parakeet-tdt-0.6b",
+    kind: "stt",
+    family: "parakeet",
+    name: "Parakeet 0.6B",
+    file: "ggml-parakeet-tdt-0.6b-v2-q5_0.bin",
+    size_bytes: 474_677_421,
+    zh: "none",
+    note: "English only; fastest on Apple silicon",
+    languages: ["auto", "en"],
+    downloaded: true,
+  },
+];
+
+/** Settings → Models with `selected` speech-to-text model and a pinned language. */
+async function openModels(browser, { baseUrl, language, selected, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ language, selected, models }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "stt_catalog") {
+            return models.map((model) => ({ ...model, selected: model.id === selected }));
+          }
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              stt: { language },
+              tts: { engine: "system", voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_list_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { language, selected, models: LANGUAGE_MODELS },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  /* The first row of Settings → Models is the speech-to-text row; the rows
+     beneath it (voice, rate, model endpoint) are the same card, not the claim. */
+  const row = page.locator("#models div.flex.items-start.justify-between").first();
+  await row.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await row.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+const GROUPS = {
+  async meeting(browser, baseUrl) {
+    /* The theme is the page's own `prefers-color-scheme` branch — the same one
+       a person's Mac drives — so the night tile needs no query parameter. */
+    const panelQuery = {
+      view: "panel",
+      state: "idle",
+      meeting: "Meet with Andi",
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    };
+
+    const dawn = await shot(browser, {
+      baseUrl,
+      query: panelQuery,
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    const night = await shot(browser, {
+      baseUrl,
+      query: panelQuery,
+      selector: ".panel-surface",
+      colorScheme: "dark",
+      size: PANEL_SIZE,
+    });
+    const vault = await shot(browser, {
+      baseUrl,
+      query: {
+        view: "settings",
+        vault: "/Users/maxxoto/Documents/Obsidian/Notes",
+      },
+      selector: "#notes",
+      colorScheme: "light",
+      size: SETTINGS_SIZE,
+    });
+
+    return [{ name: "ui-meeting-indicator.png", png: compose({ top: [dawn, night], bottom: vault }) }];
+  },
+
+  /** The band's sources (R5 of `docs/prd/capture-system-audio.md`): the meeting
+   *  that hears both sides of the call, and the same meeting with the tap
+   *  refused — no Screen Recording grant, so only the microphone is heard. */
+  async "system-audio"(browser, baseUrl) {
+    const panel = (sources) => ({
+      view: "panel",
+      state: "idle",
+      meeting: "Meet with Andi",
+      meeting_sources: sources,
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    });
+
+    const both = await shot(browser, {
+      baseUrl,
+      query: panel("both"),
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    const microphoneOnly = await shot(browser, {
+      baseUrl,
+      query: panel("mic"),
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    return [
+      { name: "ui-meeting-system-audio.png", png: compose({ top: [both] }) },
+      { name: "ui-meeting-microphone-only.png", png: compose({ top: [microphoneOnly] }) },
+    ];
+  },
+
+  /** The timeline holding captures older than its first page
+   *  (`docs/prd/reach-the-older-captures.md`, R4). The render window mounts
+   *  sixty cards at a time by design, so the group walks it to the end of the
+   *  loaded page first — that is where the control that reads the older rows
+   *  lives, and it is what a person scrolling the list would do. */
+  async timeline(browser, baseUrl) {
+    const page = await openTimeline(browser, { baseUrl, rows: timelineStore(TIMELINE_TOTAL) });
+    try {
+      await page.getByText("cap-0", { exact: true }).waitFor({ state: "visible", timeout: 15_000 });
+      const counts = page.locator("section", { hasText: "Captures by scope" }).first();
+
+      const more = page.getByRole("button", { name: /^Show \d+ more of \d+$/ });
+      for (let click = 0; click < 40; click += 1) {
+        if ((await more.count()) === 0) break;
+        await more.click();
+      }
+
+      /* Before: the line names the rows still on disk and the control that
+         reads them. After: the same line says the count covers every capture. */
+      const before = await counts.screenshot();
+      await page
+        .getByRole("button", { name: `Load ${TIMELINE_TOTAL - TIMELINE_PAGE} older captures` })
+        .click();
+      await page
+        .getByText(`Counts cover every one of your ${TIMELINE_TOTAL} captures.`)
+        .waitFor({ state: "visible", timeout: 15_000 });
+      const after = await counts.screenshot();
+
+      /* Scrolled past the first page: a day header older than the newest
+         thousand, with the rows the second page brought in under it. */
+      const oldest = page.locator("section", { hasText: `cap-${TIMELINE_TOTAL - 1}` }).first();
+      await oldest.locator("h2").first().evaluate((element) => element.scrollIntoView({ block: "start" }));
+      /* Park the pointer off the list: a card left under the last click keeps
+         its hover ring and reads as a selection the shot is making. */
+      await page.mouse.move(1, 1);
+      await page.waitForTimeout(300);
+      const older = await page.screenshot();
+
+      return [{ name: "ui-timeline.png", png: composeRows([[before, after], [older]]) }];
+    } finally {
+      await page.close();
+    }
+  },
+
+  async notice(browser, baseUrl) {
+    /* The prompt the shell raises on a match, and the pill a running meeting
+       keeps on screen. Both come from the shell in the app; the query only
+       supplies what the window would read, through `App.tsx`'s own dev-QA
+       parameters, so the shot is the shipping component and not a mock. */
+    const promptQuery = { view: "meeting-prompt", title: PROMPT_TITLE, rule: PROMPT_RULE };
+    const pillQuery = {
+      view: "meeting-indicator",
+      title: PROMPT_TITLE,
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    };
+
+    const prompt = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query: promptQuery,
+        selector: ".meeting-prompt-shell",
+        colorScheme,
+        size: PROMPT_SIZE,
+        transparent: true,
+      });
+    const pill = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query: pillQuery,
+        selector: ".meeting-indicator-shell",
+        colorScheme,
+        size: PILL_SIZE,
+        transparent: true,
+      });
+
+    const [promptDawn, pillDawn, promptNight, pillNight] = await Promise.all([
+      prompt("light"),
+      pill("light"),
+      prompt("dark"),
+      pill("dark"),
+    ]);
+
+    /* The dawn row above the night row: the same two windows, so a reviewer
+       reads the offer and the running state in the theme their Mac picks. */
+    return [
+      { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
+    ];
+  },
+
+  /** The language a transcript is taken in (R6 of `docs/prd/transcribe-my-language.md`):
+   *  a Whisper model pinned to Indonesian, then Parakeet pinned to the same language —
+   *  English only, and refused in the shell's own words — then that same refusal in
+   *  the night theme. */
+  async language(browser, baseUrl) {
+    const [whisper, parakeet, parakeetNight] = await Promise.all([
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "whisper-base-q5",
+        colorScheme: "light",
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "parakeet-tdt-0.6b",
+        colorScheme: "light",
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "parakeet-tdt-0.6b",
+        colorScheme: "dark",
+      }),
+    ]);
+
+    return [
+      { name: "ui-language-row.png", png: composeRows([[whisper], [parakeet], [parakeetNight]]) },
+    ];
+  },
+};
+
+async function main() {
+  const args = parseArgs(process.argv.slice(2));
+  const group = GROUPS[args.only];
+  if (!group) {
+    process.stderr.write(`capture: no group named '${args.only}' (have: ${Object.keys(GROUPS).join(", ")})\n`);
+    process.exit(2);
+  }
+
+  const out = resolve(args.out);
+  mkdirSync(out, { recursive: true });
+
+  const browser = await chromium.launch();
+  try {
+    const files = await group(browser, args.baseUrl);
+    for (const file of files) {
+      const path = resolve(out, file.name);
+      writeFileSync(path, file.png);
+      process.stdout.write(`${path} (${readWidth(file.png)}x${readHeight(file.png)})\n`);
+    }
+  } finally {
+    await browser.close();
+  }
+}
+
+await main();

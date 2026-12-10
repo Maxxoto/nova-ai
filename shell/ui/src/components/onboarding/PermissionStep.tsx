@@ -80,7 +80,7 @@ function PermissionCard({
 
   return (
     <div
-      className={`flex items-start gap-3 rounded-md border bg-card p-3.5 transition-colors duration-200 ${
+      className={`flex items-start gap-3 rounded-md border bg-card p-3.5 transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] ${
         granted ? "border-success" : "border-border"
       }`}
     >
@@ -129,7 +129,7 @@ export default function PermissionStep({ status, pendingKind, onRequest }: Permi
   const micUnreadable = status.microphone === "unknown";
   const counter = `${grantedCount} of 3 granted.${
     micUnreadable
-      ? " macOS doesn't report the microphone's status to Ruòxī — grant it in System Settings for voice."
+      ? " macOS doesn't report the microphone's status to Ruoxi — grant it in System Settings for voice."
       : ""
   }`;
 

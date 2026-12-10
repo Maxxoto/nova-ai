@@ -1,0 +1,140 @@
+---
+feature: research-assistant
+branch: feat/research-assistant
+base: stage
+surface: sidecar
+visual: true
+order: 140
+depends: []
+---
+
+# Research assistant
+
+- **Owner:** Maxxoto
+- **Status:** Ready
+- **Refs:** `src/app/interfaces/sidecar/server.py:230` (`_MAX_TOOL_STEPS = 3` — the
+  desktop ask gets three tool calls, full stop) · `:394-397` (`WebSearchTool` and
+  `WebFetchTool` are registered only when not offline) · `:776-785`
+  (`run_tool_loop(..., max_iterations=self._MAX_TOOL_STEPS)`) ·
+  `src/app/infrastructure/tools/web.py:46-52`, `:79` (the search key is read from
+  `BRAVE_API_KEY` in the process environment and the tool answers "Error: Brave
+  Search API key not configured") · `src/app/application/services/tool_loop.py:47`
+  (default `max_iterations = 10`) · RFC-0007:51 (the three-step ceiling) ·
+  `shell/src-tauri/src/llm.rs` (the pattern for a Keychain-held credential)
+
+## 1. Problem
+
+The desktop app cannot research. Two separate ceilings, and both are hard:
+
+**Three steps.** The sidecar's ask path runs the tool loop with
+`max_iterations=self._MAX_TOOL_STEPS` and that constant is `3`
+(`server.py:230`, `:776-785`; RFC-0007:51 makes it a budget, not a default). Three
+calls is one search plus two fetches — enough to answer "what is X", not enough to
+answer "compare X and Y and tell me what changed this year", which needs a plan
+and several sources.
+
+**No key.** Web search is registered only when the answer is not offline, and it
+authenticates from the process environment:
+
+```
+$ grep -rn "BRAVE_API_KEY" --include=*.rs --include=*.py shell/src-tauri/src src | head
+src/app/main.py:106:        brave_api_key = os.getenv("BRAVE_API_KEY")
+src/app/interfaces/cli/app.py:107:    brave_api_key = os.getenv("BRAVE_API_KEY")
+src/app/infrastructure/tools/web.py:79:            return "Error: Brave Search API key not configured…"
+```
+
+Nothing in the shell reads it, no Settings row sets it, and no Keychain entry
+holds it — the app has a Keychain path for the model key (`llm.rs`) and none for
+search. Launched from the menu bar, `web_search` can only answer that it is not
+configured.
+
+Cost: the user with a real question leaves to a browser and a search engine, and
+the answer that comes back has no provenance — the one thing this product
+otherwise refuses to ship.
+
+## 2. Solution
+
+A research job, distinct from an ask: the user states a question, the sidecar
+plans sub-questions, searches, fetches the pages that matter, and returns one
+cited brief — Summary, Findings (each with its source), Sources — with progress
+streamed into the panel and Esc aborting it. The job has its own step budget,
+declared and shown, and it is the only path that may exceed the ask's three steps.
+The search key becomes a Settings value held in the Keychain, the way the model
+key already is.
+
+The brief is saved where answers already go — memory, with the sources as
+provenance — and, when a vault is configured, written as a markdown file
+(`meeting-secretary` owns the vault path; this PRD reads it).
+
+| Rejected | Reason |
+| --- | --- |
+| Raise `_MAX_TOOL_STEPS` for every ask | Three steps is a latency budget for a panel answer that appears beside your work. A research job is a different product surface: it runs for a minute and shows progress. Two budgets, not one raised ceiling. |
+| Let the model decide when to stop | Unbounded cost per keystroke, and an aborted job would have spent the budget. A declared cap with a visible step counter is reviewable; "the model stopped" is not. |
+| Do the research in the shell (Rust) | The tools, the loop and the citation guard are all in the sidecar; a second implementation in Rust would duplicate the guard and drift from it. |
+| Ship a search provider abstraction on day one | One provider is enough to prove the job; `WebSearchTool` is already a `Tool` subclass, so a second provider is a new class, not a refactor. |
+| Scrape with the fetch tool only | `web_fetch` needs a URL to fetch; without search there is nothing to fetch. |
+
+## 3. Requirements
+
+- [ ] R1 — When the user saves a search key in Settings, it shall be held in the
+  Keychain beside the model key and passed to the sidecar for the process
+  lifetime, and `web_search` shall work without any environment variable being
+  set when the app is launched from the menu bar.
+  - Serves: "web_search can only answer that it is not configured".
+  - Gate: `cd shell/src-tauri && cargo test --lib search_key_round_trips_through_the_keychain` → `1 passed`
+- [ ] R2 — When a research job runs, it shall use its own declared step budget
+  (default 12) and report every step, while a normal ask keeps `_MAX_TOOL_STEPS = 3`.
+  - Serves: three calls is not a research budget.
+  - Gate: `uv run pytest -q tests/unit/test_research.py -k research_budget_is_separate_from_the_ask_budget` → `1 passed`
+- [ ] R3 — When a research job starts, it shall write the sub-questions it intends
+  to answer before its first search, and the brief shall answer them in order.
+  - Serves: three steps means no plan, and no plan means one narrow source.
+  - Gate: `uv run pytest -q tests/unit/test_research.py -k plans_sub_questions_before_searching` → `1 passed`
+- [ ] R4 — When a page is fetched, the fetcher shall refuse any scheme other than
+  `http(s)`, refuse a private address, and cap the bytes it reads per source.
+  - Serves: a research job that follows whatever it is told to.
+  - Gate: `uv run pytest -q tests/unit/test_research.py -k fetch_refuses_non_http_and_private_hosts` → `1 passed`
+- [ ] R5 — When the brief is emitted, every finding shall cite a URL that the job
+  actually fetched, and a fact with no fetched source shall be dropped rather than
+  emitted uncited.
+  - Serves: the answer with no provenance.
+  - Gate: `uv run pytest -q tests/unit/test_research.py -k every_finding_cites_a_fetched_url` → `1 passed`
+- [ ] R6 — While the job runs, the panel shall show the current step and its tool;
+  Esc shall abort it, and an aborted job shall keep the findings it already had.
+  - Serves: a minute of nothing happening, then a wall of text.
+  - Gate: `cd shell/src-tauri && cargo test --lib research_steps_reach_the_panel_and_abort_keeps_findings` → `1 passed`
+- [ ] R7 — When a brief is saved, it shall land in memory with its sources as
+  provenance, and — when a vault is configured — as one markdown file, never
+  overwriting an existing note.
+  - Serves: research that has to be re-done because it was never written down.
+  - Gate: `uv run pytest -q tests/unit/test_research.py -k brief_is_saved_with_its_sources` → `1 passed`
+- [ ] R8 — The PRD shall show a running research job and the finished brief.
+  - Serves: a review of a visible change nobody can see.
+  - Gate: `test -s docs/evidence/2026-12-10/research-assistant/ui-research-brief.png` → exit 0
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate:
+`bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS`. R1 and R6
+touch Rust and name their own `cargo test --lib` command above.
+
+## 4. Visual
+
+![A research job's progress in the panel and the cited brief it produced](docs/evidence/2026-12-10/research-assistant/ui-research-brief.png)
+
+The panel mid-job ("Step 5 of 12 — web_fetch") and the finished brief with its
+Sources list. Captured from the shipping app once R6 and R5 land.
+
+## 5. Out of scope
+
+- Screen-aware research: this job reads the web, not the screen. What the user is
+  looking at arrives with `live-companion`, and joining the two is a later PRD.
+- Paywalled, authenticated or bot-protected sources; the job refuses and says so.
+- A search-provider abstraction, a result cache, or provider choice in Settings.
+- Continuous background monitoring of a topic (no alerts, no digests).
+- Multi-user sharing or sync of briefs.
+
+## 6. History
+
+- 2026-12-10 — PRD written. The first PRD in this line whose work is in the brain
+  rather than the shell.

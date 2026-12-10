@@ -18,16 +18,21 @@ import type { CaptureRow, CaptureStats } from "./format";
 
 /* ── wire commands (backend contract; every call is guarded by tauri.ts) ── */
 const LOAD_LIMIT = 1000;
-const THUMB_LIMIT = 40;
+/* Only the newest few cards get pixels; each one is a multi-megabyte PNG the
+   backend has to decode, so a burst of forty used to stall the window. */
+const THUMB_LIMIT = 12;
 const THUMB_MAX_PX = 480;
+/* Cards mounted at once. A thousand captures in the DOM took seconds to lay
+   out; the rest arrive on request. */
+const RENDER_STEP = 60;
 
 /** Focus-visible ring per DESIGN.md — 2px primary, offset 2. */
 const FOCUS_RING =
   "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
-const SECONDARY_BUTTON = `inline-flex h-8 items-center justify-center whitespace-nowrap rounded border border-border bg-card px-3 font-ui text-[13px] font-semibold text-foreground transition-colors duration-200 hover:bg-muted ${FOCUS_RING}`;
-const GHOST_BUTTON_SM = `inline-flex h-8 items-center justify-center rounded px-3 font-ui text-[13px] font-semibold text-muted-foreground transition-colors duration-200 hover:bg-muted hover:text-foreground ${FOCUS_RING}`;
-const DANGER_BUTTON = `inline-flex h-8 items-center justify-center rounded border border-destructive bg-card px-3 font-ui text-[13px] font-semibold text-destructive transition-colors duration-200 hover:bg-destructive/10 disabled:cursor-default disabled:border-border disabled:text-muted-foreground disabled:opacity-70 ${FOCUS_RING}`;
+const SECONDARY_BUTTON = `inline-flex h-8 items-center justify-center whitespace-nowrap rounded border border-border bg-card px-3 font-ui text-[13px] font-semibold text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-muted ${FOCUS_RING}`;
+const GHOST_BUTTON_SM = `inline-flex h-8 items-center justify-center rounded px-3 font-ui text-[13px] font-semibold text-muted-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-muted hover:text-foreground ${FOCUS_RING}`;
+const DANGER_BUTTON = `inline-flex h-8 items-center justify-center rounded border border-destructive bg-card px-3 font-ui text-[13px] font-semibold text-destructive transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-destructive/10 disabled:cursor-default disabled:border-border disabled:text-muted-foreground disabled:opacity-70 ${FOCUS_RING}`;
 const CARD_BUTTON = `${SECONDARY_BUTTON} hover:border-primary`;
 
 type Mode = "loading" | "ready" | "demo" | "fallback" | "error";
@@ -62,14 +67,23 @@ function StatsRow({
   stats,
   rows,
   sample,
+  paging,
+  onLoadOlder,
 }: {
   stats: CaptureStats | null;
   rows: CaptureRow[];
   sample: boolean;
+  paging: boolean;
+  onLoadOlder: () => void;
 }) {
   const loaded = rows.length;
   const total = stats?.count ?? loaded;
-  const truncated = stats !== null && stats.count > loaded;
+  /* What the store holds that the window has not read yet. The count line is
+     where the window already admitted it was truncated, so it is where the gap
+     gets named and where the control that closes it belongs — the person
+     reading "1010 captures" should not have to scroll a thousand cards to
+     reach the 11th hundred. */
+  const remaining = stats === null ? 0 : Math.max(total - loaded, 0);
   const countScope = (scope: string) => rows.reduce((n, row) => (row.scope === scope ? n + 1 : n), 0);
 
   return (
@@ -102,10 +116,22 @@ function StatsRow({
         <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">
           {sample
             ? "Sample counts derived from the demo rows."
-            : truncated
-              ? `Counts cover the newest ${loaded} of ${total} captures.`
-              : `Counts across every one of your ${loaded} captures.`}
+            : remaining > 0
+              ? `Counts cover the newest ${loaded} of ${total} captures — ${remaining} older ${
+                  remaining === 1 ? "capture is" : "captures are"
+                } still on disk.`
+              : `Counts cover every one of your ${loaded} captures.`}
         </p>
+        {!sample && remaining > 0 ? (
+          <button
+            type="button"
+            onClick={onLoadOlder}
+            disabled={paging}
+            className={`${SECONDARY_BUTTON} self-start disabled:cursor-default disabled:opacity-70`}
+          >
+            {paging ? "Reading older captures…" : `Load ${remaining} older ${remaining === 1 ? "capture" : "captures"}`}
+          </button>
+        ) : null}
       </section>
     </div>
   );
@@ -115,7 +141,7 @@ function CaptureCard({ row, thumb, sample }: { row: CaptureRow; thumb?: string; 
   const title = row.window_title?.trim() || row.app?.trim() || "Untitled capture";
   const scopeLine = `${formatScope(row.scope)}${row.app ? ` · ${row.app}` : ""}`;
   return (
-    <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-200 hover:border-primary">
+    <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-primary">
       <div className="relative grid h-[112px] place-items-center border-b border-border bg-muted">
         {thumb ? (
           <img
@@ -208,7 +234,7 @@ function ConfirmDeleteDialog({
             autoComplete="off"
             placeholder="DELETE"
             onChange={(event) => setTyped(event.target.value)}
-            className={`rounded border border-border bg-card px-3 py-2 font-mono text-[13px] text-foreground focus:border-primary ${FOCUS_RING}`}
+            className={`rounded border border-border bg-card px-3 py-2 font-mono text-[13px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
           />
         </div>
         <div className="mt-5 flex justify-end gap-2">
@@ -240,6 +266,11 @@ export default function TimelineView({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [shown, setShown] = useState(RENDER_STEP);
+  /* Paging: the store answers pages, and a page shorter than it asked for is
+     the store saying there is nothing older left. */
+  const [paging, setPaging] = useState(false);
+  const [exhausted, setExhausted] = useState(false);
   const requestedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -255,6 +286,7 @@ export default function TimelineView({
     }
     let active = true;
     setMode("loading");
+    setExhausted(false);
     const list = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT } });
     if (!list) {
       setMode("fallback");
@@ -263,7 +295,9 @@ export default function TimelineView({
     list.then(
       (raw) => {
         if (!active) return;
-        setRows(normalizeCaptureRows(raw));
+        const page = normalizeCaptureRows(raw);
+        setRows(page);
+        setExhausted(page.length < LOAD_LIMIT);
         setMode("ready");
       },
       () => {
@@ -299,7 +333,12 @@ export default function TimelineView({
     });
   }, [rows, trimmed]);
 
-  const groups = useMemo(() => groupByDay(filtered), [filtered]);
+  useEffect(() => {
+    setShown(RENDER_STEP);
+  }, [query, reloadKey]);
+
+  const visible = useMemo(() => filtered.slice(0, shown), [filtered, shown]);
+  const groups = useMemo(() => groupByDay(visible), [visible]);
 
   /* Thumbnails: only the newest THUMB_LIMIT matching cards ever fetch pixels;
      the rest keep the placeholder, and the line below says so plainly. */
@@ -307,21 +346,61 @@ export default function TimelineView({
   const thumbSignature = thumbTargets.join(",");
   useEffect(() => {
     if (demo || !isTauri) return;
-    for (const id of thumbTargets) {
-      if (requestedRef.current.has(id)) continue;
-      requestedRef.current.add(id);
-      const pending = invokeTauriAsync("capture_thumbnail", { captureId: id, maxPx: THUMB_MAX_PX });
-      if (!pending) continue;
-      pending.then(
-        (raw) => {
+    let active = true;
+    const wanted = thumbTargets.filter((id) => !requestedRef.current.has(id));
+    if (wanted.length === 0) return;
+    /* One at a time: twelve decodes in parallel saturated every core and made
+       the window stutter worse than the wait. */
+    (async () => {
+      for (const id of wanted) {
+        if (!active) return;
+        requestedRef.current.add(id);
+        const pending = invokeTauriAsync("capture_thumbnail", { captureId: id, maxPx: THUMB_MAX_PX });
+        if (!pending) continue;
+        try {
+          const raw = await pending;
+          if (!active) return;
           if (typeof raw === "string" && raw.startsWith("data:image/")) {
             setThumbs((prev) => (prev[id] ? prev : { ...prev, [id]: raw }));
           }
-        },
-        () => undefined,
-      );
-    }
+        } catch {
+          /* a deleted capture or a failed decode keeps the placeholder */
+        }
+      }
+    })();
+    return () => {
+      active = false;
+    };
   }, [thumbTargets, thumbSignature, demo, isTauri]);
+
+  /* Older captures are one more page at the offset already on screen. The rows
+     arrive newest-first, so appending keeps the day groups in order; a page that
+     comes back short ends the list instead of asking again. */
+  const loadOlder = () => {
+    if (paging || exhausted) return;
+    const pending = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT, offset: rows.length } });
+    if (!pending) return;
+    setPaging(true);
+    pending.then(
+      (raw) => {
+        const older = normalizeCaptureRows(raw);
+        setRows((prev) => {
+          const seen = new Set(prev.map((row) => row.capture_id));
+          const fresh = older.filter((row) => !seen.has(row.capture_id));
+          if (fresh.length === 0) return prev;
+          return [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms);
+        });
+        if (older.length < LOAD_LIMIT) setExhausted(true);
+        /* The cards just read are the reason the person asked, so show them. */
+        setShown((n) => n + older.length);
+        setPaging(false);
+      },
+      () => {
+        setNotice("Could not read older captures. Nothing was changed.");
+        setPaging(false);
+      },
+    );
+  };
 
   const handleConfirmDelete = () => {
     setConfirmOpen(false);
@@ -344,7 +423,7 @@ export default function TimelineView({
   };
 
   const rootClass = `mx-auto flex w-full max-w-[980px] flex-col gap-6 p-8${
-    reducedMotion ? " reduced-motion rm-halve" : ""
+    reducedMotion ? " reduced-motion" : ""
   }`;
 
   const header = (
@@ -353,7 +432,7 @@ export default function TimelineView({
         Your captures are the source.
       </h1>
       <p className="max-w-[66ch] font-ui text-[14px] leading-[1.5] text-muted-foreground">
-        Ask a question and Ruòxī answers from what you saved — with the exact region or window it came from attached
+        Ask a question and Ruoxi answers from what you saved — with the exact region or window it came from attached
         to the answer. Everything on this screen lives on the machine; the timeline is the proof, not a sync log.
       </p>
     </header>
@@ -368,7 +447,7 @@ export default function TimelineView({
           body={
             mode === "error"
               ? "The timeline command didn’t answer, so nothing is shown. Nothing was changed — reopen this window, or add ?demo=1 to review the surface with labelled sample rows."
-              : "Open it from the Ruòxī desktop app to see your captures. In the browser there is no store to read — no sample rows appear unless you open this view with ?view=timeline&demo=1."
+              : "Open it from the Ruoxi desktop app to see your captures. In the browser there is no store to read — no sample rows appear unless you open this view with ?view=timeline&demo=1."
           }
         />
       </div>
@@ -406,11 +485,11 @@ export default function TimelineView({
           ) : null}
         </div>
         <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">
-          Filters your local timeline as you type. Asking Ruòxī about your memory arrives with memory search.
+          Filters your local timeline as you type. Asking Ruoxi about your memory arrives with memory search.
         </p>
       </div>
 
-      <StatsRow stats={stats} rows={rows} sample={demo} />
+      <StatsRow stats={stats} rows={rows} sample={demo} paging={paging} onLoadOlder={loadOlder} />
 
       <div className="flex flex-col gap-6" role="region" aria-label="Capture timeline">
         {mode === "loading" ? (
@@ -441,6 +520,24 @@ export default function TimelineView({
                 </div>
               </section>
             ))}
+            {filtered.length > visible.length ? (
+              <button
+                type="button"
+                onClick={() => setShown((n) => n + RENDER_STEP)}
+                className={`${SECONDARY_BUTTON} self-center`}
+              >
+                Show {Math.min(RENDER_STEP, filtered.length - visible.length)} more of {filtered.length}
+              </button>
+            ) : rows.length > 0 && !exhausted ? (
+              <button
+                type="button"
+                onClick={loadOlder}
+                disabled={paging}
+                className={`${SECONDARY_BUTTON} self-center disabled:cursor-default disabled:opacity-70`}
+              >
+                {paging ? "Reading older captures…" : "Load older captures"}
+              </button>
+            ) : null}
           </>
         )}
       </div>

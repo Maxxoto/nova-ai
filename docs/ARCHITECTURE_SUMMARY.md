@@ -1,6 +1,6 @@
-# Nova / Ruòxī Architecture Summary
+# Nova / Ruoxi Architecture Summary
 
-Nova (若曦, *Ruòxī*) is a local-first desktop AI companion. It runs as a Rust
+Nova (*Ruoxi*) is a local-first desktop AI companion. It runs as a Rust
 Tauri shell that supervises a Python "brain" sidecar, with CLI and Telegram
 interfaces talking to the same brain. This document describes what actually
 runs today, and separates the live runtime from the code sitting in
@@ -290,7 +290,7 @@ answer loop end to end.
 
 - `docs/SYSTEM_FLOW.md`: mermaid flow diagrams, current.
 - `docs/DESIGN.md`: design system.
-- `docs/rfc/RFC-0001` through `RFC-0009`.
+- `docs/rfc/RFC-0001` through `RFC-0012`.
 - `docs/ruoxi_prd.md`.
 - `shell/README.md`.
 - `plans/m0-build-plan.md`.

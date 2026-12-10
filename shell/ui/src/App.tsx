@@ -8,6 +8,13 @@ import { parseRitualStep } from "./components/onboarding/types";
 import type { RitualStep } from "./components/onboarding/types";
 import CaptureOverlay from "./components/overlay/CaptureOverlay";
 import type { OverlaySelection } from "./components/overlay/CaptureOverlay";
+import MeetingPrompt from "./components/meeting/MeetingPrompt";
+import type { MeetingPromptOffer } from "./components/meeting/MeetingPrompt";
+import MeetingPill from "./components/meeting/MeetingPill";
+import type { MeetingPillState } from "./components/meeting/MeetingPill";
+import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
+import type { MeetingState } from "./components/panel/meeting";
+import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
 import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
 import type { CaptureInfo, CaptureScope, NetState, PanelState } from "./components/panel/types";
@@ -71,6 +78,20 @@ function readScope(raw: unknown): CaptureScope {
   return "region";
 }
 
+/** Map the settings `offline` toggle onto the design's net semantics. Per OD
+ *  (components.css:296-300): `online` = requests may reach the cloud,
+ *  `local_only` = the cloud is switched off, `offline` = no network at all.
+ *  The toggle turns the cloud *off*, so ON → `local_only`; OFF → `online`. */
+function netFromOffline(offline: boolean): NetState {
+  return offline ? "local_only" : "online";
+}
+
+/** The pulsing cloud chip is live egress — in flight while the model thinks or
+ *  writes (OD `data-inflight`, components.css:296-300). */
+function isInflight(state: PanelState): boolean {
+  return state === "thinking" || state === "streaming";
+}
+
 function parseDimension(raw: string | null, fallback: number): number {
   if (raw === null) return fallback;
   const value = Number(raw);
@@ -101,6 +122,13 @@ function parseOverlaySelection(raw: string | null): OverlaySelection | undefined
   return { x, y, w, h };
 }
 
+/** Panel presentation: the full surface, or the collapsed 44px disc. */
+type PanelMode = "panel" | "mini";
+
+function readPanelMode(raw: string | null): PanelMode {
+  return raw === "mini" ? "mini" : "panel";
+}
+
 const DEMO_ANSWER =
   "Here's what the capture shows: the test suite is failing on the **sidecar handshake** — the JSON-RPC read loop times out before the first ping returns. Same class as the earlier respawn failure, which points at the supervisor's **restart backoff** rather than the protocol itself.";
 
@@ -114,9 +142,15 @@ const DEMO_CAPTURE: CaptureInfo = {
 
 const DEMO_TRANSCRIPT = "explain this simply";
 
+/** Dev QA (`?meeting=<title>`): the panel with a call recording. In the app the
+ *  shell sends the words — `MeetingIndicator::label` — and this constant is the
+ *  harness's stand-in, like `DEMO_ANSWER`. The start is fixed so a capture shows
+ *  one moment instead of racing the wall clock. */
+const DEMO_MEETING_STARTED_MS = 1_700_000_000_000;
+
 const GALLERY: { state: PanelState; net: NetState }[] = [
   { state: "thinking", net: "local_only" },
-  { state: "streaming", net: "calling_cloud" },
+  { state: "streaming", net: "online" },
   { state: "complete", net: "local_only" },
   { state: "speaking", net: "local_only" },
   { state: "error", net: "offline" },
@@ -153,7 +187,7 @@ function DemoChip({
     <button
       type="button"
       onClick={onClick}
-      className={`rounded-pill border px-3 py-1.5 font-mono text-[11px] transition-colors duration-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
+      className={`rounded-pill border px-3 py-1.5 font-mono text-[11px] transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring ${
         active ? "border-primary bg-primary-soft text-foreground" : "border-border bg-card text-muted-foreground hover:bg-muted"
       }`}
     >
@@ -169,7 +203,7 @@ function DismissedStage({ onShow }: { onShow: () => void }) {
       <button
         type="button"
         onClick={onShow}
-        className="rounded-pill border border-border bg-card px-3 py-1.5 font-ui text-[13px] font-semibold transition-colors duration-200 hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        className="rounded-pill border border-border bg-card px-3 py-1.5 font-ui text-[13px] font-semibold transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-muted focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
       >
         show again
       </button>
@@ -190,17 +224,17 @@ function ReducedMotionToggle({
       role="switch"
       aria-checked={on}
       onClick={() => onChange(!on)}
-      className="flex items-center gap-2.5 rounded-pill border border-border bg-card py-1.5 pl-3 pr-2.5 shadow-e1 transition-colors duration-200 hover:border-border-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+      className="flex items-center gap-2.5 rounded-pill border border-border bg-card py-1.5 pl-3 pr-2.5 shadow-e1 transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-border-strong focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       <span className="font-ui text-[13px] font-semibold text-foreground">reduced motion</span>
       <span
-        className={`relative inline-block rounded-pill transition-colors duration-200 ${
+        className={`relative inline-block rounded-pill transition-colors duration-[80ms] ${
           on ? "bg-primary" : "bg-muted"
         }`}
         style={{ height: 18, width: 32 }}
       >
         <span
-          className="absolute top-0.5 h-3.5 w-3.5 rounded-pill bg-card shadow-e1 transition-all duration-200"
+          className="absolute top-0.5 h-3.5 w-3.5 rounded-pill bg-card shadow-e1 transition-all duration-[80ms]"
           style={{ left: on ? 16 : 2 }}
         />
       </span>
@@ -209,7 +243,9 @@ function ReducedMotionToggle({
 }
 
 export default function App() {
+  const params = new URLSearchParams(window.location.search);
   const [reducedMotion, setReducedMotion] = useState(false);
+  const [mode, setMode] = useState<PanelMode>(() => readPanelMode(params.get("mode")));
   const [panelState, setPanelState] = useState<PanelState>("thinking");
   const [panelNet, setPanelNet] = useState<NetState>("local_only");
   const [panelVisible, setPanelVisible] = useState(true);
@@ -219,18 +255,67 @@ export default function App() {
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
+  const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
-  const params = new URLSearchParams(window.location.search);
   const panelView = params.get("view") === "panel";
   const isTauri = !!window.__TAURI_INTERNALS__?.invoke;
   const onboardingView = params.get("view") === "onboarding";
   const overlayView = params.get("view") === "overlay";
   const settingsView = params.get("view") === "settings";
   const timelineView = params.get("view") === "timeline";
+  /* The meeting prompt's window loads ?view=meeting-prompt; its title and rule
+     come from the shell, and from the query only so the design gallery can
+     render the card without a meeting on screen. */
+  const promptView = params.get("view") === "meeting-prompt";
+  const promptPreview: MeetingPromptOffer | undefined =
+    promptView && !window.__TAURI_INTERNALS__?.invoke
+      ? {
+          title: params.get("title") ?? "Meet with Andi",
+          rule: params.get("rule") ?? "Google Meet",
+          actions: ["Record", "Not now"],
+        }
+      : undefined;
   const timelineDemo = timelineView && params.get("demo") === "1";
+  /* The running indicator's window loads ?view=meeting-indicator; the meeting,
+     its start and its control come from the shell, and from the query only so
+     the design gallery can render the pill without a meeting on screen. */
+  const indicatorView = params.get("view") === "meeting-indicator";
+  const indicatorPreview: MeetingPillState | undefined =
+    indicatorView && !window.__TAURI_INTERNALS__?.invoke
+      ? {
+          title: params.get("title") ?? "Meet with Andi",
+          started_ms: parseDimension(params.get("meeting_started"), DEMO_MEETING_STARTED_MS),
+          control: params.get("control") ?? "Stop",
+          shortcut: params.get("shortcut") ?? "\u2325\u21e7D",
+        }
+      : undefined;
+  const indicatorNowParam = params.get("meeting_at")
+    ? parseDimension(params.get("meeting_at"), Date.now())
+    : undefined;
   const overlaySelection = parseOverlaySelection(params.get("sel"));
+  const meetingTitle = params.get("meeting");
+  const meetingNowParam = params.get("meeting_at");
+  const panelViewMeeting: MeetingState | undefined = meetingTitle
+    ? {
+        ...IDLE_MEETING,
+        active: true,
+        id: "meeting-preview",
+        title: meetingTitle,
+        rule: "Google Meet",
+        started_ms: parseDimension(params.get("meeting_started"), DEMO_MEETING_STARTED_MS),
+        label: `Recording — ${meetingTitle}`,
+        // `?meeting_sources=mic` shoots the refused-tap band; anything else is
+        // the meeting that hears both sides.
+        sources:
+          params.get("meeting_sources") === "mic"
+            ? "Microphone only — allow Screen Recording"
+            : "Microphone + call audio",
+      }
+    : undefined;
+  const panelViewMeetingNow = meetingNowParam ? parseDimension(meetingNowParam, Date.now()) : undefined;
+  const vaultParam = params.get("vault");
   const rawStep = params.get("step");
   const onboardingStep: RitualStep = parseRitualStep(rawStep);
   const rawState = params.get("state");
@@ -259,21 +344,23 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView) {
-      root.classList.remove("panel-view", "overlay-view");
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView) {
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
       return;
     }
     if (panelView) root.classList.add("panel-view");
     if (overlayView) root.classList.add("overlay-view");
+    if (promptView) root.classList.add("meeting-prompt-view");
+    if (indicatorView) root.classList.add("meeting-indicator-view");
     return () => {
-      root.classList.remove("panel-view", "overlay-view");
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView]);
+  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
   useEffect(() => {
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView) {
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !promptView && !indicatorView) {
       document.documentElement.classList.remove("dark");
       return;
     }
@@ -317,12 +404,13 @@ export default function App() {
       if (detachMq) detachMq();
       root.classList.remove("dark");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, timelineView, isTauri]);
+  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, isTauri]);
 
   useEffect(() => {
     if (!panelView || !isTauri) return;
     let cancelled = false;
     const unlisteners: TauriUnlisten[] = [];
+    let meetingTimer: number | null = null;
     const track = (off: TauriUnlisten) => {
       if (cancelled) off();
       else unlisteners.push(off);
@@ -389,22 +477,44 @@ export default function App() {
       pendingSettings?.then(
         (raw) => {
           const record = raw && typeof raw === "object" ? (raw as { offline?: unknown; ptt_hotkey?: unknown }) : {};
-          setLiveNet(record.offline ? "offline" : "local_only");
+          setLiveNet(netFromOffline(Boolean(record.offline)));
           setHotkeyLabel(formatHotkey(record.ptt_hotkey));
         },
         () => undefined,
       );
       track(
         await listenTauri<{ offline?: boolean }>("settings:changed", (s) =>
-          setLiveNet(s?.offline ? "offline" : "local_only"),
+          setLiveNet(netFromOffline(Boolean(s?.offline))),
         ),
       );
+      track(
+        await listenTauri<{ mode?: string }>("panel:mode", (p) => {
+          setMode(readPanelMode(p?.mode ?? null));
+        }),
+      );
+
+      /* R9: the panel shows the meeting the shell is recording. It is read on
+         show and refreshed on the interval a call's clock needs — the shell
+         owns the state, the panel only renders it. */
+      const readMeeting = () => {
+        const pending = invokeTauriAsync("meeting_indicator");
+        pending?.then(
+          (raw) => {
+            if (!cancelled) setLiveMeeting(normalizeMeeting(raw));
+          },
+          () => undefined,
+        );
+      };
+      if (panelView) readMeeting();
+      if (panelView && !meetingTimer) meetingTimer = window.setInterval(readMeeting, 5000);
     };
     void start();
     return () => {
       cancelled = true;
       for (const off of unlisteners) off();
       unlisteners.length = 0;
+      if (meetingTimer !== null) window.clearInterval(meetingTimer);
+      meetingTimer = null;
     };
   }, [panelView, isTauri]);
 
@@ -419,6 +529,23 @@ export default function App() {
   const pttCancel = () => {
     pttHeldRef.current = false;
     invokeTauriAsync("voice_ask_cancel");
+  };
+
+  /* R9: the panel's stop control, the same stop ⌥⇧D performs. The answer is the
+     state after the stop, so the band redraws from the shell, not from a guess. */
+  const stopMeeting = () => {
+    const pending = invokeTauriAsync("meeting_stop");
+    pending?.then(
+      (raw) => setLiveMeeting(normalizeMeeting(raw)),
+      (error) => console.warn("ruoxi: meeting stop refused", error),
+    );
+  };
+
+  /* Adopt the mode locally first (so the disc swaps instantly), then ask the
+     shell to resize the window. The command may not exist yet — swallow. */
+  const setPanelMode = (next: PanelMode) => {
+    setMode(next);
+    invokeTauriAsync("set_panel_mode", { mode: next })?.catch(() => undefined);
   };
 
   const wizardRef = useRef<HTMLDivElement | null>(null);
@@ -450,23 +577,53 @@ export default function App() {
     };
   }, [isTauri, onboardingView]);
 
+  if (promptView) {
+    return <MeetingPrompt preview={promptPreview} />;
+  }
+
+  if (indicatorView) {
+    return <MeetingPill preview={indicatorPreview} now={indicatorNowParam} />;
+  }
+
   if (overlayView) {
-    return <CaptureOverlay selection={overlaySelection} />;
+    return <CaptureOverlay selection={overlaySelection} reducedMotion={reducedMotion} />;
   }
 
   if (panelView) {
+    if (mode === "mini") {
+      return (
+        <MiniMark
+          state={isTauri ? liveState : panelViewState}
+          onOpen={() => setPanelMode("panel")}
+          reducedMotion={reducedMotion}
+        />
+      );
+    }
+    const beginDragOffControls = (e: React.MouseEvent<HTMLElement>) => {
+      if ((e.target as HTMLElement).closest("button, a, input, textarea, [role='button']")) return;
+      invokeTauriAsync("begin_panel_drag")?.catch(() => undefined);
+    };
     return (
+      /* The wrapper is a drag surface too: the card is shorter than the
+         window, and the empty space below it must still move the panel. */
       <div
-        className={`flex min-h-screen items-start justify-center p-3 text-[14px] leading-[1.45]${reducedMotion ? " reduced-motion rm-halve" : ""}`}
+        data-tauri-drag-region="deep"
+        onMouseDown={beginDragOffControls}
+        className={`flex min-h-screen items-start justify-center p-3 text-[14px] leading-[1.45]${reducedMotion ? " reduced-motion" : ""}`}
       >
         <ResultPanel
           state={isTauri ? liveState : panelViewState}
           net={isTauri ? liveNet : panelViewNet}
+          inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
+          meeting={isTauri ? liveMeeting : panelViewMeeting}
+          meetingNow={isTauri ? undefined : panelViewMeetingNow}
+          onStopMeeting={isTauri ? stopMeeting : undefined}
+          onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}
           onPttStop={isTauri ? pttStop : undefined}
           onPttCancel={isTauri ? pttCancel : undefined}
@@ -492,6 +649,43 @@ export default function App() {
                 }
               : undefined
           }
+          onInsert={
+            isTauri
+              ? (text) => {
+                  /* The shell addresses the write from the capture it holds, so
+                     a refusal (no captured pid, no focused field) arrives here
+                     as a reason object instead of an exception. R3–R7 give it
+                     a visible home in the panel. */
+                  invokeTauriAsync("insert_answer", { text })?.catch((error) =>
+                    console.warn("ruoxi: insert refused", error),
+                  );
+                }
+              : undefined
+          }
+          onCopy={
+            isTauri
+              ? (text) => {
+                  /* R7: the primary action when Accessibility is not granted.
+                     The shell owns the pasteboard, so the answer lands there
+                     even if the webview has no clipboard permission. */
+                  invokeTauriAsync("copy_answer", { text })?.catch((error) =>
+                    console.warn("ruoxi: copy failed", error),
+                  );
+                }
+              : undefined
+          }
+          onUndo={
+            isTauri
+              ? () => {
+                  /* ⌘Z puts back what the last insertion replaced, over the span
+                     the shell recorded when it wrote. Nothing to undo is a
+                     refusal like any other, not an exception to hide. */
+                  invokeTauriAsync("undo_insertion")?.catch((error) =>
+                    console.warn("ruoxi: nothing to undo", error),
+                  );
+                }
+              : undefined
+          }
           onDismiss={
             isTauri
               ? () => {
@@ -507,7 +701,7 @@ export default function App() {
 
   if (onboardingView) {
     return (
-      <div className={`min-h-screen bg-background${reducedMotion ? " reduced-motion rm-halve" : ""}`}>
+      <div className={`min-h-screen bg-background${reducedMotion ? " reduced-motion" : ""}`}>
         <div ref={wizardRef} className="w-full">
           <OnboardingRitual initialStep={onboardingStep} reducedMotion={reducedMotion} />
         </div>
@@ -518,7 +712,7 @@ export default function App() {
   if (settingsView) {
     return (
       <div className="min-h-screen bg-background">
-        <SettingsWindow reducedMotion={reducedMotion} />
+        <SettingsWindow reducedMotion={reducedMotion} initialVaultPath={vaultParam} />
       </div>
     );
   }
@@ -532,7 +726,7 @@ export default function App() {
   }
 
   return (
-    <div className={`min-h-screen${reducedMotion ? " reduced-motion rm-halve" : ""}`}>
+    <div className={`min-h-screen${reducedMotion ? " reduced-motion" : ""}`}>
       <div className="mx-auto flex max-w-[1120px] flex-col gap-12 px-6 pb-20 pt-10">
         <header className="flex flex-col gap-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -540,7 +734,7 @@ export default function App() {
               <TrayMark svg={TRAY_STATES[0].svg} size={28} />
               <div className="flex flex-col">
                 <span className="font-companion text-[15px] font-bold text-foreground">
-                  Ruòxī · 若曦 — Tray Icon Review Board
+                  Ruoxi — Tray Icon Review Board
                 </span>
                 <span className="font-mono text-[11px] text-muted-foreground">
                   docs/DESIGN.md · RFC-0002 §4.2 + §4.4 · menu-bar marks, honest states, and the W4 result panel
@@ -572,7 +766,7 @@ export default function App() {
         <Section
           eyebrow="§ 1 · idle mark"
           title="Three candidates for the resting mark"
-          lede="The tray idle state is the dawn dot (DESIGN.md AI State System: “tray = dawn dot”). Each concept below is the resting Ruòxī at real menu-bar sizes, on both bars."
+          lede="The tray idle state is the dawn dot (DESIGN.md AI State System: “tray = dawn dot”). Each concept below is the resting Ruoxi at real menu-bar sizes, on both bars."
         >
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {IDLE_CONCEPTS.map((c) => (
@@ -645,7 +839,6 @@ export default function App() {
                   capture={DEMO_CAPTURE}
                   transcript={DEMO_TRANSCRIPT}
                   reducedMotion={reducedMotion}
-                  onSaveMemory={() => undefined}
                   onRetry={() => setPanelState("thinking")}
                   onDismiss={() => setPanelVisible(false)}
                 />
@@ -662,7 +855,6 @@ export default function App() {
                   capture={DEMO_CAPTURE}
                   transcript={DEMO_TRANSCRIPT}
                   reducedMotion={reducedMotion}
-                  onSaveMemory={() => undefined}
                   onRetry={() => setPanelState("thinking")}
                   onDismiss={() => setPanelVisible(false)}
                 />
@@ -680,24 +872,24 @@ export default function App() {
                   <ResultPanel
                     state={state}
                     net={net}
+                    inflight={isInflight(state)}
                     answer={DEMO_ANSWER}
                     capture={DEMO_CAPTURE}
                     transcript={DEMO_TRANSCRIPT}
                     reducedMotion={reducedMotion}
-                    onSaveMemory={() => undefined}
-                    onRetry={() => undefined}
+                      onRetry={() => undefined}
                   />
                 </PanelStage>,
                 <PanelStage key={`night-${state}`} label={`${state} · ${net} · night`} dark>
                   <ResultPanel
                     state={state}
                     net={net}
+                    inflight={isInflight(state)}
                     answer={DEMO_ANSWER}
                     capture={DEMO_CAPTURE}
                     transcript={DEMO_TRANSCRIPT}
                     reducedMotion={reducedMotion}
-                    onSaveMemory={() => undefined}
-                    onRetry={() => undefined}
+                      onRetry={() => undefined}
                   />
                 </PanelStage>,
               ])}

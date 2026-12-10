@@ -8,7 +8,165 @@ use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
 
+use crate::capture_store::{self, ForgottenDay, LocalDay, Trimmed};
 use crate::{hotkeys, settings};
+
+/// Binary units, the same ladder and labels the timeline's `formatBytes` uses
+/// (`shell/ui/src/components/timeline/format.ts:102`), so a size reads the same
+/// wherever the app says it.
+const BYTE_UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+
+/// What the tray says before any trim has run this session. The line is a
+/// record, not a control: an empty report is the session's honest state, and
+/// nothing has to guess what a store did before the app started.
+const NO_TRIM: &str = "No captures trimmed this session";
+
+/// The id of the one menu line a trim writes to. It is the whole contract
+/// between the tray and the two capture routes: they rewrite the line through
+/// [`note_trim`], so either route finding the item is the record working.
+pub const TRIM_ITEM_ID: &str = "last_trim";
+
+/// The id of RFC-0003 `:134`'s delete-day control. Its own id, never the trim
+/// record's: [`note_trim`] rewrites `last_trim` in place, and a shared id would
+/// let a trim overwrite a live control with a report.
+pub const FORGET_ITEM_ID: &str = "forget_today";
+/// The meeting control's id: the one line that starts and stops a call.
+pub const MEETING_ITEM_ID: &str = "meeting_toggle";
+
+/// The installed last-trim item, kept so [`note_trim`] can rewrite its words
+/// without rebuilding the menu. The item's own text is the record — there is no
+/// second copy of the state to keep in step, and nothing to persist.
+static LAST_TRIM_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The installed forget-today item, kept so [`refresh_forget_line`] can rewrite
+/// its words and its enabled state as the day fills without rebuilding the menu.
+static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+/// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
+/// call records. Rewritten in place by [`refresh_meeting_line`].
+static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
+/// Kept free of Tauri so the words are testable on their own.
+fn format_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return format!("0 {}", BYTE_UNITS[0]);
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < BYTE_UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} {}", BYTE_UNITS[unit])
+    } else {
+        format!("{value:.1} {}", BYTE_UNITS[unit])
+    }
+}
+
+/// The trim report in words — RFC-0003 §4.7's "tray notification when
+/// trimming" (RFC-0003:133) as one line of a menu: how many captures the trim
+/// took and how big they were. Empty means it took nothing, which is said
+/// plainly rather than left blank.
+fn trim_label(trimmed: &Trimmed) -> String {
+    let count = trimmed.capture_ids.len();
+    if count == 0 {
+        return NO_TRIM.to_string();
+    }
+    let noun = if count == 1 { "capture" } else { "captures" };
+    format!(
+        "Last trim — {count} {noun} · {}",
+        format_bytes(trimmed.bytes)
+    )
+}
+
+/// RFC-0003:134's delete-day control in the words a click can be held to: the
+/// title names how many captures today holds, so pressing it states what it
+/// removes. A day holding nothing says so instead of offering a delete that
+/// would take nothing — the count is still on the line, at zero, in words.
+fn forget_label(count: usize) -> String {
+    match count {
+        0 => "No Captures Today".to_string(),
+        1 => "Forget Today's 1 Capture".to_string(),
+        n => format!("Forget Today's {n} Captures"),
+    }
+}
+
+/// A delete with nothing behind it cannot be pressed: the line is live only
+/// while today holds at least one capture, so an empty day has no control to
+/// mis-click and the enabled state needs no second source of truth.
+fn forget_enabled(count: usize) -> bool {
+    count > 0
+}
+
+/// What a click on the forget line did, in the words the tooltip carries: how
+/// many captures went and how many notes were marked in the same pass, both
+/// read from `forget_local_day`'s own report so neither counts a second truth.
+///
+/// A destructive click with no answer is indistinguishable from a click that
+/// did nothing, which is why the result is said and not assumed. Zero notes is
+/// said in words, like every other empty count on the tray.
+fn forgotten_label(forgotten: &ForgottenDay) -> String {
+    let captures = forgotten.captures.capture_ids.len();
+    let captured = match captures {
+        1 => "1 capture".to_string(),
+        n => format!("{n} captures"),
+    };
+    let notes = match forgotten.marked_memory {
+        0 => "no notes marked".to_string(),
+        1 => "1 note marked".to_string(),
+        n => format!("{n} notes marked"),
+    };
+    format!("Ruoxi — forgot {captured} · {notes}")
+}
+
+/// Today as this machine reads it: the local day the tray's count and its
+/// delete both select, named from the clock and the offset once so the click
+/// and the line it came from cannot disagree about which day it is.
+fn today_local() -> LocalDay {
+    capture_store::local_day(capture_store::now_ms(), capture_store::local_utc_offset_secs())
+}
+
+/// Forgets `day` in the store at `root` and answers what the click should say.
+///
+/// Kept free of Tauri so a test can hold the whole click to its report: the day
+/// goes through `forget_local_day`, which removes the rows inside the day's
+/// half-open range and marks the notes that cited them in the same pass, and the
+/// words come from that report rather than from a count read afterwards.
+fn forget_day_at(root: &std::path::Path, day: &LocalDay) -> std::result::Result<String, String> {
+    let forgotten = capture_store::forget_local_day(root, day)?;
+    Ok(forgotten_label(&forgotten))
+}
+
+/// Says something on the tray's tooltip — the one channel the tray has for a
+/// result that outlives the click. Best effort, like every other tray write: a
+/// missing tray costs the sentence, never the delete.
+fn say(app: &tauri::AppHandle, text: &str) {
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(text));
+    }
+}
+
+/// Today's capture count as this machine reads it, or `0` when the store cannot
+/// be opened — a store nobody can read holds nothing a click could take, and the
+/// line says so rather than the tray failing to install over it.
+fn today_captures(app: &tauri::AppHandle) -> usize {
+    use tauri::Manager;
+    let root = match app.path().app_data_dir() {
+        Ok(root) => root,
+        Err(e) => {
+            eprintln!("ruoxi: today's count skipped: app data dir unavailable: {e}");
+            return 0;
+        }
+    };
+    match crate::capture_store::today_count(&root) {
+        Ok(count) => count,
+        Err(e) => {
+            eprintln!("ruoxi: today's count failed: {e}");
+            0
+        }
+    }
+}
 
 /// The tray icon variant. The v4 design carries state by shape alone — ready
 /// (capture frame), listening (centre dot), captures paused (slash) — and
@@ -91,6 +249,105 @@ pub fn show_listening(app: &tauri::AppHandle) {
     apply_variant(app, StateVariant::Listening);
 }
 
+/// Puts the last trim in the menu, in the words [`trim_label`] gives it.
+///
+/// Both capture routes call this with the report their own insert returned, so
+/// the newest trim is the one on screen and a region capture says exactly what
+/// a hotkey capture says. The tooltip is the transient state channel and the
+/// app rewrites it mid-capture, so the menu is the one surface the notice
+/// survives on.
+///
+/// Applied on the main thread like [`apply_variant`]; a failure is logged and
+/// the previous line stays rather than the menu losing its record.
+pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
+    let label = trim_label(trimmed);
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = LAST_TRIM_ITEM.get() else {
+            eprintln!("ruoxi: trim notice skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: trim notice failed: {e}");
+        }
+    });
+}
+
+/// Rewrites the forget-today line from the store: the title names today's
+/// count and the line is live only while that count is above zero.
+///
+/// Called wherever a capture lands, because a count read once at install goes
+/// stale the moment the day fills — a line promising three captures while seven
+/// sit behind it is the same lie as a delete that takes the wrong day. The store
+/// root is resolved here (the tray's own handle) and the menu is written on the
+/// main thread like [`note_trim`]; a failure is logged and the previous words
+/// stay rather than the line going blank.
+pub fn refresh_forget_line(app: &tauri::AppHandle) {
+    let count = today_captures(app);
+    let label = forget_label(count);
+    let enabled = forget_enabled(count);
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = FORGET_ITEM.get() else {
+            eprintln!("ruoxi: forget line skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: forget line text failed: {e}");
+        }
+        if let Err(e) = item.set_enabled(enabled) {
+            eprintln!("ruoxi: forget line state failed: {e}");
+        }
+    });
+}
+
+/// Rewrites the meeting line from the recorder's own state: idle is a start, a
+/// recording call is a stop. Called by both routes that change it — the tray and
+/// the panel's `meeting_stop` — so the line never disagrees with the banner.
+pub fn refresh_meeting_line(app: &tauri::AppHandle) {
+    let label = if crate::meeting_recorder::is_recording() {
+        "Stop Meeting"
+    } else {
+        "Start Meeting"
+    };
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = MEETING_ITEM.get() else {
+            eprintln!("ruoxi: meeting line skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: meeting line text failed: {e}");
+        }
+    });
+}
+
+/// Writes the meeting line for a match the user's own switches are holding back
+/// (R4): the line names the meeting and which of the two stopped it, and the
+/// tooltip says the same, so a prompt that never appeared is still stated
+/// somewhere the user can read.
+///
+/// Written on the main thread like [`note_trim`]; a failure is logged and the
+/// previous words stay. [`refresh_meeting_line`] puts the action back the moment
+/// the switches go back, because a held line left on the menu would offer a
+/// meeting that is no longer being seen.
+pub fn note_meeting_hold(app: &tauri::AppHandle, line: &str) {
+    let label = line.to_string();
+    let tooltip = line.to_string();
+    let runner = app.clone();
+    let handle = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = MEETING_ITEM.get() else {
+            eprintln!("ruoxi: meeting hold skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: meeting hold text failed: {e}");
+        }
+        say(&handle, &tooltip);
+    });
+}
+
 fn send_intent(
     intents: &Option<std::sync::mpsc::Sender<hotkeys::CaptureIntent>>,
     intent: hotkeys::CaptureIntent,
@@ -124,8 +381,14 @@ pub fn install(
         current.offline,
         None::<&str>,
     )?;
+    let show_panel =
+        MenuItem::with_id(app, "show_panel", "Show Result Panel", true, None::<&str>)?;
     let capture_region =
         MenuItem::with_id(app, "capture_region", "Capture Region", true, None::<&str>)?;
+    // A meeting is started and stopped from here (R8): the same line changes
+    // its word while a call records, so there is one control, not two.
+    let meeting = MenuItem::with_id(app, MEETING_ITEM_ID, "Start Meeting", true, None::<&str>)?;
+    let _ = MEETING_ITEM.set(meeting.clone());
     let capture_window =
         MenuItem::with_id(app, "capture_window", "Capture Window", true, None::<&str>)?;
     let capture_fullscreen = MenuItem::with_id(
@@ -135,18 +398,50 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    // RFC-0003:133's notice: a disabled line installed with the empty report,
+    // rewritten in place by `note_trim`. Disabled because it is a record, not a
+    // control — there is nothing for a click on it to do.
+    let last_trim = MenuItem::with_id(
+        app,
+        TRIM_ITEM_ID,
+        trim_label(&Trimmed::default()),
+        false,
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so a capture that trims while the
+    // app is still starting has a line to write to.
+    let _ = LAST_TRIM_ITEM.set(last_trim.clone());
+    // RFC-0003:134's delete-day control. The title names today's count — read
+    // from the store here, so the app opens knowing what the day holds — and a
+    // day holding nothing installs the line disabled. `refresh_forget_line`
+    // keeps it true as captures land.
+    let today = today_captures(app);
+    let forget_today = MenuItem::with_id(
+        app,
+        FORGET_ITEM_ID,
+        forget_label(today),
+        forget_enabled(today),
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so the first insert of the session
+    // has a line to rewrite.
+    let _ = FORGET_ITEM.set(forget_today.clone());
     let settings_item = MenuItem::with_id(app, "show_settings", "Settings…", true, None::<&str>)?;
     let timeline_item = MenuItem::with_id(app, "open_timeline", "Timeline", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit Ruòxī", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Ruoxi", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(
         app,
         &[
+            &show_panel,
             &capture_region,
             &capture_window,
             &capture_fullscreen,
+            &last_trim,
+            &meeting,
+            &forget_today,
             &sep1,
             &timeline_item,
             &sep2,
@@ -171,9 +466,20 @@ pub fn install(
     builder
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
+            "show_panel" => crate::panel::show(app),
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),
+            MEETING_ITEM_ID => {
+                if crate::meeting_recorder::is_recording() {
+                    if let Err(e) = crate::meeting_capture::meeting_stop(app.clone(), None) {
+                        eprintln!("ruoxi: meeting stop failed: {e}");
+                    }
+                } else if let Err(e) = crate::meeting_capture::meeting_start(app.clone(), None) {
+                    eprintln!("ruoxi: meeting start failed: {e}");
+                }
+                refresh_meeting_line(app);
+            }
             "show_settings" => crate::settings::show(app),
             "open_timeline" => crate::timeline::show(app),
             "pause_captures" => {
@@ -193,6 +499,28 @@ pub fn install(
                 }
                 let _ = app.emit("settings:changed", &s);
                 refresh_icon(app);
+            }
+            FORGET_ITEM_ID => {
+                // RFC-0003:134's delete-day, taken for the day the line named.
+                // The tooltip says what went — the only surface a result that
+                // outlives the menu can be read on — and the line is re-read
+                // from the store afterwards, so it states the day as it now is
+                // (empty, and unclickable) instead of the count it offered.
+                use tauri::Manager;
+                let report = match app.path().app_data_dir() {
+                    Ok(root) => forget_day_at(&root, &today_local()),
+                    Err(e) => Err(format!("app data dir unavailable: {e}")),
+                };
+                match report {
+                    Ok(words) => {
+                        say(app, &words);
+                        refresh_forget_line(app);
+                    }
+                    Err(e) => {
+                        eprintln!("ruoxi: forget failed: {e}");
+                        say(app, "Ruoxi — forget failed");
+                    }
+                }
             }
             _ => {}
         })
@@ -228,5 +556,171 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn trimmed(ids: &[&str], bytes: u64) -> Trimmed {
+        Trimmed {
+            capture_ids: ids.iter().map(|id| id.to_string()).collect(),
+            bytes,
+        }
+    }
+
+    #[test]
+    fn the_forget_line_names_the_count() {
+        // RFC-0003:134's delete-day control states what a click takes: the
+        // title is today's count and nothing else, so the number on screen is
+        // the number `forget_local_day` would remove.
+        assert_eq!(forget_label(7), "Forget Today's 7 Captures");
+        assert_eq!(forget_label(1), "Forget Today's 1 Capture");
+        assert_eq!(forget_label(23), "Forget Today's 23 Captures");
+
+        // An empty day has no control: the line still says what the day holds
+        // (nothing), and the enabled state comes from the same count, so the
+        // words and the click cannot disagree.
+        assert_eq!(forget_label(0), "No Captures Today");
+        assert!(!forget_enabled(0));
+        assert!(forget_enabled(1));
+        assert!(forget_enabled(7));
+
+        // Its own id: the trim record rewrites `last_trim` in place, so a shared
+        // id would let a trim replace a live control with a report of itself.
+        assert_ne!(FORGET_ITEM_ID, TRIM_ITEM_ID);
+    }
+
+    #[test]
+    fn a_forget_reads_back_in_words() {
+        // The click's report: what went and how many notes were marked in the
+        // same pass, in the words the tooltip carries. A destructive click with
+        // no answer is indistinguishable from one that did nothing.
+        let seven = ForgottenDay {
+            captures: crate::capture_store::DeletedCaptures {
+                capture_ids: (0..7).map(|i| format!("cap_{i}")).collect(),
+                removed: 7,
+            },
+            marked_memory: 2,
+        };
+        assert_eq!(
+            forgotten_label(&seven),
+            "Ruoxi — forgot 7 captures · 2 notes marked"
+        );
+
+        // Singulars are said as words, not as `1 captures`.
+        let one = ForgottenDay {
+            captures: crate::capture_store::DeletedCaptures {
+                capture_ids: vec!["cap_a".to_string()],
+                removed: 1,
+            },
+            marked_memory: 1,
+        };
+        assert_eq!(
+            forgotten_label(&one),
+            "Ruoxi — forgot 1 capture · 1 note marked"
+        );
+
+        // A day nobody cited is said plainly, like every other empty count in
+        // the tray — the notes half of the report never goes blank.
+        let uncited = ForgottenDay {
+            captures: crate::capture_store::DeletedCaptures {
+                capture_ids: vec!["cap_a".to_string(), "cap_b".to_string()],
+                removed: 2,
+            },
+            marked_memory: 0,
+        };
+        assert_eq!(
+            forgotten_label(&uncited),
+            "Ruoxi — forgot 2 captures · no notes marked"
+        );
+
+        // The read-back the click makes: the same day counts zero afterwards,
+        // so the line it just used says the day is empty and cannot be pressed
+        // a second time. The words come from `forget_local_day`'s own report.
+        const JAKARTA: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("open");
+        let day = crate::capture_store::local_day(1_758_132_000_000, JAKARTA);
+        for (i, image) in [b"the statement".as_slice(), b"the colleague's screen".as_slice()]
+            .iter()
+            .enumerate()
+        {
+            store
+                .insert(&crate::capture_store::NewCapture {
+                    scope: crate::capture_store::Scope::Region,
+                    ts_ms: day.start_ms as u64 + i as u64,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 40,
+                    h_px: 30,
+                    scale: 2.0,
+                    image: image.to_vec(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert");
+        }
+        assert_eq!(
+            crate::capture_store::count_local_day(dir.path(), &day).expect("count"),
+            2,
+            "the day holds the two captures the line offered"
+        );
+
+        let report = forget_day_at(dir.path(), &day).expect("forget the day");
+        assert_eq!(report, "Ruoxi — forgot 2 captures · no notes marked");
+        let left = crate::capture_store::count_local_day(dir.path(), &day).expect("count");
+        assert_eq!(left, 0, "the day reads back empty once the click ran");
+        assert_eq!(forget_label(left), "No Captures Today");
+        assert!(!forget_enabled(left));
+    }
+
+    #[test]
+    fn the_menu_line_is_the_newest_trim_under_one_id() {
+        // The menu installs the empty report's words under the one id both
+        // capture routes rewrite; a second id would leave one route silently
+        // unable to change the line.
+        assert_eq!(TRIM_ITEM_ID, "last_trim");
+        assert_eq!(trim_label(&Trimmed::default()), NO_TRIM);
+
+        // The words come from the report they are handed and nowhere else, so
+        // the newest trim is the one on screen.
+        assert_ne!(
+            trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            trim_label(&trimmed(&["cap_a", "cap_b"], 9 * 1024 * 1024))
+        );
+    }
+
+    #[test]
+    fn the_last_trim_reads_in_words() {
+        // Nothing trimmed this session is said plainly, not left blank.
+        assert_eq!(
+            trim_label(&Trimmed::default()),
+            "No captures trimmed this session"
+        );
+
+        // The gate's own examples, and the singular.
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            "Last trim — 1 capture · 8.0 MB"
+        );
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a", "cap_b", "cap_c"], 12_373_197)),
+            "Last trim — 3 captures · 11.8 MB"
+        );
+
+        // Binary, not decimal: 1000 bytes stays bytes while 1024 is one unit,
+        // and a byte count never carries a decimal it cannot earn.
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 1000)),
+            "Last trim — 1 capture · 1000 B"
+        );
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 1024)),
+            "Last trim — 1 capture · 1.0 KB"
+        );
+        assert_eq!(
+            trim_label(&trimmed(&["cap_a"], 0)),
+            "Last trim — 1 capture · 0 B"
+        );
     }
 }

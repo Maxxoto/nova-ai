@@ -1,6 +1,6 @@
-# Makefile for the Ruòxī / nova-ai monorepo
+# Makefile for the Ruoxi / nova-ai monorepo
 
-.PHONY: help install test lint format clean shell shell-dev shell-ui shell-test run-cli
+.PHONY: help install test lint format clean shell shell-dev shell-ui shell-test shell-package run-cli
 
 help:
 	@echo "Available commands:"
@@ -10,6 +10,7 @@ help:
 	@echo "  shell-dev  - Run tray shell in dev mode (Vite hot-reload + tauri dev)"
 	@echo "  shell-ui   - Typecheck + build the panel UI only"
 	@echo "  shell-test - Run the Rust shell test suite"
+	@echo "  shell-package - Bundle an unsigned .dmg (needs a staged brain: scripts/build-brain.sh)"
 	@echo "  run-cli    - Run the Python brain CLI chat"
 	@echo "  lint       - Run linting"
 	@echo "  format     - Format code"
@@ -34,6 +35,9 @@ shell-ui:
 
 shell-test:
 	cd shell/src-tauri && cargo test
+
+shell-package:
+	./scripts/package-shell.sh
 
 run-cli:
 	uv run nova

@@ -7,11 +7,13 @@
 //! matching [`crate::settings::show`].
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::capture_store::{CaptureRecord, CaptureStore, Scope, TimelineFilter};
+use crate::capture_store::{
+    CaptureRecord, CaptureStore, InsertionRecord, Scope, Selection, TimelineFilter,
+};
 
 pub const TIMELINE_LABEL: &str = "timeline";
 
@@ -30,6 +32,10 @@ pub struct TimelineQuery {
     pub app: Option<String>,
     pub scope: Option<String>,
     pub limit: Option<u32>,
+    /// Rows to skip before this page starts. Absent means the first page, so a
+    /// caller that never pages keeps the rows it always got; the window asks
+    /// for the next page by sending the number of rows it already holds.
+    pub offset: Option<u32>,
 }
 
 /// One timeline row: the store record trimmed to the fields the UI renders,
@@ -45,6 +51,12 @@ pub struct TimelineRow {
     pub h_px: i64,
     pub scale: f64,
     pub bytes: u64,
+    /// `retention == "pinned"`: the captures the trim is told to spare.
+    pub pinned: bool,
+    /// Where an answer written from this capture went (R8): the captured app
+    /// and the path that carried the text. Absent until a ⌘⏎ lands, which is
+    /// how a row can say where its answer went without inventing one.
+    pub inserted: Option<InsertionRecord>,
 }
 
 fn scope_from_wire(raw: &str) -> Option<Scope> {
@@ -72,7 +84,7 @@ pub fn to_filter(query: Option<TimelineQuery>) -> TimelineFilter {
             .limit
             .map(|n| u64::from(n.max(1)))
             .unwrap_or(u64::from(DEFAULT_LIMIT)),
-        offset: 0,
+        offset: u64::from(query.offset.unwrap_or(0)),
     }
 }
 
@@ -92,6 +104,8 @@ pub fn row_from_record(record: &CaptureRecord, root: &Path) -> TimelineRow {
         h_px: record.h_px,
         scale: record.scale,
         bytes,
+        pinned: record.is_pinned(),
+        inserted: record.insertion.clone(),
     }
 }
 
@@ -111,12 +125,56 @@ pub fn clamp_thumb_px(max_px: u32) -> u32 {
     max_px.clamp(1, MAX_THUMB_PX)
 }
 
-/// Decodes a capture PNG, downsizes so its longest edge is at most `max_px`
-/// (never upscaling), and re-encodes as PNG.
-fn resized_png(bytes: &[u8], max_px: u32) -> Result<Vec<u8>, String> {
+/// The thumbnail the timeline and the panel render: a region capture's stored
+/// frame is the whole display with the selection marked (RFC-0003 §4.5), so it
+/// is cropped back to the box the user dragged before it is resized. Without
+/// that crop every region row would be a wall of dimmed full screenshots.
+fn thumbnail_png(
+    bytes: &[u8],
+    selection: Option<Selection>,
+    max_px: u32,
+) -> Result<Vec<u8>, String> {
+    let image = decode_png(bytes)?;
+    let image = match selection {
+        Some(selection) => crop_to_selection(image, selection),
+        None => image,
+    };
+    resized_image_png(image, max_px)
+}
+
+fn decode_png(bytes: &[u8]) -> Result<xcap::image::DynamicImage, String> {
+    xcap::image::load_from_memory(bytes).map_err(|e| format!("decode image: {e}"))
+}
+
+/// Crops to `selection`, clamped to the image; a rect entirely off the frame
+/// (a rebuilt index with a stale rect) leaves the image whole rather than
+/// producing an empty thumbnail.
+fn crop_to_selection(
+    image: xcap::image::DynamicImage,
+    selection: Selection,
+) -> xcap::image::DynamicImage {
+    use xcap::image::GenericImageView;
+
+    let (width, height) = image.dimensions();
+    let (w, h) = (i64::from(width), i64::from(height));
+    let left = selection.x.clamp(0, w);
+    let top = selection.y.clamp(0, h);
+    let right = (selection.x + selection.w).clamp(left, w);
+    let bottom = (selection.y + selection.h).clamp(top, h);
+    if right <= left || bottom <= top {
+        return image;
+    }
+    image.crop_imm(left as u32, top as u32, (right - left) as u32, (bottom - top) as u32)
+}
+
+/// Downsizes `image` so its longest edge is at most `max_px` (never upscaling)
+/// and re-encodes as PNG.
+fn resized_image_png(
+    image: xcap::image::DynamicImage,
+    max_px: u32,
+) -> Result<Vec<u8>, String> {
     use xcap::image::{imageops::FilterType, GenericImageView};
 
-    let image = xcap::image::load_from_memory(bytes).map_err(|e| format!("decode image: {e}"))?;
     let (width, height) = image.dimensions();
     let longest = width.max(height);
     let image = if longest > max_px {
@@ -174,7 +232,7 @@ pub fn show(app: &tauri::AppHandle) {
         TIMELINE_LABEL,
         WebviewUrl::App("index.html?view=timeline".into()),
     )
-    .title("Ruòxī — Timeline")
+    .title("Ruoxi — Timeline")
     .inner_size(980.0, 760.0)
     .resizable(true)
     .decorations(true)
@@ -213,21 +271,155 @@ pub fn timeline_list(
     Ok(rows_from(&records, &root))
 }
 
+/// Directory under the data root that holds rendered thumbnails.
+///
+/// A capture is immutable once written (its id is a ULID and its bytes never
+/// change), so a rendered thumbnail is a pure function of `(id, max_px)` and
+/// can be reused forever. Without this, every timeline open re-decoded every
+/// capture — 70-100 ms of the app's main thread per 3 MP frame in a release
+/// build, and far more on a 6 K display.
+const THUMB_CACHE_DIR: &str = "thumbnails";
+
+/// Path of the cached thumbnail for `(capture_id, max_px)`.
+pub fn thumb_cache_path(root: &Path, capture_id: &str, max_px: u32) -> Result<PathBuf, String> {
+    if capture_id.is_empty()
+        || !capture_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("invalid capture id".to_string());
+    }
+    Ok(root
+        .join(THUMB_CACHE_DIR)
+        .join(format!("{capture_id}-{max_px}.png")))
+}
+
+/// Returns the PNG thumbnail for a capture, from the cache when it exists.
+///
+/// `bytes` is only read when the cache misses, so a warm open never touches the
+/// (multi-megabyte) original. The write is atomic: a temp file in the same
+/// directory, then a rename, so a killed process cannot leave a truncated PNG
+/// that the next open would serve.
+pub fn thumbnail_cached(
+    root: &Path,
+    capture_id: &str,
+    bytes: &[u8],
+    selection: Option<Selection>,
+    max_px: u32,
+) -> Result<Vec<u8>, String> {
+    let max_px = clamp_thumb_px(max_px);
+    let path = thumb_cache_path(root, capture_id, max_px)?;
+    if let Ok(cached) = fs::read(&path) {
+        if !cached.is_empty() {
+            return Ok(cached);
+        }
+    }
+    let png = thumbnail_png(bytes, selection, max_px)?;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("thumbnail cache dir: {e}"))?;
+    }
+    let tmp = path.with_extension(format!("png.tmp-{}", std::process::id()));
+    fs::write(&tmp, &png).map_err(|e| format!("write thumbnail: {e}"))?;
+    fs::rename(&tmp, &path).map_err(|e| format!("install thumbnail: {e}"))?;
+    Ok(png)
+}
+
+/// Reads, caches and base64-encodes one thumbnail. Blocking work by design;
+/// the command that calls it runs it off the main thread.
+fn thumbnail_data_url(root: &Path, capture_id: &str, max_px: u32) -> Result<String, String> {
+    let max_px = clamp_thumb_px(max_px);
+    let path = thumb_cache_path(root, capture_id, max_px)?;
+    if let Ok(cached) = fs::read(&path) {
+        if !cached.is_empty() {
+            return Ok(format!("data:image/png;base64,{}", base64_encode(&cached)));
+        }
+    }
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let record = store
+        .lookup(capture_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "capture not found".to_string())?;
+    let bytes = fs::read(root.join(&record.path)).map_err(|e| format!("read capture: {e}"))?;
+    let png = thumbnail_cached(root, capture_id, &bytes, record.selection, max_px)?;
+    Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
+}
+
+/// Async on purpose: a synchronous `#[tauri::command]` runs inline on the
+/// window's IPC thread, so decoding forty captures there froze the timeline
+/// window for the whole render. `spawn_blocking` moves the work to the
+/// blocking pool and the window keeps painting.
 #[tauri::command]
-pub fn capture_thumbnail(
+pub async fn capture_thumbnail(
     app: tauri::AppHandle,
     capture_id: String,
     max_px: u32,
 ) -> Result<String, String> {
     let root = data_dir(&app)?;
-    let store = CaptureStore::open(&root).map_err(|e| e.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || thumbnail_data_url(&root, &capture_id, max_px))
+        .await
+        .map_err(|e| format!("thumbnail task failed: {e}"))?
+}
+
+/// The stored file's path, confined to the capture store.
+///
+/// `record.path` comes from a sidecar and `rebuild_index` reads sidecars as the
+/// source of truth, so a record can name `../` or an absolute path. The viewer
+/// reads full-resolution bytes, so the confinement is checked here — after
+/// canonicalization, which also resolves a symlink that points out of the tree.
+fn stored_image_path(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    let root = fs::canonicalize(root).map_err(|e| format!("capture store: {e}"))?;
+    let path =
+        fs::canonicalize(root.join(rel_path)).map_err(|e| format!("read capture: {e}"))?;
+    if !path.starts_with(&root) {
+        return Err("capture path leaves the capture store".to_string());
+    }
+    Ok(path)
+}
+
+/// The MIME type of a stored capture, from the extension the store wrote it
+/// with. Every capture this app makes is a PNG; the JPEG arm keeps a viewer
+/// from lying about a file some other writer put in the store.
+fn image_mime(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        _ => "image/png",
+    }
+}
+
+/// One capture's stored bytes as a data URL, unchanged.
+///
+/// The thumbnail beside this is a render — decoded, cropped back to a region's
+/// selection and resampled to at most `MAX_THUMB_PX` — which is why the
+/// Timeline cannot show what was captured. This reads the file the store wrote
+/// and hands it over byte for byte: what the viewer displays is what
+/// `capture_image.for_model` handed the model.
+fn original_data_url(root: &Path, capture_id: &str) -> Result<String, String> {
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
     let record = store
-        .lookup(&capture_id)
+        .lookup(capture_id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "capture not found".to_string())?;
-    let bytes = fs::read(root.join(&record.path)).map_err(|e| format!("read capture: {e}"))?;
-    let png = resized_png(&bytes, clamp_thumb_px(max_px))?;
-    Ok(format!("data:image/png;base64,{}", base64_encode(&png)))
+    let path = stored_image_path(root, &record.path)?;
+    let bytes = fs::read(&path).map_err(|e| format!("read capture: {e}"))?;
+    Ok(format!(
+        "data:{};base64,{}",
+        image_mime(&path),
+        base64_encode(&bytes)
+    ))
+}
+
+/// The full-resolution read the viewer opens a card with. Async and off the IPC
+/// thread for the reason `capture_thumbnail` gives: a 2560 x 1080 frame is
+/// several megabytes, and encoding it must not freeze the window.
+#[tauri::command]
+pub async fn capture_original(
+    app: tauri::AppHandle,
+    capture_id: String,
+) -> Result<String, String> {
+    let root = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || original_data_url(&root, &capture_id))
+        .await
+        .map_err(|e| format!("capture task failed: {e}"))?
 }
 
 #[cfg(test)]
@@ -250,6 +442,9 @@ mod tests {
             sha256: capture_id.to_string(),
             retention: "default".to_string(),
             auto: false,
+            selection: None,
+            target_pid: None,
+            insertion: None,
         }
     }
 
@@ -283,11 +478,35 @@ mod tests {
             app: Some("Safari".to_string()),
             scope: Some("fullscreen".to_string()),
             limit: Some(25),
+            ..Default::default()
         }));
         assert_eq!(filter.day.as_deref(), Some("2025-09-18"));
         assert_eq!(filter.app.as_deref(), Some("Safari"));
         assert_eq!(filter.scope, Some(Scope::Fullscreen));
         assert_eq!(filter.limit, 25);
+    }
+
+    #[test]
+    fn the_query_carries_the_offset_it_was_asked_for() {
+        let paged = to_filter(Some(TimelineQuery {
+            limit: Some(25),
+            offset: Some(1000),
+            ..Default::default()
+        }));
+        assert_eq!(paged.limit, 25);
+        assert_eq!(paged.offset, 1000, "the offset reaches the store unchanged");
+
+        // An absent offset is the first page, which is what every caller that
+        // has never heard of paging keeps getting.
+        assert_eq!(
+            to_filter(Some(TimelineQuery {
+                limit: Some(25),
+                ..Default::default()
+            }))
+            .offset,
+            0
+        );
+        assert_eq!(to_filter(None).offset, 0);
     }
 
     #[test]
@@ -297,6 +516,7 @@ mod tests {
             app: None,
             scope: Some("bogus".to_string()),
             limit: Some(0),
+            ..Default::default()
         }));
         assert_eq!(filter.day, None);
         assert_eq!(filter.scope, None);
@@ -335,6 +555,21 @@ mod tests {
     }
 
     #[test]
+    fn a_row_reports_whether_its_capture_is_pinned() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let mut pinned = record("cap_pinned", 200, "pinned.png");
+        pinned.retention = "pinned".to_string();
+
+        let rows = rows_from(&[record("cap_plain", 100, "plain.png"), pinned], root);
+
+        assert_eq!(rows[0].capture_id, "cap_pinned");
+        assert!(rows[0].pinned, "a pinned retention must reach the row");
+        assert_eq!(rows[1].capture_id, "cap_plain");
+        assert!(!rows[1].pinned, "a default capture is not pinned");
+    }
+
+    #[test]
     fn thumb_px_is_clamped() {
         assert_eq!(clamp_thumb_px(0), 1);
         assert_eq!(clamp_thumb_px(256), 256);
@@ -345,15 +580,144 @@ mod tests {
     fn resize_caps_longest_edge_preserving_aspect() {
         let rgba = vec![10u8; 8 * 4 * 4];
         let png = crate::capture::encode_png(&rgba, 8, 4).expect("encode");
-        let out = resized_png(&png, 4).expect("resize");
+        let out = thumbnail_png(&png, None, 4).expect("resize");
         assert_eq!(crate::capture::png_dimensions(&out), Some((4, 2)));
+    }
+
+    /// The frame `overlay::mark_selection` stores for a region capture: the
+    /// whole display dimmed, the user's box left at full brightness.
+    fn marked_frame_png() -> Vec<u8> {
+        const DIM: [u8; 4] = [15, 22, 34, 255];
+        const BRIGHT: [u8; 4] = [200, 200, 200, 255];
+        let mut rgba = Vec::with_capacity(40 * 30 * 4);
+        for y in 0..30u32 {
+            for x in 0..40u32 {
+                let inside = (5..15).contains(&x) && (5..13).contains(&y);
+                rgba.extend_from_slice(if inside { &BRIGHT } else { &DIM });
+            }
+        }
+        crate::capture::encode_png(&rgba, 40, 30).expect("encode")
+    }
+
+    #[test]
+    fn region_thumbnail_shows_the_selection() {
+        let frame = marked_frame_png();
+        let out = thumbnail_png(&frame, Some(Selection { x: 5, y: 5, w: 10, h: 8 }), 1024)
+            .expect("thumbnail");
+        assert_eq!(
+            crate::capture::png_dimensions(&out),
+            Some((10, 8)),
+            "the thumbnail is the box the user dragged, not the whole display"
+        );
+        let thumb = xcap::image::load_from_memory(&out)
+            .expect("decode thumb")
+            .to_rgba8();
+        assert_eq!(
+            thumb.get_pixel(0, 0),
+            &xcap::image::Rgba([200, 200, 200, 255]),
+            "the boxed pixels, not the dimmed field around them"
+        );
     }
 
     #[test]
     fn resize_does_not_upscale() {
         let rgba = vec![0u8; 2 * 2 * 4];
         let png = crate::capture::encode_png(&rgba, 2, 2).expect("encode");
-        let out = resized_png(&png, 64).expect("resize");
+        let out = thumbnail_png(&png, None, 64).expect("resize");
         assert_eq!(crate::capture::png_dimensions(&out), Some((2, 2)));
+    }
+    #[test]
+    fn cache_path_rejects_an_id_that_could_escape_the_directory() {
+        let root = Path::new("/tmp/root");
+        assert!(thumb_cache_path(root, "../../etc/passwd", 480).is_err());
+        assert!(thumb_cache_path(root, "", 480).is_err());
+        assert_eq!(
+            thumb_cache_path(root, "cap_01ABC", 480).unwrap(),
+            root.join("thumbnails").join("cap_01ABC-480.png")
+        );
+    }
+
+    #[test]
+    fn a_warm_thumbnail_comes_from_the_cache() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let frame = marked_frame_png();
+        let first = thumbnail_cached(root, "cap_01AAA", &frame, None, 64).expect("first");
+        // The cache answers even when the source bytes are unreadable: a warm
+        // open must not touch the original capture at all.
+        let second = thumbnail_cached(root, "cap_01AAA", b"not a png", None, 64)
+            .expect("second from cache");
+        assert_eq!(first, second);
+    }
+
+    /// R1 of `docs/prd/zoom-a-capture.md`: the viewer is handed the stored
+    /// file, not a render of it, and a record that points out of the store is
+    /// refused instead of read.
+    #[test]
+    fn capture_original_serves_the_stored_bytes_and_refuses_escape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let store = CaptureStore::open(root).expect("store");
+        let frame = marked_frame_png();
+        let outcome = store
+            .insert(&crate::capture_store::NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_700_000_000_000,
+                display_id: "1".to_string(),
+                app: Some("Safari".to_string()),
+                window_title: Some("Docs".to_string()),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: frame.clone(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
+                target_pid: None,
+            })
+            .expect("insert");
+
+        let stored = fs::read(root.join(&outcome.record.path)).expect("read stored file");
+        assert_eq!(stored, frame, "the store kept the frame whole");
+
+        let url = original_data_url(root, &outcome.record.capture_id).expect("original");
+        assert_eq!(
+            url,
+            format!("data:image/png;base64,{}", base64_encode(&stored)),
+            "the viewer must be handed the stored bytes — not the cropped, resampled thumbnail"
+        );
+
+        // A sidecar is the source of truth (`rebuild_index` re-reads them), so a
+        // record can name a file outside the store. That path must be refused.
+        let outside = root.parent().expect("parent").join("escape.png");
+        fs::write(&outside, b"not a capture").expect("write outside");
+        fs::create_dir_all(root.join("captures/2023/11/14")).expect("sidecar dir");
+        let mut hostile = record("cap_escape", 1, "../escape.png");
+        hostile.day = "2023-11-14".to_string();
+        fs::write(
+            root.join("captures/2023/11/14/cap_escape.json"),
+            serde_json::to_string(&hostile).expect("json"),
+        )
+        .expect("write sidecar");
+        CaptureStore::rebuild_index(root).expect("rebuild");
+
+        let refused = original_data_url(root, "cap_escape")
+            .expect_err("a path outside the store must not be read");
+        assert!(
+            refused.contains("leaves the capture store"),
+            "the refusal must name the confinement, got: {refused}"
+        );
+    }
+
+    #[test]
+    fn the_cache_is_scoped_by_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let frame = marked_frame_png();
+        let small = thumbnail_cached(root, "cap_01BBB", &frame, None, 10).expect("small");
+        let large = thumbnail_cached(root, "cap_01BBB", &frame, None, 20).expect("large");
+        assert_eq!(crate::capture::png_dimensions(&small), Some((10, 8)));
+        assert_eq!(crate::capture::png_dimensions(&large), Some((20, 15)));
+        assert_ne!(small, large);
     }
 }

@@ -1,0 +1,120 @@
+---
+feature: digest-trim-at-a-line-boundary
+branch: feat/digest-trim-at-a-line-boundary
+base: stage
+surface: sidecar
+order: 25
+depends: []
+---
+
+# Trim the memory digest at a fact boundary
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** `src/app/interfaces/sidecar/server.py:266-272` (the cut), `:491-493` (the
+  injection) · RFC-0007 §4.2 (context layers, "Procedural digest … ~400" soft cap,
+  "overflow triggers layer-specific trimming")
+
+## 1. Problem
+
+The always-load layer of facts about the user is cut with a slice:
+
+```python
+digest = str(text)[:1600] if text else ""          # server.py:270
+```
+
+The number is calibrated (`1600` characters ≈ the ~400-token soft cap RFC-0007 §4.2 pins on
+the procedural digest), but the cut is blind: it lands wherever character 1600 falls. Two
+things follow, both silent.
+
+Reproduced against the live tree — a digest whose 1600th character falls inside the sister
+fact, and a later fact after it:
+
+```
+$ uv run python /tmp/repro_digest.py
+digest from upstream   : 1667 chars
+digest in the prompt   : 1600 chars
+prompt ends with       : " notes; \n- 2026-12-01 — User's sister is name"
+full fact visible?     : False
+truncation marker?     : False
+later fact dropped?    : True
+```
+
+1. **A bisected fact.** The model is handed `User's sister is name` — a broken sentence in
+   the block it is told are known facts, so the only honest thing it can do with that line is
+   misquote it or drop it.
+2. **A silent drop.** Every fact after the boundary disappears with nothing in the prompt
+   saying so. `- 2026-12-02 — User ships on Fridays.` is gone, and the model cannot tell a
+   digest that holds two facts from one that lost twenty.
+
+RFC-0007 §4.2 is explicit that overflow triggers **layer-specific trimming** — "summarize
+episodic, drop lowest-scored memory hits" — not a byte cut, and that "caps are defaults,
+tunable". Today there is one cut, applied to characters, with no record of what it removed.
+
+**Cost:** the companion is asked a question it holds a fact about and answers from half a
+sentence, with no signal to the user or the model that the rest existed. On a product whose
+promise is "remembered, and cited", a fact that is present in memory but absent from every
+answer is indistinguishable from a fact that was never saved.
+
+## 2. Solution
+
+Trim the digest in facts, not characters: keep whole lines up to the cap, cut at the last
+newline that fits, and append one explicit marker line naming how many lines did not fit, so
+the model reads a complete block and knows it is partial. A digest that fits is returned
+byte-identical, so trimming can never edit a fact it did not have to drop.
+
+| Rejected | Reason |
+| --- | --- |
+| Raise the cap | RFC-0007 §4.2 calibrated it; every extra token is spent on every ask, and the defect is the boundary, not the size |
+| Keep the byte cut and append `…` | Still ships `User's sister is name`; the model quotes a partial fact with a decorative ellipsis after it |
+| Tell the model "ignore incomplete lines" | An instruction the model may ignore, in exchange for the cap it cannot verify |
+| Trim in the Rust digest generator instead | The generator does not know the ask path's budget, and `memory.digest` is also read by surfaces with a different cap |
+
+## 3. Requirements
+
+- [x] R1 — When the digest is longer than the cap, the injected block shall end on a complete
+  fact line, never on a partial one.
+  - Serves: a bisected fact reaching the model as a known fact.
+  - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_ends_at_a_line_boundary` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R1.md
+- [x] R2 — When facts were dropped to fit the cap, the block shall say so in the prompt, so a
+  missing fact is never read as an absent one.
+  - Serves: the silent drop of every fact past the boundary.
+  - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_marks_what_it_dropped` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R2.md
+- [x] R3 — When the digest fits the cap, the block shall be byte-identical to what
+  `memory.digest` returned.
+  - Serves: trimming must not edit facts it does not have to drop.
+  - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k digest_under_cap_unchanged` → `1 passed`
+  · evidence: docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/R3.md
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
+prints `GATE: PASS`.
+
+## 4. Out of scope
+
+- The 1600-character number itself; recalibrating the cap belongs to RFC-0007.
+- The Rust digest generator in `shell/src-tauri/src/memory.rs`; this PRD changes the sidecar's
+  injection, not the file it reads.
+- The same class of cut on the episodic window (`server.py`, `turn["a"][:400]`) and on tool
+  results (`_MAX_RESULT_CHARS`).
+- Summarizing the dropped tail with the LLM; that is a consolidation job (RFC-0006 §4.6), not
+  a prompt-assembly trim.
+
+## 5. History
+
+- 2026-12-08 — PRD written from the reproduction above.
+- 2026-12-08 — R1 done: `_trim_digest` keeps whole fact lines up to the 1600-character cap
+  (a single over-long line is kept whole, never bisected) and `_memory_digest` uses it
+  instead of `str(text)[:1600]`; `test_digest_ends_at_a_line_boundary` fails on the pre-change
+  tree and passes now. The dropped tail is still unmarked — R2 owns that.
+- 2026-12-08 — R2 done: `_trim_digest` counts the lines that did not fit and appends
+  `[digest truncated: N more fact line(s) did not fit]` after a blank line, so the marker is
+  never read as a fact. `test_digest_marks_what_it_dropped` fails on the R1 tree (silent
+  trim) and passes now; R1's test measures the facts part of the block, which is where its
+  guarantee lives.
+- 2026-12-08 — R3 done: `test_digest_under_cap_unchanged` pins a short digest and one at
+  exactly 1600 characters as byte-identical, and fails against a trimmer that marks a digest
+  it did not have to touch. No production code changed; the pin is the deliverable.

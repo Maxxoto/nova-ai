@@ -19,12 +19,47 @@ use crate::capture_store::CaptureRecord;
 /// The capture the panel is showing; the ask is scoped to it. `scope` uses
 /// the wire labels (`region` | `window` | `screen`), not the store's
 /// `fullscreen` spelling.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CurrentCapture {
     pub id: String,
     pub scope: String,
+    /// Physical pixel size (the store's `w_px`/`h_px`).
     pub width: u32,
     pub height: u32,
+    /// Capture origin in **CG global top-left** logical points — the space
+    /// `CGDisplayBounds` and window bounds report. The flip to AppKit's
+    /// bottom-up coords happens at the placement boundary in `panel.rs`
+    /// (`flip_cg_to_appkit`); the two spaces are never mixed in between.
+    pub origin_x: f64,
+    pub origin_y: f64,
+    /// Pixels per point at capture time; the on-screen (logical) extent is
+    /// `width / scale` — see [`CurrentCapture::cg_rect`].
+    pub scale: f64,
+    pub display_id: String,
+    /// The captured window's process id — the application this ask's answer
+    /// would be written back into. `None` when the capture path never learned
+    /// one (region, fullscreen, the system picker) or the record predates it.
+    pub target_pid: Option<u32>,
+}
+
+impl CurrentCapture {
+    /// The capture rect in CG global top-left logical points: stored origin
+    /// plus the physical size divided by the capture scale. A degenerate
+    /// scale (0/NaN from a corrupted sidecar) reads as 1× instead of
+    /// producing infinities.
+    pub fn cg_rect(&self) -> (f64, f64, f64, f64) {
+        let scale = if self.scale.is_finite() && self.scale > 0.0 {
+            self.scale
+        } else {
+            1.0
+        };
+        (
+            self.origin_x,
+            self.origin_y,
+            self.width as f64 / scale,
+            self.height as f64 / scale,
+        )
+    }
 }
 
 /// The capture the next ask attaches, set next to the `panel:capture` emit
@@ -142,17 +177,30 @@ fn capture_slot() -> std::sync::MutexGuard<'static, Option<CurrentCapture>> {
     CURRENT_CAPTURE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Remembers `record` as the capture the panel is asking about.
-pub fn set_current_capture(record: &CaptureRecord) {
+/// Remembers `record` as the capture the panel is asking about. `origin` is
+/// the capture's top-left in CG global top-left logical points (see
+/// [`CurrentCapture`]); paths that cannot produce one pass `(0.0, 0.0)` and
+/// the panel's centred fallback covers it.
+pub fn set_current_capture(record: &CaptureRecord, origin: (f64, f64)) {
     *capture_slot() = Some(CurrentCapture {
         id: record.capture_id.clone(),
         scope: scope_label(&record.scope).to_string(),
         width: px_dim(record.w_px),
         height: px_dim(record.h_px),
+        origin_x: origin.0,
+        origin_y: origin.1,
+        scale: record.scale,
+        display_id: record.display_id.clone(),
+        target_pid: record.target_pid,
     });
 }
 
 pub fn clear_current_capture() {
+    // The selection a rewrite would replace belongs to this capture; a
+    // dismissed panel must not leave a range for the next answer to overwrite,
+    // and the span ⌘Z would select belongs to it just as much.
+    crate::insert::clear_pending_selection();
+    crate::insert::clear_undo_point();
     *capture_slot() = None;
 }
 
@@ -163,8 +211,27 @@ pub fn current_capture() -> Option<CurrentCapture> {
 /// `session.ask` params: the current capture id when one is set, `[]` when
 /// the panel has none (RFC-0002: an unscoped ask is still a valid ask).
 pub fn ask_params(transcript: &str) -> Value {
+    // R4: what the user has selected in the captured app is this ask's context,
+    // and the range the answer will replace. A read that fails costs the
+    // rewrite, not the ask.
+    let selection = current_capture()
+        .as_ref()
+        .and_then(crate::insert::read_selection_for_ask);
+    ask_params_with_selection(
+        transcript,
+        selection.as_ref().map(|selected| selected.text.as_str()),
+    )
+}
+
+/// The same params with the selection passed in, so the shape is pinned without
+/// a second application on screen.
+pub fn ask_params_with_selection(transcript: &str, selection: Option<&str>) -> Value {
     let capture_ids: Vec<String> = current_capture().map(|c| vec![c.id]).unwrap_or_default();
-    json!({ "transcript": transcript, "capture_ids": capture_ids })
+    let mut params = json!({ "transcript": transcript, "capture_ids": capture_ids });
+    if let Some(selection) = selection {
+        params["selection"] = json!(selection);
+    }
+    params
 }
 
 fn recorder_slot() -> std::sync::MutexGuard<'static, Option<crate::voice::Recording>> {
@@ -175,11 +242,19 @@ fn recorder_slot() -> std::sync::MutexGuard<'static, Option<crate::voice::Record
 /// Opens the shared microphone. Starting while a recording already exists is
 /// refused with an error string — never a second stream, never a panic.
 pub fn start_recording() -> Result<(), String> {
+    start_recording_with(false)
+}
+
+fn start_recording_with(auto: bool) -> Result<(), String> {
     let mut slot = recorder_slot();
     if slot.is_some() {
         return Err("microphone is already recording".to_string());
     }
-    *slot = Some(crate::voice::Recording::start()?);
+    *slot = Some(if auto {
+        crate::voice::Recording::start_auto()?
+    } else {
+        crate::voice::Recording::start()?
+    });
     Ok(())
 }
 
@@ -208,9 +283,37 @@ fn emit(app: &AppHandle, event: &str, payload: Value) {
 /// to `Recording` before the microphone opens, and the state lock is held
 /// across the open, so a release racing the press cannot miss the recording.
 pub fn begin_ask(app: &AppHandle) -> Result<(), String> {
+    begin_ask_inner(app, false)
+}
+
+/// Hands-free ask (capture flow): the mic opens without a hotkey and a
+/// watcher thread finishes the ask when the trailing-silence rule ends the
+/// take. Esc still cancels; the generation check makes a late watcher run
+/// a no-op after a cancel.
+pub fn begin_ask_auto(app: &AppHandle) -> Result<(), String> {
+    begin_ask_inner(app, true)?;
+    let watcher = app.clone();
+    std::thread::spawn(move || {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(34);
+        while std::time::Instant::now() < deadline {
+            let done = recorder_slot()
+                .as_ref()
+                .map(crate::voice::Recording::is_done)
+                .unwrap_or(true);
+            if done {
+                let _ = finish_ask(&watcher);
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    });
+    Ok(())
+}
+
+fn begin_ask_inner(app: &AppHandle, auto: bool) -> Result<(), String> {
     let mut state = ask_slot();
     claim_ask(&mut state)?;
-    if let Err(e) = start_recording() {
+    if let Err(e) = start_recording_with(auto) {
         state.phase = Phase::Idle;
         state.generation = state.generation.wrapping_add(1);
         return Err(e);
@@ -358,6 +461,9 @@ mod tests {
             sha256: "deadbeef".to_string(),
             retention: "default".to_string(),
             auto: false,
+            selection: None,
+            target_pid: None,
+            insertion: None,
         }
     }
 
@@ -390,15 +496,38 @@ mod tests {
         clear_current_capture();
         assert_eq!(ask_params("hi")["capture_ids"], json!([]));
 
-        set_current_capture(&record("window", 10, 20));
+        set_current_capture(&record("window", 10, 20), (4.0, 8.0));
         assert_eq!(ask_params("hi")["capture_ids"], json!(["cap_test"]));
         let capture = current_capture().expect("capture is set");
         assert_eq!(capture.scope, "window");
         assert_eq!((capture.width, capture.height), (10, 20));
+        assert_eq!((capture.origin_x, capture.origin_y), (4.0, 8.0));
 
         clear_current_capture();
         assert!(current_capture().is_none());
         assert_eq!(ask_params("hi")["capture_ids"], json!([]));
+    }
+
+    #[test]
+    fn current_capture_carries_the_target_pid() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+
+        let mut window = record("window", 100, 50);
+        window.target_pid = Some(777);
+        set_current_capture(&window, (0.0, 0.0));
+        assert_eq!(
+            current_capture().expect("capture is set").target_pid,
+            Some(777),
+            "an ask addresses the pid the capture recorded"
+        );
+
+        // A capture with no window behind it keeps `None` all the way here, so
+        // the write path has to refuse instead of falling back to frontmost.
+        set_current_capture(&record("region", 1, 1), (0.0, 0.0));
+        assert_eq!(current_capture().expect("capture is set").target_pid, None);
+
+        clear_current_capture();
     }
 
     #[test]
@@ -409,8 +538,29 @@ mod tests {
             let _slot = CURRENT_CAPTURE.lock().unwrap();
             panic!("poison the lock on purpose");
         });
-        set_current_capture(&record("region", 1, 1));
+        set_current_capture(&record("region", 1, 1), (0.0, 0.0));
         assert_eq!(ask_params("hi")["capture_ids"], json!(["cap_test"]));
+        clear_current_capture();
+    }
+
+    #[test]
+    fn cg_rect_divides_physical_pixels_by_scale() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+
+        let mut retina = record("region", 640, 400);
+        retina.scale = 2.0;
+        set_current_capture(&retina, (10.0, 20.0));
+        let capture = current_capture().expect("capture is set");
+        assert_eq!(capture.cg_rect(), (10.0, 20.0, 320.0, 200.0));
+
+        // A corrupted 0 scale reads as 1× instead of producing infinities.
+        let mut broken = record("region", 640, 400);
+        broken.scale = 0.0;
+        set_current_capture(&broken, (0.0, 0.0));
+        let capture = current_capture().expect("capture is set");
+        assert_eq!(capture.cg_rect(), (0.0, 0.0, 640.0, 400.0));
+
         clear_current_capture();
     }
 

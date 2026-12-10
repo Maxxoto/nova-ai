@@ -8,17 +8,33 @@
 
 pub mod ask;
 pub mod brain;
+pub mod brief;
 pub mod capture;
 pub mod capture_store;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
+pub mod insert;
 pub mod llm;
+pub mod login_item;
+pub mod meeting;
+pub mod meeting_capture;
+pub mod meeting_note;
+pub mod meeting_notice;
+pub mod meeting_recorder;
+pub mod meeting_session;
+pub mod meeting_audio;
+mod mixer;
+mod system_audio;
 pub mod models;
 pub mod overlay;
+pub mod reflect;
 pub mod panel;
 pub mod permissions;
 pub mod settings;
+pub mod stt_backend;
+pub mod stt_bench;
+pub mod stt_language;
 pub mod supervisor;
 pub mod timeline;
 pub mod tts;
@@ -65,17 +81,29 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
             settings::set_settings,
+            settings::set_vault_path,
             settings::show_settings,
             settings::show_onboarding,
             settings::hide_onboarding,
             settings::resize_onboarding,
             hotkeys::validate_hotkey,
+            hotkeys::validate_dismiss_hotkey,
             panel::show_panel,
             panel::hide_panel,
+            panel::set_panel_mode,
+            panel::begin_panel_drag,
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
+            insert::insert_answer,
+            insert::undo_insertion,
+            insert::panel_write_affordance,
+            insert::copy_answer,
             memory::memory_save_semantic,
+            memory::memory_list,
+            memory::memory_archive,
+            memory::memory_archived_list,
+            memory::memory_restore,
             brain::session_ask,
             brain::session_abort,
             models::stt_catalog,
@@ -104,13 +132,22 @@ pub fn run() {
             permissions::open_privacy_pane,
             capture_store::capture_store_stats,
             capture_store::capture_delete_all,
+            capture_store::capture_set_pinned,
             timeline::show_timeline,
             timeline::timeline_list,
             timeline::capture_thumbnail,
+            timeline::capture_original,
             displays::list_displays,
             overlay::overlay_cancel,
             overlay::start_region_capture,
-            overlay::capture_region_commit
+            overlay::capture_region_commit,
+            meeting_recorder::meeting_indicator,
+            meeting_notice::meeting_prompt_state,
+            meeting_notice::meeting_prompt_answer,
+            meeting_notice::meeting_indicator_state,
+            meeting_notice::meeting_indicator_stop,
+            meeting_capture::meeting_start,
+            meeting_capture::meeting_stop
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -118,6 +155,13 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+
+            // Apply the saved launch-at-login switch once, so a person who
+            // turned it on in an earlier session still has an agent after an
+            // upgrade moved the app. Nothing is reported here — there is no
+            // caller to report to, and RFC-0009 keeps the shell quiet — while
+            // a switch flipped now reports through `set_settings`.
+            let _ = login_item::sync(settings::load(app.handle()).launch_at_login);
 
             #[cfg(target_os = "macos")]
             {
@@ -155,6 +199,10 @@ pub fn run() {
                                 );
                                 let app = handle.clone();
                                 if pressed {
+                                    // Starting a new voice ask cuts any
+                                    // read-aloud still speaking (user rule:
+                                    // PTT, like Esc, stops the voice).
+                                    crate::tts::stop_speaking();
                                     if panel::is_visible() {
                                         if let Err(e) = ask::begin_ask(&app) {
                                             eprintln!("ruoxi: ask recording: {e}");
@@ -237,10 +285,83 @@ pub fn run() {
 
             #[cfg(target_os = "macos")]
             {
+                // Built here rather than in tauri.conf.json: macOS only honors
+                // canJoinAllSpaces (the panel floating over another app's
+                // fullscreen Space) for windows created under the accessory
+                // activation policy set above, and a configured window would
+                // already exist under the regular policy by now.
+                if let Err(e) = tauri::WebviewWindowBuilder::new(
+                    app,
+                    panel::PANEL_LABEL,
+                    tauri::WebviewUrl::App("index.html?view=panel".into()),
+                )
+                .title("Ruoxi")
+                .inner_size(panel::PANEL_W, panel::PANEL_H)
+                .resizable(false)
+                .decorations(false)
+                .transparent(true)
+                .focused(false)
+                .visible(false)
+                .shadow(false)
+                .accept_first_mouse(true)
+                .build()
+                {
+                    eprintln!("ruoxi: panel window build failed: {e}");
+                }
                 panel::apply_macos_panel_style(app.handle());
+                panel::install_drag_watcher(app.handle());
                 if let Err(e) = panel::spawn_esc_dismiss(app.handle().clone()) {
                     eprintln!("ruoxi: esc dismiss unavailable: {e}");
                 }
+                // The panel is part of the desktop from launch: open it in the
+                // configured mode (mini by default) once the webview has had a
+                // moment to load, so the first paint is not a blank flash.
+                let launch = app.handle().clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(700));
+                    panel::show(&launch);
+                });
+
+                // A window rule matching is the app's chance to ask before a
+                // meeting is recorded; the prompt never starts one itself.
+                meeting_notice::watch(app.handle().clone());
+            }
+
+            // Settings changes recycle the brain: offline/model/key are read
+            // from the environment at spawn, so a flip must respawn to apply.
+            tauri::Listener::listen(app, "settings:changed", |_event| {
+                supervisor::request_brain_restart();
+            });
+
+            // The dismiss hotkey is a setting, so it registers here rather
+            // than with the static capture accelerators; changes apply on the
+            // next start (same contract as push-to-talk).
+            {
+                use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+                let dismiss = settings::load(app.handle()).dismiss_hotkey;
+                match dismiss.parse::<Shortcut>() {
+                    Ok(shortcut) => {
+                        if let Err(e) =
+                            app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
+                                if event.state == ShortcutState::Pressed {
+                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel");
+                                    panel::hide(app);
+                                }
+                            })
+                        {
+                            eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}");
+                        }
+                    }
+                    Err(e) => eprintln!("ruoxi: dismiss hotkey {dismiss:?} invalid: {e}"),
+                }
+            }
+
+            // Clean install: the setup ritual runs first — permissions have
+            // not been granted and the model is unconfigured until it does.
+            // Completing the ritual clears the flag; a reinstall keeps the
+            // app data and skips straight to the desktop.
+            if settings::load(app.handle()).needs_onboarding {
+                settings::show_onboarding_window(app.handle());
             }
 
             let handle = app.handle().clone();
@@ -248,6 +369,10 @@ pub fn run() {
             tauri::async_runtime::spawn(async move {
                 supervisor::run(handle, brain).await;
             });
+
+            // Nightly reflection (RFC-0011 D7): distil yesterday's diary into
+            // semantic facts off the interactive path.
+            reflect::spawn(app.handle().clone(), supervisor_brain.clone());
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -263,11 +388,12 @@ fn capture_shortcut_plugin(
         .with_shortcuts(hotkeys::ALL_ACCELERATORS)
         .expect("register capture shortcuts")
         .with_handler(move |_app, shortcut, event| {
-            if event.state == ShortcutState::Pressed {
-                if let Some(intent) = hotkeys::intent_from_accelerator(&shortcut.to_string()) {
-                    eprintln!("ruoxi: hotkey {shortcut} -> {intent:?}");
-                    let _ = intents.send(intent);
-                }
+            if event.state != ShortcutState::Pressed {
+                return;
+            }
+            if let Some(intent) = hotkeys::intent_from_accelerator(&shortcut.to_string()) {
+                eprintln!("ruoxi: hotkey {shortcut} -> {intent:?}");
+                let _ = intents.send(intent);
             }
         })
         .build()
@@ -294,9 +420,14 @@ fn capture_worker(
         }
     };
     while let Ok(intent) = intents.recv() {
+        // The policy is read per intent, not once at start: a tighter cap saved
+        // in Settings has to bound the very next capture, and the store only
+        // trims through the policy it holds.
+        let current = settings::load(&handle);
+        store.set_policy(current.retention_policy());
         let result = match intent {
             hotkeys::CaptureIntent::Fullscreen => {
-                capture::capture_fullscreen(settings::load(&handle).fullscreen_display_id)
+                capture::capture_fullscreen(current.fullscreen_display_id)
             }
             hotkeys::CaptureIntent::Window => capture::capture_window(std::process::id()),
             hotkeys::CaptureIntent::Region => match overlay::start(&handle) {
@@ -307,22 +438,40 @@ fn capture_worker(
                 }
             },
         };
+        // What the insert's trim removed, if anything: raised as the tray's
+        // last-trim line so a capture that cost the store older images says so.
+        let mut trimmed = capture_store::Trimmed::default();
         let message = match result {
-            Ok(cap) => match store.insert(&capture::to_new_capture(cap)) {
-                Ok((record, created)) => {
-                    panel::show(&handle);
-                    emit_capture(&handle, &record);
-                    format!(
-                        "Ruoxi — saved {} ({})",
-                        record.capture_id,
-                        if created { "new" } else { "duplicate" }
-                    )
+            Ok(cap) => {
+                // The capture's screen origin travels beside the record (the
+                // store schema has no x/y): CG top-left points for placement.
+                let origin = (cap.origin_x, cap.origin_y);
+                // A trim runs inside this insert and reports what it took; the
+                // report travels out to the tray's last-trim line below.
+                match store.insert(&capture::to_new_capture(cap)) {
+                    Ok(capture_store::InsertOutcome {
+                        record,
+                        created,
+                        trimmed: removed,
+                    }) => {
+                        trimmed = removed;
+                        // Scope the panel to this capture before the raise reads it
+                        // (the raise is async; show-before-set raced the placement).
+                        ask::set_current_capture(&record, origin);
+                        panel::show(&handle);
+                        emit_capture(&handle, &record, origin);
+                        format!(
+                            "Ruoxi — saved {} ({})",
+                            record.capture_id,
+                            if created { "new" } else { "duplicate" }
+                        )
+                    }
+                    Err(e) => {
+                        eprintln!("ruoxi: capture store error: {e}");
+                        format!("Ruoxi — capture store error: {e}")
+                    }
                 }
-                Err(e) => {
-                    eprintln!("ruoxi: capture store error: {e}");
-                    format!("Ruoxi — capture store error: {e}")
-                }
-            },
+            }
             Err(capture::CaptureError::Cancelled) => "Ruoxi — capture cancelled".to_string(),
             Err(e) => {
                 eprintln!("ruoxi: capture failed: {e}");
@@ -332,6 +481,11 @@ fn capture_worker(
         let app = handle.clone();
         let runner = app.clone();
         let _ = runner.run_on_main_thread(move || {
+            tray::note_trim(&app, &trimmed);
+            // Today grew (or the capture failed and left it where it was): the
+            // forget line re-reads the count so its title is the day as it
+            // stands, not as it stood at install.
+            tray::refresh_forget_line(&app);
             if let Some(tray) = app.tray_by_id("main") {
                 let _ = tray.set_tooltip(Some(&message));
             }
@@ -340,11 +494,20 @@ fn capture_worker(
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn emit_capture(handle: &tauri::AppHandle, record: &capture_store::CaptureRecord) {
+pub(crate) fn emit_capture(
+    handle: &tauri::AppHandle,
+    record: &capture_store::CaptureRecord,
+    origin: (f64, f64),
+) {
     use tauri::Emitter;
-    ask::set_current_capture(record);
+    ask::set_current_capture(record, origin);
     if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
         eprintln!("ruoxi: panel:capture emit failed: {e}");
+    }
+    // Capture flow is hands-free from here: the mic opens by itself and the
+    // trailing-silence rule ends the take (PTT hotkey stays available).
+    if let Err(e) = ask::begin_ask_auto(handle) {
+        eprintln!("ruoxi: hands-free ask after capture: {e}");
     }
 }
 

@@ -8,19 +8,77 @@ use crate::settings;
 
 pub const TARGET_RATE: u32 = 16_000;
 
+/// Trailing-silence auto-stop for hands-free capture: once speech has been
+/// heard, `SPEECH_TRAILING_SILENCE_MS` of quiet ends the take; a take that
+/// never hears speech is capped at `MAX_TAKE_MS`.
+pub struct AutoStopRule {
+    speech_seen: bool,
+    silence_ms: f64,
+    total_ms: f64,
+}
+
+const SPEECH_RMS: f32 = 0.015;
+const SPEECH_TRAILING_SILENCE_MS: f64 = 1200.0;
+const MAX_TAKE_MS: f64 = 30_000.0;
+const WAIT_FOR_SPEECH_MS: f64 = 8_000.0;
+
+impl AutoStopRule {
+    pub fn new() -> Self {
+        Self { speech_seen: false, silence_ms: 0.0, total_ms: 0.0 }
+    }
+
+    /// Feed one resampled chunk: its RMS and duration in ms. Returns true
+    /// when the take should end.
+    pub fn update(&mut self, chunk_rms: f32, chunk_ms: f64) -> bool {
+        self.total_ms += chunk_ms;
+        if self.speech_seen {
+            if chunk_rms >= SPEECH_RMS {
+                self.silence_ms = 0.0;
+            } else {
+                self.silence_ms += chunk_ms;
+                if self.silence_ms >= SPEECH_TRAILING_SILENCE_MS {
+                    return true;
+                }
+            }
+        } else if chunk_rms >= SPEECH_RMS {
+            self.speech_seen = true;
+        } else if self.total_ms >= WAIT_FOR_SPEECH_MS {
+            return true;
+        }
+        self.total_ms >= MAX_TAKE_MS
+    }
+}
+
 /// One press-to-talk recording session: collects mono f32 samples at
-/// whisper's 16 kHz from the default input device until `stop` is called.
+/// whisper's 16 kHz from the default input device until `stop` is called —
+/// or, in auto mode, until the trailing-silence rule fires.
 pub struct Recording {
     samples: Arc<std::sync::Mutex<Vec<f32>>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
     callbacks: Arc<std::sync::atomic::AtomicUsize>,
     finished: std::sync::mpsc::Receiver<()>,
+    done: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Recording {
     /// Begins capturing from the default input device. The stream runs on
     /// cpal's callback thread and downsamples from the device rate.
     pub fn start() -> Result<Self, String> {
+        Self::start_inner(false)
+    }
+
+    /// Capture that ends itself: speech followed by ~1.2 s of quiet, no
+    /// speech for 8 s, or a 30 s hard cap.
+    pub fn start_auto() -> Result<Self, String> {
+        Self::start_inner(true)
+    }
+
+    /// True once the stream has fully torn down (external stop or auto rule).
+    pub fn is_done(&self) -> bool {
+        self.done.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn start_inner(auto: bool) -> Result<Self, String> {
         use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
         let host = cpal::default_host();
         let device = host
@@ -44,6 +102,7 @@ impl Recording {
         let samples = Arc::new(std::sync::Mutex::new(Vec::<f32>::new()));
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let callbacks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let sink_samples = Arc::clone(&samples);
         let sink_stop = Arc::clone(&stop);
@@ -51,17 +110,29 @@ impl Recording {
 
         let input_rate = config.sample_rate as f64;
         let mut resample_cursor = 0.0f64;
+        let mut auto_rule = if auto { Some(AutoStopRule::new()) } else { None };
         let mut callback = move |data: &[f32]| {
             if sink_stop.load(std::sync::atomic::Ordering::Relaxed) {
                 return;
             }
             sink_callbacks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let mut buffer = sink_samples.lock().expect("sample lock");
+            let mut emitted = 0usize;
+            let mut sum_squares = 0.0f32;
             for &sample in data {
+                sum_squares += sample * sample;
                 resample_cursor += TARGET_RATE as f64 / input_rate;
                 while resample_cursor >= 1.0 {
                     resample_cursor -= 1.0;
                     buffer.push(sample);
+                    emitted += 1;
+                }
+            }
+            if let Some(rule) = auto_rule.as_mut() {
+                let rms = (sum_squares / data.len().max(1) as f32).sqrt();
+                let chunk_ms = emitted as f64 * 1000.0 / TARGET_RATE as f64;
+                if emitted > 0 && rule.update(rms, chunk_ms) {
+                    sink_stop.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
             }
         };
@@ -81,11 +152,13 @@ impl Recording {
         // stream BEFORE signalling — releasing the device and the callback's
         // sample handle so the final read sees a quiesced buffer.
         let guard_stop = Arc::clone(&stop);
+        let guard_done = Arc::clone(&done);
         std::thread::spawn(move || {
             while !guard_stop.load(std::sync::atomic::Ordering::Relaxed) {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
             drop(stream);
+            guard_done.store(true, std::sync::atomic::Ordering::Relaxed);
             let _ = done_tx.send(());
         });
 
@@ -94,6 +167,7 @@ impl Recording {
             stop,
             callbacks,
             finished: done_rx,
+            done,
         })
     }
 
@@ -126,42 +200,191 @@ pub fn transcribe(app: &tauri::AppHandle, samples: &[f32]) -> Result<String, Str
     if samples.is_empty() {
         return Ok(String::new());
     }
-    transcribe_with(&resolve_model_path(app)?, samples)
+    let stt = settings::load(app).stt;
+    transcribe_with_settings(&resolve_model_path(app)?, samples, &stt)
+}
+
+/// Where a profile's STT settings become the engine's parameters: the backend
+/// decision and the language both come from `stt`, so neither can be handed a
+/// literal the profile did not choose (PRD `transcribe-my-language` R2).
+/// Separately testable because it is the seam a setting crosses, and the one
+/// below it needs a model file.
+fn transcribe_with_settings(
+    path: &std::path::Path,
+    samples: &[f32],
+    stt: &settings::SttSettings,
+) -> Result<String, String> {
+    let decision = crate::stt_backend::decide_for_engine(&stt.backend);
+    transcribe_with_backend(path, samples, decision, stt.language())
 }
 
 /// Loader owner for a model file, resolved from the catalog by file name.
 /// ggml's on-disk magic is shared by whisper and parakeet artifacts, so the
 /// family — not the bytes — picks the loader; uncatalogued files take the
 /// whisper route (keeps `transcribe_with` usable from the examples) and log.
-fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
+fn entry_for_path(path: &std::path::Path) -> Option<&'static crate::models::SttModel> {
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    match crate::models::CATALOG
+    crate::models::CATALOG
         .iter()
         .chain(crate::models::TTS_CATALOG.iter())
         .find(|m| m.file == name)
-        .map(|m| m.family)
-    {
+}
+
+fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
+    match entry_for_path(path).map(|m| m.family) {
         Some(family) => family,
         None => {
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
             eprintln!("ruoxi: uncatalogued model {name:?}; using the whisper loader");
             crate::models::ModelFamily::Whisper
         }
     }
 }
 
+/// Refuses a model that cannot serve the pinned language, before it is loaded
+/// (PRD `transcribe-my-language` R3). Parakeet is English only and its
+/// transcribe path takes no language at all, so the pair `parakeet` + `id`
+/// used to come back as fluent English text with nothing saying why. The
+/// refusal names the model, the language, and the model that would serve it;
+/// nothing is transcribed, so there is no wrong-language transcript to trust.
+///
+/// The path-shaped form is the tests' entry point, kept so a test says the same
+/// thing a caller does. The transcription path resolves the family itself and
+/// calls [`ensure_family_language_served`], for the reason documented there.
+#[cfg(test)]
+fn ensure_language_served(
+    path: &std::path::Path,
+    language: crate::stt_language::SttLanguage,
+) -> Result<(), String> {
+    ensure_family_language_served(path, family_for_path(path), language)
+}
+
+/// The same refusal for a family the caller has already resolved, so the
+/// transcription path reads the family once: `transcribe_with_backend` uses the
+/// answer both to refuse a pair and to pick the loader, and asking twice made an
+/// uncatalogued model log its fallback line twice (review, PR #79 finding 7).
+fn ensure_family_language_served(
+    path: &std::path::Path,
+    family: crate::models::ModelFamily,
+    language: crate::stt_language::SttLanguage,
+) -> Result<(), String> {
+    let served = family.stt_languages();
+    if served.contains(&language.name()) {
+        return Ok(());
+    }
+    let model = match entry_for_path(path) {
+        Some(entry) => entry.name.to_string(),
+        None => path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("this model")
+            .to_string(),
+    };
+    let names: Vec<&str> = served
+        .iter()
+        .map(|name| crate::stt_language::SttLanguage::from_setting(name))
+        .filter(|served| *served != crate::stt_language::SttLanguage::Auto)
+        .map(|served| served.label())
+        .collect();
+    if names.is_empty() {
+        // A family that serves no transcript language at all — Kokoro, which is
+        // a text-to-speech family — reaches this refusal through the public
+        // entry points. Joining an empty list produced "it serves  only", which
+        // is not a sentence (review, PR #79 finding 8), so say what is true.
+        return Err(format!(
+            "{model} cannot transcribe {}: it serves no language a transcript can \
+             be taken in. Pick a Whisper model in Settings → Voice input.",
+            language.label(),
+        ));
+    }
+    let fallback = names[0];
+    Err(format!(
+        "{model} cannot transcribe {}: it serves {} only. Pick a Whisper model in \
+         Settings → Voice input, or set the language to {fallback}.",
+        language.label(),
+        names.join(" or "),
+    ))
+}
+
 /// Routes by catalog family: parakeet has its own library in whisper.cpp
 /// ≥1.9, every other STT family goes through the whisper loader.
 pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
-    if family_for_path(path) == crate::models::ModelFamily::Parakeet {
-        return transcribe_parakeet(path, samples);
-    }
-    transcribe_whisper(path, samples)
+    // No profile here (the examples call this directly), so the engine makes
+    // the `auto` decision: the build, the recorded verdict, Low Power Mode —
+    // and the model detects the language, as it did before R2.
+    let decision = crate::stt_backend::decide_for_engine("auto");
+    transcribe_with_backend(
+        path,
+        samples,
+        decision,
+        crate::stt_language::SttLanguage::Auto,
+    )
 }
 
-fn transcribe_whisper(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
+/// The one path both entry points take: the backend was resolved before the
+/// engine was created (PRD `gpu-speech-backend` R3, RFC-0012 §4.2), so a
+/// recording never loads a model on one backend and runs it on another.
+///
+/// The decision's line is logged here, before the model loads, because that
+/// load is where ggml enumerates its devices and prints `no GPU found` (PRD
+/// R4): the enumeration is never on the log without the line that explains
+/// the backend that produced it.
+pub fn transcribe_with_backend(
+    path: &std::path::Path,
+    samples: &[f32],
+    decision: crate::stt_backend::Decision,
+    language: crate::stt_language::SttLanguage,
+) -> Result<String, String> {
+    // R3: the language is checked against the model before the model is
+    // touched, so a pair that cannot work transcribes nothing instead of
+    // producing a confident transcript in the wrong language.
+    let family = family_for_path(path);
+    ensure_family_language_served(path, family, language)?;
+    eprintln!("{}", decision.line());
+    let backend = decision.backend;
+    if family == crate::models::ModelFamily::Parakeet {
+        return transcribe_parakeet(path, samples, backend);
+    }
+    transcribe_whisper(path, samples, backend, language)
+}
+
+/// The language string whisper's params take for a language the app can pin
+/// (PRD `transcribe-my-language` R2). `auto` is whisper.cpp's own spelling for
+/// "detect one" — it reads `nullptr`, `""` and `"auto"` alike
+/// (`vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp:6938`) — so detection
+/// stays a request to the model rather than a language picked here.
+///
+/// Every variant has a whisper spelling, so the return is not an `Option`: the
+/// `Some(...)` it used to be made a `None` read as "hand the engine nothing",
+/// which no language the app can pin means (review, PR #79 finding 6).
+fn whisper_language_param(language: crate::stt_language::SttLanguage) -> &'static str {
+    language.name()
+}
+
+fn transcribe_whisper(
+    path: &std::path::Path,
+    samples: &[f32],
+    backend: crate::stt_backend::SttBackend,
+    language: crate::stt_language::SttLanguage,
+) -> Result<String, String> {
+    // The decoder parameters are built — and the language set — before the
+    // model loads: a load that fails still says which language the engine was
+    // handed, the same reason the backend line precedes the device
+    // enumeration.
+    let mut full = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy {
+        best_of: 1,
+    });
+    let language_param = whisper_language_param(language);
+    full.set_language(Some(language_param));
+    eprintln!("ruoxi: stt-language={language_param} (whisper)");
+    full.set_translate(false);
+    full.set_print_progress(false);
+    full.set_print_special(false);
+    full.set_print_realtime(false);
+    full.set_print_timestamps(false);
     let mut params =
         whisper_rs::WhisperContextParameters::new();
-    params.use_gpu = true;
+    params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
     let path_str = path.display().to_string();
     let context = whisper_rs::WhisperContext::new_with_params(
         &path_str,
@@ -169,15 +392,6 @@ fn transcribe_whisper(path: &std::path::Path, samples: &[f32]) -> Result<String,
     )
     .map_err(|e| format!("load whisper model: {e}"))?;
     let mut state = context.create_state().map_err(|e| format!("whisper state: {e}"))?;
-    let mut full = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy {
-        best_of: 1,
-    });
-    full.set_language(Some("auto"));
-    full.set_translate(false);
-    full.set_print_progress(false);
-    full.set_print_special(false);
-    full.set_print_realtime(false);
-    full.set_print_timestamps(false);
     state
         .full(full, samples)
         .map_err(|e| format!("transcription failed: {e}"))?;
@@ -228,6 +442,220 @@ mod tests {
         assert_eq!(TARGET_RATE, 16_000);
     }
 
+    /// R3: parakeet is English only and its transcribe path takes no language,
+    /// so an Indonesian ask against it used to return fluent English text with
+    /// nothing saying why. The refusal is on the pair, before any model loads,
+    /// so the mismatched ask transcribes nothing at all.
+    #[test]
+    fn parakeet_refuses_a_language_it_cannot_serve() {
+        use crate::stt_language::SttLanguage;
+
+        let parakeet = std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin");
+        let whisper = std::path::Path::new("ggml-small-q5_1.bin");
+
+        let refusal = ensure_language_served(parakeet, SttLanguage::Id)
+            .expect_err("parakeet cannot transcribe Indonesian");
+        eprintln!("refusal: {refusal}");
+        assert!(refusal.contains("Parakeet"), "the model is named: {refusal}");
+        assert!(
+            refusal.contains("Indonesian"),
+            "the language is named: {refusal}"
+        );
+        assert!(
+            refusal.contains("Whisper"),
+            "the model that would serve it is named: {refusal}"
+        );
+
+        for served in [SttLanguage::En, SttLanguage::Auto] {
+            assert!(
+                ensure_language_served(parakeet, served).is_ok(),
+                "parakeet serves {served:?} today and must not be refused for it"
+            );
+        }
+        assert!(
+            ensure_language_served(whisper, SttLanguage::Id).is_ok(),
+            "a Whisper model serves Indonesian"
+        );
+
+        // The refusal is the whole transcription path, not just a message: a
+        // refused pair returns before the loader, so nothing is transcribed.
+        let decision = crate::stt_backend::decide_for_engine("auto");
+        let refused = transcribe_with_backend(
+            parakeet,
+            &[0.0, 0.1, 0.0, -0.1],
+            decision,
+            SttLanguage::Id,
+        )
+        .expect_err("a refused pair produced a transcript");
+        assert!(
+            refused.contains("cannot transcribe"),
+            "the refusal is what stopped the transcribe, not a missing model: {refused}"
+        );
+    }
+
+    /// R4: the line is not a value this test can read off a struct — it is
+    /// what a person reading the app's log sees. Prove the emission: the load
+    /// path prints the backend decision on stderr before it touches a model,
+    /// which is the stream ggml's device enumeration goes to. The child spawn
+    /// is deterministic — no network, no model, no timing — and its only job
+    /// is to fail at the load with the line already printed.
+    #[test]
+    fn engine_load_logs_the_backend_line_before_the_model() {
+        // One variable marks the child, and only the spawn below sets it: with a
+        // name a parent's environment could already carry, the branch would
+        // return before asserting anything and pass having proved nothing — the
+        // hazard review, PR #79 finding 9 named on the language test. This child
+        // carries no setting, so unlike that test it needs no second marker
+        // (review, PR #80 finding 5).
+        const CHILD_OF: &str = "RUOXI_STT_INIT_LINE_CHILD_OF";
+        let decision = crate::stt_backend::decide_for_engine("auto");
+
+        if std::env::var_os(CHILD_OF).is_some() {
+            let result = transcribe_with_backend(
+                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                &[0.0, 0.1, 0.0, -0.1],
+                decision,
+                crate::stt_language::SttLanguage::Auto,
+            );
+            match result {
+                Ok(text) => panic!("a missing model produced a transcript: {text:?}"),
+                Err(err) => eprintln!("engine-load-failed: {err}"),
+            }
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "voice::tests::engine_load_logs_the_backend_line_before_the_model",
+                "--nocapture",
+            ])
+            .env(CHILD_OF, "1")
+            .output()
+            .expect("re-run this test to capture its stderr");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = decision.line();
+
+        let logged = stderr
+            .find(&line)
+            .unwrap_or_else(|| panic!("the engine load did not log `{line}`: {stderr:?}"));
+        let load = stderr
+            .find("engine-load-failed:")
+            .unwrap_or_else(|| panic!("the child never reached the load: {stderr:?}"));
+        assert!(
+            logged < load,
+            "the backend line must come before the model load, which is where the device \
+             enumeration prints: {stderr:?}"
+        );
+        assert!(
+            line.contains("backend=") && line.contains("reason="),
+            "the emitted line names the backend and the reason: {line:?}"
+        );
+        // The family is resolved once per transcription, so a file the catalog
+        // does not know names the loader it fell back to once too. Resolving it
+        // twice printed the same fallback line twice for one utterance (review,
+        // PR #79 finding 7).
+        assert_eq!(
+            stderr.matches("uncatalogued model").count(),
+            1,
+            "the fallback loader is named once per resolution: {stderr:?}"
+        );
+    }
+
+    /// R2: the language every utterance was transcribed in came from the
+    /// `auto` literal in the loader, not from the profile. Prove the chain
+    /// the requirement names — the stored setting, through the shared entry
+    /// point, into the parameter the whisper loader sets — and that `auto`
+    /// still asks the model to detect rather than pinning a language.
+    ///
+    /// whisper-rs keeps the parameter private (no `get_language`) and
+    /// building it needs no model, so the proof is two halves: the mapping
+    /// the loader hands the params, and the line the loader prints after
+    /// setting them, read from a child that stops at the load.
+    #[test]
+    fn the_setting_reaches_the_whisper_params() {
+        use crate::settings::Settings;
+        use crate::stt_language::SttLanguage;
+
+        assert_eq!(whisper_language_param(SttLanguage::Auto), "auto");
+        assert_eq!(whisper_language_param(SttLanguage::En), "en");
+        assert_eq!(whisper_language_param(SttLanguage::Id), "id");
+
+        const CHILD: &str = "RUOXI_STT_LANGUAGE_CHILD";
+        // Both variables together mark the child. With the single variable a
+        // parent that happened to carry `RUOXI_STT_LANGUAGE_CHILD` in its
+        // environment took the child branch, returned before any assertion and
+        // reported `ok` in 0.00s without proving a thing (review, PR #79
+        // finding 9). Only the spawn below sets this second one.
+        const CHILD_OF: &str = "RUOXI_STT_LANGUAGE_CHILD_OF";
+
+        if std::env::var_os(CHILD_OF).is_some() {
+            let setting =
+                std::env::var(CHILD).expect("the child carries the setting it transcribes in");
+            let stt = crate::settings::SttSettings {
+                language: setting,
+                ..Settings::default().stt
+            };
+            match transcribe_with_settings(
+                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                &[0.0, 0.1, 0.0, -0.1],
+                &stt,
+            ) {
+                Ok(text) => panic!("a missing model produced a transcript: {text:?}"),
+                Err(err) => eprintln!("engine-load-failed: {err}"),
+            }
+            return;
+        }
+
+        for (setting, handed) in
+            [("id", "id"), ("en", "en"), ("auto", "auto"), ("de", "auto")]
+        {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "voice::tests::the_setting_reaches_the_whisper_params",
+                    "--nocapture",
+                ])
+                .env(CHILD, setting)
+                .env(CHILD_OF, "1")
+                .output()
+                .expect("re-run this test to read the language the engine was handed");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let line = format!("stt-language={handed}");
+            assert!(
+                stderr.contains(&line),
+                "the setting {setting:?} must reach the whisper params as {handed:?}: {stderr:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_family_with_no_transcribable_language_is_refused_in_a_sentence() {
+        use crate::stt_language::SttLanguage;
+
+        // Kokoro is a text-to-speech bundle: `stt_languages()` is empty, and an
+        // empty list joined into the refusal read "it serves  only" — a double
+        // space where a language should be (review, PR #79 finding 8).
+        let kokoro = std::path::Path::new("kokoro-tiny.onnx");
+        let refusal = ensure_language_served(kokoro, SttLanguage::En)
+            .expect_err("a text-to-speech bundle cannot transcribe a transcript");
+        eprintln!("refusal: {refusal}");
+        assert!(refusal.contains("Kokoro"), "the model is named: {refusal}");
+        assert!(
+            refusal.contains("English"),
+            "the language is named: {refusal}"
+        );
+        assert!(
+            refusal.contains("Pick a Whisper model"),
+            "the model that would serve it is named: {refusal}"
+        );
+        assert!(
+            !refusal.contains("  "),
+            "an empty language list must not be joined into a double space \
+             (\"it serves  only\"): {refusal}"
+        );
+    }
+
     #[test]
     fn family_routing_follows_the_catalog_not_the_shared_ggml_magic() {
         use crate::models::ModelFamily;
@@ -257,6 +685,78 @@ mod tests {
         assert_eq!(
             family_for_path(std::path::Path::new("")),
             ModelFamily::Whisper
+        );
+    }
+
+    /// The `[features]` table of a `Cargo.toml` as `(key, raw value)` pairs,
+    /// so a build-shape claim is read from the file cargo reads and not from a
+    /// second copy of it.
+    fn feature_entries(cargo: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut inside = false;
+        for line in cargo.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                inside = line == "[features]";
+                continue;
+            }
+            if !inside || line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                out.push((key.trim().to_string(), value.trim().to_string()));
+            }
+        }
+        out
+    }
+
+    /// R2: the Metal engine is reachable through exactly one feature and the
+    /// default build does not turn it on. A build with the GPU in it is a
+    /// decision (`--features metal`), never something a plain `cargo build`
+    /// acquires by accident.
+    #[test]
+    fn the_metal_engine_is_one_feature_and_off_by_default() {
+        let entries = feature_entries(include_str!("../Cargo.toml"));
+
+        let metal: Vec<_> = entries
+            .iter()
+            .filter(|(key, _)| key.contains("metal"))
+            .collect();
+        assert_eq!(
+            metal.len(),
+            1,
+            "the Metal engine must be exactly one feature of this crate, found {metal:?}"
+        );
+        let (_, value) = metal[0];
+        assert!(
+            value.contains("whisper-rs/metal"),
+            "`metal` must reach the speech engine it enables, got `{value}`"
+        );
+
+        let default = entries.iter().find(|(key, _)| key == "default");
+        if let Some((_, value)) = default {
+            assert!(
+                !value.contains("metal"),
+                "the default build must stay the CPU/BLAS one, got `default = {value}`"
+            );
+        }
+    }
+
+    /// R2: the Metal build links `ggml-metal` statically with its kernels
+    /// embedded, which is what keeps a `.metallib` out of the app bundle. The
+    /// vendored build script owns that pair of flags, so a vendor bump that
+    /// drops either one is caught here instead of at packaging time.
+    #[test]
+    fn the_metal_build_embeds_its_metallib_instead_of_shipping_one() {
+        let build = include_str!("../vendor/whisper-rs-sys/build.rs");
+        assert!(
+            build.contains("GGML_METAL_EMBED_LIBRARY"),
+            "the vendored engine no longer embeds its Metal library — packaging would need a \
+             sidecar .metallib"
+        );
+        assert!(
+            build.contains("cargo:rustc-link-lib=static=ggml-metal"),
+            "the vendored engine no longer links ggml-metal statically"
         );
     }
 }
@@ -367,13 +867,19 @@ mod parakeet_ffi {
 
 /// Parakeet TDT route (English-only; whisper.cpp's sibling library).
 /// Model loads per call, mirroring the whisper lifecycle.
-fn transcribe_parakeet(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
+fn transcribe_parakeet(
+    path: &std::path::Path,
+    samples: &[f32],
+    backend: crate::stt_backend::SttBackend,
+) -> Result<String, String> {
     use parakeet_ffi::*;
     let path_c = std::ffi::CString::new(path.display().to_string())
         .map_err(|e| format!("path: {e}"))?;
     unsafe {
         let mut ctx_params = parakeet_context_default_params();
-        ctx_params.use_gpu = true;
+        // The resolved backend, not a hardcoded `true`: with Metal compiled
+        // out this stops asking ggml for a device it does not have.
+        ctx_params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
         let ctx = parakeet_init_from_file_with_params(path_c.as_ptr(), ctx_params);
         if ctx.is_null() {
             return Err("load parakeet model: InitError".to_string());
@@ -412,5 +918,49 @@ fn transcribe_parakeet(path: &std::path::Path, samples: &[f32]) -> Result<String
         parakeet_free_state(state);
         parakeet_free(ctx);
         Ok(text.trim().to_string())
+    }
+}
+
+#[cfg(test)]
+mod auto_stop_tests {
+    use super::AutoStopRule;
+
+    #[test]
+    fn stops_after_trailing_silence_following_speech() {
+        let mut rule = AutoStopRule::new();
+        assert!(!rule.update(0.05, 500.0), "speech heard");
+        assert!(!rule.update(0.001, 600.0), "first quiet chunk");
+        assert!(!rule.update(0.001, 500.0), "still under 1.2s");
+        assert!(rule.update(0.001, 200.0), "1.3s of quiet ends the take");
+    }
+
+    #[test]
+    fn silence_before_any_speech_waits_then_gives_up() {
+        let mut rule = AutoStopRule::new();
+        assert!(!rule.update(0.001, 7_000.0));
+        assert!(rule.update(0.001, 1_500.0), "8s with no speech gives up");
+    }
+
+    #[test]
+    fn speaking_resets_the_silence_window() {
+        let mut rule = AutoStopRule::new();
+        rule.update(0.05, 300.0);
+        rule.update(0.001, 900.0);
+        assert!(!rule.update(0.05, 400.0), "more speech resets silence");
+        assert!(!rule.update(0.001, 1_100.0), "window restarted");
+        assert!(rule.update(0.001, 100.0));
+    }
+
+    #[test]
+    fn hard_cap_ends_even_mid_speech() {
+        let mut rule = AutoStopRule::new();
+        let mut stopped = false;
+        for _ in 0..60 {
+            if rule.update(0.05, 1_000.0) {
+                stopped = true;
+                break;
+            }
+        }
+        assert!(stopped, "30s cap");
     }
 }

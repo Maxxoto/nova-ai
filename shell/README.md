@@ -40,9 +40,24 @@ panes.
 ## Package (unsigned .dmg)
 
 ```bash
-cd shell/src-tauri && npx --yes @tauri-apps/cli@2 build
-# → target/release/bundle/dmg/Ruoxi_0.1.0_aarch64.dmg
+scripts/build-brain.sh      # freeze the Python brain; needs a staged brain to bundle
+make shell-package          # → shell/src-tauri/target/release/bundle/dmg/Ruoxi_0.1.0_aarch64.dmg
 ```
+
+`scripts/package-shell.sh --check` answers whether a frozen brain is staged —
+`package: ready`, exit 0 — or names the path that is missing and exits 1, so the
+failure is the brain, not a Tauri build script message:
+
+```
+$ scripts/package-shell.sh --check
+package: missing shell/src-tauri/resources/brain/brain
+$ echo $?
+1
+```
+
+The `resources/brain → brain` mapping lives in `shell/src-tauri/tauri.bundle.conf.json`,
+merged only here with `tauri build --config`, so `cargo build`, `cargo test` and
+`tauri dev` never require a directory `.gitignore` keeps out of the tree.
 
 ## Linux system prerequisites (build-time)
 
@@ -69,7 +84,8 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
   Capture store v0 (date-sharded files + SQLite index, sha256 dedupe). Tray
   mirrors paused/offline states; macOS ships the template icon variants.
 - **W4 — UI surfaces** (`shell/ui`, `index.html?view=…`): `panel` (live
-  capture → thinking → streaming → complete/error; Esc hides + aborts, AC-06),
+  capture → thinking → streaming → complete/error; Esc aborts/stops the
+  read-aloud, ⌥⇧D hides, AC-06),
   `onboarding` (five-step why-line ritual + guided first capture, AC-12),
   `settings` (offline banner + seven sections incl. permissions and re-run
   ritual), `timeline` (real store: stats, day groups, thumbnails,
@@ -77,9 +93,10 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file \
 - **W5 — brain sidecar:** supervisor spawn + JSON-RPC `ping` with exponential
   backoff; `session.ask` / `session.abort` stream to the panel through
   `panel:*` events. Python counterpart: `src/app/interfaces/sidecar/`.
-- **W6 — packaging:** unsigned `.dmg` (see above); icon set generated from
-  `assets/Ruoxi Circle.png` (upscaled — swap in a ≥1024² source before
-  release). Open gap: the sidecar expects a Python with the repo deps (e.g.
-  `.venv/bin/python` via `sidecar_command`); bundling a runtime is not done yet.
+- **W6 — packaging:** unsigned `.dmg` (see above); icon set in
+  `shell/src-tauri/icons/`, from the mark in `assets/ruoxi.png` (512² — swap in a
+  ≥1024² source before release). Open gap: the sidecar expects a Python with the
+  repo deps (e.g. `.venv/bin/python` via `sidecar_command`); bundling a runtime is
+  not done yet.
 - **Design check:** `python3 scripts/verify_design_md.py` re-validates tokens
   and contrast (currently `ALL CHECKS PASSED`).

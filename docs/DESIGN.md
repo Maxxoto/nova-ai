@@ -2,7 +2,7 @@
 version: alpha
 name: Ruoxi-design-system
 description: |
-  The design system for Ruòxī (若曦) — "as clear as dawn's first light" — a calm,
+  The design system for Ruoxi — "as clear as dawn's first light" — a calm,
   tray-resident AI companion for macOS + Windows built with Tauri 2, React, Tailwind
   CSS, and shadcn/ui. The visual language is built on one idea: dawn breaking over a
   quiet desk. A cool paper canvas by day, a deep night-blue mode after dusk, a
@@ -71,7 +71,7 @@ colors:
 
 typography:
   font-ui: "Inter — UI chrome: answers, settings, timeline, buttons. 400/500/600."
-  font-companion: "Nunito — Ruòxī's voice: state labels, greetings, daily brief, onboarding why-lines. 600/700."
+  font-companion: "Nunito — Ruoxi's voice: state labels, greetings, daily brief, onboarding why-lines. 600/700."
   font-mono: "JetBrains Mono — capture ids, citations, timestamps, hotkey kbd. 400/500."
   display:
     fontSize: 28px
@@ -149,15 +149,17 @@ motion:
   duration-slow: 320ms      # overlay dim in, brief card entrance
   duration-deliberate: 480ms # onboarding transitions
   ease-standard: "cubic-bezier(0.4, 0, 0.2, 1)"
-  ease-out: "cubic-bezier(0.16, 1, 0.3, 1)"
-  ease-snappy: "cubic-bezier(0.32, 0.72, 0, 1)"
+  ease-out: "cubic-bezier(0.2, 0.8, 0.3, 1)"
+  ease-snappy: "cubic-bezier(0.2, 1.05, 0.3, 1)"
   breathe: "3s ease-in-out infinite — idle orb scale 1 → 1.03"
   pulse-ring: "1.2s ease-out infinite — listening ring scale 1 → 1.35, opacity 0.5 → 0"
   orbit: "1.6s linear infinite — thinking dots around orb"
+  step-run: "1.2s ease-standard, the panel's step dots advance while thinking"
   wave: "0.9s ease-in-out — waveform bars, driven by live mic level, not a timer"
   shimmer: "1.4s linear infinite — thinking skeleton blocks"
+  bulb-glow: "2.8s ease-in-out infinite, the answered bulb holds its glow"
   token-caret: "1s step-end infinite — streaming caret blink"
-  reduced-motion: "prefers-reduced-motion: reduce → every transform anim becomes an opacity fade, durations halve, waveform bars freeze with a static 'listening' label + icon"
+  reduced-motion: "prefers-reduced-motion: reduce → every loop stops; the state stays legible from its icon, its colour and its word"
 
 components:
   panel-shell:
@@ -266,7 +268,7 @@ components:
     extends: "{components.banner-error}"
     textColor: "{colors.warning}"          # dark: {colors.dark-warning}
     border: "1px solid {colors.warning}"   # dark: {colors.dark-warning}
-    content: "Ruòxī is resting — the assistant core is restarting"
+    content: "Ruoxi is resting — the assistant core is restarting"
   tray-menu:
     type: native OS menu
     items:
@@ -274,25 +276,27 @@ components:
       - "pause captures — checkbox, pauses ALL capture; when ON the tray icon swaps to its paused variant (F-13 off-switch, RFC-0009 §4.5)"
       - "offline mode — checkbox, the kill-switch control; instant effect, no restart (F-09, RFC-0009 §4.1)"
       - "open settings · open timeline · check for updates (disabled while offline)"
+      - "last trim — disabled record of the newest trim this session: 'No captures trimmed this session' until one runs, then 'Last trim — 3 captures · 11.8 MB' (RFC-0003:133)"
+      - "forget today — RFC-0003:134's delete-day control: 'Forget Today's 7 Captures' with today's count in the title; disabled when the day holds nothing ('No Captures Today'), so an empty day cannot be forgotten; a click re-reads the line as empty and the tooltip reports what went — 'Ruoxi — forgot 7 captures · 2 notes marked'"
       - "quit"
   capture-paused-state:
     rule: "visually obvious the whole time captures are paused (RFC-0009 §4.5) — tray icon variant + persistent 'captures paused' chip in panel chrome; capture hotkeys show a one-line dimmed overlay note instead of silently doing nothing"
 ---
 
-# Ruòxī Design System (若曦)
+# Ruoxi Design System
 
 > Companion to [RFC-0002](rfc/RFC-0002-platform-shell.md) (shell/panel), [RFC-0003](rfc/RFC-0003-screen-capture.md) (capture),
 > [RFC-0009](rfc/RFC-0009-privacy-offline.md) (indicator). Traces to PRD features F-01–F-14 and ACs 01–12.
 
 ## Overview
 
-Ruòxī is not a chat window. She is a quiet companion who lives in the tray and appears
+Ruoxi is not a chat window. She is a quiet companion who lives in the tray and appears
 only when called — a small floating panel near where the user is already looking, a
 transient listening pill near the cursor, a precise selection box over the thing being
 pointed at. The design language renders that promise ("always one keystroke away; never
 in the way") in four moves:
 
-1. **Dawn blue, not neon.** 若曦 means "as clear as dawn's first light." The palette is
+1. **Dawn blue, not neon.** The name means "as clear as dawn's first light." The palette is
    a cool paper canvas (`{colors.canvas}`), deep night-blue ink (`{colors.ink}`), and
    one dawn-blue accent (`{colors.primary}`) that carries every action. No gradients, no
    glow, no purple-cyber. Dark mode is "night before dawn": the same system inverted.
@@ -300,7 +304,7 @@ in the way") in four moves:
    in the breathing idle orb, in Nunito's rounded terminals when *she* speaks, and in
    one rare kaomoji at the right moment. The machine chrome stays in Inter and stays
    restrained — companion softness against professional bones. (Competitors split into
-   purple-glow fandom or pastel play; Ruòxī is deliberately the calm third thing.)
+   purple-glow fandom or pastel play; Ruoxi is deliberately the calm third thing.)
 3. **Honest states.** Every system state — listening, thinking, speaking, offline,
    sending to cloud — is a color **plus an icon plus a word**, event-driven from real
    IPC events (`agent.*`, `stt.*`, `net.state`), never a timer, never color alone.
@@ -362,7 +366,7 @@ in the way") in four moves:
 | Local only | `{colors.success}` | `{colors.dark-success}` | cloud (hollow) | "local only" |
 | Calling cloud | `{colors.live}` (pulse) | `{colors.dark-live}` | cloud-upload | "sending to cloud" |
 | Error | `{colors.destructive}` | `{colors.dark-destructive}` | alert | message + retry |
-| Degraded | `{colors.warning}` | `{colors.dark-warning}` | moon-zzz | "Ruòxī is resting…" |
+| Degraded | `{colors.warning}` | `{colors.dark-warning}` | moon-zzz | "Ruoxi is resting…" |
 | Captures paused | `{colors.mute}` | `{colors.dark-mute}` | pause | "captures paused" — tray + panel chrome, obvious until resumed |
 
 **Rules.** State colors are reserved — blue is action/speaking, ember is *live/
@@ -383,7 +387,7 @@ pairs color with icon and label; if you can't name the icon, the color is wrong.
 | `{typography.mono}` | JetBrains Mono | 11/500 | capture_ids, citations, timestamps, kbd |
 
 **The three-voice rule.** Inter is the *machine* voice (everything functional).
-Nunito is *her* voice (only where Ruòxī herself speaks: greetings, state labels,
+Nunito is *her* voice (only where Ruoxi herself speaks: greetings, state labels,
 onboarding why-lines, daily brief). JetBrains Mono is the *archive* voice (anything
 that references stored captures or time). If a string could be spoken aloud *by her*,
 it's Nunito; otherwise it isn't. Never use Nunito for buttons, settings, or answers.
@@ -434,7 +438,7 @@ its depth. Cool-tinted shadow rgba only; never neutral black, never blue-tinted.
 | `{rounded.pill}` | 9999px | ptt-pill, cloud-indicator chip, orbs |
 | `{rounded.sharp}` | 2px | **Capture selection only** |
 
-The deliberate tension: everything Ruòxī *is* is soft; everything she *draws on your
+The deliberate tension: everything Ruoxi *is* is soft; everything she *draws on your
 screen* is sharp. The selection rectangle's 2px corners + corner handles read as
 precision instruments against the soft chrome — the user is trusting the crop.
 
@@ -463,14 +467,15 @@ lives in the panel header *and* the tray menu simultaneously, driven by `net.sta
 events (`offline / local_only / calling_cloud`). It transitions on request lifecycle,
 not timers — an honest sub-second view of egress (RFC-0009 §4.2, F-09, AC-09).
 
-**Motion law.** `Esc` = 120ms fade (`motion.duration-fast`) — dismissal must feel
-instant (AC-06). Entrances use `ease-out`, exits use `ease-standard`. Nothing loops
-except: breathe (idle), pulse-ring (listening), orbit (thinking), wave (live audio),
-shimmer (loading), caret (streaming). Every loop must reflect a real, current system
-condition — the listening pulse runs because the mic is open, not because a timer
-says so; the only pure timer in the product is the cosmetic idle settle. Under `prefers-reduced-motion`: transforms become
-opacity fades, durations halve, waveform freezes to a static labeled icon — the
-state must remain legible without motion.
+**Motion law.** `Esc` = 120ms fade (`motion.duration-fast`); dismissal must feel
+instant (AC-06). Entrances use `ease-out` or `ease-snappy`; exits and colour use
+`ease-standard`. Loops exist only while a real condition holds: breathe (idle),
+pulse-ring (listening), orbit (thinking), step-run (the panel's step dots), wave
+(live audio), bulb-glow (answered), caret (streaming). Every loop must reflect a
+real, current system condition: the listening pulse runs because the mic is open, not
+because a timer says so, and the only pure timer in the product is the cosmetic idle
+settle. Under `prefers-reduced-motion`: every loop stops, and the state stays legible
+from its icon, its colour and its word.
 
 ## Components
 

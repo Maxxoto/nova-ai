@@ -10,7 +10,7 @@ export type PanelState =
   | "error"
   | "degraded";
 
-export type NetState = "offline" | "local_only" | "calling_cloud";
+export type NetState = "online" | "local_only" | "offline";
 
 export const PANEL_STATES: PanelState[] = [
   "idle",
@@ -25,6 +25,27 @@ export const PANEL_STATES: PanelState[] = [
   "degraded",
 ];
 
+/** The OD's four canonical states; the finer `PanelState` phase collapses onto one. */
+export type CanonicalState = "idle" | "listening" | "thinking" | "answered";
+
+/** `PHASE_STATE` from the OD (capture-and-ask.frag:440), extended to every phase. */
+export const CANONICAL_STATE: Record<PanelState, CanonicalState> = {
+  idle: "idle",
+  ask: "idle",
+  listening: "listening",
+  transcribing: "thinking",
+  thinking: "thinking",
+  speaking: "answered",
+  streaming: "thinking",
+  complete: "answered",
+  error: "idle",
+  degraded: "idle",
+};
+
+export function canonicalStateOf(state: PanelState): CanonicalState {
+  return CANONICAL_STATE[state];
+}
+
 export type CaptureScope = "region" | "window" | "screen";
 
 export type CaptureInfo = {
@@ -35,7 +56,7 @@ export type CaptureInfo = {
   height: number;
 };
 
-export const NET_STATES: NetState[] = ["offline", "local_only", "calling_cloud"];
+export const NET_STATES: NetState[] = ["online", "local_only", "offline"];
 
 export function isPanelState(v: string | null): v is PanelState {
   return v !== null && (PANEL_STATES as string[]).includes(v);

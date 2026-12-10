@@ -37,6 +37,17 @@
   --body: 216 21% 34%;            /* {colors.body} — paragraph / secondary text */
   --border-strong: 214 28% 83%;   /* {colors.border-strong} */
   --radius: 10px;                 /* {rounded.md} — shadcn default radius */
+
+  /* Motion — OD canonical tokens (Open Design core.css:71-75), verbatim.
+     Single source for every duration + easing in the app. */
+  --t-instant: 80ms;
+  --t-fast: 120ms;
+  --t-standard: 200ms;
+  --t-slow: 320ms;
+  --t-deliberate: 480ms;
+  --ease-out: cubic-bezier(.2,.8,.3,1);
+  --ease-standard: cubic-bezier(.4,0,.2,1);
+  --ease-snappy: cubic-bezier(.2,1.05,.3,1);
 }
 .dark {
   --background: 217.9 38.8% 9.6%; /* {colors.dark-canvas} */
@@ -83,24 +94,44 @@ body {
   @apply bg-background font-ui text-foreground antialiased;
 }
 
-/* Keyframes for tray-mark inner parts (same names/values as the
-   tailwind.config.ts keyframes — these target elements *inside* the
-   injected SVG markup, which utilities can't reach). */
-@keyframes breathe {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.03); }
+/* ------------------------------------------------------------------ */
+/* Motion — the single keyframe source, verbatim from Open Design     */
+/* core.css:253-293 (19 keyframes). tailwind.config.ts declares no    */
+/* keyframes; every `animation`/utility in the app resolves here.     */
+/* ------------------------------------------------------------------ */
+@keyframes breathe { 0%,100% { transform:scale(1) } 50% { transform:scale(1.03) } }
+@keyframes pulse-ring { 0% { transform:scale(1); opacity:.5 } 100% { transform:scale(1.35); opacity:0 } }
+@keyframes orbit { to { transform:rotate(360deg) } }
+@keyframes wave { 0%,100% { transform:scaleY(.45) } 50% { transform:scaleY(1) } }
+@keyframes fade-in { from { opacity:0 } to { opacity:1 } }
+@keyframes mini-in { from { opacity:0; transform:scale(.68) } to { opacity:1; transform:none } }
+@keyframes mini-out { to { opacity:0; transform:scale(.72) } }
+@keyframes mini-hop {
+  0%,56%,100% { transform:translateY(0) scale(1) }
+  14% { transform:translateY(-6px) scale(.97,1.05) }
+  24% { transform:translateY(0) scale(1.09,.9) }
+  32% { transform:translateY(-2.5px) scale(1) }
+  40% { transform:translateY(0) scale(1.05,.95) }
+  48% { transform:translateY(0) scale(1) }
 }
-@keyframes pulse-ring {
-  0% { transform: scale(1); opacity: 0.5; }
-  100% { transform: scale(1.35); opacity: 0; }
+@keyframes bulb-flicker {
+  0% { opacity:.4; transform:scale(.9) }
+  18% { opacity:1; transform:scale(1.06) }
+  30% { opacity:.66; transform:scale(.98) }
+  46% { opacity:1; transform:scale(1.02) }
+  100% { opacity:1; transform:scale(1) }
 }
-@keyframes orbit {
-  to { transform: rotate(360deg); }
-}
-@keyframes wave-live {
-  0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
-}
+@keyframes bulb-glow { 0%,100% { opacity:1; transform:scale(1) } 50% { opacity:.76; transform:scale(1.07) } }
+@keyframes dot-pulse { 0%,58%,100% { opacity:.35; transform:scale(.6) } 22% { opacity:1; transform:scale(1.15) } }
+@keyframes ring-widen { 0% { opacity:.5; transform:scale(.85) } 100% { opacity:0; transform:scale(2.4) } }
+@keyframes step-run { 0%,100% { opacity:.5; transform:scale(1) } 40% { opacity:1; transform:scale(1.4) } }
+@keyframes block-rise { from { opacity:0; transform:translateY(8px) } to { opacity:1; transform:none } }
+@keyframes badge-pop { 0% { opacity:0; transform:scale(0) } 60% { opacity:1; transform:scale(1.28) } 100% { opacity:1; transform:scale(1) } }
+@keyframes rise-in { from { opacity:0; transform:translateY(6px) } to { opacity:1; transform:none } }
+
+/* App-only caret for the streaming answer; OD declares the loop but no
+   keyframe. `.panel-caret` binds this name. */
+@keyframes token-caret { 0%,100% { opacity:1 } 50% { opacity:0 } }
 
 /* ------------------------------------------------------------------ */
 /* Tray marks                                                          */
@@ -134,7 +165,7 @@ body {
 .tray-mark[data-anim="wave"] .tr-wave {
   transform-box: fill-box;
   transform-origin: center;
-  animation: wave-live 0.9s ease-in-out infinite;
+  animation: wave 0.9s var(--ease-standard) infinite;
 }
 .tray-mark[data-anim="wave"] .tr-wave-2 { animation-delay: 0.15s; }
 .tray-mark[data-anim="wave"] .tr-wave-3 { animation-delay: 0.3s; }
@@ -157,10 +188,6 @@ body {
   }
   .tray-mark .tr-live-ring {
     opacity: 0 !important;
-  }
-  .rm-halve,
-  .rm-halve * {
-    transition-duration: 100ms !important;
   }
 }
 
@@ -230,6 +257,19 @@ html.panel-view body {
   background: transparent;
 }
 
+/* The panel window is sized by the shell — 424×480 for the card, 44×44 for the
+   mini mark — and the document inside it must never scroll. An entrance
+   animation, a shadow or a 1px rounding error grows the scroll area past the
+   window, and macOS then paints an overlay scrollbar in a 44 px mark that has
+   nothing to scroll. Window-level scrolling is off; the card body keeps its own
+   `.panel-scroll`, which is the one place scrolling is meant to happen. */
+html.panel-view,
+html.panel-view body,
+html.panel-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 /* panel-shell surface: DESIGN.md vibrancy — surface at 78% + blur(24px)
    saturate(140%); fallback = 97% opacity, no blur (RFC-0002 risk #3). */
 .panel-surface {
@@ -256,6 +296,185 @@ html.panel-view body {
 }
 .panel-scroll::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* Save to memory — OD capture-and-ask footer, verbatim from core.css:154-175
+   (.btn · .btn-secondary · .btn-sm) mapped onto the shadcn token bridge, so
+   both themes follow. The `.is-saved` state is the design's pressed look,
+   ready for when the memory write lands (M2). */
+.panel-save-memory {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 8px; /* --gap-sm */
+  height: 26px; /* .btn-sm */
+  padding: 0 10px; /* .btn-sm */
+  border: 1px solid hsl(var(--border-strong));
+  border-radius: 10px; /* --r-md */
+  background: hsl(var(--card)); /* .btn-secondary: --surface */
+  color: hsl(var(--foreground)); /* .btn-secondary: --fg */
+  font-size: 11px; /* --fs-caption */
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  transition:
+    background var(--t-fast) var(--ease-standard),
+    border-color var(--t-fast) var(--ease-standard),
+    color var(--t-fast) var(--ease-standard),
+    transform var(--t-instant) var(--ease-standard);
+}
+.panel-save-memory:hover {
+  border-color: hsl(var(--foreground)); /* .btn-secondary:hover */
+}
+.panel-save-memory:active {
+  transform: translateY(1px); /* .btn:active */
+}
+.panel-save-memory[disabled],
+.panel-save-memory[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.panel-save-memory svg {
+  width: 15px; /* .btn svg */
+  height: 15px;
+  flex: none;
+}
+.panel-save-memory.is-saved {
+  border-color: color-mix(in oklch, hsl(var(--success)) 55%, hsl(var(--border)));
+  color: hsl(var(--success));
+}
+.panel-save-memory.is-saved svg {
+  stroke: hsl(var(--success));
+}
+
+/* The panel's primary action (R7) — the one thing ⌘⏎ does. `button-primary` in
+   DESIGN.md, shrunk to the footer's 26px row so it sits beside Read aloud.
+   Still `{colors.primary}`: copying is a real action, not a warning. */
+.panel-primary-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  font-family: var(--font-ui, ui-sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  transition:
+    background var(--t-fast) var(--ease-standard),
+    transform var(--t-instant) var(--ease-standard);
+}
+.panel-primary-action:hover {
+  background: hsl(var(--primary-active));
+}
+.panel-primary-action:active {
+  transform: translateY(1px);
+}
+.panel-primary-action svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+.panel-primary-action kbd {
+  padding-left: 2px;
+  font-family: var(--font-mono, ui-monospace);
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.7;
+}
+
+/* The trust chip: says which permission is missing, in words (DESIGN.md —
+   "don't express states with color alone — trust surfaces especially"). It is
+   a button because the fix is one click away, in the pane the shell resolves. */
+.panel-trust-chip {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in oklch, hsl(var(--warning)) 40%, hsl(var(--border)));
+  border-radius: 10px;
+  background: color-mix(in oklch, hsl(var(--warning)) 8%, transparent);
+  color: hsl(var(--warning));
+  font-family: var(--font-ui, ui-sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  transition: background var(--t-fast) var(--ease-standard);
+}
+.panel-trust-chip:hover {
+  background: color-mix(in oklch, hsl(var(--warning)) 14%, transparent);
+}
+.panel-trust-chip > span:first-child {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 1px;
+  border-radius: 9999px;
+  background: hsl(var(--warning));
+  color: hsl(var(--background));
+  font-size: 10px;
+  font-weight: 700;
+}
+
+/* The meeting band (R9): a call is being recorded, so the panel says so in the
+   tray's own words and offers the stop. The dot is `{colors.live}` — the same
+   ember the tray uses for a live condition — and it is the only thing that
+   moves, so reduced motion leaves the words. */
+.panel-meeting-dot {
+  animation: dot-pulse 2.4s var(--ease-standard) infinite;
+}
+.reduced-motion .panel-meeting-dot {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-meeting-dot {
+    animation: none;
+  }
+}
+.panel-meeting-stop {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid hsl(var(--border-strong));
+  border-radius: 9999px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  font-family: var(--font-ui, ui-sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition:
+    background var(--t-fast) var(--ease-standard),
+    border-color var(--t-fast) var(--ease-standard);
+}
+.panel-meeting-stop:hover {
+  background: hsl(var(--muted));
+}
+.panel-meeting-stop > svg {
+  color: hsl(var(--live));
+}
+.panel-meeting-stop kbd {
+  padding-left: 1px;
+  font-family: var(--font-mono, ui-monospace);
+  font-size: 10px;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
 }
 
 /* Orb — the avatar; its soft inner glow is the one permitted glow. */
@@ -299,14 +518,14 @@ html.panel-view body {
   box-shadow: 0 0 0 1px hsl(var(--warning));
 }
 .orb-breathe {
-  animation: breathe 3s ease-in-out infinite;
+  animation: breathe 3s var(--ease-standard) infinite;
 }
 .orb-ring {
   position: absolute;
   inset: -1px;
   border-radius: 9999px;
   border: 2px solid hsl(var(--live));
-  animation: pulse-ring 1.2s ease-out infinite;
+  animation: pulse-ring 1.2s var(--ease-out) infinite;
 }
 .orb-ring--error {
   inset: -2px;
@@ -314,16 +533,7 @@ html.panel-view body {
   animation: none;
 }
 .orb-speaking {
-  animation: orb-speak 0.9s ease-in-out infinite;
-}
-@keyframes orb-speak {
-  0%,
-  100% {
-    transform: scaleY(0.45);
-  }
-  50% {
-    transform: scaleY(1);
-  }
+  animation: wave 0.9s var(--ease-standard) infinite;
 }
 .orb-orbit {
   position: absolute;
@@ -363,11 +573,64 @@ html.panel-view body {
   border-radius: 9999px;
   background: hsl(var(--primary-foreground) / 0.9);
 }
-/* Cloud indicator */
-.cloud-glyph {
-  flex: none;
+/* Cloud / trust chip (F-09) — the OD chip chrome (core.css:182-188) and
+   its three states (components.css:296-312), mapped onto the token bridge:
+   --surface→--card, --mute→--muted-foreground, --accent→--primary,
+   --success→--success, --r-pill→9999px. The `pulse-ring` keyframe already
+   lives above; the dot pulses only while a request is actually in flight,
+   never as decoration. This chip is a non-interactive role="status" span,
+   so the OD's `button.cloud` hover rules are intentionally not ported. */
+.cloud {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 9999px;
+  border: 1px solid hsl(var(--border));
+  background: hsl(var(--card));
+  font-size: 11px;
+  font-weight: 500;
+  color: hsl(var(--muted-foreground));
+}
+.cloud svg {
   width: 13px;
   height: 13px;
+  flex: none;
+}
+.cloud .cdot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: hsl(var(--muted-foreground));
+  flex: none;
+}
+.cloud svg .cloud-slash {
+  display: none;
+}
+.cloud[data-cloud="local"] svg .cloud-slash,
+.cloud[data-cloud="offline"] svg .cloud-slash {
+  display: block;
+}
+.cloud[data-cloud="online"] .cdot {
+  background: hsl(var(--primary));
+}
+.cloud[data-cloud="online"] svg {
+  stroke: hsl(var(--primary));
+}
+.cloud[data-cloud="online"][data-inflight="true"] .cdot {
+  animation: pulse-ring 1.2s var(--ease-out) infinite;
+}
+.cloud[data-cloud="local"] .cdot {
+  background: hsl(var(--success));
+}
+.cloud[data-cloud="local"] svg {
+  stroke: hsl(var(--success));
+}
+.cloud[data-cloud="offline"] .cdot {
+  background: hsl(var(--muted-foreground));
+}
+.cloud[data-cloud="offline"] svg {
+  stroke: hsl(var(--muted-foreground));
 }
 
 /* Answer stream */
@@ -387,17 +650,26 @@ html.panel-view body {
   overflow: hidden;
   background: hsl(var(--muted));
 }
+/* Single skeleton shimmer — the OD `shimmer` mechanism from core.css (a
+   background-position sweep, not the app's old transform translateX), kept
+   under the `.panel-skeleton` contract and under the OD name `shimmer`. T10
+   removed both the app's transform variant and the duplicate keyframe so
+   exactly one shimmer keyframe remains. */
 .panel-skeleton::after {
   content: "";
   position: absolute;
   inset: 0;
-  transform: translateX(-100%);
   background: linear-gradient(90deg, transparent, hsl(var(--card) / 0.7), transparent);
-  animation: panel-shimmer 1.4s linear infinite;
+  background-size: 200% 100%;
+  background-repeat: no-repeat;
+  animation: shimmer 1.4s linear infinite;
 }
-@keyframes panel-shimmer {
-  to {
-    transform: translateX(100%);
+@keyframes shimmer {
+  0% {
+    background-position: -140% 0;
+  }
+  100% {
+    background-position: 240% 0;
   }
 }
 
@@ -483,40 +755,46 @@ html.panel-view body {
   background: hsl(var(--live));
   height: 20px;
   transform: none;
-  animation: ptt-wave 0.9s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+  animation: wave 0.9s var(--ease-standard) infinite;
 }
 .ptt.is-live .ptt-wave i:nth-child(1) { animation-delay: 0s; height: 7px; }
 .ptt.is-live .ptt-wave i:nth-child(2) { animation-delay: 0.1s; height: 13px; }
 .ptt.is-live .ptt-wave i:nth-child(3) { animation-delay: 0.2s; height: 19px; }
 .ptt.is-live .ptt-wave i:nth-child(4) { animation-delay: 0.3s; height: 12px; }
 .ptt.is-live .ptt-wave i:nth-child(5) { animation-delay: 0.4s; height: 8px; }
-@keyframes ptt-wave {
-  0%,
-  100% {
-    transform: scaleY(0.45);
-  }
-  50% {
-    transform: scaleY(1);
-  }
-}
 
-/* Tool steps — 3 fixed segments (AC-11). */
-.panel-steps {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.panel-steps i {
-  height: 4px;
-  flex: 1;
+/* Tool step dots (ToolStepIndicator) — the panel's live step gesture. While
+   the panel works (canonical data-state "thinking" also covers transcribing
+   and streaming) the dots run the OD loop `step-run 1.2s var(--ease-standard)`,
+   staggered 150ms apart. Active vs done is distinguished WITHOUT motion — the
+   active dot adds a ring and aria-current="step" — so reduced motion stays
+   legible. */
+.step-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
   border-radius: 9999px;
-  background: hsl(var(--muted));
+  background: hsl(var(--border-strong));
 }
-.panel-steps i[data-step="done"] {
+.step-dot--done {
   background: hsl(var(--primary));
 }
-.panel-steps i[data-step="active"] {
-  background: hsl(var(--primary) / 0.45);
+.step-dot--active {
+  background: hsl(var(--primary));
+  box-shadow: 0 0 0 2px hsl(var(--primary) / 0.35);
+}
+.step-dot--upcoming {
+  background: transparent;
+  box-shadow: inset 0 0 0 1px hsl(var(--border-strong));
+}
+.panel-surface[data-state="thinking"] .step-dot {
+  animation: step-run 1.2s var(--ease-standard) infinite;
+}
+.panel-surface[data-state="thinking"] .step-dot:nth-child(2) {
+  animation-delay: 150ms;
+}
+.panel-surface[data-state="thinking"] .step-dot:nth-child(3) {
+  animation-delay: 300ms;
 }
 
 /* Banners + inline actions */
@@ -545,38 +823,16 @@ html.panel-view body {
   height: 16px;
   margin-top: 1px;
 }
-.panel-action {
-  height: 32px;
-  padding: 0 12px;
-  border-radius: 10px;
-  border: 1px solid hsl(var(--border));
-  background: hsl(var(--card));
-  color: hsl(var(--foreground));
-  font-family: Inter, system-ui, sans-serif;
-  font-size: 13px;
-  font-weight: 600;
-  transition: background-color 200ms;
-}
-.panel-action:hover {
-  background: hsl(var(--muted));
-}
-.panel-action:focus-visible {
-  outline: 2px solid hsl(var(--ring));
-  outline-offset: 2px;
-}
 
 /* Motion law: freeze panel loops under reduced motion. */
 .reduced-motion .orb,
 .reduced-motion .orb *,
 .reduced-motion .panel-skeleton::after,
 .reduced-motion .panel-caret,
-.reduced-motion .cloud-glyph,
+.reduced-motion .cloud .cdot,
 .reduced-motion .ptt-dot::after,
 .reduced-motion .ptt-wave i {
   animation: none !important;
-}
-.reduced-motion .orb-ring {
-  display: none;
 }
 @media (prefers-reduced-motion: reduce) {
   .orb,
@@ -587,16 +843,13 @@ html.panel-view body {
   .ptt-wave i {
     animation: none !important;
   }
-  .orb-ring {
-    display: none;
-  }
 }
 
 /* ------------------------------------------------------------------ */
 /* Onboarding ritual (J8, AC-12) — additions only.                     */
 /* ------------------------------------------------------------------ */
 .ritual-step {
-  animation: ritual-step-in 480ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: ritual-step-in 480ms var(--ease-out) both;
 }
 @keyframes ritual-step-in {
   from {
@@ -617,11 +870,11 @@ html.panel-view body {
   }
 }
 .reduced-motion .ritual-step {
-  animation: ritual-step-fade 240ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  animation: ritual-step-fade 240ms cubic-bezier(0.4, 0, 0.2, 1) both !important;
 }
 @media (prefers-reduced-motion: reduce) {
   .ritual-step {
-    animation: ritual-step-fade 240ms cubic-bezier(0.4, 0, 0.2, 1) both;
+    animation: ritual-step-fade 240ms cubic-bezier(0.4, 0, 0.2, 1) both !important;
   }
 }
 
@@ -641,4 +894,517 @@ html.panel-view body {
 html.overlay-view,
 html.overlay-view body {
   background: transparent;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mini mark (T4) — the panel's collapsed form, verbatim from Open     */
+/* Design components.css:63-154 + the fixed per-state block 539-548.   */
+/* OD token → app token: --accent→--primary, --accent-fg→              */
+/* --primary-foreground, --accent-hover→--primary-active, --surface→   */
+/* --card, --signal-idea→--accent, --signal-idea-ink→                  */
+/* --accent-foreground, --r-pill→9999px, --e1/--e2/--e3→the DESIGN.md  */
+/* shadow scale. The disc's own transition already uses --t-fast +     */
+/* --ease-standard, so no `ease-in-out` remains on this surface.        */
+/* ------------------------------------------------------------------ */
+.mini {
+  position: relative;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  /* The app renders the mark as the window root, so the OD `.mini-slot.is-in`
+     entrance binds to `.mini` itself; the exit (mini-out 120ms standard) is
+     the window-hide path owned by the shell. */
+  animation: mini-in var(--t-standard) var(--ease-snappy);
+}
+.mini-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: hsl(var(--primary));
+  color: hsl(var(--primary-foreground));
+  display: grid;
+  place-items: center;
+  box-shadow: 0 8px 32px rgba(15, 23, 38, 0.18), 0 2px 8px rgba(15, 23, 38, 0.08);
+  transition: background var(--t-fast) var(--ease-standard), transform var(--t-fast) var(--ease-standard);
+}
+.mini-glyph {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+}
+.mini-glyph svg,
+.mini-glyph img {
+  width: 16px;
+  height: 16px;
+}
+.mini-glyph img {
+  border-radius: 50%;
+}
+.mini-glyph > * {
+  display: none;
+}
+.mini[data-icon="circle"] .mini-glyph > [data-glyph="circle"],
+.mini[data-icon="dot"] .mini-glyph > [data-glyph="dot"],
+.mini[data-icon="custom"] .mini-glyph > [data-glyph="custom"] {
+  display: block;
+}
+.mini:hover .mini-mark {
+  background: hsl(var(--primary-active));
+  transform: scale(1.06);
+}
+.mini:active .mini-mark {
+  transform: scale(0.94);
+  transition-duration: var(--t-instant);
+}
+.mini[data-state="listening"] .mini-mark {
+  animation: breathe 1.2s var(--ease-standard) infinite;
+}
+.mini[data-state="listening"] .mini-mark::before,
+.mini[data-state="listening"] .mini-mark::after {
+  content: "";
+  position: absolute;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid hsl(var(--primary));
+  animation: pulse-ring 1.2s var(--ease-out) infinite;
+}
+.mini[data-state="listening"] .mini-mark::before {
+  animation-delay: -600ms;
+}
+.mini-spin {
+  position: absolute;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  border-top-color: hsl(var(--primary));
+  border-right-color: color-mix(in oklch, hsl(var(--primary)) 38%, transparent);
+  animation: orbit 0.9s linear infinite, fade-in var(--t-standard) var(--ease-out);
+}
+.mini-dots,
+.mini-bars {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 4px 5px;
+  border-radius: 9999px;
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border-strong));
+  box-shadow: 0 1px 2px rgba(15, 23, 38, 0.06);
+  animation: fade-in var(--t-standard) var(--ease-out);
+}
+.mini-dots i {
+  display: block;
+  border-radius: 50%;
+  background: hsl(var(--primary));
+  transform-origin: center;
+  animation: dot-pulse 1.35s var(--ease-standard) infinite;
+}
+.mini-dots i:nth-child(1) {
+  width: 2px;
+  height: 2px;
+}
+.mini-dots i:nth-child(2) {
+  width: 3px;
+  height: 3px;
+  animation-delay: 180ms;
+}
+.mini-dots i:nth-child(3) {
+  width: 4px;
+  height: 4px;
+  animation-delay: 360ms;
+}
+.mini-bars i {
+  display: block;
+  width: 2px;
+  height: 9px;
+  border-radius: 1px;
+  background: hsl(var(--primary));
+  transform-origin: center;
+  animation: wave 0.9s var(--ease-standard) infinite;
+}
+.mini-bars i:nth-child(1) {
+  transform: scaleY(0.5);
+  animation-delay: 0ms;
+}
+.mini-bars i:nth-child(2) {
+  animation-delay: 120ms;
+}
+.mini-bars i:nth-child(3) {
+  transform: scaleY(0.7);
+  animation-delay: 240ms;
+}
+.mini-badge {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: hsl(var(--card));
+  color: hsl(var(--accent));
+  box-shadow: 0 4px 12px rgba(15, 23, 38, 0.1);
+  display: grid;
+  place-items: center;
+  animation: badge-pop 280ms var(--ease-snappy);
+}
+.mini-badge svg {
+  width: 12px;
+  height: 12px;
+  display: block;
+}
+.mini-badge svg path:first-child {
+  stroke: color-mix(in oklch, hsl(var(--accent)) 45%, hsl(var(--accent-foreground)));
+  stroke-width: 1.1;
+  paint-order: stroke fill;
+}
+.mini-badge svg path:last-child {
+  stroke: color-mix(in oklch, hsl(var(--accent)) 45%, hsl(var(--accent-foreground)));
+}
+/* the answered bloom — `ring-widen` was declared but unwired until now */
+.mini-badge::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  border: 2px solid hsl(var(--accent));
+  animation: ring-widen 2.8s var(--ease-out) 620ms infinite;
+}
+
+/* the mark · idle — a hop, twice, then it rests (components.css:545) */
+.mini[data-state="idle"] .mini-mark {
+  transform-origin: center bottom;
+  animation: mini-hop 2.8s var(--ease-snappy) infinite;
+}
+
+/* the mark · answered — the bulb flickers on, then keeps a slow glow
+   (components.css:548) */
+.mini[data-state="answered"] .mini-badge svg {
+  animation: bulb-flicker 520ms var(--ease-out), bulb-glow 2.8s var(--ease-standard) 620ms infinite;
+}
+
+/* Reduced motion — the bubbles and the bloom hold still, the icons stay
+   (components.css:143-154), on both the OS query and the manual root class. */
+@media (prefers-reduced-motion: reduce) {
+  .mini,
+  .mini *,
+  .mini *::before,
+  .mini *::after {
+    animation: none !important;
+  }
+  .mini[data-state="listening"] .mini-mark::before {
+    display: none;
+  }
+  .mini[data-state="listening"] .mini-mark::after {
+    display: block;
+    opacity: 0.5;
+    transform: scale(1.18);
+  }
+  .mini-dots i,
+  .mini-bars i {
+    opacity: 1;
+    transform: none;
+  }
+  .mini[data-state="answered"] .mini-badge svg {
+    opacity: 1;
+  }
+  .mini-badge::after {
+    display: none;
+  }
+}
+.mini.reduced-motion,
+.mini.reduced-motion *,
+.mini.reduced-motion *::before,
+.mini.reduced-motion *::after {
+  animation: none !important;
+}
+.mini.reduced-motion[data-state="listening"] .mini-mark::before {
+  display: none;
+}
+.mini.reduced-motion[data-state="listening"] .mini-mark::after {
+  display: block;
+  opacity: 0.5;
+  transform: scale(1.18);
+}
+.mini.reduced-motion .mini-dots i,
+.mini.reduced-motion .mini-bars i {
+  opacity: 1;
+  transform: none;
+}
+.mini.reduced-motion[data-state="answered"] .mini-badge svg {
+  opacity: 1;
+}
+.mini.reduced-motion .mini-badge::after {
+  display: none;
+}
+
+/* ------------------------------------------------------------------ */
+/* Result panel — entrance, answered stagger, error, Esc fade (T5).    */
+/* Verbatim numbers from Open Design components.css:235 (rise-in),      */
+/* 539-563 (the fixed per-state block) and the law in                  */
+/* design-system.frag:205-218 (entrances --ease-out; no loop without a  */
+/* real condition; Esc = 120ms). The panel emits canonical `data-state` */
+/* (idle | listening | thinking | answered) plus the finer `data-phase`. */
+/* ------------------------------------------------------------------ */
+
+/* the panel enters once, on mount — rise-in 200ms --ease-out */
+.panel-surface {
+  transition: opacity var(--t-fast) var(--ease-standard);
+}
+.panel-surface.is-entering {
+  animation: rise-in var(--t-standard) var(--ease-out);
+}
+
+/* answered — context, answer and citations rise into place, 80ms apart
+   (OD components.css:561-563) */
+.panel-surface[data-state="answered"] .panel-body > * {
+  animation: block-rise 260ms var(--ease-out) both;
+}
+.panel-surface[data-state="answered"] .panel-body > *:nth-child(2) {
+  animation-delay: 80ms;
+}
+.panel-surface[data-state="answered"] .panel-body > *:nth-child(3) {
+  animation-delay: 160ms;
+}
+
+/* thinking — the shimmering skeleton lines are the wait signal. The OD
+   suppressed them (components.css:554) but DESIGN.md's "thinking =
+   skeleton blocks shimmer in the answer area" is the app's readability
+   contract; the step dots stay T6's gesture. Shimmer is scoped to the
+   thinking surface so no other state carries it. */
+.panel-surface[data-state="thinking"] .panel-skeleton::after {
+  animation: shimmer 1.4s linear infinite;
+}
+
+/* error — the OD defines no panel error gesture, so this is the restrained
+   reading of the law: a one-shot entrance on the banner (--ease-out) and
+   the orb held static, never a loop. */
+.panel-surface[data-phase="error"] .panel-error-banner {
+  animation: block-rise var(--t-standard) var(--ease-out);
+}
+.panel-surface[data-phase="error"] .orb {
+  animation: none;
+}
+
+/* Esc / dismiss — the surface fades before it is hidden (DESIGN.md motion
+   law: Esc = 120ms fade, --ease-standard). The Tauri shell hides the panel
+   window itself (hide_panel, and the ⌥⇧D dismiss accelerator) and cannot
+   await this transition, so only webview-owned dismissals fade; a
+   shell-owned hide cuts. ResultPanel.requestDismiss carries that split. */
+.panel-surface.is-leaving {
+  opacity: 0;
+}
+
+/* Reduced motion — the panel's motion holds still on both the OS query and
+   the manual root class. */
+@media (prefers-reduced-motion: reduce) {
+  .panel-surface,
+  .panel-surface *,
+  .panel-surface *::before,
+  .panel-surface *::after {
+    animation: none !important;
+  }
+}
+.reduced-motion .panel-surface,
+.reduced-motion .panel-surface *,
+.reduced-motion .panel-surface *::before,
+.reduced-motion .panel-surface *::after,
+.panel-surface.reduced-motion,
+.panel-surface.reduced-motion *,
+.panel-surface.reduced-motion *::before,
+.panel-surface.reduced-motion *::after {
+  animation: none !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Capture overlay motion (T7) — the dim enters in --t-slow (320ms) on  */
+/* --ease-standard (DESIGN.md motion law: overlay dim = 320ms); Esc     */
+/* fades the in-webview surface out in --t-fast (120ms) before          */
+/* CaptureOverlay invokes `overlay_cancel`. Direct manipulation stays   */
+/* instant: the selection rect, its handles and the chip never          */
+/* transition. Reduced motion: the dim appears immediately, no          */
+/* transform.                                                          */
+/* ------------------------------------------------------------------ */
+@keyframes overlay-dim-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.capture-dim {
+  animation: overlay-dim-in var(--t-slow) var(--ease-standard) both;
+  transition: opacity var(--t-slow) var(--ease-standard);
+}
+
+.capture-overlay.is-leaving .capture-dim {
+  animation: none;
+  opacity: 0;
+  transition: opacity var(--t-fast) var(--ease-standard);
+}
+
+.capture-overlay .capture-sel,
+.capture-overlay .capture-sel *,
+.capture-overlay .dim-chip {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .capture-dim,
+  .capture-overlay.is-leaving .capture-dim {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+.reduced-motion .capture-dim,
+.reduced-motion .capture-overlay.is-leaving .capture-dim {
+  animation: none !important;
+  transition: none !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* T11 — reduced-motion blanket reset (fails closed) + restoration.    */
+/*                                                                     */
+/* Both switch paths are covered: the OS `prefers-reduced-motion`      */
+/* query AND the manual root `.reduced-motion` class. The reset fails  */
+/* closed, so a loop the hand-listed selectors miss is stopped too;    */
+/* the restoration re-asserts only the meaning-preserving static        */
+/* signals (static skeleton fill, static caret, static answered bulb). */
+/* ------------------------------------------------------------------ */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+
+  .panel-skeleton::after {
+    display: none !important;
+  }
+  .panel-caret {
+    opacity: 1 !important;
+  }
+  .mini-badge::after {
+    display: none !important;
+  }
+}
+
+.reduced-motion,
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: .01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .01ms !important;
+}
+
+.reduced-motion .panel-skeleton::after {
+  display: none !important;
+}
+.reduced-motion .panel-caret {
+  opacity: 1 !important;
+}
+.reduced-motion .mini-badge::after {
+  display: none !important;
+}
+
+/* ------------------------------------------------------------------ */
+/* Settings primitives — additions only.                               */
+/* ------------------------------------------------------------------ */
+
+/* Tag — OD `.tag` + the ok/warn tone modifiers, verbatim from           */
+/* core.css:189-199, mapped onto the shadcn token bridge: --mute→        */
+/* --muted-foreground, --r-pill→9999px, --font-mono→the app mono stack,  */
+/* --success→--success, --warning→--warning. The OD tint fills           */
+/* (--tint-success / --tint-warning = color-mix(in oklch, X 12%,         */
+/* transparent), core.css:53-55) are written inline against the same     */
+/* tokens. The night override (core.css:197-198) folds onto the app's    */
+/* `.dark` root instead of `[data-theme="dark"]`.                        */
+.app-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 9999px;
+  border: 1px solid hsl(var(--border));
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: hsl(var(--muted-foreground));
+  white-space: nowrap;
+}
+.app-tag-ok {
+  border-color: color-mix(in oklch, hsl(var(--success)) 42%, hsl(var(--border)));
+  color: hsl(var(--success));
+  background: color-mix(in oklch, hsl(var(--success)) 12%, transparent);
+}
+.app-tag-warn {
+  border-color: color-mix(in oklch, hsl(var(--warning)) 45%, hsl(var(--border)));
+  color: hsl(var(--warning));
+  background: color-mix(in oklch, hsl(var(--warning)) 12%, transparent);
+}
+/* core.css:197-198 — at night the green tint costs more contrast than it
+   adds, so the ok chip goes transparent. */
+.dark .app-tag-ok {
+  background: transparent;
+}
+
+/* ------------------------------------------------------------------ */
+/* Meeting prompt (R1 of docs/prd/notice-a-meeting.md)                 */
+/* ------------------------------------------------------------------ */
+
+/* The Tauri `meeting-prompt` window loads ?view=meeting-prompt. Like the panel
+   it paints no page background (transparent window over a vibrancy card), and
+   the document never scrolls: the window is sized to the card, so an entrance
+   animation or a stray margin would put a scrollbar inside an offer. */
+html.meeting-prompt-view,
+html.meeting-prompt-view body {
+  background: transparent;
+}
+
+html.meeting-prompt-view,
+html.meeting-prompt-view body,
+html.meeting-prompt-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* The card sits in the window with its shadow room around it: the window is
+   transparent, so the padding is what keeps the shadow from being clipped. */
+.meeting-prompt-shell {
+  padding: 6px;
+}
+
+/* The Tauri `meeting-indicator` window loads ?view=meeting-indicator: the pill
+   a running meeting puts above every window. Same rules as the prompt — no page
+   paint, no scrolling — because the window is sized to the pill and a scrollbar
+   inside an indicator reads as a broken app. */
+html.meeting-indicator-view,
+html.meeting-indicator-view body {
+  background: transparent;
+}
+
+html.meeting-indicator-view,
+html.meeting-indicator-view body,
+html.meeting-indicator-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.meeting-indicator-shell {
+  padding: 4px;
 }

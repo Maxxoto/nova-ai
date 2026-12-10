@@ -44,20 +44,25 @@ class InMemoryMemoryAdapter(MemoryPort):
             config = {"configurable": {"thread_id": thread_id}}
             snapshot = self.memory.get(config)
 
-            if snapshot and "messages" in snapshot:
-                return snapshot["messages"]
-            return None
+            if not snapshot:
+                return None
+
+            # A checkpoint keeps graph state under channel_values; the state map
+            # itself was never what InMemorySaver.get() returns.
+            state = snapshot.get("channel_values", snapshot)
+            return state.get("messages") or None
         except Exception:
             return None
 
     async def clear_conversation_memory(self, thread_id: str) -> bool:
         """Clear memory for a specific conversation thread."""
-        # TODO: IMPLEMENT LATER
         try:
-            # LangGraph MemorySaver doesn't have a direct clear method
-            # We can simulate clearing by starting a new conversation
-            return True
+            # Drop the thread's checkpoints and pending writes, then read it back
+            # so a True answer means the history is actually gone.
+            self.memory.delete_thread(thread_id)
+            return await self.get_conversation_history(thread_id) is None
         except Exception:
+            logger.exception(f"Error clearing memory for thread {thread_id}")
             return False
 
     async def get_longterm_memory(

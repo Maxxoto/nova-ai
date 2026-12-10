@@ -1,0 +1,445 @@
+//! Which ggml backend the speech engine runs on (PRD `gpu-speech-backend` R3,
+//! RFC-0012 §4.2).
+//!
+//! The build decides whether a GPU path exists; this module decides whether it
+//! is used. `stt_backend` is a setting with three values — `auto` (default),
+//! `metal`, `blas` — resolved once when the engine initialises into the one
+//! backend the process will run, from three inputs: what the build compiled
+//! in, the verdict recorded in this repository, and Low Power Mode.
+
+/// A concrete ggml backend. The engine is handed one of these, never a
+/// preference, so what runs and what a reader believes is running agree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SttBackend {
+    /// ggml-metal: the GPU path, only present in a `--features metal` build.
+    Metal,
+    /// The CPU path through BLAS: what the app has always shipped.
+    Blas,
+}
+
+impl SttBackend {
+    /// The name a report or a log line uses for this backend — the same
+    /// spelling the setting accepts, so `backend=blas` in a benchmark and
+    /// `stt_backend = "blas"` in a profile name one thing.
+    pub fn name(self) -> &'static str {
+        match self {
+            SttBackend::Metal => "metal",
+            SttBackend::Blas => "blas",
+        }
+    }
+}
+
+/// The decision recorded from the measurement (PRD R5). Until a measurement
+/// exists, `auto` has nothing to prefer and stays on the CPU path: the cheap
+/// backend is the one that already works, and turning Metal on without a
+/// number would ship a belief.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Metal measured faster and transcript-identical on the reference machine.
+    MetalFaster,
+    /// CPU measured faster, or Metal was noisier or not transcript-identical.
+    CpuFaster,
+    /// Nothing has been measured yet, so `auto` may not choose Metal.
+    Unmeasured,
+}
+
+/// Everything `auto` is allowed to consider. Passed in, never read from the
+/// environment, so the decision is the same in a test and in the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendInputs {
+    /// `cfg!(feature = "metal")`: whether a GPU path exists in this build.
+    pub metal_compiled: bool,
+    /// The verdict recorded from the measurement (PRD R5/R6).
+    pub verdict: Verdict,
+    /// macOS Low Power Mode: the GPU path is the first thing the OS throttles.
+    pub low_power: bool,
+}
+
+/// Resolves the `stt_backend` setting to the backend the engine will run on.
+///
+/// - `metal` forces the GPU path, and is only honourable when it is compiled
+///   in; a build without it falls back rather than failing a recording.
+/// - `blas` forces the CPU path: the escape hatch.
+/// - `auto` chooses Metal only when the build has it **and** the recorded
+///   verdict says it is faster **and** the Mac is not in Low Power Mode.
+///   Otherwise it chooses BLAS.
+///
+/// An unrecognised value is treated as `auto`: a settings file written by a
+/// newer build must not crash a recording, and the app's own `normalize`
+/// rewrites it to the default on the next load.
+pub fn resolve(requested: &str, inputs: BackendInputs) -> SttBackend {
+    decide(requested, inputs).backend
+}
+
+/// A backend and the reason it was chosen, travelling together (PRD R4): the
+/// engine is handed the pair, so the line it logs cannot name a backend it is
+/// not running on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    /// The backend the engine will run on.
+    pub backend: SttBackend,
+    /// Which input decided it. A fixed set of sentences with no newline in
+    /// them, so the log line is one line a reader can compare.
+    pub reason: &'static str,
+}
+
+impl Decision {
+    /// The single line the engine logs when it initialises (PRD R4). One
+    /// `backend=` for the machine and one `reason=` for the person, so the
+    /// device enumeration ggml prints on the next line has an answer above it.
+    pub fn line(self) -> String {
+        format!(
+            "ruoxi: stt backend={} reason={}",
+            self.backend.name(),
+            self.reason
+        )
+    }
+}
+
+/// `resolve` plus the reason, so the decision and its explanation cannot be
+/// made separately and drift.
+pub fn decide(requested: &str, inputs: BackendInputs) -> Decision {
+    let backend = resolve_backend(requested, inputs);
+    Decision {
+        backend,
+        reason: reason(requested, inputs, backend),
+    }
+}
+
+/// Which input decided `backend`, in words a person reading the log should
+/// not have to work out. Each variant is a distinct sentence: an `auto` that
+/// lands on the CPU for four different reasons must say which one, or the
+/// line repeats the enumeration instead of explaining it.
+fn reason(requested: &str, inputs: BackendInputs, backend: SttBackend) -> &'static str {
+    match requested {
+        "metal" if backend == SttBackend::Metal => "requested metal",
+        "metal" => "requested metal, but this build has no metal",
+        "blas" => "requested blas",
+        "auto" => match (inputs.metal_compiled, inputs.verdict, inputs.low_power) {
+            (false, _, _) => "auto, but this build has no metal",
+            (true, Verdict::Unmeasured, _) => "auto, and no measurement is recorded",
+            (true, Verdict::CpuFaster, _) => "auto, and the recorded measurement prefers the CPU",
+            (true, Verdict::MetalFaster, true) => "auto, but low power mode is on",
+            (true, Verdict::MetalFaster, false) => {
+                "auto, and the recorded measurement prefers metal"
+            }
+        },
+        // An unreadable value is resolved as `auto`; saying so is the only
+        // way a person can find out their settings file carries a typo.
+        _ => "unrecognised stt_backend, treated as auto",
+    }
+}
+
+fn resolve_backend(requested: &str, inputs: BackendInputs) -> SttBackend {
+    match requested {
+        "metal" if inputs.metal_compiled => SttBackend::Metal,
+        "metal" => SttBackend::Blas,
+        "blas" => SttBackend::Blas,
+        _ => {
+            if !inputs.metal_compiled {
+                return SttBackend::Blas;
+            }
+            match inputs.verdict {
+                Verdict::MetalFaster if !inputs.low_power => SttBackend::Metal,
+                Verdict::MetalFaster | Verdict::CpuFaster | Verdict::Unmeasured => SttBackend::Blas,
+            }
+        }
+    }
+}
+
+/// The verdict this repository has recorded from the measurement (PRD R5).
+///
+/// One line of source, read by the engine and by nothing else: flipping `auto`
+/// between the two backends is an edit here, not a rebuild of the product, and
+/// not a setting a person has to discover (PRD R6, RFC-0012 §4.2, §4.5).
+///
+/// It is `CpuFaster`, decided by R7 from the numbers in
+/// `docs/evidence/2026-12-10/gpu-speech-backend/R5.md`. Metal measured 2.3×
+/// faster at p50 on the meeting workload (591 ms against 1383 ms), within
+/// RFC-0004 §4.7's resident envelope (116 MB peak), and with fewer fallback
+/// lines per pass (2 against 4) — so it is neither slower nor noisier. It is
+/// **not transcript-identical**: one of eleven runs differs, stably, by one
+/// trailing character on `chunk01`. R7's rule is a disjunction, so that is
+/// enough, and a faster transcript that is not the same transcript is not a
+/// shipping path (RFC-0012 §4.3: "a faster wrong transcript is worthless").
+/// The `metal` feature stays compiled and stays usable for measurement; only
+/// `auto` declines it.
+pub const RECORDED_VERDICT: Verdict = Verdict::CpuFaster;
+
+/// Whether this Mac is in Low Power Mode. The GPU path is the first thing the
+/// OS throttles there, so `auto` declines it — the feature is a battery story
+/// on an hour-long meeting as much as a latency story.
+#[cfg(target_os = "macos")]
+pub fn low_power_mode() -> bool {
+    use objc2_foundation::NSProcessInfo;
+    NSProcessInfo::processInfo().isLowPowerModeEnabled()
+}
+
+/// Not a Mac: the backend this PRD decides does not exist here, and the
+/// setting resolves to BLAS through `metal_compiled` being false anyway.
+#[cfg(not(target_os = "macos"))]
+pub fn low_power_mode() -> bool {
+    false
+}
+
+/// What this process is allowed to consider: what the build compiled, the
+/// verdict the repository recorded, and this Mac's power state.
+pub fn engine_inputs() -> BackendInputs {
+    BackendInputs {
+        metal_compiled: cfg!(feature = "metal"),
+        verdict: RECORDED_VERDICT,
+        low_power: low_power_mode(),
+    }
+}
+
+/// `decide` against this process. Called once per engine load, so an engine is
+/// never half on one backend.
+pub fn decide_for_engine(requested: &str) -> Decision {
+    decide(requested, engine_inputs())
+}
+
+/// `decide_for_engine` when only the backend matters.
+pub fn resolve_for_engine(requested: &str) -> SttBackend {
+    decide_for_engine(requested).backend
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inputs(metal_compiled: bool, verdict: Verdict, low_power: bool) -> BackendInputs {
+        BackendInputs {
+            metal_compiled,
+            verdict,
+            low_power,
+        }
+    }
+
+    /// R3: a build without the GPU path cannot run on it. `auto` says so by
+    /// resolving to BLAS — and it must do that whatever the verdict says,
+    /// because a verdict about Metal is not a build of Metal.
+    #[test]
+    fn stt_backend_auto_falls_back_when_metal_is_not_compiled() {
+        assert_eq!(
+            resolve(
+                "auto",
+                inputs(false, Verdict::MetalFaster, false)
+            ),
+            SttBackend::Blas,
+            "auto must not choose a backend this build did not compile in"
+        );
+    }
+
+    /// The escape hatch: `blas` is BLAS in every build.
+    #[test]
+    fn stt_backend_blas_never_uses_the_gpu() {
+        assert_eq!(
+            resolve("blas", inputs(true, Verdict::MetalFaster, false)),
+            SttBackend::Blas
+        );
+        assert_eq!(
+            resolve("blas", inputs(false, Verdict::Unmeasured, false)),
+            SttBackend::Blas
+        );
+    }
+
+    /// A forced `metal` is honoured only by a build that has it.
+    #[test]
+    fn stt_backend_forced_metal_falls_back_when_not_compiled() {
+        assert_eq!(
+            resolve("metal", inputs(false, Verdict::Unmeasured, false)),
+            SttBackend::Blas
+        );
+        assert_eq!(
+            resolve("metal", inputs(true, Verdict::CpuFaster, false)),
+            SttBackend::Metal,
+            "a forced backend is the measurement path, not the recorded one"
+        );
+    }
+
+    /// R3: `auto` reads Low Power Mode. A Mac under the OS's own throttle must
+    /// not be handed the GPU path even when the verdict prefers it.
+    #[test]
+    fn stt_backend_auto_declines_metal_in_low_power_mode() {
+        assert_eq!(
+            resolve("auto", inputs(true, Verdict::MetalFaster, true)),
+            SttBackend::Blas
+        );
+        assert_eq!(
+            resolve("auto", inputs(true, Verdict::MetalFaster, false)),
+            SttBackend::Metal,
+            "with the GPU compiled in, a Metal verdict and no throttle, auto is Metal"
+        );
+    }
+
+    /// R4: the line the engine logs when it initialises names the backend it
+    /// runs and the reason it runs there. `backend=blas` on its own cannot
+    /// tell the person reading their log whether they asked for CPU, the
+    /// build has no GPU path, nothing was measured, or the Mac was throttled.
+    #[test]
+    fn the_backend_line_names_the_reason() {
+        let line_for = |requested: &str, metal: bool, verdict: Verdict, low_power: bool| {
+            decide(requested, inputs(metal, verdict, low_power)).line()
+        };
+
+        let not_compiled = line_for("auto", false, Verdict::MetalFaster, false);
+        let unmeasured = line_for("auto", true, Verdict::Unmeasured, false);
+        let cpu_faster = line_for("auto", true, Verdict::CpuFaster, false);
+        let low_power = line_for("auto", true, Verdict::MetalFaster, true);
+        let metal = line_for("auto", true, Verdict::MetalFaster, false);
+        let forced_blas = line_for("blas", true, Verdict::MetalFaster, false);
+
+        for line in [
+            &not_compiled,
+            &unmeasured,
+            &cpu_faster,
+            &low_power,
+            &metal,
+            &forced_blas,
+        ] {
+            assert_eq!(
+                line.lines().count(),
+                1,
+                "the backend line is one line, got {line:?}"
+            );
+            assert!(
+                line.contains("backend="),
+                "the line names the chosen backend: {line:?}"
+            );
+            assert!(
+                line.contains("reason="),
+                "the line names the reason, not only the backend: {line:?}"
+            );
+        }
+
+        assert!(
+            metal.contains("backend=metal"),
+            "a Metal verdict logs metal, got {metal:?}"
+        );
+        assert!(
+            not_compiled.contains("backend=blas") && not_compiled.contains("build has no metal"),
+            "auto declines the GPU because this build has none, got {not_compiled:?}"
+        );
+        assert!(
+            unmeasured.contains("measure"),
+            "auto with no verdict says nothing was measured, got {unmeasured:?}"
+        );
+        assert!(
+            cpu_faster.contains("CPU") || cpu_faster.contains("cpu"),
+            "a CPU verdict names the measurement, got {cpu_faster:?}"
+        );
+        assert!(
+            low_power.contains("low power") || low_power.contains("Low Power"),
+            "a throttled Mac names the throttle, got {low_power:?}"
+        );
+        assert!(
+            forced_blas.contains("requested"),
+            "a forced value says it was requested, got {forced_blas:?}"
+        );
+
+        // The four ways `auto` can end up on the CPU are four different
+        // sentences: a log that says the same thing every time explains nothing.
+        let reasons: Vec<&str> = [&not_compiled, &unmeasured, &cpu_faster, &low_power]
+            .into_iter()
+            .map(|line| &line[line.find("reason=").expect("reason=") + "reason=".len()..])
+            .collect();
+        for (index, left) in reasons.iter().enumerate() {
+            for right in reasons.iter().skip(index + 1) {
+                assert_ne!(left, right, "two different declines logged the same reason");
+            }
+        }
+    }
+
+    /// R6: `auto` reads one recorded verdict — a constant in this source, not a
+    /// second opinion assembled while the engine loads — so changing what
+    /// `auto` prefers is one line here and not a rebuild of the product
+    /// (RFC-0012 §4.2, §4.5).
+    #[test]
+    fn auto_reads_the_recorded_verdict() {
+        // The engine's inputs carry the constant itself. If the verdict were
+        // assembled anywhere else, this is where the two answers would part.
+        assert_eq!(
+            engine_inputs().verdict,
+            RECORDED_VERDICT,
+            "the engine must read RECORDED_VERDICT, not a verdict of its own"
+        );
+
+        // And the constant is what decides `auto`: same build, same power
+        // state, only the verdict differs, so this is the whole rule.
+        let decided = |verdict: Verdict| resolve("auto", inputs(true, verdict, false));
+        assert_eq!(
+            decided(RECORDED_VERDICT),
+            match RECORDED_VERDICT {
+                Verdict::MetalFaster => SttBackend::Metal,
+                Verdict::CpuFaster | Verdict::Unmeasured => SttBackend::Blas,
+            },
+            "auto follows the recorded verdict"
+        );
+        assert_ne!(
+            decided(Verdict::MetalFaster),
+            decided(Verdict::CpuFaster),
+            "the verdict is the only difference between the two answers, so one \
+             line of source flips auto between the backends"
+        );
+    }
+
+    /// R7: the measurement's own numbers decide the verdict, and a faster
+    /// path that fails any other condition does not ship.
+    ///
+    /// `docs/evidence/2026-12-10/gpu-speech-backend/R5.md` recorded Metal 2.3×
+    /// faster at p50 on the meeting workload (591 ms against 1383 ms), with
+    /// fewer fallback lines per pass (2 against 4) — so not slower and not
+    /// noisier — and **one of eleven runs not transcript-identical**: Metal's
+    /// `chunk01` transcript closes a sentence the CPU run leaves open, stably,
+    /// on every repeat. R7 is a disjunction, so that one differing character is
+    /// enough: the verdict ships as CPU and the Metal build stays compiled.
+    #[test]
+    fn a_failed_verdict_keeps_the_cpu_path() {
+        // The verdict is a CPU verdict, not "unmeasured": a measurement exists
+        // and it failed a condition, which is a different state from never
+        // having measured. `Unmeasured` here would say nobody looked.
+        assert_eq!(
+            RECORDED_VERDICT,
+            Verdict::CpuFaster,
+            "R5 measured a stable transcript difference on one of eleven runs, \
+             so the recorded verdict ships the CPU path"
+        );
+
+        // "compiled but unused": a build that has the GPU path still runs the
+        // CPU when the verdict says so. This is the whole second clause of R7.
+        assert_eq!(
+            resolve("auto", inputs(true, Verdict::CpuFaster, false)),
+            SttBackend::Blas,
+            "a metal build with a CPU verdict must not use the GPU"
+        );
+
+        // The shipping answer, whatever feature set this test binary carries:
+        // default build because there is no Metal, metal build because the
+        // verdict declines it.
+        assert_eq!(
+            resolve_for_engine("auto"),
+            SttBackend::Blas,
+            "the engine's own answer is the CPU path, in every build"
+        );
+
+        // The build is kept, not deleted: the same Metal build would run the
+        // GPU if the verdict were the other one. A reader flipping the
+        // constant has to be able to see that answer change.
+        assert_eq!(
+            resolve("auto", inputs(true, Verdict::MetalFaster, false)),
+            SttBackend::Metal,
+            "the metal path is still compiled and still usable; only the verdict declines it"
+        );
+    }
+
+    /// The shipping build: `cargo test` and the app's default build have no
+    /// `metal` feature, so the setting resolves to the CPU path the app has
+    /// always run — the answer a person's log should agree with.
+    #[test]
+    fn stt_backend_default_build_resolves_auto_to_blas() {
+        if cfg!(feature = "metal") {
+            return;
+        }
+        assert_eq!(resolve_for_engine("auto"), SttBackend::Blas);
+    }
+}
