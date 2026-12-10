@@ -44,7 +44,8 @@ taskbar either, and that part **was** decided: the app is accessory from launch 
 `<key>LSUIElement</key><true/>` at `shell/src-tauri/Info.plist:14-15`, with the reason written
 above it at `Info.plist:9-13` — and `app.set_activation_policy(tauri::ActivationPolicy::Accessory)`
 at `shell/src-tauri/src/lib.rs:154` is the only such call in the crate. `lib.rs:4` states the
-consequence as a promise ("no Dock icon — AC-01"), RFC-0002 repeats it at `:32` and `:67-68`,
+consequence as a promise ("no Dock icon — AC-01"), RFC-0002 repeats it at `:32` and `:67-68`
+— both now carry the back-pointer to this RFC, added in this proposal —
 `docs/DESIGN.md:554-555` repeats it again, and `docs/ruoxi_prd.md:182` is its product half.
 
 **The decision:** the framed mark the README already shows becomes the single source of every
@@ -94,7 +95,11 @@ the bundle builds a `dmg` and nothing else (`tauri.conf.json:27-29`) — so it i
 1. `scripts/build-icons.sh` — generates `shell/src-tauri/icons/` from `assets/ruoxi.png`
    (`sips` + `iconutil`, macOS-only, output checked in).
 2. `scripts/verify_icons.py` — stdlib only: every size the bundle config names exists, is the
-   declared pixel size, and every slice in `icon.icns` matches its PNG.
+   declared pixel size, every slice in `icon.icns` matches its PNG, and the largest raster is
+   the mark — its alpha bounding box matches `assets/ruoxi.png`'s box scaled to that canvas
+   within 1 px, and its mean channel difference against the mark (box-downscaled 1:1) is under
+   2/255. That comparison is what makes §6's drift row true: a sizes-and-slices check alone
+   passes a set built from the wrong export.
 3. A `dock_icon` setting (bool, default `true`), read at `setup()` to pick
    `ActivationPolicy::Regular` or `Accessory`, with `NSApplication.setApplicationIconImage` so a
    dev run (no bundle, therefore no `icon.icns`) wears the mark too.
@@ -140,11 +145,25 @@ $ uv run --with pillow python -c "...row y=256..."
 16 px of bezel at 512 is 3.1 % of the canvas: 32 px at 1024, **1 px at 32 px**, and half a pixel
 at 16 px. That is the whole reason §4.3 run 5 exists.
 
-The icon set ships four rows (`tauri.conf.json:34-39`: `32x32`, `128x128`, `128x128@2x`,
-`icon.icns`) and the icns carries ten slices, 16 → 1024. macOS reads the icns; the PNG rows are
-what the Windows and Linux bundles would use, and only `icon.png` (1024²) is checked in beside
-them — the 512 row is missing, so the generator has to fill the set the config names rather than
-keep the shape it happens to have today.
+The icon set ships the four rows the config names (`tauri.conf.json:34-39`) at the sizes those
+rows imply, and the icns carries ten slices, 16 → 1024 (run from `shell/src-tauri/`):
+
+```
+$ sips -g pixelWidth icons/{32x32,128x128,128x128@2x,icon}.png | awk '/\.png$/{f=$1} /pixelWidth/{print f, $2}' | sed "s|$PWD/||"
+icons/32x32.png 32
+icons/128x128.png 128
+icons/128x128@2x.png 256
+icons/icon.png 1024
+$ iconutil -c iconset icons/icon.icns -o /tmp/i.iconset && ls /tmp/i.iconset | paste -sd' ' -
+icon_128x128.png icon_128x128@2x.png icon_16x16.png icon_16x16@2x.png icon_256x256.png icon_256x256@2x.png icon_32x32.png icon_32x32@2x.png icon_512x512.png icon_512x512@2x.png
+```
+
+macOS reads the icns; the PNG rows are what the Windows and Linux bundles would use. No
+`icon_*.png` iconset is checked in, so the icns cannot be regenerated except by resizing
+`icons/icon.png` — the unframed export this RFC replaces (§1) — and `icons/64x64.png` sits in
+the tree without a config row naming it. The generator therefore produces the rows the config
+names **and** the ten-slice iconset from `assets/ruoxi.png`, instead of reproducing the shape
+the files happen to have today.
 
 ### 4.2 The decision
 
@@ -227,10 +246,10 @@ icon set.
 | `default_dock_icon()` | fn → `true` | `settings.rs` | the default, in one place, `#[serde(default = "default_dock_icon")]` |
 | `dock_icon` row | UI toggle, section `#appearance` | `SettingsWindow.tsx:1332`, shape of `launch_at_login` at `:55`, `:76`, `:361-362` | the person's switch |
 | `ruoxi: activation policy regular\|accessory` | one log line | `lib.rs` `setup()` | which policy this launch chose, and why |
-| `RunEvent::Reopen { has_visible_windows, .. }` | match arm | `lib.rs:378` | `panel::show(app)` when no window is visible |
+| `RunEvent::Reopen { has_visible_windows, .. }` | match arm | `lib.rs:378` | `panel::show(app)` in **both** arms: with nothing open it opens the panel; with the panel open but buried on another Space it orders it front again (`orderFrontRegardless`, `panel.rs:339-455`), which is the click a person actually makes. `has_visible_windows` picks only the log line. |
 | `NSApp.setApplicationIconImage` | call, macOS only | `lib.rs` `setup()` | the dock/taskbar art without a bundle |
 | `scripts/build-icons.sh` | script | `scripts/` | `sips` + `iconutil` from `assets/ruoxi.png` |
-| `scripts/verify_icons.py` | script, stdlib only | `scripts/`, called from `tests/unit/test_verify_icons.py` | sizes, slices, and the 824/1024 content grid |
+| `scripts/verify_icons.py` | script, stdlib only | `scripts/`, called from `tests/unit/test_verify_icons.py` | sizes, slices, and the mark's content grid — **828/1024, inset 98 px**, because the framed mark's 414 px box in 512 doubles on a 1024 canvas (§1, §4.1); the 824/1024 grid belongs to the unframed export this RFC replaces |
 
 ## 6. Risks and failure modes
 
@@ -239,10 +258,10 @@ icon set.
 | The panel stops covering another app's fullscreen Space once the app is Regular | press the hotkey over a fullscreen app and the panel opens behind it — RFC-0003's promise quietly gone | §4.3 run 3, run before the default ships; if it fails, `dock_icon` defaults to `false` and §11 records it |
 | A Regular policy activates the app at launch and eats a keystroke meant for the frontmost app | the first chord after login lands nowhere, or the panel opens over a meeting | §4.3 run 4; the panel's own non-activating design is untouched (`DESIGN.md:556-558`) |
 | The tile is a dead click | a person clicks Ruoxi's tile and nothing happens | R4's Reopen arm; the same click on a windowless accessory app did nothing before either, so this is the requirement, not a nicety |
-| The icon set drifts from the README again | the Finder icon and the README hero differ, in a screenshot, in review | `scripts/verify_icons.py` compares the set to `assets/ruoxi.png` on every gate instead of a sentence in `shell/README.md` |
+| The icon set drifts from the README again | the Finder icon and the README hero differ, in a screenshot, in review | `scripts/verify_icons.py` compares the largest raster to `assets/ruoxi.png` — content box, then mean channel difference (§3 In 2) — on every gate instead of a sentence in `shell/README.md` |
 | Dev builds show the generic executable tile | `cargo tauri dev` shows a nameless blue tile, and the reviewer cannot tell whether the art is right | `applicationIconImage` at launch (§3 item 3) |
 | The 16 px bezel reads as a smudge | the smallest Dock size (tile scaled down) has a grey hairline around the face | §4.3 run 5; the generator keeps a bezel-free 16 px slice if it does |
-| AC-01 is read as forbidding a tile | a reviewer rejects the PR citing `ruoxi_prd.md:182` | the amendment lands in the same PR (`RFC-0002:32`, `:67-68`, `lib.rs:4`, `DESIGN.md:554-555`), and AC-01's own words are "no Dock/taskbar **window** clutters my desktop" — a tile is not a window |
+| AC-01 is read as forbidding a tile | a reviewer rejects the PR citing `ruoxi_prd.md:182` | the back-pointer to this RFC lands in this proposal (`RFC-0002:32`, `:67-68`), so the decision document never promises the opposite once merged; `lib.rs:4` and `DESIGN.md:554-555` describe the code as it ships, so they move with the implementation PR. AC-01's own words are "no Dock/taskbar **window** clutters my desktop" — a tile is not a window |
 | A 1024 tile interpolated from a 512 source looks soft on a 5K display | the largest Dock size is visibly less sharp than the README hero | Q1 in §7; not a blocker, and the 128/256 slices a Dock actually uses are downscales anyway |
 
 ## 7. Open questions
@@ -272,10 +291,10 @@ file — carries exactly these four requirements.
 
 | RFC section | Decision | PRD requirement | Gate |
 | --- | --- | --- | --- |
-| §3.1, §4.4 | the icon set is generated from `assets/ruoxi.png` and checked in | `R1` | `bash scripts/build-icons.sh && python3 scripts/verify_icons.py` → `ICONS OK` |
+| §3 In 1, §4.4 | the icon set is generated from `assets/ruoxi.png` and checked in | `R1` | `bash scripts/build-icons.sh && python3 scripts/verify_icons.py` → `ICONS OK` |
 | §4.2 | `dock_icon` (default on) picks the activation policy before any window exists | `R2` | `lsappinfo info -only ApplicationType "$(lsappinfo find bundleid=com.ruoxi.shell)"` → `"Foreground"` with the switch on, `"UIElement"` with it off |
-| §3.3 | a dev run wears the mark, not the generic executable | `R3` | the app's own tile in `cargo tauri dev` matches `icons/128x128@2x.png` (§4.3 run 2: mean diff < 2/255) |
-| §3.4 | clicking the tile shows the panel | `R4` | click the tile with no window open → the panel appears; `cargo test --lib` covers the match arm's decision fn |
+| §3 In 3 | a dev run wears the mark, not the generic executable | `R3` | the app's own tile in `cargo tauri dev` matches `icons/128x128@2x.png` (§4.3 run 2: mean diff < 2/255) |
+| §3 In 4 | clicking the tile shows the panel, open or buried | `R4` | click the tile with no window open → the panel appears; click it with the panel buried on another Space → the panel comes forward; `cargo test --lib` covers the match arm's decision fn |
 
 ## 10. Milestone alignment
 
@@ -292,3 +311,11 @@ document — which is a smaller cost than shipping it on a guess about fullscree
 
 - 2026-12-11 — RFC written: the decision, the six options that lost, and the five runs that
   measure it. No code.
+- 2026-12-11 — Review round one (nova-ruoxi, PR #103, approved with findings): the verifier's
+  grid is the framed mark's **828/1024 (98 px inset)**, not the unframed export's 824, and the
+  mark comparison §6 credited is now specified in §3 In 2 so the check delivers the claim;
+  §4.1's icon-set paragraph is measured — four config rows present, no `icon_*.png` iconset to
+  rebuild the icns from — instead of claiming a missing 512 row; §5 specifies the Reopen arm for
+  a panel that is open but buried, not only for an empty desktop; the RFC-0002 back-pointer
+  lands in this proposal, with `lib.rs:4` and `DESIGN.md` left to the implementation PR; §9
+  cites `§3 In N` rather than subsections §3 does not have.

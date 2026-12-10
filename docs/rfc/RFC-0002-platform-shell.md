@@ -29,7 +29,7 @@ other component RFC.
 ## 3. Goals / Non-Goals
 
 **Goals**
-- Tray/menu-bar resident app with no Dock/taskbar clutter (AC-01).
+- Tray/menu-bar resident app with no Dock/taskbar **window** clutter (AC-01); a Dock tile behind a `dock_icon` switch is [RFC-0015](RFC-0015-ruoxi-in-the-dock.md).
 - Global hotkeys incl. PTT with **key-down AND key-up** semantics.
 - Transparent region-select overlay + frameless floating result panel.
 - Guided onboarding permission ritual with a "why" line per permission (AC-12).
@@ -66,7 +66,7 @@ adapter seam). The WebView layer stays presentational.
 ### 4.2 Tray & lifecycle
 
 - Menu-bar/tray icon from launch; activation policy set to accessory (no Dock
-  icon, no taskbar button) → AC-01.
+  icon, no taskbar button) → AC-01; [RFC-0015](RFC-0015-ruoxi-in-the-dock.md) amends this.
 - Launch at login: opt-in during onboarding, via the registered platform
   mechanism (login-items / Run-key equivalent).
 - Quit, pause captures, open settings, open timeline from the tray menu.
