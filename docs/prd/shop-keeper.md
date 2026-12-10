@@ -11,7 +11,7 @@ depends: [meeting-secretary]
 # Shop keeper
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Postponed — the owner parked it on 2026-12-10 until further notice
 - **Refs:** `src/app/interfaces/sidecar/server.py:230` (`_MAX_TOOL_STEPS = 3`) ·
   `:364-398` (`_build_registry`: desktop tools, `~/.nova` file tools, web tools) ·
   `src/app/infrastructure/tools/desktop.py:148-155` (`memory_search`,
@@ -69,35 +69,42 @@ price the model produced on its own is treated as a bogus citation and removed.
 - [ ] R1 — When the user picks a catalogue file in Settings, it shall be validated
   on load: a row without a SKU or a price is reported by row number and the file
   is refused rather than half-loaded.
+  (blocked: postponed by Maxxoto on 2026-12-10 — until further notice)
   - Serves: answers built on a catalogue nobody checked.
   - Gate: `uv run pytest -q tests/unit/test_catalog.py -k catalog_loads_and_rejects_a_row_without_a_sku` → `1 passed`
 - [ ] R2 — When the model needs a product fact, `catalog_lookup` shall resolve by
   SKU exactly and by name case-insensitively, returning price, variants and stock
   from one row, and shall say "no match" rather than guessing.
+  (blocked: postponed by Maxxoto on 2026-12-10 — until further notice)
   - Serves: the same four answers retyped by hand.
   - Gate: `uv run pytest -q tests/unit/test_catalog.py -k catalog_lookup_matches_a_sku_case_insensitively` → `1 passed`
 - [ ] R3 — When a reply contains a price, stock count or variant, it shall cite the
   catalogue row it came from, and any such fact with no row behind it shall be
   stripped before the reply reaches the panel — the catalogue's half of
   `_strip_bogus_citations`.
+  (blocked: postponed by Maxxoto on 2026-12-10 — until further notice)
   - Serves: a price the model invented.
   - Gate: `uv run pytest -q tests/unit/test_catalog.py -k an_unbacked_price_is_stripped` → `1 passed`
 - [ ] R4 — When the user captures a customer's message and asks for a reply, the
   draft shall answer that message, in the tone configured for the shop, using only
   catalogue rows and the shop's stored policies.
+  (blocked: postponed by Maxxoto on 2026-12-10 — until further notice)
   - Serves: a reply that ignores what the customer actually asked.
   - Gate: `uv run pytest -q tests/unit/test_catalog.py -k reply_uses_the_captured_message` → `1 passed`
 - [ ] R5 — When the reply is inserted, ⌘⏎ shall write it into the text field of the
   app the capture came from (`target_pid`, `capture_store.rs:128`), and shall fall
   back to Copy when it cannot.
+  (blocked: postponed by Maxxoto on 2026-12-10 — until further notice)
   - Serves: retyping a draft into the chat box.
   - Gate: `cd shell/src-tauri && cargo test --lib reply_inserts_into_the_captured_pid` → `1 passed`
 - [ ] R6 — While the shop is configured, Settings shall carry the catalogue path
   and the reply tone, both round-tripping through `Settings`, with the row showing
   the SKU count it loaded.
+  (blocked: postponed by Maxxoto on 2026-12-10 — until further notice)
   - Serves: a feature the user cannot point at their own shop.
   - Gate: `cd shell/src-tauri && cargo test --lib catalog_path_and_tone_round_trip_through_settings` → `1 passed`
 - [ ] R7 — The PRD shall show a drafted reply with its catalogue citation.
+  (blocked: postponed by Maxxoto on 2026-12-10 — until further notice)
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/shop-keeper/ui-shop-reply.png` → exit 0
 
@@ -127,3 +134,7 @@ Captured from the shipping app once R4 and R6 land.
 
 - 2026-12-10 — PRD written. The last of the four companion ideas; it depends on
   the vault path that `meeting-secretary` introduces.
+- 2026-12-10 — Postponed by Maxxoto until further notice. Every requirement is marked
+  `(blocked: postponed …)`, which is how the queue skips a feature without deleting it.
+  R1 (catalogue validation) and R2 (`catalog_lookup`) are implemented on the unpublished
+  `feat/shop-keeper` branch with their evidence; they wait there with the rest.
