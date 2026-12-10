@@ -99,7 +99,8 @@ that language say so before it is used:
   · evidence: docs/evidence/2026-12-10/transcribe-my-language/R5.md
   - Serves: a model row that hides its only limitation.
   - Gate: `cd shell/src-tauri && cargo test --lib the_model_row_reports_its_languages` → `1 passed`
-- [ ] R6 — The PRD shall show the language row and the Parakeet refusal.
+- [x] R6 — The PRD shall show the language row and the Parakeet refusal.
+  · evidence: docs/evidence/2026-12-10/transcribe-my-language/R6.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/transcribe-my-language/ui-language-row.png` → exit 0
 
@@ -134,6 +135,10 @@ once R5 lands.
 
 - 2026-12-10 — PRD written after an Indonesian meeting produced English text:
   `set_language(Some("auto"))` is hardcoded and Parakeet cannot serve Indonesian.
+- 2026-12-10 — R6 captured: the Settings row in three states (Whisper + Indonesian,
+  Parakeet + Indonesian, and the night theme) from a `language` group in the repo's
+  own screenshot generator, because the claim is what the row shows, not that a
+  field exists.
 - 2026-12-10 — R1: `stt_language` is a setting the profile stores and a closed
   `SttLanguage` the engine is handed; an unknown value reads as `auto`.
 - 2026-12-10 — R2: the profile's language reaches the Whisper params instead of
