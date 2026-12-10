@@ -233,8 +233,22 @@ fn transcribe_with_settings(
     samples: &[f32],
     stt: &settings::SttSettings,
 ) -> Result<Utterance, String> {
-    let decision = crate::stt_backend::decide_for_engine_with_flash(&stt.backend, &stt.flash_attn);
+    let decision = decision_for_path(path, &stt.backend, &stt.flash_attn);
     transcribe_with_backend(path, samples, decision, stt.language())
+}
+
+/// The decision for one model file: the family is resolved from the catalog
+/// **before** the decision is taken, so `auto` reads the verdict recorded for
+/// the engine that will actually run — Whisper's matrix says Metal, Parakeet's
+/// says the CPU (PRD `stt-flash-attention` R1, RFC-0013 §4.3.5). Reading the
+/// family once here is also what keeps the uncatalogued fallback line to one
+/// per transcription (review, PR #79 finding 7).
+fn decision_for_path(
+    path: &std::path::Path,
+    backend: &str,
+    flash: &str,
+) -> crate::stt_backend::Decision {
+    crate::stt_backend::decide_for_engine_with_flash(backend, flash, family_for_path(path))
 }
 
 /// Loader owner for a model file, resolved from the catalog by file name.
@@ -249,7 +263,15 @@ fn entry_for_path(path: &std::path::Path) -> Option<&'static crate::models::SttM
         .find(|m| m.file == name)
 }
 
-fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
+/// The engine family a model file belongs to, resolved from the catalog by
+/// file name (ggml's on-disk magic is shared by whisper and parakeet), with an
+/// uncatalogued file taking the whisper route and saying so.
+///
+/// Public because the family is now an input to the backend decision (PRD
+/// `stt-flash-attention` R1): `examples/stt_bench.rs` resolves it through this
+/// function, so a measurement reads the same catalog the app does instead of
+/// re-deriving a family from a file name.
+pub fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
     match entry_for_path(path).map(|m| m.family) {
         Some(family) => family,
         None => {
@@ -329,9 +351,9 @@ fn ensure_family_language_served(
 /// ≥1.9, every other STT family goes through the whisper loader.
 pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
     // No profile here (the examples call this directly), so the engine makes
-    // the `auto` decision: the build, the recorded verdict, Low Power Mode —
-    // and the model detects the language, as it did before R2.
-    let decision = crate::stt_backend::decide_for_engine("auto");
+    // the `auto` decision: the build, the family's recorded verdict, Low Power
+    // Mode — and the model detects the language, as it did before R2.
+    let decision = crate::stt_backend::decide_for_engine("auto", family_for_path(path));
     transcribe_with_backend(
         path,
         samples,
@@ -492,7 +514,8 @@ pub fn transcribe_with_backend(
 ///
 /// Parakeet takes no such parameter — its own library builds its graph — so a
 /// flash request against one says so on the log and transcribes on the path
-/// it always does.
+/// it always does. The family comes in on the decision, so the loader and the
+/// verdict describe the same engine and the catalog is read once.
 pub fn transcribe_with_flash_attn(
     path: &std::path::Path,
     samples: &[f32],
@@ -503,7 +526,7 @@ pub fn transcribe_with_flash_attn(
     // R3: the language is checked against the model before the model is
     // touched, so a pair that cannot work transcribes nothing instead of
     // producing a confident transcript in the wrong language.
-    let family = family_for_path(path);
+    let family = decision.family;
     ensure_family_language_served(path, family, language)?;
     eprintln!("{}", decision.line());
     let backend = decision.backend;
@@ -725,7 +748,8 @@ mod tests {
 
         // The refusal is the whole transcription path, not just a message: a
         // refused pair returns before the loader, so nothing is transcribed.
-        let decision = crate::stt_backend::decide_for_engine("auto");
+        let decision =
+            crate::stt_backend::decide_for_engine("auto", family_for_path(parakeet));
         let refused = transcribe_with_backend(
             parakeet,
             &[0.0, 0.1, 0.0, -0.1],
@@ -754,11 +778,15 @@ mod tests {
         // carries no setting, so unlike that test it needs no second marker
         // (review, PR #80 finding 5).
         const CHILD_OF: &str = "RUOXI_STT_INIT_LINE_CHILD_OF";
-        let decision = crate::stt_backend::decide_for_engine("auto");
+        let path = std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin");
+        // The family is resolved where production resolves it — before the
+        // decision, once per transcription — so a file the catalog does not
+        // know names the loader it fell back to once (review, PR #79 finding 7).
+        let decision = crate::stt_backend::decide_for_engine("auto", family_for_path(path));
 
         if std::env::var_os(CHILD_OF).is_some() {
             let result = transcribe_with_backend(
-                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                path,
                 &[0.0, 0.1, 0.0, -0.1],
                 decision,
                 crate::stt_language::SttLanguage::Auto,
@@ -816,11 +844,12 @@ mod tests {
     #[test]
     fn flash_attention_is_reported_as_whisper_only() {
         const CHILD_OF: &str = "RUOXI_STT_FLASH_CHILD_OF";
-        let decision = crate::stt_backend::decide_for_engine("auto");
+        let path = std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin");
+        let decision = crate::stt_backend::decide_for_engine("auto", family_for_path(path));
 
         if std::env::var_os(CHILD_OF).is_some() {
             let err = transcribe_with_flash_attn(
-                std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin"),
+                path,
                 &[0.0, 0.1, 0.0, -0.1],
                 decision,
                 true,

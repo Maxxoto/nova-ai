@@ -6,6 +6,14 @@
 //! `metal`, `blas` — resolved once when the engine initialises into the one
 //! backend the process will run, from three inputs: what the build compiled
 //! in, the verdict recorded in this repository, and Low Power Mode.
+//!
+//! The verdict is recorded **per engine family** (PRD `stt-flash-attention`
+//! R1, RFC-0013 §4.3.5): the matrix that measured the GPU on Whisper says
+//! Metal, the earlier one measured on Parakeet says the CPU. One global
+//! constant could only carry one of those answers, and the same `auto` used to
+//! hand it to both engines.
+
+use crate::models::ModelFamily;
 
 /// A concrete ggml backend. The engine is handed one of these, never a
 /// preference, so what runs and what a reader believes is running agree.
@@ -98,6 +106,10 @@ pub fn resolve_flash_attn(requested: &str) -> bool {
 /// not running on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Decision {
+    /// The engine family the model belongs to — the family whose recorded
+    /// verdict `auto` read (PRD R1). It travels with the decision because the
+    /// decision can no longer be read without it: two families, two verdicts.
+    pub family: ModelFamily,
     /// The backend the engine will run on.
     pub backend: SttBackend,
     /// whisper.cpp's `flash_attn` for this load (RFC-0013 §5, §9 R5). It
@@ -125,12 +137,20 @@ impl Decision {
 }
 
 /// `resolve` plus the reason and the flash half, so the decision and its
-/// explanation cannot be made separately and drift. Both settings travel in
-/// and one `Decision` travels out: the engine is handed the pair, never a
-/// backend with a graph chosen somewhere else.
-pub fn decide(requested: &str, flash_requested: &str, inputs: BackendInputs) -> Decision {
+/// explanation cannot be made separately and drift. Both settings and the
+/// engine family the model belongs to travel in, and one `Decision` travels
+/// out: the engine is handed the family, the pair and the sentence, never a
+/// backend with a graph chosen somewhere else or a verdict read for the wrong
+/// engine.
+pub fn decide(
+    requested: &str,
+    flash_requested: &str,
+    family: ModelFamily,
+    inputs: BackendInputs,
+) -> Decision {
     let backend = resolve_backend(requested, inputs);
     Decision {
+        family,
         backend,
         flash_attn: resolve_flash_attn(flash_requested),
         reason: reason(requested, inputs, backend),
@@ -178,13 +198,25 @@ fn resolve_backend(requested: &str, inputs: BackendInputs) -> SttBackend {
     }
 }
 
-/// The verdict this repository has recorded from the measurement (PRD R5).
+/// The verdict recorded for the **Whisper** family (PRD R1, RFC-0013
+/// §4.3.4/§4.3.5).
 ///
 /// One line of source, read by the engine and by nothing else: flipping `auto`
 /// between the two backends is an edit here, not a rebuild of the product, and
-/// not a setting a person has to discover (PRD R6, RFC-0012 §4.2, §4.5).
+/// not a setting a person has to discover (RFC-0013 §4.5).
 ///
-/// It is `CpuFaster`, decided by R7 from the numbers in
+/// It is `MetalFaster`, decided by RFC-0013 §4.3 on the model the app loads by
+/// default: `ggml-small-q5_1.bin`, 30 s meeting chunk, 2.29× faster at p50
+/// with the transcript byte-identical on all twelve flash-off runs across four
+/// builds (`ae118830e90b`, `docs/evidence/2026-12-11/stt-flash-attention/matrix.md`).
+/// RFC-0012's `CpuFaster` was measured on Parakeet, not on this model, so it is
+/// not this family's verdict — see [`RECORDED_VERDICT_PARAKEET`].
+pub const RECORDED_VERDICT_WHISPER: Verdict = Verdict::MetalFaster;
+
+/// The verdict recorded for the **Parakeet** family (PRD R1, RFC-0013
+/// §4.3.5), unchanged from RFC-0012.
+///
+/// It is `CpuFaster`, decided by RFC-0012 R7 from
 /// `docs/evidence/2026-12-10/gpu-speech-backend/R5.md`. Metal measured 2.3×
 /// faster at p50 on the meeting workload (591 ms against 1383 ms), within
 /// RFC-0004 §4.7's resident envelope (116 MB peak), and with fewer fallback
@@ -195,7 +227,23 @@ fn resolve_backend(requested: &str, inputs: BackendInputs) -> SttBackend {
 /// shipping path (RFC-0012 §4.3: "a faster wrong transcript is worthless").
 /// The `metal` feature stays compiled and stays usable for measurement; only
 /// `auto` declines it.
-pub const RECORDED_VERDICT: Verdict = Verdict::CpuFaster;
+pub const RECORDED_VERDICT_PARAKEET: Verdict = Verdict::CpuFaster;
+
+/// The verdict recorded for one engine family — the answer `auto` reads, and
+/// the reason the constant is no longer global (PRD R1, RFC-0013 §4.3.5).
+///
+/// Kokoro is a text-to-speech family and never reaches the engine: the voice
+/// path refuses it before a model is loaded (`voice::ensure_family_language_served`).
+/// It takes the CPU verdict so the match is total, and so a file the catalog
+/// cannot classify — which falls back to Whisper, and is therefore not this
+/// arm — is never the only thing keeping the function compiling.
+pub fn recorded_verdict(family: ModelFamily) -> Verdict {
+    match family {
+        ModelFamily::Whisper => RECORDED_VERDICT_WHISPER,
+        ModelFamily::Parakeet => RECORDED_VERDICT_PARAKEET,
+        ModelFamily::Kokoro => Verdict::CpuFaster,
+    }
+}
 
 /// The flash-attention graph this repository has recorded from the measurement
 /// (RFC-0013 §4.3.4, §9 R6).
@@ -230,37 +278,41 @@ pub fn low_power_mode() -> bool {
 }
 
 /// What this process is allowed to consider: what the build compiled, the
-/// verdict the repository recorded, and this Mac's power state.
-pub fn engine_inputs() -> BackendInputs {
+/// verdict the repository recorded **for this family**, and this Mac's power
+/// state. The family is an argument, not an assumption: a caller that does not
+/// know which engine it is about to load cannot take this decision.
+pub fn engine_inputs(family: ModelFamily) -> BackendInputs {
     BackendInputs {
         metal_compiled: cfg!(feature = "metal"),
-        verdict: RECORDED_VERDICT,
+        verdict: recorded_verdict(family),
         low_power: low_power_mode(),
     }
 }
 
-/// `decide` against this process. Called once per engine load, so an engine is
-/// never half on one backend.
-pub fn decide_for_engine(requested: &str) -> Decision {
-    decide_for_engine_with_flash(requested, "auto")
+/// `decide` against this process for one engine family. Called once per engine
+/// load, so an engine is never half on one backend.
+pub fn decide_for_engine(requested: &str, family: ModelFamily) -> Decision {
+    decide_for_engine_with_flash(requested, "auto", family)
 }
 
 /// The same decision when a profile chooses both halves — `stt_backend` and
 /// `stt_flash_attn` — or when a measurement forces one arm of both (RFC-0013
 /// §4.3). One entry point so a caller cannot pick a backend without also
-/// stating which graph runs on it.
-pub fn decide_for_engine_with_flash(backend: &str, flash: &str) -> Decision {
-    decide(backend, flash, engine_inputs())
+/// stating which graph runs on it, or read the verdict of an engine it is not
+/// about to load.
+pub fn decide_for_engine_with_flash(backend: &str, flash: &str, family: ModelFamily) -> Decision {
+    decide(backend, flash, family, engine_inputs(family))
 }
 
 /// `decide_for_engine` when only the backend matters.
-pub fn resolve_for_engine(requested: &str) -> SttBackend {
-    decide_for_engine(requested).backend
+pub fn resolve_for_engine(requested: &str, family: ModelFamily) -> SttBackend {
+    decide_for_engine(requested, family).backend
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::ModelFamily;
 
     fn inputs(metal_compiled: bool, verdict: Verdict, low_power: bool) -> BackendInputs {
         BackendInputs {
@@ -334,7 +386,8 @@ mod tests {
     #[test]
     fn the_backend_line_names_the_reason() {
         let line_for = |requested: &str, metal: bool, verdict: Verdict, low_power: bool| {
-            decide(requested, "auto", inputs(metal, verdict, low_power)).line()
+            decide(requested, "auto", ModelFamily::Whisper, inputs(metal, verdict, low_power))
+                .line()
         };
 
         let not_compiled = line_for("auto", false, Verdict::MetalFaster, false);
@@ -405,36 +458,125 @@ mod tests {
         }
     }
 
-    /// R6: `auto` reads one recorded verdict — a constant in this source, not a
+    /// R6: `auto` reads the recorded verdict — a constant in this source, not a
     /// second opinion assembled while the engine loads — so changing what
     /// `auto` prefers is one line here and not a rebuild of the product
-    /// (RFC-0012 §4.2, §4.5).
+    /// (RFC-0013 §4.5).
+    ///
+    /// Since PRD `stt-flash-attention` R1 the constant is read per engine
+    /// family, so this test reads a family's constant on each side.
     #[test]
     fn auto_reads_the_recorded_verdict() {
-        // The engine's inputs carry the constant itself. If the verdict were
-        // assembled anywhere else, this is where the two answers would part.
+        // The engine's inputs carry the family's own constant. If the verdict
+        // were assembled anywhere else, this is where the two answers would
+        // part.
         assert_eq!(
-            engine_inputs().verdict,
-            RECORDED_VERDICT,
-            "the engine must read RECORDED_VERDICT, not a verdict of its own"
+            engine_inputs(ModelFamily::Whisper).verdict,
+            RECORDED_VERDICT_WHISPER,
+            "the engine must read the Whisper verdict, not a verdict of its own"
+        );
+        assert_eq!(
+            engine_inputs(ModelFamily::Parakeet).verdict,
+            RECORDED_VERDICT_PARAKEET,
+            "and the Parakeet verdict for a Parakeet model"
+        );
+
+        // The two families were measured separately and disagree: one shared
+        // number is the bug this split removes (RFC-0013 §4.3.5).
+        assert_ne!(
+            RECORDED_VERDICT_WHISPER, RECORDED_VERDICT_PARAKEET,
+            "one global verdict cannot describe two engines measured apart"
         );
 
         // And the constant is what decides `auto`: same build, same power
         // state, only the verdict differs, so this is the whole rule.
         let decided = |verdict: Verdict| resolve("auto", inputs(true, verdict, false));
         assert_eq!(
-            decided(RECORDED_VERDICT),
-            match RECORDED_VERDICT {
-                Verdict::MetalFaster => SttBackend::Metal,
-                Verdict::CpuFaster | Verdict::Unmeasured => SttBackend::Blas,
-            },
-            "auto follows the recorded verdict"
+            decided(RECORDED_VERDICT_WHISPER),
+            SttBackend::Metal,
+            "auto follows the Whisper verdict"
         );
-        assert_ne!(
-            decided(Verdict::MetalFaster),
-            decided(Verdict::CpuFaster),
-            "the verdict is the only difference between the two answers, so one \
-             line of source flips auto between the backends"
+        assert_eq!(
+            decided(RECORDED_VERDICT_PARAKEET),
+            SttBackend::Blas,
+            "auto follows the Parakeet verdict"
+        );
+    }
+
+    /// R1 of PRD `stt-flash-attention` (RFC-0013 §4.3.5): on a build that
+    /// compiled the Metal feature, `auto` chooses the backend from the verdict
+    /// recorded for the family the model belongs to. Whisper's matrix measured
+    /// Metal 2.29× faster and byte-identical
+    /// (`docs/evidence/2026-12-11/stt-flash-attention/matrix.md`); Parakeet's
+    /// measured one changed character on one of eleven runs
+    /// (`docs/evidence/2026-12-10/gpu-speech-backend/R5.md`) and keeps its
+    /// verdict. One answer for both engines is wrong in one direction
+    /// whichever way it is set, which is why a global constant could not just
+    /// be flipped.
+    ///
+    /// An explicit `stt_backend` still wins for both families, and Low Power
+    /// Mode still declines the GPU, so the split changes only what `auto`
+    /// reads — nothing a profile wrote down.
+    #[test]
+    fn auto_resolves_each_family_from_its_own_verdict() {
+        // A build with the GPU path, the family's own recorded verdict and no
+        // throttle: the two families must part here, or the constant is global
+        // again in everything but its name.
+        let decide_auto = |family: ModelFamily| {
+            decide_for_engine_with_flash("auto", "auto", family)
+        };
+        assert_eq!(
+            resolve("auto", inputs(true, recorded_verdict(ModelFamily::Whisper), false)),
+            SttBackend::Metal,
+            "the Whisper verdict is Metal: 2.29× and byte-identical on the shipped model"
+        );
+        assert_eq!(
+            resolve("auto", inputs(true, recorded_verdict(ModelFamily::Parakeet), false)),
+            SttBackend::Blas,
+            "the Parakeet verdict is the CPU: Metal changed one character of eleven runs"
+        );
+
+        // The decision carries the family it was taken for, so the answer
+        // cannot be read without knowing which engine asked — the reason
+        // `Decision` grew a `family` field instead of a second lookup.
+        assert_eq!(
+            decide_auto(ModelFamily::Whisper).family,
+            ModelFamily::Whisper
+        );
+        assert_eq!(
+            decide_auto(ModelFamily::Parakeet).family,
+            ModelFamily::Parakeet
+        );
+        assert_eq!(
+            engine_inputs(ModelFamily::Parakeet).verdict,
+            recorded_verdict(ModelFamily::Parakeet),
+            "the engine's inputs are the family's verdict, not a shared constant"
+        );
+
+        // An explicit value still wins for both families: it is the escape
+        // hatch and the measurement path, and the split must not touch it.
+        for family in [ModelFamily::Whisper, ModelFamily::Parakeet] {
+            assert_eq!(
+                resolve("metal", inputs(true, recorded_verdict(family), false)),
+                SttBackend::Metal,
+                "an explicit metal is honoured for {family:?}"
+            );
+            assert_eq!(
+                resolve("blas", inputs(true, recorded_verdict(family), false)),
+                SttBackend::Blas,
+                "an explicit blas is honoured for {family:?}"
+            );
+        }
+
+        // Low Power Mode still declines the GPU on the family whose verdict
+        // prefers it.
+        assert_eq!(
+            resolve(
+                "auto",
+                inputs(true, recorded_verdict(ModelFamily::Whisper), true)
+            ),
+            SttBackend::Blas,
+            "a throttled Mac keeps the CPU even on the Whisper verdict"
         );
     }
 
@@ -454,10 +596,10 @@ mod tests {
         // and it failed a condition, which is a different state from never
         // having measured. `Unmeasured` here would say nobody looked.
         assert_eq!(
-            RECORDED_VERDICT,
+            RECORDED_VERDICT_PARAKEET,
             Verdict::CpuFaster,
             "R5 measured a stable transcript difference on one of eleven runs, \
-             so the recorded verdict ships the CPU path"
+             so the Parakeet verdict ships the CPU path"
         );
 
         // "compiled but unused": a build that has the GPU path still runs the
@@ -472,9 +614,9 @@ mod tests {
         // default build because there is no Metal, metal build because the
         // verdict declines it.
         assert_eq!(
-            resolve_for_engine("auto"),
+            resolve_for_engine("auto", ModelFamily::Parakeet),
             SttBackend::Blas,
-            "the engine's own answer is the CPU path, in every build"
+            "the Parakeet engine's own answer is the CPU path, in every build"
         );
 
         // The build is kept, not deleted: the same Metal build would run the
@@ -495,7 +637,15 @@ mod tests {
         if cfg!(feature = "metal") {
             return;
         }
-        assert_eq!(resolve_for_engine("auto"), SttBackend::Blas);
+        assert_eq!(
+            resolve_for_engine("auto", ModelFamily::Whisper),
+            SttBackend::Blas
+        );
+        assert_eq!(
+            resolve_for_engine("auto", ModelFamily::Parakeet),
+            SttBackend::Blas,
+            "a build without the GPU path stays on the CPU whatever the family's verdict says"
+        );
     }
 
     /// RFC-0013 §9 R6: the setting names the graph, and `auto` reads one
@@ -532,9 +682,14 @@ mod tests {
     /// `backend=metal` alone cannot say which of whisper's two graphs ran.
     #[test]
     fn the_line_names_both_halves_of_the_graph() {
-        let on = decide("metal", "on", inputs(true, Verdict::CpuFaster, false));
-        let off = decide("metal", "off", inputs(true, Verdict::CpuFaster, false));
-        let auto = decide("auto", "auto", inputs(false, Verdict::Unmeasured, false));
+        let on = decide("metal", "on", ModelFamily::Whisper, inputs(true, Verdict::CpuFaster, false));
+        let off = decide("metal", "off", ModelFamily::Whisper, inputs(true, Verdict::CpuFaster, false));
+        let auto = decide(
+            "auto",
+            "auto",
+            ModelFamily::Whisper,
+            inputs(false, Verdict::Unmeasured, false),
+        );
 
         assert_eq!(on.backend, SttBackend::Metal);
         assert!(on.flash_attn, "the decision carries the graph, not only the device");
