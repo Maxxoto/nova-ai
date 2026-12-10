@@ -41,6 +41,7 @@ export type CatalogModel = {
 export type SystemVoice = { name: string; lang: string };
 export type KokoroVoice = { id: string; label: string };
 export type LlmConfig = { base_url: string; model: string; vision_model: string; api_key_set: boolean };
+export type SearchConfig = { search_key_set: boolean };
 export type TestResult = { ok: boolean; message?: string; model?: string; reply?: string };
 export type ModelProgress = { id: string; downloaded: number; total: number };
 
@@ -214,6 +215,12 @@ export function useModelSetup() {
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult>();
 
+  // research-assistant R1: the Brave Search key, held in the Keychain by the
+  // shell and injected into the brain at spawn — never in settings.json.
+  const [searchKey, setSearchKey] = useState("");
+  const [searchKeySet, setSearchKeySet] = useState(false);
+  const [searchSaving, setSearchSaving] = useState(false);
+
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
   const pendingTtsSelectRef = useRef<string | null>(null);
@@ -253,6 +260,7 @@ export function useModelSetup() {
         const settings = raw as {
           tts?: { engine?: string; voice?: string; rate?: number };
           llm?: LlmConfig;
+          search_key_set?: boolean;
         } | null;
         if (settings?.tts) {
           setEngine(settings.tts.engine ?? "system");
@@ -267,6 +275,7 @@ export function useModelSetup() {
           setVisionModel(llmConfig.vision_model ?? "");
           setKeySet(Boolean(llmConfig.api_key_set));
         }
+        setSearchKeySet(Boolean(settings?.search_key_set));
       },
       () => undefined,
     );
@@ -502,6 +511,22 @@ export function useModelSetup() {
     invokeTauriAsync("llm_clear_api_key")?.then(() => setKeySet(false));
   };
 
+  const saveSearchKey = () => {
+    setSearchSaving(true);
+    invokeTauriAsync("search_save_key", { key: searchKey })?.then(
+      (raw) => {
+        setSearchKeySet(Boolean(raw));
+        setSearchKey("");
+        setSearchSaving(false);
+      },
+      () => setSearchSaving(false),
+    );
+  };
+
+  const clearSearchKey = () => {
+    invokeTauriAsync("search_clear_key")?.then((raw) => setSearchKeySet(Boolean(raw)));
+  };
+
   const voiceValue =
     engine === "kokoro" && voice
       ? `kokoro:${voice}`
@@ -602,6 +627,12 @@ export function useModelSetup() {
     saveLlm,
     testLlm,
     clearLlmKey,
+    searchKey,
+    setSearchKey,
+    searchKeySet,
+    searchSaving,
+    saveSearchKey,
+    clearSearchKey,
     voiceValue,
     voiceOptions,
     voiceGroups,
@@ -858,5 +889,73 @@ export function LlmConfigPanel({ setup }: { setup: ModelSetup }) {
         Test sends one small request. Saved settings apply on the next start.
       </span>
     </div>
+  );
+}
+
+/**
+ * Web search (research-assistant R1). The Brave Search key is the one thing a
+ * research job needs that this app cannot supply itself: it is held in the
+ * Keychain beside the model key and injected into the brain as
+ * `BRAVE_API_KEY` when the sidecar spawns, so a launch from the menu bar — with
+ * no shell export anywhere — can still search.
+ */
+export function SearchRow({ setup }: { setup: ModelSetup }) {
+  const { searchKey, setSearchKey, searchKeySet, searchSaving, saveSearchKey, clearSearchKey } =
+    setup;
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <Row
+        label="Web search"
+        help={
+          searchKeySet
+            ? "Brave Search key in the Keychain — a research job can search the web."
+            : "No search key yet — a research job can fetch a page it is given, but cannot look one up."
+        }
+        side={
+          <>
+            <Tag tone={searchKeySet ? "ok" : "warn"}>{searchKeySet ? "Ready" : "No key"}</Tag>
+            <button type="button" onClick={() => setOpen((value) => !value)} className={CHANGE_BUTTON}>
+              {open ? "Close" : "Configure…"}
+            </button>
+          </>
+        }
+      />
+      {open ? (
+        <div className="flex flex-col gap-3 rounded-lg border border-border bg-background p-4">
+          <Field
+            label={
+              searchKeySet
+                ? "Search key (stored in Keychain — type to replace)"
+                : "Search key (stored in Keychain)"
+            }
+            type="password"
+            value={searchKey}
+            onChange={setSearchKey}
+            placeholder={searchKeySet ? "••••••••" : "BSA…"}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={saveSearchKey}
+              disabled={searchSaving}
+              className={PRIMARY_BUTTON_SM}
+            >
+              {searchSaving ? "Saving…" : "Save"}
+            </button>
+            {searchKeySet ? (
+              <button type="button" onClick={clearSearchKey} className={GHOST_BUTTON_SM}>
+                Clear key
+              </button>
+            ) : null}
+          </div>
+          <span className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
+            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY at startup, so
+            nothing has to be exported in a shell. Saved keys apply on the next start.
+          </span>
+        </div>
+      ) : null}
+    </>
   );
 }

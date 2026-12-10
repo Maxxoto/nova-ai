@@ -76,12 +76,13 @@ provenance — and, when a vault is configured, written as a markdown file
 
 ## 3. Requirements
 
-- [ ] R1 — When the user saves a search key in Settings, it shall be held in the
+- [x] R1 — When the user saves a search key in Settings, it shall be held in the
   Keychain beside the model key and passed to the sidecar for the process
   lifetime, and `web_search` shall work without any environment variable being
   set when the app is launched from the menu bar.
   - Serves: "web_search can only answer that it is not configured".
   - Gate: `cd shell/src-tauri && cargo test --lib search_key_round_trips_through_the_keychain` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/research-assistant/R1.md
 - [ ] R2 — When a research job runs, it shall use its own declared step budget
   (default 12) and report every step, while a normal ask keeps `_MAX_TOOL_STEPS = 3`.
   - Serves: three calls is not a research budget.
@@ -138,3 +139,7 @@ Sources list. Captured from the shipping app once R6 and R5 land.
 
 - 2026-12-10 — PRD written. The first PRD in this line whose work is in the brain
   rather than the shell.
+- 2026-12-10 — R1 landed: the Brave Search key is a second Keychain entry
+  (`search-api-key`) written from Settings → Models, injected into the brain as
+  `BRAVE_API_KEY` at spawn by `llm::env_for_sidecar`. Nothing was exported, and
+  the sidecar needed no change — it already read that variable.

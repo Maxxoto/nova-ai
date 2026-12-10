@@ -3,6 +3,7 @@ import {
   gbValue,
   LlmConfigPanel,
   LlmRow,
+  SearchRow,
   SttRow,
   TtsRow,
   useModelSetup,
@@ -58,6 +59,8 @@ export function ModelsSection({
           }
         />
         <LlmRow setup={setup} />
+        {/* research-assistant R1: the search key lives beside the model key. */}
+        <SearchRow setup={setup} />
         <Row
           label="On-device models"
           help={setup.storeLine}

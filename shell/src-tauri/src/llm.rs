@@ -13,6 +13,13 @@ use crate::settings::LlmSettings;
 
 const KEYCHAIN_SERVICE: &str = "com.ruoxi.shell";
 const KEYCHAIN_USER: &str = "llm-api-key";
+
+/// The account this module's Keychain entry occupies. Exposed so the search key
+/// can prove it is a second entry (`search::KEYCHAIN_USER_SEARCH`) and not this
+/// one — clearing the search key must never clear the key that answers.
+pub fn keychain_user() -> &'static str {
+    KEYCHAIN_USER
+}
 pub const ENV_BASE_URL: &str = "RUOXI_LLM_BASE_URL";
 pub const ENV_API_KEY: &str = "RUOXI_LLM_API_KEY";
 pub const ENV_MODEL: &str = "RUOXI_LLM_MODEL";
@@ -62,7 +69,13 @@ fn stored_api_key_bounded() -> Option<String> {
 
 /// Env vars injected at sidecar spawn; empty when unconfigured.
 pub fn env_for_sidecar(settings: &crate::settings::Settings) -> Vec<(String, String)> {
-    env_from_parts(settings, stored_api_key_bounded())
+    let mut env = env_from_parts(settings, stored_api_key_bounded());
+    // The search key travels with the model key: `WebSearchTool` reads
+    // `BRAVE_API_KEY` from the same environment (research-assistant R1).
+    env.extend(crate::search::env_for_key(
+        crate::search::stored_search_key_bounded(),
+    ));
+    env
 }
 
 fn env_from_parts(
