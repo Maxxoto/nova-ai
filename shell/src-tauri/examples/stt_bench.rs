@@ -29,11 +29,13 @@ const PASSES: usize = 5;
 const USAGE: &str = "\
 stt_bench — measure the speech engine on one audio file
 
-usage: stt_bench --audio <clip.wav> --model <model.bin> [--backend auto|metal|blas] [--runs <n>]
+usage: stt_bench --audio <clip.wav> --model <model.bin> [--backend auto|metal|blas] \
+                 [--flash-attn on|off] [--runs <n>]
 
   --audio <path>              a WAV clip; 16-bit PCM or 32-bit float, any rate
   --model <path>              a ggml whisper/parakeet artifact, loaded by name
   --backend auto|metal|blas   which ggml backend to run on (default: auto)
+  --flash-attn on|off         whisper.cpp's flash attention (default: off, today's graph)
   --runs <n>                  passes over the clip, at least 5 (default: 5)
   -h, --help                  print this and exit
 
@@ -52,6 +54,9 @@ struct Args {
     audio: PathBuf,
     model: PathBuf,
     backend: Choice,
+    /// whisper.cpp's `params.flash_attn`. Off is today's graph, and the bench
+    /// says which one it ran instead of assuming (RFC-0013 §4.3).
+    flash_attn: bool,
     runs: usize,
 }
 
@@ -81,6 +86,7 @@ fn value(argv: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, 
 fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String> {
     let (mut audio, mut model) = (None, None);
     let (mut backend, mut runs) = (Choice::Auto, PASSES);
+    let mut flash_attn = false;
     while let Some(flag) = argv.next() {
         match flag.as_str() {
             "-h" | "--help" => return Ok(None),
@@ -92,6 +98,13 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                     "metal" => Choice::Metal,
                     "blas" => Choice::Blas,
                     other => return Err(format!("--backend {other:?} is not auto|metal|blas")),
+                }
+            }
+            "--flash-attn" => {
+                flash_attn = match value(&mut argv, "--flash-attn")?.as_str() {
+                    "on" | "true" | "1" => true,
+                    "off" | "false" | "0" => false,
+                    other => return Err(format!("--flash-attn {other:?} is not on|off")),
                 }
             }
             "--runs" => {
@@ -110,6 +123,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
         audio: audio.ok_or("--audio is required")?,
         model: model.ok_or("--model is required")?,
         backend,
+        flash_attn,
         runs,
     }))
 }
@@ -167,6 +181,10 @@ fn run(args: &Args) -> Result<(), String> {
         args.model.display()
     );
     println!("stt_bench: backend={} ({reason})", decision.backend.name());
+    println!(
+        "stt_bench: flash-attn={}",
+        if args.flash_attn { "on" } else { "off" }
+    );
 
     let before = resident_mb();
     let mut wall_ms = Vec::with_capacity(args.runs);
@@ -176,13 +194,23 @@ fn run(args: &Args) -> Result<(), String> {
         let started = Instant::now();
         // A benchmark measures speed, not language: the model detects it, as
         // the app's default does (PRD `transcribe-my-language` R2).
-        transcript = voice::transcribe_with_backend(
+        transcript = voice::transcribe_with_flash_attn(
             &args.model,
             &samples,
             decision,
+            args.flash_attn,
             nova_shell::stt_language::SttLanguage::Auto,
         )?;
         wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
+        // Per-pass, not just the aggregate: a cold first pass (Metal pipeline
+        // creation, shader compilation) hides inside a p50 and looks like
+        // noise in a p95. RFC-0013 §4.3 reads the tail, so the bench prints
+        // every pass and the reader can see which one it was.
+        println!(
+            "stt_bench: pass={} wall={:.0} ms",
+            pass + 1,
+            wall_ms[pass]
+        );
         if pass == 0 {
             after_load = resident_mb();
         }
