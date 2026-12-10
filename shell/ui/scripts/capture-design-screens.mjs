@@ -19,6 +19,13 @@
  *   notice  → ui-meeting-notice.png — the meeting prompt and the running
  *             indicator, each in the dawn theme and in the night theme
  *             (`docs/prd/notice-a-meeting.md`, R7).
+ *   timeline → ui-timeline.png — the timeline past its first page: the count
+ *             line before and after the older rows are read, beside a day
+ *             older than the newest thousand (`docs/prd/reach-the-older-captures.md`,
+ *             R4). The browser has no Rust store behind the window, so the
+ *             group seeds one through the same `__TAURI_INTERNALS__.invoke`
+ *             boundary the e2e harness stubs; the view and its paging are the
+ *             shipping ones.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -165,6 +172,74 @@ function readHeight(png) {
   return png.readUInt32BE(20);
 }
 
+/* ── the timeline, seeded past one page ──
+   In the app the window asks the Rust store for each page; in the browser there
+   is no store, so the group seeds one through the same invoke boundary the e2e
+   harness stubs (`shell/ui/e2e/timeline.spec.ts`). Only the rows are supplied —
+   the view, the paging and the count line are the shipping components. */
+const TIMELINE_SIZE = { width: 1040, height: 760 };
+/** `LOAD_LIMIT` in `TimelineView.tsx`: the page the window asks for. */
+const TIMELINE_PAGE = 1000;
+const TIMELINE_TOTAL = TIMELINE_PAGE + 10;
+/** Fixed clock, so a day header never depends on the day the capture runs. The
+ *  phase puts a local midnight between `cap-999` and `cap-1000`, so the day
+ *  older than the first page starts at `cap-1000` and its header is what the
+ *  scrolled shot shows above rows the second page brought in. */
+const TIMELINE_ANCHOR = Date.UTC(2026, 11, 7, 15, 30, 0);
+
+/** A store of `count` rows, newest first, one capture every ten minutes. */
+function timelineStore(count) {
+  return Array.from({ length: count }, (_, index) => ({
+    capture_id: `cap-${index}`,
+    ts_ms: TIMELINE_ANCHOR - index * 600_000,
+    scope: "region",
+    app: "Safari",
+    window_title: `Capture ${index}`,
+    w_px: 800,
+    h_px: 600,
+    scale: 2,
+    bytes: 120_000,
+  }));
+}
+
+/** The timeline window at 2x, answering `timeline_list` from a seeded store. */
+async function openTimeline(browser, { baseUrl, rows }) {
+  const page = await browser.newPage({
+    viewport: TIMELINE_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ rows }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd, args) => {
+          if (cmd === "timeline_list") {
+            const filter = (args && args.filter) || {};
+            const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
+            const offset = typeof filter.offset === "number" ? filter.offset : 0;
+            return rows.slice(offset, offset + limit);
+          }
+          if (cmd === "capture_store_stats") {
+            return {
+              count: rows.length,
+              bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+              oldest_ms: rows.length > 0 ? rows[rows.length - 1].ts_ms : null,
+            };
+          }
+          return null;
+        },
+      };
+    },
+    { rows },
+  );
+  const response = await page.goto(url(baseUrl, { view: "timeline" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  return page;
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -236,6 +311,50 @@ const GROUPS = {
       { name: "ui-meeting-system-audio.png", png: compose({ top: [both] }) },
       { name: "ui-meeting-microphone-only.png", png: compose({ top: [microphoneOnly] }) },
     ];
+  },
+
+  /** The timeline holding captures older than its first page
+   *  (`docs/prd/reach-the-older-captures.md`, R4). The render window mounts
+   *  sixty cards at a time by design, so the group walks it to the end of the
+   *  loaded page first — that is where the control that reads the older rows
+   *  lives, and it is what a person scrolling the list would do. */
+  async timeline(browser, baseUrl) {
+    const page = await openTimeline(browser, { baseUrl, rows: timelineStore(TIMELINE_TOTAL) });
+    try {
+      await page.getByText("cap-0", { exact: true }).waitFor({ state: "visible", timeout: 15_000 });
+      const counts = page.locator("section", { hasText: "Captures by scope" }).first();
+
+      const more = page.getByRole("button", { name: /^Show \d+ more of \d+$/ });
+      for (let click = 0; click < 40; click += 1) {
+        if ((await more.count()) === 0) break;
+        await more.click();
+      }
+
+      /* Before: the line names the rows still on disk and the control that
+         reads them. After: the same line says the count covers every capture. */
+      const before = await counts.screenshot();
+      await page
+        .getByRole("button", { name: `Load ${TIMELINE_TOTAL - TIMELINE_PAGE} older captures` })
+        .click();
+      await page
+        .getByText(`Counts cover every one of your ${TIMELINE_TOTAL} captures.`)
+        .waitFor({ state: "visible", timeout: 15_000 });
+      const after = await counts.screenshot();
+
+      /* Scrolled past the first page: a day header older than the newest
+         thousand, with the rows the second page brought in under it. */
+      const oldest = page.locator("section", { hasText: `cap-${TIMELINE_TOTAL - 1}` }).first();
+      await oldest.locator("h2").first().evaluate((element) => element.scrollIntoView({ block: "start" }));
+      /* Park the pointer off the list: a card left under the last click keeps
+         its hover ring and reads as a selection the shot is making. */
+      await page.mouse.move(1, 1);
+      await page.waitForTimeout(300);
+      const older = await page.screenshot();
+
+      return [{ name: "ui-timeline.png", png: composeRows([[before, after], [older]]) }];
+    } finally {
+      await page.close();
+    }
   },
 
   async notice(browser, baseUrl) {

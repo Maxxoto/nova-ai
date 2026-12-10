@@ -77,21 +77,25 @@ fetched one at a time — so a page costs one query, not one decode per row.
 
 ## 3. Requirements
 
-- [ ] R1 — When a caller asks the timeline for a page, the shell shall pass that page's offset
-  to the store, and an absent offset shall mean the first page.
+- [x] R1 — When a caller asks the timeline for a page, the shell shall pass that page's offset
+  to the store, and an absent offset shall mean the first page. · evidence:
+  docs/evidence/2026-12-10/reach-the-older-captures/R1.md
   - Serves: no caller can ask the timeline for capture 1001.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::the_query_carries_the_offset_it_was_asked_for` → `1 passed`
-- [ ] R2 — When the person asks for older captures at the end of the list, the timeline window
+- [x] R2 — When the person asks for older captures at the end of the list, the timeline window
   shall fetch the next page with the offset already loaded and append it to what is on screen;
   a page that comes back shorter than it asked for shall end the list instead of asking again.
+  · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R2.md
   - Serves: the window stops at the newest thousand and offers no way past them.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/timeline.spec.ts -g "loads the next page"` → `1 passed`
-- [ ] R3 — While the store holds more rows than the window has loaded, the window shall state
+- [x] R3 — While the store holds more rows than the window has loaded, the window shall state
   how many are left and offer the control that loads them; once every row is loaded, that line
   shall say the count covers every capture.
+  · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R3.md
   - Serves: "Counts cover the newest 1000 of 1432 captures." with nothing to click.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/timeline.spec.ts -g "says how many are left"` → `1 passed`
-- [ ] R4 — The PRD shall show the timeline holding captures older than its first page.
+- [x] R4 — The PRD shall show the timeline holding captures older than its first page.
+  · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R4.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/reach-the-older-captures/ui-timeline.png` → exit 0
 
@@ -112,9 +116,10 @@ that run, so a type error fails the same gate.
 
 The window scrolled past the first page: day headers older than the newest thousand, and the
 state line reading "every capture" once the store is exhausted. Captured from the shipping
-window with a store seeded past one page — the design gallery renders sample rows and has no
-store to page, so `capture-design-screens.mjs` cannot show this state — and the same image
-goes under `## Proof` in the pull request.
+window with a store seeded past one page — the browser has no Rust store, so the `timeline`
+group of `capture-design-screens.mjs` seeds one through the same
+`__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs — and the same image goes under
+`## Proof` in the pull request.
 
 ## 5. Out of scope
 
@@ -134,3 +139,17 @@ goes under `## Proof` in the pull request.
 
 - 2026-12-10 — PRD written. The timeline stops at the newest thousand rows: the query has no
   offset to ask with and the window never asks twice.
+- 2026-12-10 — R1 done: `TimelineQuery.offset` reaches `TimelineFilter.offset` instead of the
+  hard-coded zero, so the store's `LIMIT ?4 OFFSET ?5` is now reachable from the desktop
+  path. The window does not page yet — R2 owns the ask.
+- 2026-12-10 — R2 done: the window asks for the next page at the offset it already holds when
+  the person reaches the end of the loaded rows, appends it, and stops on a page shorter than
+  it asked for. R3 owns the line that says how many are left.
+- 2026-12-10 — R3 done: the count line names the rows still on disk and carries the control
+  that loads them, and says the count covers every capture once the store is exhausted. R4
+  owns the image.
+- 2026-12-10 — R4 done: the timeline is shown past its first page — the count line before and
+  after the older page is read, beside `Mon · Nov 30` and `Capture 1000` … `Capture 1008`, rows
+  the newest thousand did not hold. The image comes from a new `timeline` group in
+  `capture-design-screens.mjs`, which seeds the store through the invoke boundary the e2e
+  harness already stubs.

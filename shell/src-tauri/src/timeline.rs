@@ -32,6 +32,10 @@ pub struct TimelineQuery {
     pub app: Option<String>,
     pub scope: Option<String>,
     pub limit: Option<u32>,
+    /// Rows to skip before this page starts. Absent means the first page, so a
+    /// caller that never pages keeps the rows it always got; the window asks
+    /// for the next page by sending the number of rows it already holds.
+    pub offset: Option<u32>,
 }
 
 /// One timeline row: the store record trimmed to the fields the UI renders,
@@ -80,7 +84,7 @@ pub fn to_filter(query: Option<TimelineQuery>) -> TimelineFilter {
             .limit
             .map(|n| u64::from(n.max(1)))
             .unwrap_or(u64::from(DEFAULT_LIMIT)),
-        offset: 0,
+        offset: u64::from(query.offset.unwrap_or(0)),
     }
 }
 
@@ -474,11 +478,35 @@ mod tests {
             app: Some("Safari".to_string()),
             scope: Some("fullscreen".to_string()),
             limit: Some(25),
+            ..Default::default()
         }));
         assert_eq!(filter.day.as_deref(), Some("2025-09-18"));
         assert_eq!(filter.app.as_deref(), Some("Safari"));
         assert_eq!(filter.scope, Some(Scope::Fullscreen));
         assert_eq!(filter.limit, 25);
+    }
+
+    #[test]
+    fn the_query_carries_the_offset_it_was_asked_for() {
+        let paged = to_filter(Some(TimelineQuery {
+            limit: Some(25),
+            offset: Some(1000),
+            ..Default::default()
+        }));
+        assert_eq!(paged.limit, 25);
+        assert_eq!(paged.offset, 1000, "the offset reaches the store unchanged");
+
+        // An absent offset is the first page, which is what every caller that
+        // has never heard of paging keeps getting.
+        assert_eq!(
+            to_filter(Some(TimelineQuery {
+                limit: Some(25),
+                ..Default::default()
+            }))
+            .offset,
+            0
+        );
+        assert_eq!(to_filter(None).offset, 0);
     }
 
     #[test]
@@ -488,6 +516,7 @@ mod tests {
             app: None,
             scope: Some("bogus".to_string()),
             limit: Some(0),
+            ..Default::default()
         }));
         assert_eq!(filter.day, None);
         assert_eq!(filter.scope, None);

@@ -67,14 +67,23 @@ function StatsRow({
   stats,
   rows,
   sample,
+  paging,
+  onLoadOlder,
 }: {
   stats: CaptureStats | null;
   rows: CaptureRow[];
   sample: boolean;
+  paging: boolean;
+  onLoadOlder: () => void;
 }) {
   const loaded = rows.length;
   const total = stats?.count ?? loaded;
-  const truncated = stats !== null && stats.count > loaded;
+  /* What the store holds that the window has not read yet. The count line is
+     where the window already admitted it was truncated, so it is where the gap
+     gets named and where the control that closes it belongs — the person
+     reading "1010 captures" should not have to scroll a thousand cards to
+     reach the 11th hundred. */
+  const remaining = stats === null ? 0 : Math.max(total - loaded, 0);
   const countScope = (scope: string) => rows.reduce((n, row) => (row.scope === scope ? n + 1 : n), 0);
 
   return (
@@ -107,10 +116,22 @@ function StatsRow({
         <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">
           {sample
             ? "Sample counts derived from the demo rows."
-            : truncated
-              ? `Counts cover the newest ${loaded} of ${total} captures.`
-              : `Counts across every one of your ${loaded} captures.`}
+            : remaining > 0
+              ? `Counts cover the newest ${loaded} of ${total} captures — ${remaining} older ${
+                  remaining === 1 ? "capture is" : "captures are"
+                } still on disk.`
+              : `Counts cover every one of your ${loaded} captures.`}
         </p>
+        {!sample && remaining > 0 ? (
+          <button
+            type="button"
+            onClick={onLoadOlder}
+            disabled={paging}
+            className={`${SECONDARY_BUTTON} self-start disabled:cursor-default disabled:opacity-70`}
+          >
+            {paging ? "Reading older captures…" : `Load ${remaining} older ${remaining === 1 ? "capture" : "captures"}`}
+          </button>
+        ) : null}
       </section>
     </div>
   );
@@ -246,6 +267,10 @@ export default function TimelineView({
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
   const [shown, setShown] = useState(RENDER_STEP);
+  /* Paging: the store answers pages, and a page shorter than it asked for is
+     the store saying there is nothing older left. */
+  const [paging, setPaging] = useState(false);
+  const [exhausted, setExhausted] = useState(false);
   const requestedRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
@@ -261,6 +286,7 @@ export default function TimelineView({
     }
     let active = true;
     setMode("loading");
+    setExhausted(false);
     const list = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT } });
     if (!list) {
       setMode("fallback");
@@ -269,7 +295,9 @@ export default function TimelineView({
     list.then(
       (raw) => {
         if (!active) return;
-        setRows(normalizeCaptureRows(raw));
+        const page = normalizeCaptureRows(raw);
+        setRows(page);
+        setExhausted(page.length < LOAD_LIMIT);
         setMode("ready");
       },
       () => {
@@ -344,6 +372,35 @@ export default function TimelineView({
       active = false;
     };
   }, [thumbTargets, thumbSignature, demo, isTauri]);
+
+  /* Older captures are one more page at the offset already on screen. The rows
+     arrive newest-first, so appending keeps the day groups in order; a page that
+     comes back short ends the list instead of asking again. */
+  const loadOlder = () => {
+    if (paging || exhausted) return;
+    const pending = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT, offset: rows.length } });
+    if (!pending) return;
+    setPaging(true);
+    pending.then(
+      (raw) => {
+        const older = normalizeCaptureRows(raw);
+        setRows((prev) => {
+          const seen = new Set(prev.map((row) => row.capture_id));
+          const fresh = older.filter((row) => !seen.has(row.capture_id));
+          if (fresh.length === 0) return prev;
+          return [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms);
+        });
+        if (older.length < LOAD_LIMIT) setExhausted(true);
+        /* The cards just read are the reason the person asked, so show them. */
+        setShown((n) => n + older.length);
+        setPaging(false);
+      },
+      () => {
+        setNotice("Could not read older captures. Nothing was changed.");
+        setPaging(false);
+      },
+    );
+  };
 
   const handleConfirmDelete = () => {
     setConfirmOpen(false);
@@ -432,7 +489,7 @@ export default function TimelineView({
         </p>
       </div>
 
-      <StatsRow stats={stats} rows={rows} sample={demo} />
+      <StatsRow stats={stats} rows={rows} sample={demo} paging={paging} onLoadOlder={loadOlder} />
 
       <div className="flex flex-col gap-6" role="region" aria-label="Capture timeline">
         {mode === "loading" ? (
@@ -470,6 +527,15 @@ export default function TimelineView({
                 className={`${SECONDARY_BUTTON} self-center`}
               >
                 Show {Math.min(RENDER_STEP, filtered.length - visible.length)} more of {filtered.length}
+              </button>
+            ) : rows.length > 0 && !exhausted ? (
+              <button
+                type="button"
+                onClick={loadOlder}
+                disabled={paging}
+                className={`${SECONDARY_BUTTON} self-center disabled:cursor-default disabled:opacity-70`}
+              >
+                {paging ? "Reading older captures…" : "Load older captures"}
               </button>
             ) : null}
           </>
