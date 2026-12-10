@@ -1,0 +1,11 @@
+# Vendored data tables are copied, not authored. `en_gb.tsv`, `en_us.tsv` and
+# `zh_phrases.txt` are 427 000 lines of pronunciation data between them, and
+# they made the whole pull request diff unrenderable — GitHub served a truncated
+# view, so the three Rust files in `vendor/kokoro-micro/` that actually differ
+# from the published crate could not be read in review (PR #108, finding 1).
+# Marking them `-diff` keeps them in the tree and in the build, and lets a
+# reviewer see the code. A change to one of these tables is still reviewable
+# as a file: read it at the branch's head, or `git show` it with `--text`.
+shell/src-tauri/vendor/kokoro-micro/src/g2p/en_gb.tsv -diff
+shell/src-tauri/vendor/kokoro-micro/src/g2p/en_us.tsv -diff
+shell/src-tauri/vendor/kokoro-micro/src/g2p/zh_phrases.txt -diff
