@@ -147,14 +147,18 @@ fn resolve_backend(requested: &str, inputs: BackendInputs) -> SttBackend {
     }
 }
 
-/// The verdict this repository has recorded from the measurement.
+/// The verdict this repository has recorded from the measurement (PRD R5).
 ///
-/// R3 resolves against the verdict as an input; the constant that feeds it is
-/// the one line PRD R6 makes the engine read, so flipping `auto` between the
-/// two backends is a source edit and not a new build shape.
-pub fn recorded_verdict() -> Verdict {
-    Verdict::Unmeasured
-}
+/// One line of source, read by the engine and by nothing else: flipping `auto`
+/// between the two backends is an edit here, not a rebuild of the product, and
+/// not a setting a person has to discover (PRD R6, RFC-0012 §4.2).
+///
+/// It is still `Unmeasured` because nothing has decided it yet: R7 is the
+/// requirement that reads the numbers in
+/// `docs/evidence/2026-12-10/gpu-speech-backend/R5.md` and sets this constant
+/// to the verdict the measurement supports, so `auto` keeps the CPU path until
+/// then.
+pub const RECORDED_VERDICT: Verdict = Verdict::Unmeasured;
 
 /// Whether this Mac is in Low Power Mode. The GPU path is the first thing the
 /// OS throttles there, so `auto` declines it — the feature is a battery story
@@ -177,7 +181,7 @@ pub fn low_power_mode() -> bool {
 pub fn engine_inputs() -> BackendInputs {
     BackendInputs {
         metal_compiled: cfg!(feature = "metal"),
-        verdict: recorded_verdict(),
+        verdict: RECORDED_VERDICT,
         low_power: low_power_mode(),
     }
 }
@@ -338,6 +342,39 @@ mod tests {
                 assert_ne!(left, right, "two different declines logged the same reason");
             }
         }
+    }
+
+    /// R6: `auto` reads one recorded verdict — a constant in this source, not a
+    /// second opinion assembled while the engine loads — so changing what
+    /// `auto` prefers is one line here and not a rebuild of the product
+    /// (RFC-0012 §4.2, §4.5).
+    #[test]
+    fn auto_reads_the_recorded_verdict() {
+        // The engine's inputs carry the constant itself. If the verdict were
+        // assembled anywhere else, this is where the two answers would part.
+        assert_eq!(
+            engine_inputs().verdict,
+            RECORDED_VERDICT,
+            "the engine must read RECORDED_VERDICT, not a verdict of its own"
+        );
+
+        // And the constant is what decides `auto`: same build, same power
+        // state, only the verdict differs, so this is the whole rule.
+        let decided = |verdict: Verdict| resolve("auto", inputs(true, verdict, false));
+        assert_eq!(
+            decided(RECORDED_VERDICT),
+            match RECORDED_VERDICT {
+                Verdict::MetalFaster => SttBackend::Metal,
+                Verdict::CpuFaster | Verdict::Unmeasured => SttBackend::Blas,
+            },
+            "auto follows the recorded verdict"
+        );
+        assert_ne!(
+            decided(Verdict::MetalFaster),
+            decided(Verdict::CpuFaster),
+            "the verdict is the only difference between the two answers, so one \
+             line of source flips auto between the backends"
+        );
     }
 
     /// The shipping build: `cargo test` and the app's default build have no

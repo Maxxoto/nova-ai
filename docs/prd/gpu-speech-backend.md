@@ -100,11 +100,12 @@ this PRD asks for a defensible number, not for Metal.
   · evidence: docs/evidence/2026-12-10/gpu-speech-backend/R5.md
   - Serves: a decision nobody can re-check.
   - Gate: `test -s docs/evidence/2026-12-10/gpu-speech-backend/R5.md` → exit 0
-- [ ] R6 — The recorded verdict shall be a constant the engine reads, so
+- [x] R6 — The recorded verdict shall be a constant the engine reads, so
   flipping `auto` between Metal and BLAS is one line of source and not a
   rebuild of the product.
   - Serves: a decision that cannot be reversed cheaply.
   - Gate: `cd shell/src-tauri && cargo test --lib auto_reads_the_recorded_verdict` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/gpu-speech-backend/R6.md
 - [ ] R7 — If the measured Metal path is slower, noisier (fallback lines per
   chunk) or not transcript-identical, the verdict shall ship as BLAS and the
   Metal build shall remain compiled but unused.
@@ -158,3 +159,8 @@ shipped.
   mid-sentence) and no per-op fallback lines. The fixture ships as a committed
   107 KB clip plus the script that regenerates the 297 s meeting recording
   (`docs/evidence/2026-12-10/gpu-speech-backend/R5.md`).
+- 2026-12-10 — R6 landed: the verdict is `pub const RECORDED_VERDICT` rather
+  than a function's return value, `engine_inputs()` reads it and nothing else,
+  and a test fails if a second source of truth appears beside it. The constant
+  still carries `Unmeasured`; R7 is what reads R5's numbers and sets it
+  (`docs/evidence/2026-12-10/gpu-speech-backend/R6.md`).
