@@ -61,8 +61,12 @@ is proven by `cargo test --lib`.
 
 Chosen over the Core Audio process tap because it is the framework Apple maintains, it needs
 no aggregate device, and its permission is the Screen Recording grant the app already asks
-for. The `screencapturekit` crate is the only ScreenCaptureKit binding on crates.io:
-`objc2-screencapturekit` does not exist there.
+for. Which crate binds it is an implementation detail R1 decides with evidence, and this PRD
+names no crate: `objc2-screen-capture-kit` is what builds here — pure Rust, no Swift bridge,
+part of the `objc2` family the tree already uses. The doom-fish `screencapturekit` crate does
+not: every release of it compiles a Swift bridge that needs the macOS 26 SDK, which this
+machine does not have, and its Swift bridge is built for a **12.3** deployment target, so it
+would also raise the app's floor from 10.15 for a meeting feature that needs 13.0 anyway.
 
 | Rejected | Reason |
 | --- | --- |
@@ -130,7 +134,12 @@ UI once R3 lands.
 ## 6. History
 
 - 2026-12-10 — PRD written, after the owner answered the tap question in `NEEDS-INPUT.md`:
-  ScreenCaptureKit, through the `screencapturekit` crate (12.0.2, MIT OR Apache-2.0).
+  ScreenCaptureKit, over the Core Audio process tap.
+- 2026-12-10 — The crate is not the PRD's business and was corrected here: the first draft
+  named `screencapturekit`, which cannot build on this machine's macOS 15.2 SDK (its
+  `apple-metal` bridge calls macOS 26 Metal APIs) and would raise the app's floor to 12.3.
+  `objc2-screen-capture-kit` builds, and the owner chose to keep it — evidence in
+  `docs/evidence/2026-12-10/capture-system-audio/R1.md`.
 - 2026-12-10 — R1 landed: `TapShape` is the stream shape as a value and a self-recording shape
   is refused before Apple is asked; the binding is `objc2-screen-capture-kit`, because every
   release of `screencapturekit` fails to build against this machine's macOS 15.2 SDK.
