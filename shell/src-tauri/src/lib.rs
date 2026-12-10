@@ -31,6 +31,7 @@ pub mod supervisor;
 pub mod timeline;
 pub mod tts;
 pub mod voice;
+pub mod watcher;
 
 #[cfg(target_os = "macos")]
 pub mod ptt;
