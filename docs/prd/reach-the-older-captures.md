@@ -94,7 +94,8 @@ fetched one at a time — so a page costs one query, not one decode per row.
   · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R3.md
   - Serves: "Counts cover the newest 1000 of 1432 captures." with nothing to click.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/timeline.spec.ts -g "says how many are left"` → `1 passed`
-- [ ] R4 — The PRD shall show the timeline holding captures older than its first page.
+- [x] R4 — The PRD shall show the timeline holding captures older than its first page.
+  · evidence: docs/evidence/2026-12-10/reach-the-older-captures/R4.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/reach-the-older-captures/ui-timeline.png` → exit 0
 
@@ -115,9 +116,10 @@ that run, so a type error fails the same gate.
 
 The window scrolled past the first page: day headers older than the newest thousand, and the
 state line reading "every capture" once the store is exhausted. Captured from the shipping
-window with a store seeded past one page — the design gallery renders sample rows and has no
-store to page, so `capture-design-screens.mjs` cannot show this state — and the same image
-goes under `## Proof` in the pull request.
+window with a store seeded past one page — the browser has no Rust store, so the `timeline`
+group of `capture-design-screens.mjs` seeds one through the same
+`__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs — and the same image goes under
+`## Proof` in the pull request.
 
 ## 5. Out of scope
 
@@ -146,3 +148,8 @@ goes under `## Proof` in the pull request.
 - 2026-12-10 — R3 done: the count line names the rows still on disk and carries the control
   that loads them, and says the count covers every capture once the store is exhausted. R4
   owns the image.
+- 2026-12-10 — R4 done: the timeline is shown past its first page — the count line before and
+  after the older page is read, beside `Mon · Nov 30` and `Capture 1000` … `Capture 1008`, rows
+  the newest thousand did not hold. The image comes from a new `timeline` group in
+  `capture-design-screens.mjs`, which seeds the store through the invoke boundary the e2e
+  harness already stubs.
