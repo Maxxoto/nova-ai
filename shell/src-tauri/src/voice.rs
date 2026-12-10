@@ -1240,6 +1240,80 @@ mod tests {
         assert_eq!(language_name(9_999), None, "an id off the table is not one either");
     }
 
+    /// Writing the take is opt-in and has one documented name. `RUOXI_S5_RECORD`
+    /// keeps working — the S5 harness shipped with it — but it is the alias, not
+    /// a second concept, and an empty value is off rather than a directory.
+    #[test]
+    fn the_corpus_dir_is_opt_in_and_prefers_the_documented_name() {
+        assert_eq!(corpus_dir_from(|_| None), None, "nothing set writes nothing");
+
+        let alias = corpus_dir_from(|name| {
+            (name == "RUOXI_S5_RECORD").then(|| "/tmp/old".to_string())
+        });
+        assert_eq!(
+            alias.as_deref(),
+            Some("/tmp/old"),
+            "the name the S5 harness documented still works"
+        );
+
+        let both = corpus_dir_from(|name| {
+            Some(match name {
+                "RUOXI_STT_CORPUS_DIR" => "/tmp/new",
+                _ => "/tmp/old",
+            }
+            .to_string())
+        });
+        assert_eq!(
+            both.as_deref(),
+            Some("/tmp/new"),
+            "the documented name wins over the alias"
+        );
+
+        assert_eq!(
+            corpus_dir_from(|_| Some("   ".to_string())),
+            None,
+            "an empty value is off, not a directory named spaces"
+        );
+    }
+
+    /// A dumped take must be something the bench can read back: 16 kHz mono
+    /// 16-bit PCM under an `utt-` name, which is what `stt_bench --audio`
+    /// parses. A file that only looks like a WAV would make the next
+    /// investigation start with a broken repro.
+    #[test]
+    fn a_written_take_is_a_wav_the_bench_can_read_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let samples: Vec<f32> = (0..1_600).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        let path = write_corpus_wav(dir.path().to_str().expect("utf-8 path"), &samples)
+            .expect("a take is written");
+        let bytes = std::fs::read(&path).expect("read back");
+
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 1, "PCM");
+        assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1, "mono");
+        assert_eq!(
+            u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            TARGET_RATE,
+            "the rate the engine is handed, not the device's"
+        );
+        assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16, "16-bit");
+        let data_len = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+        assert_eq!(data_len, samples.len() as u32 * 2, "two bytes per sample");
+        assert_eq!(
+            bytes.len() as u32,
+            44 + data_len,
+            "the header and the data are the whole file"
+        );
+        assert!(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("utt-") && name.ends_with(".wav")),
+            "the name s5_bench and the harness glob for: {}",
+            path.display()
+        );
+    }
+
     /// The audio-level signal that was missing: the engine's score says the
     /// words are wrong, and only the level says whether the microphone was the
     /// reason. `SPEECH_RMS` is the same floor the hands-free stop rule uses, so
@@ -1261,8 +1335,29 @@ mod tests {
     }
 }
 
-/// S5 corpus hook: dump a PTT utterance as 16-bit PCM WAV under `dir`.
-/// Enabled only when RUOXI_S5_RECORD points at a directory.
+/// The directory a take is written to, if the operator asked for one.
+///
+/// `RUOXI_STT_CORPUS_DIR` is the name to use; `RUOXI_S5_RECORD` is the hook the
+/// S5 harness shipped with and still works, so a recipe written against it does
+/// not break. Reading is passed in as a lookup rather than done with
+/// `std::env::var` here, so the order is testable without mutating a
+/// process-global that every other test shares.
+pub fn corpus_dir_from(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup("RUOXI_STT_CORPUS_DIR")
+        .or_else(|| lookup("RUOXI_S5_RECORD"))
+        .filter(|dir| !dir.trim().is_empty())
+}
+
+/// [`corpus_dir_from`] against this process's environment.
+pub fn corpus_dir() -> Option<String> {
+    corpus_dir_from(|name| std::env::var(name).ok())
+}
+
+/// S5 corpus hook: dump a PTT utterance as 16-bit PCM WAV under `dir`, at the
+/// 16 kHz the engine is handed — the same samples, not a re-recording — so a
+/// bad transcript can be re-run with another model, another backend or flash
+/// attention off. Enabled by [`corpus_dir`], never by default: it is the raw
+/// microphone audio.
 pub fn write_corpus_wav(dir: &str, samples: &[f32]) -> Result<std::path::PathBuf, String> {
     let dir = std::path::Path::new(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("corpus dir: {e}"))?;

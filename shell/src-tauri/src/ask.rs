@@ -367,10 +367,10 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
     // `avg_logprobs = -5.06` on a 1.7 s clip left nothing to re-run with another
     // model or without flash attention). Opt-in, so a normal run writes nothing:
     // `RUOXI_STT_CORPUS_DIR=/tmp/corpus`.
-    if let Ok(dir) = std::env::var("RUOXI_STT_CORPUS_DIR") {
+    if let Some(dir) = crate::voice::corpus_dir() {
         match crate::voice::write_corpus_wav(&dir, &samples) {
-            Ok(path) => eprintln!("ruoxi: ask corpus {}", path.display()),
-            Err(e) => eprintln!("ruoxi: ask corpus failed: {e}"),
+            Ok(path) => eprintln!("ruoxi: corpus wrote {}", path.display()),
+            Err(e) => eprintln!("ruoxi: corpus write failed: {e}"),
         }
     }
 
