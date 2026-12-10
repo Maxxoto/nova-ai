@@ -8,6 +8,7 @@
 
 pub mod ask;
 pub mod brain;
+pub mod brief;
 pub mod capture;
 pub mod capture_store;
 pub mod memory;
