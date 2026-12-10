@@ -356,6 +356,68 @@ pub async fn capture_thumbnail(
         .map_err(|e| format!("thumbnail task failed: {e}"))?
 }
 
+/// The stored file's path, confined to the capture store.
+///
+/// `record.path` comes from a sidecar and `rebuild_index` reads sidecars as the
+/// source of truth, so a record can name `../` or an absolute path. The viewer
+/// reads full-resolution bytes, so the confinement is checked here — after
+/// canonicalization, which also resolves a symlink that points out of the tree.
+fn stored_image_path(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
+    let root = fs::canonicalize(root).map_err(|e| format!("capture store: {e}"))?;
+    let path =
+        fs::canonicalize(root.join(rel_path)).map_err(|e| format!("read capture: {e}"))?;
+    if !path.starts_with(&root) {
+        return Err("capture path leaves the capture store".to_string());
+    }
+    Ok(path)
+}
+
+/// The MIME type of a stored capture, from the extension the store wrote it
+/// with. Every capture this app makes is a PNG; the JPEG arm keeps a viewer
+/// from lying about a file some other writer put in the store.
+fn image_mime(path: &Path) -> &'static str {
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("jpg") | Some("jpeg") => "image/jpeg",
+        _ => "image/png",
+    }
+}
+
+/// One capture's stored bytes as a data URL, unchanged.
+///
+/// The thumbnail beside this is a render — decoded, cropped back to a region's
+/// selection and resampled to at most `MAX_THUMB_PX` — which is why the
+/// Timeline cannot show what was captured. This reads the file the store wrote
+/// and hands it over byte for byte: what the viewer displays is what
+/// `capture_image.for_model` handed the model.
+fn original_data_url(root: &Path, capture_id: &str) -> Result<String, String> {
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let record = store
+        .lookup(capture_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "capture not found".to_string())?;
+    let path = stored_image_path(root, &record.path)?;
+    let bytes = fs::read(&path).map_err(|e| format!("read capture: {e}"))?;
+    Ok(format!(
+        "data:{};base64,{}",
+        image_mime(&path),
+        base64_encode(&bytes)
+    ))
+}
+
+/// The full-resolution read the viewer opens a card with. Async and off the IPC
+/// thread for the reason `capture_thumbnail` gives: a 2560 x 1080 frame is
+/// several megabytes, and encoding it must not freeze the window.
+#[tauri::command]
+pub async fn capture_original(
+    app: tauri::AppHandle,
+    capture_id: String,
+) -> Result<String, String> {
+    let root = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || original_data_url(&root, &capture_id))
+        .await
+        .map_err(|e| format!("capture task failed: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -557,6 +619,65 @@ mod tests {
         let second = thumbnail_cached(root, "cap_01AAA", b"not a png", None, 64)
             .expect("second from cache");
         assert_eq!(first, second);
+    }
+
+    /// R1 of `docs/prd/zoom-a-capture.md`: the viewer is handed the stored
+    /// file, not a render of it, and a record that points out of the store is
+    /// refused instead of read.
+    #[test]
+    fn capture_original_serves_the_stored_bytes_and_refuses_escape() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let store = CaptureStore::open(root).expect("store");
+        let frame = marked_frame_png();
+        let outcome = store
+            .insert(&crate::capture_store::NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_700_000_000_000,
+                display_id: "1".to_string(),
+                app: Some("Safari".to_string()),
+                window_title: Some("Docs".to_string()),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: frame.clone(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
+                target_pid: None,
+            })
+            .expect("insert");
+
+        let stored = fs::read(root.join(&outcome.record.path)).expect("read stored file");
+        assert_eq!(stored, frame, "the store kept the frame whole");
+
+        let url = original_data_url(root, &outcome.record.capture_id).expect("original");
+        assert_eq!(
+            url,
+            format!("data:image/png;base64,{}", base64_encode(&stored)),
+            "the viewer must be handed the stored bytes — not the cropped, resampled thumbnail"
+        );
+
+        // A sidecar is the source of truth (`rebuild_index` re-reads them), so a
+        // record can name a file outside the store. That path must be refused.
+        let outside = root.parent().expect("parent").join("escape.png");
+        fs::write(&outside, b"not a capture").expect("write outside");
+        fs::create_dir_all(root.join("captures/2023/11/14")).expect("sidecar dir");
+        let mut hostile = record("cap_escape", 1, "../escape.png");
+        hostile.day = "2023-11-14".to_string();
+        fs::write(
+            root.join("captures/2023/11/14/cap_escape.json"),
+            serde_json::to_string(&hostile).expect("json"),
+        )
+        .expect("write sidecar");
+        CaptureStore::rebuild_index(root).expect("rebuild");
+
+        let refused = original_data_url(root, "cap_escape")
+            .expect_err("a path outside the store must not be read");
+        assert!(
+            refused.contains("leaves the capture store"),
+            "the refusal must name the confinement, got: {refused}"
+        );
     }
 
     #[test]
