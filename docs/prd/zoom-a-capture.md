@@ -68,9 +68,10 @@ new command for the stored file unchanged, which is the same bytes on disk that
 
 ## 3. Requirements
 
-- [ ] R1 — When a Timeline card is clicked, the viewer shall show the **stored
+- [x] R1 — When a Timeline card is clicked, the viewer shall show the **stored
   file's bytes** at full resolution — no crop, no re-encode, no resample — and
-  shall refuse an id whose path leaves the capture store.
+  shall refuse an id whose path leaves the capture store. · evidence:
+  docs/evidence/2026-12-10/zoom-a-capture/R1.md
   - Serves: a 5.3× downscale being the only view the app offers.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_original_serves_the_stored_bytes_and_refuses_escape` → `1 passed`
 - [ ] R2 — When the viewer opens, the image shall fit the window; ⌘+ / ⌘− /
@@ -129,3 +130,5 @@ Captured from the shipping UI once R1 and R2 land.
 
 - 2026-12-10 — PRD written after a full-screen capture could not be looked at:
   the largest image the app renders is a 480 px thumbnail.
+- 2026-12-10 — R1 landed: `capture_original` serves the stored file byte for
+  byte and refuses a record whose path leaves the store.

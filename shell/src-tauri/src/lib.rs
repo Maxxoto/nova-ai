@@ -132,6 +132,7 @@ pub fn run() {
             timeline::show_timeline,
             timeline::timeline_list,
             timeline::capture_thumbnail,
+            timeline::capture_original,
             displays::list_displays,
             overlay::overlay_cancel,
             overlay::start_region_capture,
