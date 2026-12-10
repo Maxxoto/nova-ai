@@ -22,7 +22,9 @@
 //! R5: it ends the meeting through `meeting_capture::stop_meeting`, the one stop
 //! the tray's item uses, so the partial transcript is kept and the note is filed
 //! the same way from either route. One window per surface with dismissal at the
-//! end is R6 — that does not live here yet.
+//! end is R6: each surface has its own label so a repeat raises the window it
+//! already has, neither window ever takes the keyboard, and [`settle`] puts both
+//! away from one decision the moment the meeting they name is gone.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -37,6 +39,36 @@ use crate::meeting_recorder::{MeetingIndicator, STOP_ACCELERATOR};
 /// The window's label, the same string the view is built from and the shell
 /// raises — one window for the prompt, never a second copy of the offer.
 pub const PROMPT_LABEL: &str = "meeting-prompt";
+
+/// How a notice window is built, as values rather than as calls buried in a
+/// builder: R6 says *one window each*, *never the keyboard* and *above
+/// full-screen apps*, and this is what those words mean to AppKit. The two
+/// constants below are the only description of the two windows, and each
+/// builder reads its own, so a test pins the builder instead of describing it.
+/// The label is part of the value because it is what makes the window single:
+/// Tauri keys a window by its label, so building the same label twice re-uses
+/// the window instead of stacking a second copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticeWindow {
+    /// The window's label — one per surface, and the key Tauri de-duplicates by.
+    pub label: &'static str,
+    /// Above ordinary windows, so the notice is not hidden behind the call.
+    pub always_on_top: bool,
+    /// Tagged onto a full-screen app's Space (the panel's collection
+    /// behaviour, applied by `panel::raise_above_fullscreen`).
+    pub joins_fullscreen_spaces: bool,
+    /// False for both: the prompt is answered with the mouse and the pill is
+    /// read, so neither may take the keyboard from the call it talks about.
+    pub takes_focus: bool,
+}
+
+/// The prompt: one window, above everything, never the keyboard.
+pub const PROMPT_WINDOW: NoticeWindow = NoticeWindow {
+    label: PROMPT_LABEL,
+    always_on_top: true,
+    joins_fullscreen_spaces: true,
+    takes_focus: false,
+};
 
 /// How often the shell looks for a meeting window. A rule matches a window that
 /// is already open, so the poll is a poll of what a person sees, not of a call
@@ -353,8 +385,15 @@ pub fn watch(app: tauri::AppHandle) {
         loop {
             std::thread::sleep(POLL_INTERVAL);
             if crate::meeting_recorder::is_recording() {
+                // A recording started through some other route — the tray, the
+                // panel — takes the prompt with it: an offer still on screen
+                // would ask to record the meeting that already runs (R6).
+                if offered().is_some() {
+                    hide(&app);
+                }
                 continue;
             }
+            let indicator = crate::meeting_recorder::indicator();
             // The same switches the tray draws (R4): a paused or offline shell
             // asks nothing, and says which of the two it was.
             let settings = crate::settings::load(&app);
@@ -376,7 +415,7 @@ pub fn watch(app: tauri::AppHandle) {
                             // A prompt already on screen is withdrawn: the user
                             // switched this off, and an offer they answered no
                             // to is a microphone one click away.
-                            hide(&app);
+                            settle(&app, &held, &indicator);
                             if stated != Some(hold) {
                                 stated = Some(hold);
                                 if let Some(line) = held.line() {
@@ -385,6 +424,10 @@ pub fn watch(app: tauri::AppHandle) {
                             }
                         }
                         MeetingNotice::Idle => {
+                            // The meeting is gone — the call's window closed —
+                            // so its prompt goes with it instead of waiting for
+                            // a click nobody owes it (R6).
+                            settle(&app, &MeetingNotice::Idle, &indicator);
                             if stated.take().is_some() {
                                 crate::tray::refresh_meeting_line(&app);
                             }
@@ -424,7 +467,7 @@ pub fn show(app: &tauri::AppHandle, prompt: MeetingPrompt) {
 
     let built = tauri::WebviewWindowBuilder::new(
         app,
-        PROMPT_LABEL,
+        PROMPT_WINDOW.label,
         tauri::WebviewUrl::App("index.html?view=meeting-prompt".into()),
     )
     .title("Ruoxi — record this meeting?")
@@ -432,18 +475,22 @@ pub fn show(app: &tauri::AppHandle, prompt: MeetingPrompt) {
     .resizable(false)
     .decorations(false)
     .transparent(true)
-    .always_on_top(true)
+    .always_on_top(PROMPT_WINDOW.always_on_top)
     .skip_taskbar(true)
     .shadow(false)
     // The prompt asks; it never takes the keyboard. `accept_first_mouse` lets
     // the first click land on a button while the app keeps its focus.
-    .focused(false)
+    .focused(PROMPT_WINDOW.takes_focus)
     .accept_first_mouse(true)
     .visible(true)
     .build();
 
     match built {
-        Ok(win) => crate::panel::raise_above_fullscreen(app, &win, PROMPT_LABEL, None),
+        Ok(win) => {
+            if PROMPT_WINDOW.joins_fullscreen_spaces {
+                crate::panel::raise_above_fullscreen(app, &win, PROMPT_LABEL, None);
+            }
+        }
         Err(e) => {
             // No window, no offer: an offer nobody can answer is a microphone
             // waiting to be opened by nothing.
@@ -477,24 +524,10 @@ pub const STOP_ACTION: &str = "Stop";
 pub const INDICATOR_W: f64 = 320.0;
 pub const INDICATOR_H: f64 = 52.0;
 
-/// The window rules the pill is built with, as values rather than as calls
-/// buried in a builder: R2 says *above full-screen apps*, *never the keyboard*,
-/// and this is what those words mean to AppKit. [`show_indicator`] is the only
-/// reader, so the assertion in the test pins the builder instead of describing
-/// it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PillWindow {
-    /// Above ordinary windows, so it is not hidden behind the call's own tab.
-    pub always_on_top: bool,
-    /// Tagged onto a full-screen app's Space (the panel's collection
-    /// behaviour, applied by `panel::raise_above_fullscreen`).
-    pub joins_fullscreen_spaces: bool,
-    /// False: the pill is read, never typed into, so it must not take the
-    /// keyboard from the call.
-    pub takes_focus: bool,
-}
-
-pub const PILL_WINDOW: PillWindow = PillWindow {
+/// The pill's window rules: above full-screen apps, never the keyboard, and one
+/// label of its own so a long call cannot accumulate pills (R2, R6).
+pub const PILL_WINDOW: NoticeWindow = NoticeWindow {
+    label: INDICATOR_LABEL,
     always_on_top: true,
     joins_fullscreen_spaces: true,
     takes_focus: false,
@@ -629,6 +662,78 @@ pub fn hide_indicator(app: &tauri::AppHandle) {
     }
 }
 
+/// Which of the two notice windows belongs on screen, decided from the poll's
+/// notice and the recorder's own indicator.
+///
+/// This is R6 as a value instead of as a call site: a window is on screen only
+/// while the meeting it names is. Pure, so the rule is read by a test rather
+/// than trusted to every route remembering to dismiss what it raised.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NoticeOnScreen {
+    /// The prompt, showing only while it asks about a meeting nobody records.
+    pub prompt: bool,
+    /// The pill, showing only while a meeting records.
+    pub pill: bool,
+}
+
+pub fn on_screen(notice: &MeetingNotice, indicator: &MeetingIndicator) -> NoticeOnScreen {
+    NoticeOnScreen {
+        // An offer is a question about a meeting that is not running yet: an
+        // answer has already been given once a recording exists, and a match
+        // that stopped matching (`Idle`, `Held`) has nothing left to ask.
+        prompt: notice.offer().is_some() && !indicator.active,
+        // The pill is the running meeting's own indicator (R2), so it cannot
+        // outlive the audio it reports.
+        pill: pill_for(indicator).is_some(),
+    }
+}
+
+/// The two notice windows, as the one call each decision becomes. Hiding is the
+/// only half a running app and a test can share — showing builds an AppKit
+/// window — so this is the seam that makes the dismissal provable instead of
+/// asserted about a value.
+pub trait NoticeWindows {
+    /// Takes the prompt off screen.
+    fn prompt_away(&self);
+    /// Takes the pill off screen.
+    fn pill_away(&self);
+}
+
+impl NoticeWindows for tauri::AppHandle {
+    fn prompt_away(&self) {
+        hide(self);
+    }
+
+    fn pill_away(&self) {
+        hide_indicator(self);
+    }
+}
+
+/// Puts both windows in the state [`on_screen`] decided: everything that no
+/// longer belongs is taken off screen here, so no route has to remember to
+/// dismiss what another route raised. The poll and every stop go through this,
+/// which is how an ended meeting is dismissed without a second click (R6).
+pub fn settle(app: &tauri::AppHandle, notice: &MeetingNotice, indicator: &MeetingIndicator) {
+    settle_with(app, notice, indicator)
+}
+
+/// [`settle`] with the windows passed in: the same decision, applied to whatever
+/// surface the shell opened or a test recorded. One body, so what a test proves
+/// is what the app does.
+pub fn settle_with(
+    windows: &impl NoticeWindows,
+    notice: &MeetingNotice,
+    indicator: &MeetingIndicator,
+) {
+    let on = on_screen(notice, indicator);
+    if !on.prompt {
+        windows.prompt_away();
+    }
+    if !on.pill {
+        windows.pill_away();
+    }
+}
+
 /// The pill the view draws on mount — the window is built after the value is
 /// stored, so a view that asks immediately sees it.
 #[tauri::command]
@@ -647,7 +752,9 @@ pub fn meeting_indicator_stop(
     let state = stop_from_pill(crate::capture_store::now_ms(), |record| {
         crate::meeting_capture::file_note(&app, record)
     });
-    hide_indicator(&app);
+    // The meeting this pill named has ended, so the pill goes with it: the same
+    // decision every other stop reads (R6).
+    settle(&app, &MeetingNotice::Idle, &state.indicator);
     crate::tray::refresh_meeting_line(&app);
     Ok(state)
 }
@@ -1010,6 +1117,135 @@ mod tests {
         assert!(prompt_for_with(&meet, &[], false, &declines).is_some());
         assert!(prompt_for_with(&meet, &[], true, &declines).is_none());
         assert!(prompt_for_with(&zoom, &[], false, &declines).is_some());
+    }
+
+    #[test]
+    fn the_notice_windows_never_take_focus() {
+        // One window per surface. Tauri keys a window by its label, so a label
+        // of its own is what keeps the second offer — or the second recording —
+        // from stacking a copy over the window already there.
+        assert_eq!(PROMPT_WINDOW.label, PROMPT_LABEL);
+        assert_eq!(PILL_WINDOW.label, INDICATOR_LABEL);
+        assert_ne!(
+            PROMPT_WINDOW.label, PILL_WINDOW.label,
+            "the prompt and the pill are two windows, never one shared slot"
+        );
+
+        // Neither takes the keyboard: the prompt is answered with the mouse
+        // while the call keeps its focus, and the pill is read, never typed
+        // into. Both stay above ordinary and full-screen windows.
+        for window in [PROMPT_WINDOW, PILL_WINDOW] {
+            assert!(!window.takes_focus, "{} must not take focus", window.label);
+            assert!(
+                window.always_on_top,
+                "{} is above ordinary windows",
+                window.label
+            );
+            assert!(
+                window.joins_fullscreen_spaces,
+                "{} is raised onto a full-screen Space",
+                window.label
+            );
+        }
+
+        // Nothing matched and nothing records: no notice window at all.
+        let idle = MeetingIndicator::idle();
+        assert_eq!(
+            on_screen(&MeetingNotice::Idle, &idle),
+            NoticeOnScreen::default()
+        );
+
+        // A match raises the prompt, and only the prompt.
+        let offer = MeetingNotice::Offer(MeetingPrompt::new("Meet with Andi", "Google Meet"));
+        assert_eq!(
+            on_screen(&offer, &idle),
+            NoticeOnScreen {
+                prompt: true,
+                pill: false
+            }
+        );
+
+        // A recording raises the pill and takes the prompt away even though the
+        // call's window still matches: two answers to one meeting is one too
+        // many.
+        let started_ms = 1_767_000_000_000u64;
+        let recording = MeetingIndicator {
+            active: true,
+            id: "meeting-1".to_string(),
+            title: "Meet with Andi".to_string(),
+            rule: "Google Meet".to_string(),
+            started_ms,
+            ended_ms: None,
+            transcript_chunks: 2,
+        };
+        assert_eq!(
+            on_screen(&offer, &recording),
+            NoticeOnScreen {
+                prompt: false,
+                pill: true
+            }
+        );
+
+        // The meeting ends — the stop, or the call's own window closing — and
+        // both windows go with it: a second click to dismiss a window naming a
+        // meeting nobody is in is what this requirement removes.
+        let ended = MeetingIndicator {
+            ended_ms: Some(started_ms + 60_000),
+            ..recording.clone()
+        };
+        assert_eq!(
+            on_screen(&offer, &ended),
+            NoticeOnScreen::default(),
+            "an ended meeting takes both windows with it"
+        );
+        assert_eq!(on_screen(&MeetingNotice::Idle, &ended), NoticeOnScreen::default());
+
+        // A held match is a tray line, never a window (R4).
+        let held = MeetingNotice::Held {
+            title: "Meet with Andi".to_string(),
+            rule: "Google Meet".to_string(),
+            hold: NoticeHold::CapturesPaused,
+        };
+        assert_eq!(on_screen(&held, &idle), NoticeOnScreen::default());
+
+        // The decision is not decoration: it is applied to the windows by the
+        // one settle call, which is what the poll and every stop run. A running
+        // meeting dismisses the prompt; an ended one dismisses both.
+        let windows = FakeWindows::default();
+        settle_with(&windows, &offer, &recording);
+        assert_eq!(windows.prompt_hidden.get(), 1, "the prompt goes when it records");
+        assert_eq!(windows.pill_hidden.get(), 0, "the pill stays while it records");
+
+        let windows = FakeWindows::default();
+        settle_with(&windows, &MeetingNotice::Idle, &ended);
+        assert_eq!(
+            windows.prompt_hidden.get(),
+            1,
+            "the prompt leaves with the meeting, no second click"
+        );
+        assert_eq!(
+            windows.pill_hidden.get(),
+            1,
+            "the pill leaves with the meeting, no second click"
+        );
+    }
+
+    /// Two windows, and a count of what was taken off them, so the settle call
+    /// is proved on the call it makes instead of on the value it read.
+    #[derive(Default)]
+    struct FakeWindows {
+        prompt_hidden: std::cell::Cell<usize>,
+        pill_hidden: std::cell::Cell<usize>,
+    }
+
+    impl NoticeWindows for FakeWindows {
+        fn prompt_away(&self) {
+            self.prompt_hidden.set(self.prompt_hidden.get() + 1);
+        }
+
+        fn pill_away(&self) {
+            self.pill_hidden.set(self.pill_hidden.get() + 1);
+        }
     }
 
     /// A 440 Hz tone at half scale: loud enough that the recorder treats the

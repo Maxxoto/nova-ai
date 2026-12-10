@@ -109,11 +109,12 @@ Make detection produce a decision and recording produce a visible state:
   - Serves: a stop control that loses what was already heard.
   - Gate: `cd shell/src-tauri && cargo test --lib indicator_stop_keeps_the_partial_transcript` → `1 passed`
   - evidence: docs/evidence/2026-12-10/notice-a-meeting/R5.md
-- [ ] R6 — The prompt and the indicator shall be drawn by one window each, shall
+- [x] R6 — The prompt and the indicator shall be drawn by one window each, shall
   never take focus, and shall be dismissed without a second click when the
   meeting ends.
   - Serves: `README.md` — "never takes keyboard focus".
   - Gate: `cd shell/src-tauri && cargo test --lib the_notice_windows_never_take_focus` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R6.md
 - [ ] R7 — The PRD shall show the prompt and the running indicator.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/notice-a-meeting/ui-meeting-notice.png` → exit 0
@@ -164,3 +165,8 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   — so the partial transcript is kept and the note is filed from the same closed
   record either way, and the stop is runnable without a live app
   (`stop_from_pill`).
+- 2026-12-10 — R6: both windows are one `NoticeWindow` each with its own label, so
+  a repeat raises the window it has; neither takes focus through a builder literal,
+  they read their constants; and `on_screen`/`settle` dismiss alike from the poll's
+  `Idle` and `Held` and from every stop — the tray's and the panel's stop now take
+  the pill with them, which the pill's own control was the only one doing.

@@ -347,7 +347,16 @@ pub fn meeting_stop(
     now_ms: Option<u64>,
 ) -> std::result::Result<MeetingState, String> {
     let ended_ms = now_ms.unwrap_or_else(crate::capture_store::now_ms);
-    Ok(stop_meeting(ended_ms, |record| file_note(&app, record)))
+    let state = stop_meeting(ended_ms, |record| file_note(&app, record));
+    // The tray and the panel end a meeting here too, so the pill raised for it
+    // is dismissed from this one place instead of from the pill's own stop only:
+    // a stop that leaves an indicator behind names a meeting nobody is in (R6).
+    crate::meeting_notice::settle(
+        &app,
+        &crate::meeting_notice::MeetingNotice::Idle,
+        &state.indicator,
+    );
+    Ok(state)
 }
 
 /// Writes the note a closed meeting owes, if this Mac has a vault.
