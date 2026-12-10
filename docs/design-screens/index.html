@@ -1,0 +1,455 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ruoxi — design screens (54)</title>
+<style>
+  :root { --ink:#1b2333; --muted:#5c6779; --line:#dfe4ec; --bg:#f4f6fa; --card:#fff; --accent:#2f6bff; }
+  @media (prefers-color-scheme: dark) {
+    :root { --ink:#eef2f8; --muted:#9aa6b8; --line:#2a3242; --bg:#0f131a; --card:#161c26; --accent:#7aa2ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.5 ui-sans-serif, -apple-system, "Inter", system-ui, sans-serif; }
+  .wrap { max-width:1240px; margin:0 auto; padding:48px 28px 96px; }
+  header h1 { font-size:30px; letter-spacing:-0.02em; margin:0 0 6px; }
+  header p { color:var(--muted); margin:0 0 18px; max-width:70ch; }
+  nav { font-size:13px; color:var(--muted); border-top:1px solid var(--line); border-bottom:1px solid var(--line); padding:10px 0; }
+  nav a { color:var(--accent); text-decoration:none; }
+  section { margin-top:52px; }
+  h2 { font-size:19px; letter-spacing:-0.01em; margin:0 0 4px; display:flex; align-items:center; gap:10px; }
+  h2 .count { font:600 11px/1 ui-monospace, monospace; color:var(--muted); border:1px solid var(--line); border-radius:999px; padding:4px 8px; }
+  .blurb { color:var(--muted); font-size:13.5px; max-width:88ch; margin:0 0 20px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:18px; align-items:start; }
+  .card { margin:0; background:var(--card); border:1px solid var(--line); border-radius:14px; overflow:hidden; }
+  .card a { display:block; background-image:linear-gradient(45deg, #0000 25%, #8881 25% 50%, #0000 50% 75%, #8881 75%); background-size:16px 16px; }
+  .card img { display:block; width:100%; height:auto; }
+  figcaption { padding:10px 12px 12px; display:flex; flex-direction:column; gap:3px; border-top:1px solid var(--line); }
+  figcaption strong { font-weight:600; font-size:12.5px; }
+  figcaption code { font:11px/1.4 ui-monospace, monospace; color:var(--muted); }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1>Ruoxi — design screens</h1>
+      <p>Every surface of the Ruoxi desktop shell, rendered from the shipping React components through the app's own dev query-param harness, at the exact window sizes the Rust shell opens. 54 shots, generated 2026-12-07 · 2× device pixels. Regenerate with <code>node shell/ui/scripts/capture-design-screens.mjs</code>.</p>
+      <nav><a href="#board">Design review board</a> · <a href="#panel">Result panel — every phase</a> · <a href="#overlay">Region capture overlay</a> · <a href="#onboarding">Setup ritual</a> · <a href="#settings">Settings</a> · <a href="#timeline">Timeline</a></nav>
+    </header>
+    <section id="board">
+      <h2>Design review board <span class="count">2</span></h2>
+      <p class="blurb">The design review board at /: menu-bar marks, honest states, template compare.</p>
+      <div class="grid">
+        <figure class="card">
+          <a href="board/00-board.png" target="_blank" rel="noreferrer"><img loading="lazy" src="board/00-board.png" alt="Review board: menu-bar marks, state sets, template compare"></a>
+          <figcaption>
+            <strong>Review board: menu-bar marks, state sets, template compare</strong>
+            <code>board/00-board.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="board/01-board-dark.png" target="_blank" rel="noreferrer"><img loading="lazy" src="board/01-board-dark.png" alt="Review board, night theme"></a>
+          <figcaption>
+            <strong>Review board, night theme</strong>
+            <code>board/01-board-dark.png</code>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section id="panel">
+      <h2>Result panel — every phase <span class="count">21</span></h2>
+      <p class="blurb">The floating answer card at 424×480 (panel.rs PANEL_W/PANEL_H): idle → ask → listening → transcribing → thinking → streaming → complete → speaking → error → degraded, the three trust chips, the three capture scopes, and the 44 px mini mark. Transparent background — every PNG here is an alpha crop of the card.</p>
+      <div class="grid">
+        <figure class="card">
+          <a href="panel/01-idle.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/01-idle.png" alt="Panel phase &quot;idle&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;idle&quot; (local only)</strong>
+            <code>panel/01-idle.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/02-ask.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/02-ask.png" alt="Panel phase &quot;ask&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;ask&quot; (local only)</strong>
+            <code>panel/02-ask.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/03-listening.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/03-listening.png" alt="Panel phase &quot;listening&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;listening&quot; (local only)</strong>
+            <code>panel/03-listening.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/04-transcribing.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/04-transcribing.png" alt="Panel phase &quot;transcribing&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;transcribing&quot; (local only)</strong>
+            <code>panel/04-transcribing.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/05-thinking.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/05-thinking.png" alt="Panel phase &quot;thinking&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;thinking&quot; (local only)</strong>
+            <code>panel/05-thinking.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/06-streaming.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/06-streaming.png" alt="Panel phase &quot;streaming&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;streaming&quot; (local only)</strong>
+            <code>panel/06-streaming.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/07-complete.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/07-complete.png" alt="Panel phase &quot;complete&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;complete&quot; (local only)</strong>
+            <code>panel/07-complete.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/08-speaking.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/08-speaking.png" alt="Panel phase &quot;speaking&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;speaking&quot; (local only)</strong>
+            <code>panel/08-speaking.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/09-error.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/09-error.png" alt="Panel phase &quot;error&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;error&quot; (local only)</strong>
+            <code>panel/09-error.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/10-degraded.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/10-degraded.png" alt="Panel phase &quot;degraded&quot; (local only)"></a>
+          <figcaption>
+            <strong>Panel phase &quot;degraded&quot; (local only)</strong>
+            <code>panel/10-degraded.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/101-complete-online.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/101-complete-online.png" alt="Complete phase, trust chip &quot;online&quot;"></a>
+          <figcaption>
+            <strong>Complete phase, trust chip &quot;online&quot;</strong>
+            <code>panel/101-complete-online.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/102-complete-local_only.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/102-complete-local_only.png" alt="Complete phase, trust chip &quot;local_only&quot;"></a>
+          <figcaption>
+            <strong>Complete phase, trust chip &quot;local_only&quot;</strong>
+            <code>panel/102-complete-local_only.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/103-complete-offline.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/103-complete-offline.png" alt="Complete phase, trust chip &quot;offline&quot;"></a>
+          <figcaption>
+            <strong>Complete phase, trust chip &quot;offline&quot;</strong>
+            <code>panel/103-complete-offline.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/201-complete-scope-region.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/201-complete-scope-region.png" alt="Capture context row, scope &quot;region&quot;"></a>
+          <figcaption>
+            <strong>Capture context row, scope &quot;region&quot;</strong>
+            <code>panel/201-complete-scope-region.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/202-complete-scope-window.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/202-complete-scope-window.png" alt="Capture context row, scope &quot;window&quot;"></a>
+          <figcaption>
+            <strong>Capture context row, scope &quot;window&quot;</strong>
+            <code>panel/202-complete-scope-window.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/203-complete-scope-screen.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/203-complete-scope-screen.png" alt="Capture context row, scope &quot;screen&quot;"></a>
+          <figcaption>
+            <strong>Capture context row, scope &quot;screen&quot;</strong>
+            <code>panel/203-complete-scope-screen.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/30-mini.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/30-mini.png" alt="Collapsed 44 px mini mark"></a>
+          <figcaption>
+            <strong>Collapsed 44 px mini mark</strong>
+            <code>panel/30-mini.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/31-mini-thinking.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/31-mini-thinking.png" alt="Mini mark while thinking"></a>
+          <figcaption>
+            <strong>Mini mark while thinking</strong>
+            <code>panel/31-mini-thinking.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/401-complete-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/401-complete-night.png" alt="Panel phase &quot;complete&quot;, night theme"></a>
+          <figcaption>
+            <strong>Panel phase &quot;complete&quot;, night theme</strong>
+            <code>panel/401-complete-night.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/402-thinking-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/402-thinking-night.png" alt="Panel phase &quot;thinking&quot;, night theme"></a>
+          <figcaption>
+            <strong>Panel phase &quot;thinking&quot;, night theme</strong>
+            <code>panel/402-thinking-night.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="panel/403-listening-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="panel/403-listening-night.png" alt="Panel phase &quot;listening&quot;, night theme"></a>
+          <figcaption>
+            <strong>Panel phase &quot;listening&quot;, night theme</strong>
+            <code>panel/403-listening-night.png</code>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section id="overlay">
+      <h2>Region capture overlay <span class="count">3</span></h2>
+      <p class="blurb">The ⌥⇧R dim-and-box overlay: resting, mid-drag selection with the live w × h chip, dawn + night.</p>
+      <div class="grid">
+        <figure class="card">
+          <a href="overlay/00-overlay.png" target="_blank" rel="noreferrer"><img loading="lazy" src="overlay/00-overlay.png" alt="Region overlay, nothing selected"></a>
+          <figcaption>
+            <strong>Region overlay, nothing selected</strong>
+            <code>overlay/00-overlay.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="overlay/01-overlay-selection.png" target="_blank" rel="noreferrer"><img loading="lazy" src="overlay/01-overlay-selection.png" alt="Region overlay with a mid-drag selection and live w × h chip"></a>
+          <figcaption>
+            <strong>Region overlay with a mid-drag selection and live w × h chip</strong>
+            <code>overlay/01-overlay-selection.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="overlay/02-overlay-selection-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="overlay/02-overlay-selection-night.png" alt="Region overlay with selection, night theme"></a>
+          <figcaption>
+            <strong>Region overlay with selection, night theme</strong>
+            <code>overlay/02-overlay-selection-night.png</code>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section id="onboarding">
+      <h2>Setup ritual <span class="count">14</span></h2>
+      <p class="blurb">The six-step first-run ritual at 640×620: welcome, access, capture, defaults, models, ready.</p>
+      <div class="grid">
+        <figure class="card">
+          <a href="onboarding/01-welcome.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/01-welcome.png" alt="Setup ritual step &quot;welcome&quot; (window)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;welcome&quot; (window)</strong>
+            <code>onboarding/01-welcome.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/card-01-welcome.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/card-01-welcome.png" alt="Setup ritual step &quot;welcome&quot; (card crop, no empty window background)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;welcome&quot; (card crop, no empty window background)</strong>
+            <code>onboarding/card-01-welcome.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/02-permissions.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/02-permissions.png" alt="Setup ritual step &quot;permissions&quot; (window)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;permissions&quot; (window)</strong>
+            <code>onboarding/02-permissions.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/card-02-permissions.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/card-02-permissions.png" alt="Setup ritual step &quot;permissions&quot; (card crop, no empty window background)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;permissions&quot; (card crop, no empty window background)</strong>
+            <code>onboarding/card-02-permissions.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/03-first-capture.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/03-first-capture.png" alt="Setup ritual step &quot;first-capture&quot; (window)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;first-capture&quot; (window)</strong>
+            <code>onboarding/03-first-capture.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/card-03-first-capture.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/card-03-first-capture.png" alt="Setup ritual step &quot;first-capture&quot; (card crop, no empty window background)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;first-capture&quot; (card crop, no empty window background)</strong>
+            <code>onboarding/card-03-first-capture.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/04-preferences.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/04-preferences.png" alt="Setup ritual step &quot;preferences&quot; (window)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;preferences&quot; (window)</strong>
+            <code>onboarding/04-preferences.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/card-04-preferences.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/card-04-preferences.png" alt="Setup ritual step &quot;preferences&quot; (card crop, no empty window background)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;preferences&quot; (card crop, no empty window background)</strong>
+            <code>onboarding/card-04-preferences.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/05-models.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/05-models.png" alt="Setup ritual step &quot;models&quot; (window)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;models&quot; (window)</strong>
+            <code>onboarding/05-models.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/card-05-models.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/card-05-models.png" alt="Setup ritual step &quot;models&quot; (card crop, no empty window background)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;models&quot; (card crop, no empty window background)</strong>
+            <code>onboarding/card-05-models.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/06-ready.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/06-ready.png" alt="Setup ritual step &quot;ready&quot; (window)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;ready&quot; (window)</strong>
+            <code>onboarding/06-ready.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/card-06-ready.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/card-06-ready.png" alt="Setup ritual step &quot;ready&quot; (card crop, no empty window background)"></a>
+          <figcaption>
+            <strong>Setup ritual step &quot;ready&quot; (card crop, no empty window background)</strong>
+            <code>onboarding/card-06-ready.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/07-welcome-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/07-welcome-night.png" alt="Setup ritual, welcome, night theme"></a>
+          <figcaption>
+            <strong>Setup ritual, welcome, night theme</strong>
+            <code>onboarding/07-welcome-night.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="onboarding/08-permissions-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="onboarding/08-permissions-night.png" alt="Setup ritual, permissions, night theme"></a>
+          <figcaption>
+            <strong>Setup ritual, permissions, night theme</strong>
+            <code>onboarding/08-permissions-night.png</code>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section id="settings">
+      <h2>Settings <span class="count">10</span></h2>
+      <p class="blurb">The Settings window at 900×700, whole scroll length plus each section on its own, and the destructive confirm dialog.</p>
+      <div class="grid">
+        <figure class="card">
+          <a href="settings/00-settings.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/00-settings.png" alt="Settings window, full scroll length"></a>
+          <figcaption>
+            <strong>Settings window, full scroll length</strong>
+            <code>settings/00-settings.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/01-settings-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/01-settings-night.png" alt="Settings window, night theme"></a>
+          <figcaption>
+            <strong>Settings window, night theme</strong>
+            <code>settings/01-settings-night.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/02-section-privacy.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/02-section-privacy.png" alt="Settings section &quot;privacy&quot;"></a>
+          <figcaption>
+            <strong>Settings section &quot;privacy&quot;</strong>
+            <code>settings/02-section-privacy.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/03-section-voice.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/03-section-voice.png" alt="Settings section &quot;voice&quot;"></a>
+          <figcaption>
+            <strong>Settings section &quot;voice&quot;</strong>
+            <code>settings/03-section-voice.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/04-section-displays.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/04-section-displays.png" alt="Settings section &quot;displays&quot;"></a>
+          <figcaption>
+            <strong>Settings section &quot;displays&quot;</strong>
+            <code>settings/04-section-displays.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/05-section-appearance.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/05-section-appearance.png" alt="Settings section &quot;appearance&quot;"></a>
+          <figcaption>
+            <strong>Settings section &quot;appearance&quot;</strong>
+            <code>settings/05-section-appearance.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/06-section-access.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/06-section-access.png" alt="Settings section &quot;access&quot;"></a>
+          <figcaption>
+            <strong>Settings section &quot;access&quot;</strong>
+            <code>settings/06-section-access.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/07-section-about.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/07-section-about.png" alt="Settings section &quot;about&quot;"></a>
+          <figcaption>
+            <strong>Settings section &quot;about&quot;</strong>
+            <code>settings/07-section-about.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/08-section-memory.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/08-section-memory.png" alt="Settings section &quot;memory&quot;"></a>
+          <figcaption>
+            <strong>Settings section &quot;memory&quot;</strong>
+            <code>settings/08-section-memory.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="settings/20-dialog-delete-all.png" target="_blank" rel="noreferrer"><img loading="lazy" src="settings/20-dialog-delete-all.png" alt="Confirm dialog behind the Local store row"></a>
+          <figcaption>
+            <strong>Confirm dialog behind the Local store row</strong>
+            <code>settings/20-dialog-delete-all.png</code>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+    <section id="timeline">
+      <h2>Timeline <span class="count">4</span></h2>
+      <p class="blurb">The Timeline window at 980×760 with labelled sample rows, plus the honest no-store state.</p>
+      <div class="grid">
+        <figure class="card">
+          <a href="timeline/00-timeline-demo.png" target="_blank" rel="noreferrer"><img loading="lazy" src="timeline/00-timeline-demo.png" alt="Timeline with labelled sample rows (demo mode)"></a>
+          <figcaption>
+            <strong>Timeline with labelled sample rows (demo mode)</strong>
+            <code>timeline/00-timeline-demo.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="timeline/01-timeline-demo-night.png" target="_blank" rel="noreferrer"><img loading="lazy" src="timeline/01-timeline-demo-night.png" alt="Timeline, sample rows, night theme"></a>
+          <figcaption>
+            <strong>Timeline, sample rows, night theme</strong>
+            <code>timeline/01-timeline-demo-night.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="timeline/02-timeline-empty.png" target="_blank" rel="noreferrer"><img loading="lazy" src="timeline/02-timeline-empty.png" alt="Timeline outside the app — the honest no-store state"></a>
+          <figcaption>
+            <strong>Timeline outside the app — the honest no-store state</strong>
+            <code>timeline/02-timeline-empty.png</code>
+          </figcaption>
+        </figure>
+        <figure class="card">
+          <a href="timeline/03-timeline-dialog-delete-all.png" target="_blank" rel="noreferrer"><img loading="lazy" src="timeline/03-timeline-dialog-delete-all.png" alt="Timeline 'Delete everything' confirm dialog"></a>
+          <figcaption>
+            <strong>Timeline 'Delete everything' confirm dialog</strong>
+            <code>timeline/03-timeline-dialog-delete-all.png</code>
+          </figcaption>
+        </figure>
+      </div>
+    </section>
+  </div>
+</body>
+</html>

@@ -1,0 +1,375 @@
+//! A meeting's microphone, and the two ends of one: the start the tray calls and
+//! the stop that keeps what was heard.
+//!
+//! `meeting_recorder` owns a recording and `meeting_session` puts it on disk, but
+//! neither of them holds a device: something has to open the microphone, forward
+//! what it hears into `meeting_recorder::push_audio`, and let go of it when the
+//! meeting ends. This module is that something, in two parts.
+//!
+//! [`start`] mirrors the device route `voice.rs` already uses — the default input
+//! device, f32, downmix to mono, resample to 16 kHz — because a second cpal
+//! configuration would be a second set of device bugs. What it does not do is
+//! hold anything: the samples leave the callback as one mono 16 kHz block and go
+//! straight into `meeting_recorder::push_audio`, which owns the buffer, the
+//! windowing and the transcript. Nothing but the forwarder's own channel is held
+//! across a callback.
+//!
+//! [`meeting_start`] is the gap this branch closes: nothing in the app called
+//! `MeetingRecorder::start` or `install` before it, so a meeting could only ever
+//! be stopped. It installs the recorder under the same store root every other
+//! capture command opens, builds the model seam from `voice::transcribe`, and
+//! answers the state `meeting_indicator` answers — the tray, the panel and the
+//! shortcut all read the recorder, never a copy of it.
+//!
+//! [`finish`] is the stop's tail: the note the meeting owes the vault, written
+//! after the session is closed, with a failure logged rather than raised. A
+//! meeting that ends is over even when its note cannot be written — the audio and
+//! the transcript are on disk either way, so the note can be written again.
+//!
+//! Only the microphone is here. The other side of a call (system audio through
+//! ScreenCaptureKit) is out of scope by decision, not by accident: R2's tap is
+//! still with the owner in `NEEDS-INPUT.md`.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, TrySendError};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+use crate::meeting_recorder::{self, MeetingRecorder, MeetingState, Transcribe};
+use crate::meeting_session::SessionRecord;
+use crate::settings;
+use crate::voice::TARGET_RATE;
+
+/// The rule a meeting the person started records under. Detection names a
+/// window rule (`meeting::MeetingRule`'s app and title); a meeting started from
+/// the tray matched nothing, and saying `manual` is the honest answer the note's
+/// front matter repeats.
+pub const MANUAL_RULE: &str = "manual";
+
+/// The title a meeting has until the person names it. `meeting_note` has the
+/// same fallback, because a section needs a heading either way.
+pub const DEFAULT_TITLE: &str = "Meeting";
+
+/// How many blocks the audio thread may queue ahead of the transcript before the
+/// capture drops one. The recorder transcribes a window on the audio thread, so
+/// a queue that grows without bound would be audio nobody will read: at 16 kHz a
+/// block is 100 ms, and 32 of them is three seconds of slack.
+const QUEUE_BLOCKS: usize = 32;
+
+/// How long a stop waits for the forwarder to finish the block it holds.
+const DRAIN_MS: u64 = 2_000;
+
+/// The microphone of one recording meeting.
+///
+/// Dropping it stops the device and joins the forwarder, so a meeting that ended
+/// is not still feeding the recorder behind its back. [`stop`](Self::stop) is the
+/// same teardown with a wait, for the path that is about to close the session.
+pub struct MeetingCapture {
+    stop: Arc<AtomicBool>,
+    forwarder: Option<JoinHandle<()>>,
+}
+
+impl MeetingCapture {
+    /// Stops the microphone and waits for the forwarder to drain.
+    ///
+    /// Called before the session is closed, so the last sample captured reaches
+    /// the recorder while it still has somewhere to put it. Dropping the capture
+    /// afterwards is a no-op.
+    pub fn stop(mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(forwarder) = self.forwarder.take() {
+            let _ = forwarder.join();
+        }
+    }
+}
+
+impl Drop for MeetingCapture {
+    fn drop(&mut self) {
+        // A capture that is only dropped (an error path, a replaced stream) must
+        // release the device too, or the next start finds it held.
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(forwarder) = self.forwarder.take() {
+            let _ = forwarder.join();
+        }
+    }
+}
+
+/// Opens the default input device and forwards every block it hears into the
+/// running meeting.
+///
+/// `Err` when there is no microphone, the device will not provide f32 input, or
+/// the stream cannot be opened — the same failures `voice::Recording::start`
+/// reports in the same words, because a person reading them is looking at the
+/// same device.
+pub fn start() -> Result<MeetingCapture, String> {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+    let host = cpal::default_host();
+    let device = host
+        .default_input_device()
+        .ok_or("no microphone found — check the input device")?;
+    let supported = device
+        .supported_input_configs()
+        .map_err(|e| format!("microphone configs: {e}"))?
+        .into_iter()
+        .find(|config: &cpal::SupportedStreamConfigRange| {
+            config.channels() >= 1 && config.sample_format() == cpal::SampleFormat::F32
+        })
+        .ok_or("microphone does not provide f32 input")?;
+    let picked = supported.with_max_sample_rate().config();
+    let channels = picked.channels;
+    let config = cpal::StreamConfig {
+        channels: 1,
+        ..picked
+    };
+
+    let (tx, rx) = sync_channel::<Vec<f32>>(QUEUE_BLOCKS);
+    let stopped = Arc::new(AtomicBool::new(false));
+
+    // The callback owns the downmix and the resample cursor and nothing else;
+    // the block it produces leaves through the channel, which does not block the
+    // device thread for long and never holds the recorder's lock.
+    let cursor = Arc::new(std::sync::Mutex::new(0.0f64));
+    let sink_cursor = Arc::clone(&cursor);
+    let sink_tx = tx.clone();
+    let sink_stopped = Arc::clone(&stopped);
+    let input_rate = config.sample_rate;
+    let stream = device
+        .build_input_stream(
+            config,
+            move |data: &[f32], _info: &cpal::InputCallbackInfo| {
+                if sink_stopped.load(Ordering::Relaxed) {
+                    return;
+                }
+                let mono = crate::mixer::downmix(data, channels as usize);
+                let mut cursor = match sink_cursor.lock() {
+                    Ok(cursor) => cursor,
+                    // A poisoned cursor costs phase, not the block; the device
+                    // thread must not panic while the meeting runs.
+                    Err(poisoned) => poisoned.into_inner(),
+                };
+                let block = crate::mixer::resample(&mono, input_rate, TARGET_RATE, &mut cursor);
+                drop(cursor);
+                if block.is_empty() {
+                    return;
+                }
+                match sink_tx.try_send(block) {
+                    Ok(()) | Err(TrySendError::Full(_)) => {}
+                    // The forwarder is gone: the meeting was stopped.
+                    Err(TrySendError::Disconnected(_)) => {}
+                }
+            },
+            |err| eprintln!("ruoxi: meeting microphone error: {err}"),
+            None,
+        )
+        .map_err(|e| format!("open microphone: {e}"))?;
+    stream
+        .play()
+        .map_err(|e| format!("start microphone: {e}"))?;
+
+    let stopped_for_thread = Arc::clone(&stopped);
+    let forwarder = std::thread::Builder::new()
+        .name("meeting-audio".to_string())
+        .spawn(move || forward(rx, &stopped_for_thread, stream))
+        .map_err(|e| format!("meeting audio thread: {e}"))?;
+
+    Ok(MeetingCapture {
+        stop: Arc::clone(&stopped),
+        forwarder: Some(forwarder),
+    })
+}
+
+/// Moves every block to the recorder until the capture is stopped.
+///
+/// The stream lives here on purpose: cpal's macOS stream is not `Send`, so it
+/// cannot travel in the returned value, and dropping it on this thread stops it
+/// on the thread that started it — the same shape `voice.rs` uses.
+fn forward(rx: Receiver<Vec<f32>>, stopped: &AtomicBool, stream: cpal::Stream) {
+    while !stopped.load(Ordering::SeqCst) {
+        match rx.recv_timeout(std::time::Duration::from_millis(DRAIN_MS)) {
+            Ok(block) => {
+                meeting_recorder::push_audio(&block);
+            }
+            // A quiet device did not stop the meeting: keep waiting.
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    // Still holding the last blocks queued before the stop: the seconds a person
+    // spoke just before pressing stop are the seconds they will look for.
+    while let Ok(block) = rx.try_recv() {
+        meeting_recorder::push_audio(&block);
+    }
+    drop(stream);
+}
+
+/// R8's start: records a meeting the person asked for, from this Mac's
+/// microphone, until [`meeting_stop`] or the tray's stop ends it.
+///
+/// `title` is what the tray and the panel show and what the note is filed under;
+/// absent or blank takes [`DEFAULT_TITLE`]. The store root is the one every other
+/// capture command opens (`app_data_dir`), so the meeting lands beside the
+/// captures and `MeetingSessionStore` finds it without being told where to look.
+#[tauri::command]
+pub fn meeting_start(
+    app: tauri::AppHandle,
+    title: Option<String>,
+) -> std::result::Result<MeetingState, String> {
+    if meeting_recorder::is_recording() {
+        return Err("a meeting is already recording".to_string());
+    }
+    let root = store_root(&app)?;
+    let started_ms = crate::capture_store::now_ms();
+    let title = title
+        .map(|title| title.trim().to_string())
+        .filter(|title| !title.is_empty())
+        .unwrap_or_else(|| DEFAULT_TITLE.to_string());
+
+    // The model seam: one 16 kHz window in, what was said out. The handle is
+    // cloned into the closure because the recorder outlives this command.
+    let model = app.clone();
+    let transcribe: Transcribe = Box::new(move |window: &[f32]| {
+        match crate::voice::transcribe(&model, window) {
+            Ok(text) => text,
+            Err(e) => {
+                // A window the model could not read is not a window of silence:
+                // say so, and let the meeting keep recording.
+                eprintln!("ruoxi: meeting transcription: {e}");
+                String::new()
+            }
+        }
+    });
+
+    let recorder =
+        MeetingRecorder::start(&root, MANUAL_RULE, title.clone(), started_ms, transcribe)?;
+    meeting_recorder::install(recorder)?;
+    remember_title(&title);
+
+    // Installed only once the recorder is in place: a microphone that cannot be
+    // opened leaves a recording nobody can feed, so the start is undone rather
+    // than reported as running.
+    match start() {
+        Ok(capture) => {
+            install_capture(capture);
+            eprintln!("ruoxi: meeting started ({title}) under {}", root.display());
+            Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
+        }
+        Err(e) => {
+            let _ = meeting_recorder::stop_active(crate::capture_store::now_ms());
+            Err(format!("meeting microphone: {e}"))
+        }
+    }
+}
+
+/// Where the meetings of this Mac live: the capture store's root, resolved the
+/// way `capture_store`'s own commands resolve it.
+fn store_root(app: &tauri::AppHandle) -> std::result::Result<std::path::PathBuf, String> {
+    use tauri::Manager;
+    app.path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir unavailable: {e}"))
+}
+
+/// The one microphone a meeting holds, so a stop can release it before the
+/// session closes and a second start cannot open a second device.
+static CAPTURE: std::sync::Mutex<Option<MeetingCapture>> = std::sync::Mutex::new(None);
+
+fn capture_slot() -> std::sync::MutexGuard<'static, Option<MeetingCapture>> {
+    // A poisoned lock still owns a usable slot; recover instead of panic.
+    CAPTURE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Hands the running microphone to the stop path. A capture left over from a
+/// previous meeting is stopped rather than leaked.
+pub fn install_capture(capture: MeetingCapture) {
+    let mut slot = capture_slot();
+    if let Some(previous) = slot.take() {
+        previous.stop();
+    }
+    *slot = Some(capture);
+}
+
+/// Releases the microphone of a meeting that is ending: the device is stopped
+/// and joined before the session closes, so the last block is still delivered.
+pub fn stop_capture() {
+    let capture = capture_slot().take();
+    if let Some(capture) = capture {
+        capture.stop();
+    }
+}
+
+/// R8's stop, plus the note the meeting owes: closes the running meeting, writes
+/// its section into the vault when one is configured, and answers the idle state
+/// the panel redraws from.
+///
+/// A note that cannot be written does not fail the stop. The meeting is over the
+/// moment the session closes — audio and transcript are on disk — and a person
+/// pressing stop is not waiting on the vault; the path or the error is said on
+/// stderr so a note that did not land can be found and written again.
+#[tauri::command]
+pub fn meeting_stop(
+    app: tauri::AppHandle,
+    now_ms: Option<u64>,
+) -> std::result::Result<MeetingState, String> {
+    let ended_ms = now_ms.unwrap_or_else(crate::capture_store::now_ms);
+    // The microphone goes first: a block delivered after the close would be
+    // refused by the session, and the seconds before the press would be lost.
+    stop_capture();
+    let closing = meeting_recorder::stop_active(ended_ms);
+    let record = match closing {
+        Some(Err(reason)) => {
+            eprintln!("ruoxi: meeting stop failed: {reason}");
+            None
+        }
+        Some(Ok(record)) => Some(record),
+        None => None,
+    };
+    if let Some(record) = record.as_ref() {
+        finalize(&app, record);
+    }
+    Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
+}
+
+/// Writes the note a closed meeting owes, if this Mac has a vault.
+///
+/// Everything here is a report, never an error: the caller has already stopped
+/// the meeting, and nothing it can say would make the meeting run again.
+fn finalize(app: &tauri::AppHandle, record: &SessionRecord) {
+    let vault = match settings::load(app).vault_path {
+        Some(vault) => vault,
+        None => {
+            eprintln!(
+                "ruoxi: meeting note skipped: no vault configured (Settings → Meetings)"
+            );
+            return;
+        }
+    };
+    let root = match store_root(app) {
+        Ok(root) => root,
+        Err(e) => {
+            eprintln!("ruoxi: meeting note skipped: {e}");
+            return;
+        }
+    };
+    // The heading is the name the tray showed for this call, not the id on disk.
+    match crate::meeting_note::write(&root, &vault, &remembered_title(), record) {
+        Ok(path) => eprintln!("ruoxi: meeting note written to {}", path.display()),
+        Err(e) => eprintln!("ruoxi: meeting note skipped: {e}"),
+    }
+}
+
+/// The title of the meeting this Mac is recording, so the note a stop writes is
+/// filed under the name the person saw.
+static LAST_TITLE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+fn remember_title(title: &str) {
+    *LAST_TITLE.lock().unwrap_or_else(|e| e.into_inner()) = Some(title.to_string());
+}
+
+fn remembered_title() -> String {
+    LAST_TITLE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+        .unwrap_or_else(|| DEFAULT_TITLE.to_string())
+}
