@@ -93,10 +93,11 @@ this PRD asks for a defensible number, not for Metal.
   - Serves: `no GPU found` on a machine with a GPU, with no explanation.
   - Gate: `cd shell/src-tauri && cargo test --lib the_backend_line_names_the_reason` → `1 passed`
   - evidence: docs/evidence/2026-12-10/gpu-speech-backend/R4.md
-- [ ] R5 — The measurement shall be recorded in
+- [x] R5 — The measurement shall be recorded in
   `docs/evidence/<date>/gpu-speech-backend/` with both backends, both
   workloads (a push-to-talk clip and ten consecutive meeting chunks), resident
   bytes, transcript equality, and the count of Metal fallback lines per chunk.
+  · evidence: docs/evidence/2026-12-10/gpu-speech-backend/R5.md
   - Serves: a decision nobody can re-check.
   - Gate: `test -s docs/evidence/2026-12-10/gpu-speech-backend/R5.md` → exit 0
 - [ ] R6 — The recorded verdict shall be a constant the engine reads, so
@@ -150,3 +151,10 @@ shipped.
   loads — so ggml's `no GPU found` enumeration always has the reason above it —
   and the four ways `auto` lands on the CPU each log a different reason
   (`docs/evidence/2026-12-10/gpu-speech-backend/R4.md`).
+- 2026-12-10 — R5 landed: the measurement is recorded with both backends on
+  both workloads — Metal 219 vs blas 395 ms p50 on the 3.2 s PTT clip, 591 vs
+  1383 ms mean per 30 s meeting chunk, +36 MB resident, transcripts identical
+  on ten of eleven runs (the exception is one trailing full stop on a chunk cut
+  mid-sentence) and no per-op fallback lines. The fixture ships as a committed
+  107 KB clip plus the script that regenerates the 297 s meeting recording
+  (`docs/evidence/2026-12-10/gpu-speech-backend/R5.md`).
