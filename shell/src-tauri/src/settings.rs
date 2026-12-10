@@ -1120,6 +1120,17 @@ mod tests {
                 "a real Kokoro id is a choice, not a macOS name"
             );
 
+            // A mix the engine parses (`+` parts, `.` weights) is a voice the
+            // app can speak, so the migration leaves it alone rather than
+            // replacing it with the default.
+            let mut mix = Settings::default();
+            mix.tts.voice = "af_bella.5+af_sky.5".to_string();
+            mix.normalize();
+            assert_eq!(
+                mix.tts.voice, "af_bella.5+af_sky.5",
+                "a stored mix is a Kokoro voice string, not a macOS name"
+            );
+
             // An empty voice already means the default at speak time, so the
             // migration leaves a fresh profile alone.
             let mut fresh = Settings::default();
