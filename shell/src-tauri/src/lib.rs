@@ -15,6 +15,7 @@ pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod insert;
+pub mod live_context;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;

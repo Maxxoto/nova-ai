@@ -216,6 +216,11 @@ pub struct Settings {
     /// default.
     #[serde(default)]
     pub watch: crate::watcher::WatchSettings,
+    /// What the person has been looking at (R1 of `docs/prd/live-companion.md`):
+    /// the rolling window of recent frames, off until they turn it on. Absent
+    /// from an older `settings.json` reads as off, with a 60 s window.
+    #[serde(default)]
+    pub live_context: crate::live_context::LiveContextSettings,
     /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
     /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
     /// window" is the opt-in part); absent from an older `settings.json` reads
@@ -266,6 +271,7 @@ impl Settings {
         }
         self.annotation.normalize();
         self.watch.normalize();
+        self.live_context.normalize();
     }
 
     /// The soft cap the capture store trims to, in bytes.
@@ -317,6 +323,7 @@ impl Default for Settings {
             llm: default_llm(),
             annotation: crate::annotations::AnnotationSettings::default(),
             watch: crate::watcher::WatchSettings::default(),
+            live_context: crate::live_context::LiveContextSettings::default(),
             retention_days: None,
             quota_gb: default_quota_gb(),
             vault_path: None,
@@ -618,6 +625,14 @@ mod tests {
             settings.watch.interval_ms, 2_000,
             "a fresh profile watches at the default frame budget"
         );
+        assert!(
+            !settings.live_context.enabled,
+            "live context is opt-in: a fresh profile keeps no recent context"
+        );
+        assert_eq!(
+            settings.live_context.window_secs, 60,
+            "the recent-context window is one minute until the person changes it"
+        );
         assert_eq!(settings.tts.rate, 1.0);
         assert_eq!(
             settings.vault_path, None,
@@ -668,6 +683,10 @@ mod tests {
                 ttl_ms: 9_000,
             },
             watch: crate::watcher::WatchSettings { interval_ms: 5_000 },
+            live_context: crate::live_context::LiveContextSettings {
+                enabled: true,
+                window_secs: 90,
+            },
             retention_days: Some(14),
             quota_gb: 2.5,
             vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
@@ -701,6 +720,14 @@ mod tests {
         assert_eq!(
             back.watch.interval_ms, 5_000,
             "the configured frame budget survives the round-trip"
+        );
+        assert_eq!(
+            back.live_context,
+            crate::live_context::LiveContextSettings {
+                enabled: true,
+                window_secs: 90,
+            },
+            "the live-context switch and window survive the round-trip"
         );
         assert_eq!(back.quota_bytes(), 2_684_354_560);
         assert_eq!(

@@ -59,10 +59,11 @@ the memory store gains meeting notes and sessions as first-class sources.
 
 ## 3. Requirements
 
-- [ ] R1 — While live context is on, the shell shall keep a ring buffer of the
+- [x] R1 — While live context is on, the shell shall keep a ring buffer of the
   frontmost window's frames and titles covering at most the configured window
   (default 60 s at 1 frame per 2 s), dropping the oldest frame first and never
   growing past its bound.
+  · evidence: docs/evidence/2026-12-10/live-companion/R1.md
   - Serves: "the last few minutes" has no path.
   - Gate: `cd shell/src-tauri && cargo test --lib ring_buffer_drops_the_oldest_frame` → `1 passed`
 - [ ] R2 — When the user asks without capturing anything, the answer shall be
@@ -121,3 +122,7 @@ lands.
 
 - 2026-12-10 — PRD written. Milestone 3: the app stops being a camera that must
   be aimed.
+- 2026-12-10 — R1 landed: `shell/src-tauri/src/live_context.rs` keeps a bounded
+  ring buffer of the frontmost window's frames and titles, off by default, with
+  the window clamped to 5–600 s; `Settings::live_context` carries the switch and
+  the window.
