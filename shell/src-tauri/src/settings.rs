@@ -288,9 +288,14 @@ impl Settings {
         if !matches!(self.stt.backend.as_str(), "auto" | "metal" | "blas") {
             self.stt.backend = default_stt_backend();
         }
-        if !matches!(self.stt.language.as_str(), "auto" | "en" | "id") {
-            self.stt.language = default_stt_language();
-        }
+        // The closed set is `SttLanguage`'s own: interpreting the string and
+        // writing its name back normalises any value in one place, so a fourth
+        // language is added to the enum and nowhere else (review, PR #79
+        // finding 5).
+        self.stt.language =
+            crate::stt_language::SttLanguage::from_setting(&self.stt.language)
+                .name()
+                .to_string();
         if crate::hotkeys::ptt_keycode(&self.ptt_hotkey).is_none() {
             self.ptt_hotkey = default_ptt_hotkey();
         }
@@ -700,6 +705,19 @@ mod tests {
         );
         typo.normalize();
         assert_eq!(typo.stt.language, "auto");
+
+        // The alias spelling is not the served one: `from_setting` matches the
+        // lowercase names the engine takes, so `EN` falls back to the same
+        // default `normalize` used before the rewrite rather than becoming `en`
+        // (review, PR #80 finding 3).
+        let mut alias: Settings =
+            serde_json::from_str(r#"{"stt":{"language":"EN"}}"#).unwrap();
+        alias.normalize();
+        assert_eq!(
+            alias.stt.language,
+            default_stt_language(),
+            "a spelling the engine does not take normalises to the default"
+        );
     }
 
     #[test]

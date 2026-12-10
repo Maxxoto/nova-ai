@@ -460,6 +460,33 @@ mod tests {
             .any(|m| m.id == KOKORO_VOICES_ID && m.kind == ModelKind::TtsVoices));
     }
 
+    /// Settings phrases a refusal as "it serves <names> only" (`ModelRows.tsx`
+    /// `languageRefusal`), and it skips a model that lists no language at all,
+    /// so the empty `<names>` that read "it serves  only" is reachable only
+    /// through a family that serves `auto` and nothing else. `auto` is a request
+    /// to detect, never a language a model *only* speaks, so no family may serve
+    /// it alone: the row keeps its sentence, and the shell keeps its own
+    /// "serves no language a transcript can be taken in" (review, PR #80
+    /// finding 2).
+    #[test]
+    fn a_family_that_serves_a_language_serves_one_a_sentence_can_name() {
+        for family in [
+            ModelFamily::Whisper,
+            ModelFamily::Parakeet,
+            ModelFamily::Kokoro,
+        ] {
+            let served = family.stt_languages();
+            let pinned = served
+                .iter()
+                .any(|name| *name != crate::stt_language::SttLanguage::Auto.name());
+            assert!(
+                served.is_empty() || pinned,
+                "{family:?} serves {served:?}: `auto` alone cannot be phrased as \"serves … \
+                 only\", and the Settings row would render the double space"
+            );
+        }
+    }
+
     #[test]
     fn catalog_ids_are_unique_and_files_map_back() {
         let mut ids: Vec<&str> = CATALOG.iter().map(|m| m.id).collect();

@@ -247,11 +247,28 @@ fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
 /// used to come back as fluent English text with nothing saying why. The
 /// refusal names the model, the language, and the model that would serve it;
 /// nothing is transcribed, so there is no wrong-language transcript to trust.
+///
+/// The path-shaped form is the tests' entry point, kept so a test says the same
+/// thing a caller does. The transcription path resolves the family itself and
+/// calls [`ensure_family_language_served`], for the reason documented there.
+#[cfg(test)]
 fn ensure_language_served(
     path: &std::path::Path,
     language: crate::stt_language::SttLanguage,
 ) -> Result<(), String> {
-    let served = family_for_path(path).stt_languages();
+    ensure_family_language_served(path, family_for_path(path), language)
+}
+
+/// The same refusal for a family the caller has already resolved, so the
+/// transcription path reads the family once: `transcribe_with_backend` uses the
+/// answer both to refuse a pair and to pick the loader, and asking twice made an
+/// uncatalogued model log its fallback line twice (review, PR #79 finding 7).
+fn ensure_family_language_served(
+    path: &std::path::Path,
+    family: crate::models::ModelFamily,
+    language: crate::stt_language::SttLanguage,
+) -> Result<(), String> {
+    let served = family.stt_languages();
     if served.contains(&language.name()) {
         return Ok(());
     }
@@ -269,7 +286,18 @@ fn ensure_language_served(
         .filter(|served| *served != crate::stt_language::SttLanguage::Auto)
         .map(|served| served.label())
         .collect();
-    let fallback = names.first().copied().unwrap_or("English");
+    if names.is_empty() {
+        // A family that serves no transcript language at all — Kokoro, which is
+        // a text-to-speech family — reaches this refusal through the public
+        // entry points. Joining an empty list produced "it serves  only", which
+        // is not a sentence (review, PR #79 finding 8), so say what is true.
+        return Err(format!(
+            "{model} cannot transcribe {}: it serves no language a transcript can \
+             be taken in. Pick a Whisper model in Settings → Voice input.",
+            language.label(),
+        ));
+    }
+    let fallback = names[0];
     Err(format!(
         "{model} cannot transcribe {}: it serves {} only. Pick a Whisper model in \
          Settings → Voice input, or set the language to {fallback}.",
@@ -310,10 +338,11 @@ pub fn transcribe_with_backend(
     // R3: the language is checked against the model before the model is
     // touched, so a pair that cannot work transcribes nothing instead of
     // producing a confident transcript in the wrong language.
-    ensure_language_served(path, language)?;
+    let family = family_for_path(path);
+    ensure_family_language_served(path, family, language)?;
     eprintln!("{}", decision.line());
     let backend = decision.backend;
-    if family_for_path(path) == crate::models::ModelFamily::Parakeet {
+    if family == crate::models::ModelFamily::Parakeet {
         return transcribe_parakeet(path, samples, backend);
     }
     transcribe_whisper(path, samples, backend, language)
@@ -324,10 +353,12 @@ pub fn transcribe_with_backend(
 /// "detect one" — it reads `nullptr`, `""` and `"auto"` alike
 /// (`vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp:6938`) — so detection
 /// stays a request to the model rather than a language picked here.
-fn whisper_language_param(
-    language: crate::stt_language::SttLanguage,
-) -> Option<&'static str> {
-    Some(language.name())
+///
+/// Every variant has a whisper spelling, so the return is not an `Option`: the
+/// `Some(...)` it used to be made a `None` read as "hand the engine nothing",
+/// which no language the app can pin means (review, PR #79 finding 6).
+fn whisper_language_param(language: crate::stt_language::SttLanguage) -> &'static str {
+    language.name()
 }
 
 fn transcribe_whisper(
@@ -344,11 +375,8 @@ fn transcribe_whisper(
         best_of: 1,
     });
     let language_param = whisper_language_param(language);
-    full.set_language(language_param);
-    eprintln!(
-        "ruoxi: stt-language={} (whisper)",
-        language_param.unwrap_or("none")
-    );
+    full.set_language(Some(language_param));
+    eprintln!("ruoxi: stt-language={language_param} (whisper)");
     full.set_translate(false);
     full.set_print_progress(false);
     full.set_print_special(false);
@@ -473,10 +501,16 @@ mod tests {
     /// is to fail at the load with the line already printed.
     #[test]
     fn engine_load_logs_the_backend_line_before_the_model() {
-        const CHILD: &str = "RUOXI_STT_INIT_LINE_CHILD";
+        // One variable marks the child, and only the spawn below sets it: with a
+        // name a parent's environment could already carry, the branch would
+        // return before asserting anything and pass having proved nothing — the
+        // hazard review, PR #79 finding 9 named on the language test. This child
+        // carries no setting, so unlike that test it needs no second marker
+        // (review, PR #80 finding 5).
+        const CHILD_OF: &str = "RUOXI_STT_INIT_LINE_CHILD_OF";
         let decision = crate::stt_backend::decide_for_engine("auto");
 
-        if std::env::var_os(CHILD).is_some() {
+        if std::env::var_os(CHILD_OF).is_some() {
             let result = transcribe_with_backend(
                 std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
                 &[0.0, 0.1, 0.0, -0.1],
@@ -496,7 +530,7 @@ mod tests {
                 "voice::tests::engine_load_logs_the_backend_line_before_the_model",
                 "--nocapture",
             ])
-            .env(CHILD, "1")
+            .env(CHILD_OF, "1")
             .output()
             .expect("re-run this test to capture its stderr");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -517,6 +551,15 @@ mod tests {
             line.contains("backend=") && line.contains("reason="),
             "the emitted line names the backend and the reason: {line:?}"
         );
+        // The family is resolved once per transcription, so a file the catalog
+        // does not know names the loader it fell back to once too. Resolving it
+        // twice printed the same fallback line twice for one utterance (review,
+        // PR #79 finding 7).
+        assert_eq!(
+            stderr.matches("uncatalogued model").count(),
+            1,
+            "the fallback loader is named once per resolution: {stderr:?}"
+        );
     }
 
     /// R2: the language every utterance was transcribed in came from the
@@ -534,13 +577,21 @@ mod tests {
         use crate::settings::Settings;
         use crate::stt_language::SttLanguage;
 
-        assert_eq!(whisper_language_param(SttLanguage::Auto), Some("auto"));
-        assert_eq!(whisper_language_param(SttLanguage::En), Some("en"));
-        assert_eq!(whisper_language_param(SttLanguage::Id), Some("id"));
+        assert_eq!(whisper_language_param(SttLanguage::Auto), "auto");
+        assert_eq!(whisper_language_param(SttLanguage::En), "en");
+        assert_eq!(whisper_language_param(SttLanguage::Id), "id");
 
         const CHILD: &str = "RUOXI_STT_LANGUAGE_CHILD";
+        // Both variables together mark the child. With the single variable a
+        // parent that happened to carry `RUOXI_STT_LANGUAGE_CHILD` in its
+        // environment took the child branch, returned before any assertion and
+        // reported `ok` in 0.00s without proving a thing (review, PR #79
+        // finding 9). Only the spawn below sets this second one.
+        const CHILD_OF: &str = "RUOXI_STT_LANGUAGE_CHILD_OF";
 
-        if let Ok(setting) = std::env::var(CHILD) {
+        if std::env::var_os(CHILD_OF).is_some() {
+            let setting =
+                std::env::var(CHILD).expect("the child carries the setting it transcribes in");
             let stt = crate::settings::SttSettings {
                 language: setting,
                 ..Settings::default().stt
@@ -566,6 +617,7 @@ mod tests {
                     "--nocapture",
                 ])
                 .env(CHILD, setting)
+                .env(CHILD_OF, "1")
                 .output()
                 .expect("re-run this test to read the language the engine was handed");
             let stderr = String::from_utf8_lossy(&output.stderr);
@@ -575,6 +627,33 @@ mod tests {
                 "the setting {setting:?} must reach the whisper params as {handed:?}: {stderr:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_family_with_no_transcribable_language_is_refused_in_a_sentence() {
+        use crate::stt_language::SttLanguage;
+
+        // Kokoro is a text-to-speech bundle: `stt_languages()` is empty, and an
+        // empty list joined into the refusal read "it serves  only" — a double
+        // space where a language should be (review, PR #79 finding 8).
+        let kokoro = std::path::Path::new("kokoro-tiny.onnx");
+        let refusal = ensure_language_served(kokoro, SttLanguage::En)
+            .expect_err("a text-to-speech bundle cannot transcribe a transcript");
+        eprintln!("refusal: {refusal}");
+        assert!(refusal.contains("Kokoro"), "the model is named: {refusal}");
+        assert!(
+            refusal.contains("English"),
+            "the language is named: {refusal}"
+        );
+        assert!(
+            refusal.contains("Pick a Whisper model"),
+            "the model that would serve it is named: {refusal}"
+        );
+        assert!(
+            !refusal.contains("  "),
+            "an empty language list must not be joined into a double space \
+             (\"it serves  only\"): {refusal}"
+        );
     }
 
     #[test]
