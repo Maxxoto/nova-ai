@@ -159,6 +159,21 @@ mod mac {
     use crate::capture_store::Scope;
     use xcap::{Monitor, Window};
 
+    /// One `xcap` window as the rules and the picker read it. A field the
+    /// window server would not answer keeps the safe default: an unnamed window
+    /// is not a meeting and is not a capture target.
+    fn meta_of(window: &Window) -> WindowMeta {
+        WindowMeta {
+            pid: window.pid().unwrap_or(0),
+            app: window.app_name().unwrap_or_default(),
+            title: window.title().unwrap_or_default(),
+            minimized: window.is_minimized().unwrap_or(true),
+            focused: window.is_focused().unwrap_or(false),
+            w: window.width().unwrap_or(0),
+            h: window.height().unwrap_or(0),
+        }
+    }
+
     /// Cursor position in the global display coordinate space (logical points,
     /// top-left origin) — shared with the region overlay.
     pub(crate) fn cursor_point() -> (i32, i32) {
@@ -229,18 +244,7 @@ mod mac {
 
     pub fn capture_window(own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
-        let metas: Vec<WindowMeta> = windows
-            .iter()
-            .map(|w| WindowMeta {
-                pid: w.pid().unwrap_or(0),
-                app: w.app_name().unwrap_or_default(),
-                title: w.title().unwrap_or_default(),
-                minimized: w.is_minimized().unwrap_or(true),
-                focused: w.is_focused().unwrap_or(false),
-                w: w.width().unwrap_or(0),
-                h: w.height().unwrap_or(0),
-            })
-            .collect();
+        let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
         let window = &windows[idx];
         let image = window.capture_image()?;
@@ -308,13 +312,28 @@ mod mac {
             target_pid: None,
         })
     }
+
+    /// Every window on screen, in z-order: what the meeting rules read on each
+    /// poll. Listing titles needs the same Screen Recording permission capture
+    /// does, so a refusal is reported once by the caller, not every tick.
+    pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
+        let windows = Window::all()?;
+        Ok(windows.iter().map(meta_of).collect())
+    }
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{capture_fullscreen, capture_region_interactive, capture_window};
+pub use mac::{capture_fullscreen, capture_region_interactive, capture_window, windows};
 
 #[cfg(target_os = "macos")]
 pub(crate) use mac::cursor_point;
+
+/// The other platforms have no window list to offer: the rules never match, so
+/// nothing is ever offered for a meeting that cannot be seen.
+#[cfg(not(target_os = "macos"))]
+pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
+    Ok(Vec::new())
+}
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_fullscreen(
