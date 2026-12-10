@@ -35,4 +35,4 @@ none
 - [ ] A visible change carries its screenshot in the PRD's `## Visual` section and below `## Proof`
 - [ ] New behaviour has a test that fails without the change (red, then green)
 - [ ] Commit carries the problem, the proof and `Owner: Maxxoto`
-- [ ] Authored as `nova-ruoxi`; review requested from `Maxxoto`
+- [ ] Authored as `Maxxoto`; review requested from `nova-ruoxi`
