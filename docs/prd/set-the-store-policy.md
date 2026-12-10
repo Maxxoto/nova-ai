@@ -15,7 +15,7 @@ depends: []
 - **Status:** Proposed — awaiting review
 - **Refs:** RFC-0009 §4.5 (`docs/rfc/RFC-0009-privacy-offline.md:96`) and §5
   (`:153`) · RFC-0003 §4.7 (`docs/rfc/RFC-0003-screen-capture.md:128`) ·
-  `shell/src-tauri/src/settings.rs:264-272` (the two keys), `:323-324`
+  `shell/src-tauri/src/settings.rs:264-272` (the two keys), `:323-325`
   (normalisation), `:335-339` (`retention_policy`) ·
   `shell/src-tauri/src/capture_store.rs:608` (`trim`), `:675-692`
   (`RetentionPolicy`) · `shell/src-tauri/src/lib.rs:423-427` (the policy read
@@ -48,6 +48,10 @@ $ sed -n '264,272p;335,339p' shell/src-tauri/src/settings.rs
     #[serde(default = "default_quota_gb")]
     pub quota_gb: f64,
     pub fn retention_policy(&self) -> crate::capture_store::RetentionPolicy {
+        crate::capture_store::RetentionPolicy {
+            window_days: self.retention_days,
+            quota_bytes: self.quota_bytes(),
+        }
 ```
 
 The store trims to that policy (`capture_store.rs:608`), `trim-the-capture-store`
@@ -95,13 +99,49 @@ IPC for Forever, stored as absent — `retention_days` skips serialising `None`,
 below the UI changes: the store re-reads `retention_policy()` before every
 capture (`lib.rs:423-427`), and the trim that honours it already shipped in #32.
 
-`set_settings` (`settings.rs:464-480`, in the command list at `lib.rs:83`) saves
-the object it receives verbatim; it does not merge. Preservation of fields the
-window does not render is therefore caller-side, and the window already does it
-twice: the load path spreads the raw record before overwriting the fields it
-knows (`SettingsWindow.tsx:355`, "keep fields this window doesn't know"), and
-`setField` sends `{ ...settingsRef.current, ...patch }` (`:968-969`). Both new
-controls persist through that same full-object path.
+`set_settings` saves the object it receives verbatim; it does not merge.
+Preservation of fields the window does not render is therefore caller-side, and
+the window already does it twice. Round two's review asked for these citations
+to be shown rather than named, so here they are:
+
+```
+$ sed -n '463,480p' shell/src-tauri/src/settings.rs
+#[tauri::command]
+pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
+    // Read the previous values BEFORE the save overwrites them — the
+    // placement comparison below needs the pre-change state.
+    let previous = load(&app);
+    save(&app, &settings)?;
+    // The switch takes effect now, not at the next launch. A failure comes
+    // back to the caller that saved instead of being logged and dropped: the
+    // person who flipped the switch is the one who can act on it.
+    login_item::sync(settings.launch_at_login)?;
+    use tauri::Emitter;
+    let _ = app.emit("settings:changed", &settings);
+    if placement_changed(&previous, &settings) {
+        crate::panel::reposition(&app);
+    }
+    Ok(())
+}
+```
+
+`save(&app, &settings)` writes the object it was handed; nothing loads the
+stored profile and merges into it. The command is in the invoke list:
+
+```
+$ sed -n '83p' shell/src-tauri/src/lib.rs
+            settings::set_settings,
+```
+
+and the window's own write sends the full object:
+
+```
+$ sed -n '968,969p' shell/ui/src/components/settings/SettingsWindow.tsx
+  const setField = (patch: Partial<Settings>) => {
+    const next = { ...settingsRef.current, ...patch };
+```
+
+Both new controls persist through that same full-object path.
 
 A cap that `normalize` would rewrite is refused in the row with a reason instead
 of being saved and silently replaced on the next load:
@@ -116,6 +156,15 @@ $ sed -n '323,325p' shell/src-tauri/src/settings.rs
 So `0`, a negative number, `NaN` and `Infinity` are the values `normalize` turns
 into 5 GiB, and those are the ones the row refuses; a positive finite number —
 `0.5` included — is kept as typed and is not refused.
+
+Nothing rewrites `retention_days`: `normalize` guards only `quota_gb`
+(`settings.rs:323-325`), and `retention_policy()` copies the window verbatim
+(`:335-339`). A hand-edited `0` therefore reaches the row unchanged, and the
+store already reads it as *keep nothing*: the window pass cuts at `now_ms`
+(`capture_store.rs:744-751`), so every capture older than this instant is
+selected. R3 shows that value rather than snapping it to a listed window, and
+does not offer `0` as a choice — it can be seen and replaced, never newly
+picked.
 
 | Rejected | Reason |
 | --- | --- |
@@ -137,11 +186,12 @@ into 5 GiB, and those are the ones the row refuses; a positive finite number —
   persist the value as `quota_gb` through `set_settings` (sending the full
   settings object, as `setField` does), and a value that is not a positive
   finite number — `0`, a negative, `NaN` or `Infinity`, exactly what
-  `settings.rs:322-324` rewrites — shall be refused in the row with a reason
+  `settings.rs:323-325` rewrites — shall be refused in the row with a reason
   while the saved cap stays unchanged. A positive finite value including `0.5`
   is accepted, not rounded up or replaced.
   - Serves: the only way to set the cap today is a hand edit of `settings.json`, and `normalize` would silently replace a mistaken value with 5 GiB.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the cap"` → `1 passed`
+  - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "refuses the caps normalize rewrites"` → `1 passed`
 - [ ] R3 — When the person picks a `Keep captures` window, the row shall
   persist it as `retention_days` through `set_settings` — `null` over IPC for
   `Forever` (stored as the key's absence, `settings.rs:268-269`), and the chosen
@@ -149,9 +199,12 @@ into 5 GiB, and those are the ones the row refuses; a positive finite number —
   stored window outside the four choices, such as a hand-edited `14`, shall
   render as its own day count (`14 days`) and be offered as a choice, so the
   row neither shows a window it did not pick nor snaps the value to a listed
-  one.
+  one. A stored `0` shall render as `0 days` — it is what the trim reads, and
+  the cutoff is `now` (`capture_store.rs:744-751`) — and shall not be offered
+  as a choice, so that value can be seen and replaced but never newly picked.
   - Serves: the opt-in auto-delete window RFC-0003 §4.7 describes has no way to be opted into.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the window"` → `1 passed`
+  - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows a window outside the list"` → `1 passed`
 - [ ] R4 — The PRD shall show the Privacy section after this change.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-11/set-the-store-policy/ui-store-policy.png` → exit 0
@@ -219,3 +272,11 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   outside its list renders as; `set_settings` and the caller-side preservation
   are quoted with file:line; `Forever` is `null` over IPC and absent on disk; §4
   records that the evidence image lands with the implementing run.
+- 2026-12-11 — Review round two (nova-ruoxi, PR #107, approved with findings):
+  R2 and R3 each name a second behaviour, so each now carries a second `Gate:`
+  for it (refusal, out-of-list window) instead of resting both on one test;
+  `set_settings`, `lib.rs:83` and the `setField` spread are quoted with their
+  command output rather than named; R3 states that a stored `0` renders as
+  `0 days` and is not offered, since nothing normalises the window and the trim
+  already cuts at `now`; the `normalize` citation is `323-325` everywhere and
+  §1's `335-339` block is printed in full.
