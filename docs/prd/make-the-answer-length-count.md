@@ -260,9 +260,10 @@ today. The Settings caption is corrected to describe what the control does.
   - Serves: a caption that sends the person looking for something that is not there.
   - Gate: `grep -c 'Short answers unless you pick Normal.' shell/ui/src/components/settings/SettingsWindow.tsx && ! grep -q 'The panel offers more' shell/ui/src/components/settings/SettingsWindow.tsx` → `1`, then exit 0
   · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R3.md
-- [ ] R4 — The PRD shall show the Settings section this change rewrites.
+- [x] R4 — The PRD shall show the Settings section this change rewrites.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/make-the-answer-length-count/ui-answer-length.png` → exit 0
+  · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R4.md
 
 ### Baseline gate
 
@@ -338,6 +339,11 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   `settings::load` + `.answer_length` per send site and asserts the test count
   instead of tailing the output, §4 states the image tradeoff plainly, and the
   "nothing reads `mode`" claim is backed by a wider grep.
+- 2026-12-10 — R4 done: the `answer-length` group in
+  `shell/ui/scripts/capture-design-screens.mjs` shoots the shipping `#voice`
+  section in the dawn theme with `Normal` seeded through the invoke boundary,
+  and `ui-answer-length.png` is committed beside `R4.md`. All four boxes are
+  ticked.
 
 - 2026-12-10 — R1 landed: `ask::with_answer_length` adds the setting to the
   payload each site already builds, and the typed, voice and push-to-talk sends
