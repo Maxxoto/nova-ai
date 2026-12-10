@@ -686,6 +686,7 @@ mod tests {
             live_context: crate::live_context::LiveContextSettings {
                 enabled: true,
                 window_secs: 90,
+                off_list: vec!["1Password".to_string()],
             },
             retention_days: Some(14),
             quota_gb: 2.5,
@@ -726,8 +727,9 @@ mod tests {
             crate::live_context::LiveContextSettings {
                 enabled: true,
                 window_secs: 90,
+                off_list: vec!["1Password".to_string()],
             },
-            "the live-context switch and window survive the round-trip"
+            "the live-context switch, window and off-list survive the round-trip"
         );
         assert_eq!(back.quota_bytes(), 2_684_354_560);
         assert_eq!(

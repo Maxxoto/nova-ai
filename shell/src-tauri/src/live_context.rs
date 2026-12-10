@@ -46,6 +46,11 @@ pub struct LiveContextSettings {
     pub enabled: bool,
     #[serde(default = "default_window_secs")]
     pub window_secs: u64,
+    /// R3: the apps whose windows never enter the buffer, whatever the switch
+    /// says. A privacy list, not a watch list — the buffer takes any window the
+    /// person is looking at except the ones they named here.
+    #[serde(default)]
+    pub off_list: Vec<String>,
 }
 
 impl Default for LiveContextSettings {
@@ -53,19 +58,94 @@ impl Default for LiveContextSettings {
         Self {
             enabled: false,
             window_secs: default_window_secs(),
+            off_list: Vec::new(),
         }
     }
 }
 
 impl LiveContextSettings {
     /// Clamps a hand-edited `settings.json` into the range a buffer is honest
-    /// in, the same way `Settings::normalize` bounds every other field.
+    /// in, the same way `Settings::normalize` bounds every other field, and
+    /// makes the off-list comparable: trimmed, empty entries dropped and each
+    /// app named once, so `" 1Password "` and `"1password"` are one entry.
     pub fn normalize(&mut self) {
         self.window_secs = self.window_secs.clamp(MIN_WINDOW_SECS, MAX_WINDOW_SECS);
+        let mut seen: Vec<String> = Vec::new();
+        for app in self.off_list.drain(..) {
+            let app = app.trim().to_string();
+            if app.is_empty() || seen.iter().any(|kept| kept.eq_ignore_ascii_case(&app)) {
+                continue;
+            }
+            seen.push(app);
+        }
+        self.off_list = seen;
     }
 
     pub fn window_ms(&self) -> u64 {
         self.window_secs * 1_000
+    }
+
+    /// Whether an app is on the person's off-list. Case-insensitive: the name
+    /// comes from the window enumeration, which is whatever the app calls
+    /// itself, and a list that missed a capital letter would be worse than none.
+    pub fn is_off_listed(&self, app: &str) -> bool {
+        let app = app.trim();
+        !app.is_empty()
+            && self
+                .off_list
+                .iter()
+                .any(|listed| listed.eq_ignore_ascii_case(app))
+    }
+}
+
+/// Why the buffer refused a frame (R3). Every refusal leaves what the buffer
+/// already held exactly where it was: stopping is not forgetting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveSkip {
+    /// `live_context.enabled` is false: the feature is opt-in.
+    Off,
+    /// `pause_captures` is on — the one switch that stops a hotkey capture
+    /// stops this too, or it would be a watcher the pause does not pause.
+    Paused,
+    /// The frontmost app is on the person's off-list.
+    OffList,
+}
+
+impl LiveSkip {
+    /// The word a tray row or a log line carries.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LiveSkip::Off => "off",
+            LiveSkip::Paused => "paused",
+            LiveSkip::OffList => "off-list",
+        }
+    }
+}
+
+/// What the tray says about live context (R3): the state the buffer is in, in
+/// words, built from the buffer alone so it can be proved without a menu bar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveMark {
+    /// Off in the person's settings.
+    Off,
+    /// On, but `pause_captures` holds it.
+    Paused,
+    /// On and unpaused, with nothing held yet.
+    Waiting,
+    /// On, with `app`'s window held for the last `secs` seconds.
+    Watch { app: String, secs: u64 },
+}
+
+impl LiveMark {
+    /// `Terminal — last 40 s`, or the state in one word. The panel's context
+    /// row and the tray row both read this.
+    pub fn label(&self) -> String {
+        match self {
+            LiveMark::Off => "off".to_string(),
+            LiveMark::Paused => "paused".to_string(),
+            LiveMark::Waiting => "waiting for a frame".to_string(),
+            LiveMark::Watch { app, secs } => format!("{app} — last {secs} s"),
+        }
     }
 }
 
@@ -97,6 +177,12 @@ pub struct LiveContext {
     window_ms: u64,
     interval_ms: u64,
     dropped: u64,
+    /// R3: the three doors a frame has to pass — the switch, the pause and the
+    /// off-list — kept on the buffer so the tray mark and the refusal are
+    /// decided from the same state.
+    enabled: bool,
+    paused: bool,
+    off_list: Vec<String>,
 }
 
 impl LiveContext {
@@ -106,16 +192,30 @@ impl LiveContext {
             window_ms: window_ms.max(1),
             interval_ms: interval_ms.max(1),
             dropped: 0,
+            enabled: false,
+            paused: false,
+            off_list: Vec::new(),
         }
     }
 
     /// The buffer the person's settings describe: their window, and the frame
     /// budget the watcher already honours.
     pub fn from_settings(settings: &Settings) -> Self {
-        Self::new(
+        let mut live = Self::new(
             settings.live_context.window_ms(),
             settings.watch.interval_ms,
-        )
+        );
+        live.retune(settings);
+        live
+    }
+
+    /// Re-reads the parts of the settings a change can flip mid-session — the
+    /// switch, `pause_captures` and the off-list — without throwing away what
+    /// the buffer already holds.
+    pub fn retune(&mut self, settings: &Settings) {
+        self.enabled = settings.live_context.enabled;
+        self.paused = settings.pause_captures;
+        self.off_list = settings.live_context.off_list.clone();
     }
 
     pub fn window_ms(&self) -> u64 {
@@ -182,6 +282,57 @@ impl LiveContext {
             }
         }
         evicted
+    }
+
+    /// The one door a frame comes in through while live context is running
+    /// (R3). A frame is taken only when the feature is on, captures are not
+    /// paused and the app is not on the off-list; every refusal says why and
+    /// leaves the buffer as it was.
+    pub fn admit(
+        &mut self,
+        window: &WatchTarget,
+        frame: WatchedFrame,
+    ) -> Result<Vec<LiveEntry>, LiveSkip> {
+        if let Some(skip) = self.refusal(window) {
+            return Err(skip);
+        }
+        Ok(self.record(window, frame))
+    }
+
+    /// Which door would refuse `window` right now, if any.
+    pub fn refusal(&self, window: &WatchTarget) -> Option<LiveSkip> {
+        if !self.enabled {
+            return Some(LiveSkip::Off);
+        }
+        if self.paused {
+            return Some(LiveSkip::Paused);
+        }
+        if self.off_list.iter().any(|app| {
+            let app = app.trim();
+            !app.is_empty() && app.eq_ignore_ascii_case(window.app.trim())
+        }) {
+            return Some(LiveSkip::OffList);
+        }
+        None
+    }
+
+    /// What the tray shows: off, paused, waiting, or the app and the seconds it
+    /// is held for. Built from the buffer alone so the mark cannot drift from
+    /// what is actually held.
+    pub fn mark(&self) -> LiveMark {
+        if !self.enabled {
+            return LiveMark::Off;
+        }
+        if self.paused {
+            return LiveMark::Paused;
+        }
+        match self.entries.back() {
+            None => LiveMark::Waiting,
+            Some(newest) => LiveMark::Watch {
+                app: newest.window.app.clone(),
+                secs: self.span_ms().unwrap_or(0) / 1_000,
+            },
+        }
     }
 
     /// Throws the buffer away — what stopping the watch does (R3, R6).
@@ -255,6 +406,100 @@ mod tests {
             live.entries()[0].label(),
             "Terminal — make test",
             "each frame keeps the window it came from"
+        );
+    }
+
+    #[test]
+    fn live_context_respects_pause_and_the_off_list() {
+        // What the person configured: the feature on, 1Password never watched.
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        settings.live_context.off_list =
+            vec![" 1Password ".to_string(), String::new(), "1password".to_string()];
+        settings.live_context.normalize();
+        assert_eq!(
+            settings.live_context.off_list,
+            vec!["1Password".to_string()],
+            "the off-list names each app once, trimmed"
+        );
+
+        let mut live = LiveContext::from_settings(&settings);
+        assert_eq!(
+            live.mark(),
+            LiveMark::Waiting,
+            "on, and nothing held until the first frame lands"
+        );
+
+        // A frame from the app they are working in is taken.
+        assert!(
+            live.admit(&window("Terminal", "make test"), frame(0)).is_ok(),
+            "an ordinary window is watched while live context is on"
+        );
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            live.mark(),
+            LiveMark::Watch {
+                app: "Terminal".to_string(),
+                secs: 0
+            },
+            "the tray names the window it is holding"
+        );
+
+        // Pause captures: the switch that stops a hotkey capture stops this,
+        // and it costs nothing already held.
+        let mut paused = settings.clone();
+        paused.pause_captures = true;
+        live.retune(&paused);
+        assert_eq!(live.mark(), LiveMark::Paused);
+        assert_eq!(
+            live.admit(&window("Terminal", "make test"), frame(2_000)),
+            Err(LiveSkip::Paused),
+            "a paused buffer takes nothing"
+        );
+        assert_eq!(
+            live.len(),
+            1,
+            "pausing stops the feed without throwing away what it held"
+        );
+        assert_eq!(live.entries()[0].frame.at_ms, 0);
+
+        // Un-pausing picks the feed back up where it left it.
+        live.retune(&settings);
+        assert!(live
+            .admit(&window("Terminal", "make test"), frame(4_000))
+            .is_ok());
+
+        // The off-list is a hard door: the app never enters the buffer, and the
+        // frames of the windows the person was actually using stay.
+        for at_ms in [6_000u64, 8_000, 10_000] {
+            assert_eq!(
+                live.admit(&window("1Password", "Vault"), frame(at_ms)),
+                Err(LiveSkip::OffList),
+                "an off-list app is refused on every tick"
+            );
+        }
+        assert!(
+            live.entries().iter().all(|e| e.window.app != "1Password"),
+            "nothing from the off-list app is in the buffer"
+        );
+        assert_eq!(
+            live.mark(),
+            LiveMark::Watch {
+                app: "Terminal".to_string(),
+                secs: 4
+            },
+            "the mark covers the seconds the buffer spans"
+        );
+
+        // Turning the feature off stops it as completely as pausing, and the
+        // pause does not sit in the way of the switch.
+        let mut off = settings.clone();
+        off.live_context.enabled = false;
+        live.retune(&off);
+        assert_eq!(live.mark(), LiveMark::Off);
+        assert_eq!(
+            live.admit(&window("Terminal", "make test"), frame(12_000)),
+            Err(LiveSkip::Off)
         );
     }
 

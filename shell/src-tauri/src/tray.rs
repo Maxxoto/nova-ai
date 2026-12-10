@@ -9,6 +9,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
 
 use crate::capture_store::{self, ForgottenDay, LocalDay, Trimmed};
+use crate::live_context::{LiveContext, LiveMark};
 use crate::{hotkeys, settings};
 
 /// Binary units, the same ladder and labels the timeline's `formatBytes` uses
@@ -39,6 +40,16 @@ static LAST_TRIM_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::On
 /// The installed forget-today item, kept so [`refresh_forget_line`] can rewrite
 /// its words and its enabled state as the day fills without rebuilding the menu.
 static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The id of the live-context row (R3 of `docs/prd/live-companion.md`). Its own
+/// id like every other record line: the tray is the surface that says whether
+/// the app is watching the screen, so the answer cannot be written over by a
+/// trim report or sit behind a settings window.
+pub const LIVE_ITEM_ID: &str = "live_context";
+
+/// The installed live-context row, kept so [`refresh_live_line`] can rewrite its
+/// words when the switch or the pause moves without rebuilding the menu.
+static LIVE_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 
 /// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
 /// Kept free of Tauri so the words are testable on their own.
@@ -232,11 +243,48 @@ fn apply_variant(app: &tauri::AppHandle, variant: StateVariant) {
     });
 }
 
+/// The words the live-context row carries: the state the buffer is in, said in
+/// the tray rather than left to be inferred from an icon that means something
+/// else. `Terminal — last 40 s` while it is holding, one word when it is not.
+fn live_label(mark: &LiveMark) -> String {
+    match mark {
+        LiveMark::Off => "Live Context: Off".to_string(),
+        LiveMark::Paused => "Live Context: Paused".to_string(),
+        LiveMark::Waiting => "Live Context: Waiting for a Frame".to_string(),
+        LiveMark::Watch { .. } => format!("Live Context: {}", mark.label()),
+    }
+}
+
 /// Re-derives the tray icon from persisted settings (paused wins over idle;
 /// the offline kill-switch is carried in words, not in the glyph).
 pub fn refresh_icon(app: &tauri::AppHandle) {
     let current = settings::load(app);
     apply_variant(app, state_variant(current.pause_captures));
+    // The row follows the same settings the icon does: the switch and
+    // `pause_captures` decide what the tray says about live context. A caller
+    // holding a running buffer passes its own mark instead (`refresh_live_line`).
+    let mark = LiveContext::from_settings(&current).mark();
+    refresh_live_line(app, &mark);
+}
+
+/// Writes the live-context row: `mark` is what the buffer is in — off, paused,
+/// waiting, or the window and seconds it is holding — and the row is the one
+/// place the tray says so without a click.
+///
+/// Applied on the main thread like every other tray write; a failure is logged
+/// and the previous words stay rather than the row going blank.
+pub fn refresh_live_line(app: &tauri::AppHandle, mark: &LiveMark) {
+    let label = live_label(mark);
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = LIVE_ITEM.get() else {
+            eprintln!("ruoxi: live-context line skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: live-context line text failed: {e}");
+        }
+    });
 }
 
 /// Shows the listening glyph while the push-to-talk mic is open.
@@ -360,6 +408,9 @@ pub fn install(
     // day holding nothing installs the line disabled. `refresh_forget_line`
     // keeps it true as captures land.
     let today = today_captures(app);
+    // R3: what the tray says about live context, read from the settings that
+    // just loaded — off on a fresh profile, paused under `pause_captures`.
+    let current_live = LiveContext::from_settings(&current).mark();
     let forget_today = MenuItem::with_id(
         app,
         FORGET_ITEM_ID,
@@ -370,6 +421,19 @@ pub fn install(
     // Registered before the menu is built, so the first insert of the session
     // has a line to rewrite.
     let _ = FORGET_ITEM.set(forget_today.clone());
+    // R3: the tray is where "is it watching me?" is answered. A record line,
+    // not a control — the switch is the person's, in settings — installed with
+    // the state the settings describe and rewritten in place as it changes.
+    let live = MenuItem::with_id(
+        app,
+        LIVE_ITEM_ID,
+        live_label(&current_live),
+        false,
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so a switch or a pause moved while
+    // the app is starting has a row to write to.
+    let _ = LIVE_ITEM.set(live.clone());
     let settings_item = MenuItem::with_id(app, "show_settings", "Settings…", true, None::<&str>)?;
     let timeline_item = MenuItem::with_id(app, "open_timeline", "Timeline", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Ruoxi", true, None::<&str>)?;
@@ -385,6 +449,7 @@ pub fn install(
             &capture_fullscreen,
             &last_trim,
             &forget_today,
+            &live,
             &sep1,
             &timeline_item,
             &sep2,
@@ -496,6 +561,32 @@ mod tests {
             capture_ids: ids.iter().map(|id| id.to_string()).collect(),
             bytes,
         }
+    }
+
+    #[test]
+    fn the_live_row_says_what_the_tray_is_holding() {
+        // R3 of `docs/prd/live-companion.md`: the tray is where the person sees
+        // whether the app is watching, so the row carries the state in words
+        // instead of leaving it to an icon that means something else.
+        assert_eq!(live_label(&LiveMark::Off), "Live Context: Off");
+        assert_eq!(live_label(&LiveMark::Paused), "Live Context: Paused");
+        assert_eq!(
+            live_label(&LiveMark::Waiting),
+            "Live Context: Waiting for a Frame"
+        );
+        assert_eq!(
+            live_label(&LiveMark::Watch {
+                app: "Terminal".to_string(),
+                secs: 40
+            }),
+            "Live Context: Terminal — last 40 s",
+            "a holding buffer names the window and the seconds it covers"
+        );
+
+        // Its own id: the trim record and the forget control rewrite their own
+        // lines in place, and a shared id would let one overwrite another.
+        assert_ne!(LIVE_ITEM_ID, TRIM_ITEM_ID);
+        assert_ne!(LIVE_ITEM_ID, FORGET_ITEM_ID);
     }
 
     #[test]
