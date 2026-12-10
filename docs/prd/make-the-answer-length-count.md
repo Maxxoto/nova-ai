@@ -18,6 +18,8 @@ depends: []
   and the sentence beside it) · `shell/src-tauri/src/ask.rs:213`, `:228-235`
   (the params the voice ask sends), `:335` (`finish_ask` owns the app handle) ·
   `shell/src-tauri/src/brain.rs:81-90` (the params the typed ask sends) ·
+  `shell/src-tauri/src/lib.rs:513-532` (the push-to-talk send that builds its
+  own payload) ·
   `src/app/interfaces/sidecar/envelopes.py:62-74` (`AskParams`) ·
   `src/app/interfaces/sidecar/server.py:677-681` (the one sentence that decides
   length, hardcoded) · RFC-0007 §4 (the brain prompt the sidecar builds)
@@ -75,10 +77,12 @@ $ echo $?
 1
 ```
 
-Every other preference in that file has a consumer, so this is the exception and
-not the house style: `read_aloud` gates the read-aloud (`tts.rs:147`), `offline`
-and `pause_captures` are the tray checks, `quota_gb` and `retention_days` become
-the store's policy.
+Every other preference in that file except `default_scope` has a consumer, so
+these two are the exceptions and not the house style: `read_aloud` gates the
+read-aloud (`tts.rs:147`), `offline` and `pause_captures` are the tray checks,
+`quota_gb` and `retention_days` become the store's policy. `default_scope` is
+the other unread control — out of scope below — and the table counts it at zero
+alongside `answer_length`.
 
 ```
 $ for f in read_aloud offline quota_gb answer_length default_scope; do
@@ -92,8 +96,8 @@ answer_length  0
 default_scope  0
 ```
 
-The two places that send a question both build their payload without it —
-`session.ask` carries the question, the capture ids, and at most a selection:
+The three places that send a question all build their payload without it.
+Two go through a params helper:
 
 ```
 $ sed -n '228,235p' shell/src-tauri/src/ask.rs
@@ -117,6 +121,33 @@ pub fn session_ask(
     )
 }
 ```
+
+The third builds its payload inline, skips the helper entirely, and also drops
+the capture scope — the push-to-talk hotkey path in `lib.rs`:
+
+```
+$ grep -rn '"session.ask"' shell/src-tauri/src --include=*.rs
+shell/src-tauri/src/ask.rs:375:            if let Err(e) = brain.send("session.ask", ask_params(&transcript)) {
+shell/src-tauri/src/supervisor.rs:184:    } else if request.method == "session.ask" {
+shell/src-tauri/src/supervisor.rs:205:    let ask_id = sidecar.request("session.ask", &params.to_string()).await;
+shell/src-tauri/src/lib.rs:529:                "session.ask",
+shell/src-tauri/src/brain.rs:87:        "session.ask",
+shell/src-tauri/src/brain.rs:105:            link.send("session.ask", json!({})),
+shell/src-tauri/src/brain.rs:114:        assert!(link.send("session.ask", json!({"transcript": "hi"})).is_ok());
+shell/src-tauri/src/brain.rs:118:        assert_eq!(request.method, "session.ask");
+$ sed -n '526,532p' shell/src-tauri/src/lib.rs
+            use tauri::Manager;
+            let brain = handle.state::<brain::BrainLink>();
+            let _ = brain.send(
+                "session.ask",
+                serde_json::json!({ "transcript": transcript, "capture_ids": [] }),
+            );
+            panel::show(&handle);
+```
+
+(`supervisor.rs` re-emits the method for the sidecar, and the remaining `brain.rs`
+hits are unit tests — the three framing sites are `ask.rs:375`, `brain.rs:87` and
+`lib.rs:529`.)
 
 The brain accepts no such field and writes length into the prompt as one fixed
 adjective:
@@ -170,12 +201,22 @@ Carry the setting end to end and let the length be stated in exactly one place.
 `AskParams` gains `answer_length` (`short` | `normal`, default `short`, an
 unrecognised value reads as `short` so an older shell or a hand-written request
 can never fail an ask). The shell adds it to the params in one pure helper,
-`ask::with_answer_length`, and both send sites — `ask::finish_ask` for the voice
-path and `brain::session_ask` for the typed one — read
-`settings::load(app).answer_length` and pass it. The sidecar appends one length
-line to the system prompt per value, and the base prompt stops asserting
-"concise" so two sentences never disagree about the same thing. The Settings
-caption is corrected to describe what the control does.
+`ask::with_answer_length`, and all three send sites — `ask::finish_ask` for the
+voice ask, the push-to-talk path in `lib.rs` (`run_ptt_transcription`, which
+routes through the helper instead of inline JSON so it stops dropping the
+capture scope), and `brain::session_ask` for the typed one — read
+`settings::load(app).answer_length` and pass it. `brain::session_ask` gains an
+`app: tauri::AppHandle` argument to reach `settings::load` (Tauri injects it,
+so the `invoke("session_ask", …)` contract from the WebView is unchanged), and
+the push-to-talk call site already holds a `handle` to pass. The sidecar appends
+one length line to the system prompt per value, and the base prompt stops
+asserting "concise" so two sentences never disagree about the same thing. That
+system prompt is the sidecar's one `_build_messages`, shared by `mode: "ask"`
+and `mode: "save"` — `mode` is declared in `AskParams` but read by nothing
+(`grep -rn 'params.mode' src/` returns nothing), so the length line is a
+property of the prompt builder, not of a mode; this PRD does not change save
+behaviour, and only the ask path is sent today. The Settings caption is
+corrected to describe what the control does.
 
 | Rejected | Reason |
 | --- | --- |
@@ -189,12 +230,13 @@ caption is corrected to describe what the control does.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell frames a `session.ask`, from either the typed command
-  or the voice ask, the params shall carry the answer length that
-  `settings::load` returned, and a stored value that is neither `short` nor
-  `normal` shall leave as `short` — never as the stored string.
+- [ ] R1 — When the shell frames a `session.ask`, from any of the three send
+  sites (the typed command, the voice ask, and the push-to-talk hotkey path in
+  `lib.rs`), the params shall carry the answer length that `settings::load`
+  returned, and a stored value that is neither `short` nor `normal` shall leave
+  as `short` — never as the stored string.
   - Serves: a stored preference no code reads.
-  - Gate: `cd shell/src-tauri && cargo test --lib answer_length | tail -1 && grep -c 'settings::load' src/ask.rs src/brain.rs` → `test result: ok. 2 passed`, then `src/ask.rs:1` and `src/brain.rs:1`
+  - Gate: `cd shell/src-tauri && cargo test --lib answer_length | tail -1 && grep -q 'answer_length' src/ask.rs && grep -q 'answer_length' src/brain.rs && grep -q 'answer_length' src/lib.rs` → `test result: ok. 2 passed`, then exit 0
 - [ ] R2 — When the brain builds the messages for an ask, the system prompt
   shall state the answer length exactly once: `normal` asks for the answer plus
   the reasons or steps that matter in up to a short paragraph, `short` (the
@@ -222,6 +264,13 @@ also builds it: `pnpm --dir shell/ui build`.
 
 ![The Voice and answers section of Settings with Answer length set to Normal and the corrected help line](docs/evidence/2026-12-10/make-the-answer-length-count/ui-answer-length.png)
 
+The embed uses the repo-root `docs/…` form because the loop's `prd-check`
+(`features.py:92`) only accepts an image path that starts with `docs/`, and R4's
+`Gate:` asserts the same path from the repo root; GitHub's file view resolves a
+relative link from `docs/prd/`, so the image is rendered correctly in the pull
+request body, where the same `docs/evidence/…` path resolves from the root. The
+alternative `../evidence/…` breaks `prd-check`.
+
 The section is `#voice` in the Settings window (`SettingsWindow.tsx:1168`). The
 image shows the Answer length control with `Normal` selected and the help line
 R3 writes, so the review reads the sentence the person reads. Captured from the
@@ -246,6 +295,10 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   placement. This PRD only stops the caption claiming one exists.
 - Per-ask length control in the panel, or a length override stored per session.
 - A hard token budget or server-side truncation of a long answer.
+- The `mode: "save"` path of `AskParams`: it shares the sidecar's one
+  `_build_messages` and no code reads `mode` today (`grep -rn 'params.mode'
+  src/` returns nothing), so the length line reaches it by construction; this
+  PRD neither sends a save ask nor gives it a length of its own.
 - Streaming behaviour, the tool budget, and the prompt's other layers (memory,
   capture block, episodic window) — unchanged.
 
@@ -254,3 +307,8 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
 - 2026-12-10 — PRD written. Found by reading the Settings window against the
   Rust that consumes it: `answer_length` is stored, normalised, and read by
   nothing.
+- 2026-12-10 — Answered `nova-ruoxi`'s review on PR #78: §1 names the third
+  send site (`lib.rs::run_ptt_transcription`) and `default_scope` as the other
+  unread control, R1 covers all three files, §2 names the `AppHandle` that
+  `session_ask` gains plus the `mode: "save"` sharing, and §4 records that the
+  `## Visual` embed keeps the repo-root `docs/…` form `prd-check` requires.
