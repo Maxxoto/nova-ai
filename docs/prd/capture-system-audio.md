@@ -91,10 +91,11 @@ for. The `screencapturekit` crate is the only ScreenCaptureKit binding on crates
   - Serves: "a meeting that silently records one side reads as a complete note".
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_without_the_tap_records_the_microphone_and_says_so` → `1 passed`
   - evidence: docs/evidence/2026-12-10/capture-system-audio/R3.md
-- [ ] R4 — When the meeting stops, the tap shall be stopped and released, so a second meeting
+- [x] R4 — When the meeting stops, the tap shall be stopped and released, so a second meeting
   in the same run is not refused by a stream the first one still holds.
   - Serves: "the second meeting of the day records nothing".
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_a_meeting_releases_the_tap` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R4.md
 - [ ] R5 — The PRD shall show the panel while both sides are heard, and again when the tap is
   refused and only the microphone is.
   - Serves: a review of a visible change nobody can see.

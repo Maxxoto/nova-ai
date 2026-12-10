@@ -57,6 +57,40 @@ pub const DEFAULT_TITLE: &str = "Meeting";
 /// block is 100 ms, and 32 of them is three seconds of slack.
 const QUEUE_BLOCKS: usize = 32;
 
+/// The system-audio tap one meeting holds, if any.
+///
+/// A tap is a live ScreenCaptureKit stream: while it is held, a second one on the
+/// same display is refused, so releasing it is part of the meeting's lifecycle
+/// rather than a tidy-up. Both [`stop`](Self::stop) and `Drop` release it, so no
+/// path — a clean stop, an error after a start, a replaced capture — leaves a
+/// stream running behind the next meeting's back.
+pub struct TapOwner(Option<Box<dyn system_audio::SystemAudioTap>>);
+
+impl TapOwner {
+    fn new(tap: Option<Box<dyn system_audio::SystemAudioTap>>) -> Self {
+        Self(tap)
+    }
+
+    /// Stops and releases the stream. Idempotent: a second stop has nothing left
+    /// to release.
+    pub fn stop(&mut self) {
+        if let Some(tap) = self.0.take() {
+            tap.stop();
+        }
+    }
+
+    /// Whether this meeting is still holding a stream.
+    pub fn holds(&self) -> bool {
+        self.0.is_some()
+    }
+}
+
+impl Drop for TapOwner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// The microphone of one recording meeting.
 ///
 /// Dropping it stops the device and joins the forwarder, so a meeting that ended
@@ -68,7 +102,7 @@ pub struct MeetingCapture {
     /// The system-audio tap this meeting holds, when one opened. It is kept here
     /// so the stream outlives the forwarder and is released by the stop, never by
     /// the drop of a local.
-    tap: Option<Box<dyn system_audio::SystemAudioTap>>,
+    tap: TapOwner,
     /// Whether the meeting is hearing the other side of the call.
     hears_system_audio: bool,
 }
@@ -84,9 +118,7 @@ impl MeetingCapture {
         if let Some(forwarder) = self.forwarder.take() {
             let _ = forwarder.join();
         }
-        if let Some(tap) = self.tap.take() {
-            tap.stop();
-        }
+        self.tap.stop();
     }
 
     /// Whether this meeting hears the other side of the call. A meeting whose tap
@@ -104,9 +136,7 @@ impl Drop for MeetingCapture {
         if let Some(forwarder) = self.forwarder.take() {
             let _ = forwarder.join();
         }
-        if let Some(tap) = self.tap.take() {
-            tap.stop();
-        }
+        self.tap.stop();
     }
 }
 
@@ -215,12 +245,7 @@ pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
 fn open_inputs(
     microphone_rate: u32,
     tap: TapFactory,
-) -> (
-    MeetingAudio,
-    Option<Box<dyn system_audio::SystemAudioTap>>,
-    Receiver<Vec<f32>>,
-    bool,
-) {
+) -> (MeetingAudio, TapOwner, Receiver<Vec<f32>>, bool) {
     let shape = TapShape::meeting();
     let (tap_tx, tap_rx) = sync_channel::<Vec<f32>>(system_audio::QUEUE_BLOCKS);
     let opened = tap(shape, tap_tx);
@@ -232,7 +257,7 @@ fn open_inputs(
         }
     };
     let hears_system_audio = timeline.hears_system_audio();
-    (timeline, opened.ok(), tap_rx, hears_system_audio)
+    (timeline, TapOwner::new(opened.ok()), tap_rx, hears_system_audio)
 }
 
 /// Moves every mixed block to the recorder until the capture is stopped.
@@ -502,7 +527,7 @@ mod tests {
         // instead of claiming both.
         let refused: TapFactory = |_shape, _sink| Err("Screen Recording is not granted".to_string());
         let (mut audio, tap, _call, hears_system_audio) = open_inputs(48_000, refused);
-        assert!(tap.is_none(), "a refused tap holds nothing");
+        assert!(!tap.holds(), "a refused tap holds nothing");
         assert!(!hears_system_audio);
         assert!(!audio.hears_system_audio());
 
@@ -529,8 +554,8 @@ mod tests {
         // A tap that does open says both — the state is the capture's answer,
         // not a constant.
         let opened: TapFactory = |_shape, _sink| Ok(Box::new(SilentTap));
-        let (audio, tap, _call, hears_system_audio) = open_inputs(48_000, opened);
-        assert!(tap.is_some(), "an opened tap is held by the meeting");
+        let (audio, mut tap, _call, hears_system_audio) = open_inputs(48_000, opened);
+        assert!(tap.holds(), "an opened tap is held by the meeting");
         assert!(audio.hears_system_audio());
         let both = MeetingIndicator {
             sources: MeetingSources::from_hears_system_audio(hears_system_audio),
@@ -540,5 +565,59 @@ mod tests {
             meeting_recorder::state_of(&both).sources,
             "Microphone + call audio"
         );
+    }
+
+    #[test]
+    fn stopping_a_meeting_releases_the_tap() {
+        // R4: a tap is a live stream, and a display hosts one at a time. A
+        // meeting that stops without releasing it makes the next meeting deaf.
+        static HELD: AtomicBool = AtomicBool::new(false);
+
+        struct HeldTap;
+
+        impl system_audio::SystemAudioTap for HeldTap {
+            fn stop(self: Box<Self>) {
+                HELD.store(false, Ordering::SeqCst);
+            }
+        }
+
+        let one_at_a_time: TapFactory = |_shape, _sink| {
+            if HELD.swap(true, Ordering::SeqCst) {
+                return Err("a stream is already held".to_string());
+            }
+            Ok(Box::new(HeldTap))
+        };
+
+        let (_, mut tap, _call, hears_system_audio) = open_inputs(48_000, one_at_a_time);
+        assert!(hears_system_audio && tap.holds());
+
+        // A second meeting while the first still holds the stream is refused —
+        // the failure this requirement exists to prevent.
+        let (second_audio, second_tap, _call, second_hears) = open_inputs(48_000, one_at_a_time);
+        assert!(!second_tap.holds());
+        assert!(!second_hears);
+        assert!(!second_audio.hears_system_audio());
+
+        // Releasing the first makes the next start hear the call again, and a
+        // second stop has nothing left to release.
+        tap.stop();
+        assert!(!tap.holds());
+        tap.stop();
+
+        let (_, mut next, _call, next_hears) = open_inputs(48_000, one_at_a_time);
+        assert!(next_hears && next.holds());
+
+        // Dropping the owner is the same teardown: an error path that never
+        // reaches `stop` must not leak the stream either.
+        drop(next);
+        assert!(
+            !HELD.load(Ordering::SeqCst),
+            "dropping the capture must release the stream"
+        );
+
+        let (_, mut again, _call, again_hears) = open_inputs(48_000, one_at_a_time);
+        assert!(again_hears && again.holds(), "a released tap can be re-opened");
+        again.stop();
+        assert!(!HELD.load(Ordering::SeqCst));
     }
 }
