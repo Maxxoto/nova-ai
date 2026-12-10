@@ -68,8 +68,9 @@ focused" serves both.
   · evidence: docs/evidence/2026-12-10/coach-the-game/R1.md
   - Serves: "what just happened on screen" cannot be asked.
   - Gate: `cd shell/src-tauri && cargo test --lib watcher_respects_its_frame_budget` → `1 passed`
-- [ ] R2 — When the nominated window loses focus or is minimised, the watcher
+- [x] R2 — When the nominated window loses focus or is minimised, the watcher
   shall stop capturing and back off, resuming only when it is frontmost again.
+  · evidence: docs/evidence/2026-12-10/coach-the-game/R2.md
   - Serves: a watcher that burns battery on a hidden window.
   - Gate: `cd shell/src-tauri && cargo test --lib watcher_idles_when_the_window_loses_focus` → `1 passed`
 - [ ] R3 — When the user presses the ask hotkey, the question shall be answered
@@ -126,3 +127,7 @@ R4 lands.
 - 2026-12-10 — R1: the frame budget and its drop record
   (`shell/src-tauri/src/watcher.rs`), configured through `Settings::watch`.
   Evidence: `docs/evidence/2026-12-10/coach-the-game/R1.md`.
+- 2026-12-10 — R2: the focus backoff — `Presence` from the window the capture
+  paths already enumerate, `DropReason::Backoff` counted apart from the budget,
+  and a slower poll while the window is not frontmost. Evidence:
+  `docs/evidence/2026-12-10/coach-the-game/R2.md`.
