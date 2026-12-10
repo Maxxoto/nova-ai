@@ -208,3 +208,7 @@ corrects the comment in the same change.
 - 2026-12-10 — R1 implemented: `brief::BriefCard::from_answer` enforces the
   one-greeting/one-line/three-highlight shape and still builds a card on an
   empty day. Evidence: `docs/evidence/2026-12-10/daily-brief/R1.md`.
+- 2026-12-10 — R1 hardened after review: every field crosses the boundary
+  through `one_line`, an unreadable highlight is dropped before the cap, the
+  `DEFAULT_GREETING`/`QUIET_DAY` fallbacks are pinned by the test, and the
+  quiet line reports on yesterday. Evidence: same file, review follow-up.

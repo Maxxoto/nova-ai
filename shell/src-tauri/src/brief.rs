@@ -6,7 +6,9 @@
 //! The brain returns text, and text arrives with whatever the model felt like
 //! producing: paragraphs, a fourth highlight, nothing at all on a thin day.
 //! Shaping it here, at the boundary, means every surface that renders a card
-//! gets the designed one and no renderer has to defend against a model.
+//! gets the designed one and no renderer has to defend against a model: each
+//! of the three fields is reduced to one line, and a highlight with nothing
+//! readable in it is not drawn at all.
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +17,9 @@ pub const MAX_HIGHLIGHTS: usize = 3;
 
 /// What the one line says when yesterday left nothing in the digest. A thin
 /// day is the normal case for a new user, not a failure: the card is still
-/// shown, so this line has to be a sentence rather than an empty string.
-const QUIET_DAY: &str = "Nothing in memory yet — today is a blank page.";
+/// shown, so this line has to be a sentence rather than an empty string. It
+/// reports on yesterday, because that is the day the card is about.
+const QUIET_DAY: &str = "Nothing in memory from yesterday — a quiet day.";
 
 /// The greeting when the model sent none. The card never opens on a blank
 /// line, and the design's companion voice is one word, not an explainer.
@@ -42,17 +45,28 @@ pub struct BriefCard {
 impl BriefCard {
     /// Shapes the brain's answer into the designed card.
     ///
-    /// A greeting or a line that arrived as paragraphs keeps its first
-    /// non-empty line, so a wrapped answer cannot push the card past one
-    /// glance; a fourth highlight is dropped rather than scrolling the card;
-    /// and an answer with nothing in it still produces the card, on the day's
+    /// A greeting, a line, or a highlight that arrived as paragraphs keeps
+    /// its first non-empty line, so a wrapped answer cannot push the card past
+    /// one glance. A highlight with no readable text is dropped instead of
+    /// drawn as a blank row, and only then is the list capped at three, so an
+    /// unreadable highlight does not cost the card one it could have shown.
+    /// An answer with nothing in it still produces the card, on the day's
     /// quiet line, because "nothing happened" is information the user came to
     /// the tray for.
     pub fn from_answer(greeting: &str, line: &str, highlights: Vec<BriefHighlight>) -> Self {
         Self {
             greeting: one_line(greeting).unwrap_or_else(|| DEFAULT_GREETING.to_string()),
             line: one_line(line).unwrap_or_else(|| QUIET_DAY.to_string()),
-            highlights: highlights.into_iter().take(MAX_HIGHLIGHTS).collect(),
+            highlights: highlights
+                .into_iter()
+                .filter_map(|highlight| {
+                    one_line(&highlight.text).map(|text| BriefHighlight {
+                        id: highlight.id,
+                        text,
+                    })
+                })
+                .take(MAX_HIGHLIGHTS)
+                .collect(),
         }
     }
 }
@@ -98,18 +112,28 @@ mod tests {
             "the fourth highlight is dropped"
         );
 
-        // A thin day is the normal case, not the edge: an empty digest still
-        // produces a card with one line of each, never a blank surface.
-        let thin = BriefCard::from_answer("Morning.", "", Vec::new());
-        assert!(!thin.greeting.is_empty(), "a card always greets");
-        assert!(!thin.line.is_empty(), "a card always has its one line");
+        // A thin day is the normal case, not the edge: an answer with nothing
+        // in it at all still produces a card, on the two fallbacks, never a
+        // blank surface.
+        let thin = BriefCard::from_answer("", "", Vec::new());
+        assert_eq!(thin.greeting, DEFAULT_GREETING, "a card always greets");
+        assert_eq!(thin.line, QUIET_DAY, "a card always has its one line");
         assert!(thin.highlights.is_empty());
 
         // The model answers in paragraphs: each field is one line, not many.
         let wrapped = BriefCard::from_answer(
             "Morning.\n\nMaxxoto",
             "You finished the brief.\nThen you slept.",
-            vec![highlight("m1")],
+            vec![
+                BriefHighlight {
+                    id: "m1".to_string(),
+                    text: "wrote brief.rs\n\nand watched it pass".to_string(),
+                },
+                BriefHighlight {
+                    id: "m2".to_string(),
+                    text: "   ".to_string(),
+                },
+            ],
         );
         assert!(
             !wrapped.greeting.contains('\n'),
@@ -118,6 +142,15 @@ mod tests {
         assert!(
             !wrapped.line.contains('\n'),
             "the brief is one line: {wrapped:?}"
+        );
+        assert_eq!(
+            wrapped.highlights.len(),
+            1,
+            "an empty highlight is not drawn: {wrapped:?}"
+        );
+        assert_eq!(
+            wrapped.highlights[0].text, "wrote brief.rs",
+            "a highlight is one line: {wrapped:?}"
         );
     }
 }
