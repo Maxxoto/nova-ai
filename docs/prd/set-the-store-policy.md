@@ -208,7 +208,8 @@ picked.
   - Serves: the opt-in auto-delete window RFC-0003 §4.7 describes has no way to be opted into.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the window"` → `1 passed`
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows a window outside the list"` → `1 passed`
-- [ ] R4 — The PRD shall show the Privacy section after this change.
+- [x] R4 — The PRD shall show the Privacy section after this change.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R4.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-11/set-the-store-policy/ui-store-policy.png` → exit 0
 
@@ -302,3 +303,8 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   renders as a disabled `0 days` that can be replaced but never newly picked.
   `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts` is 8
   passed. R4 stays open.
+- 2026-12-11 — R4 landed: `capture-design-screens.mjs` gains a `store-policy`
+  group that seeds `get_settings` (`quota_gb: 12`, `retention_days: 30`) and
+  `capture_store_stats` through the invoke boundary and shoots `#privacy` in the
+  dawn theme, so the PRD's image shows the row with both controls off their
+  defaults beside the size line. Every requirement is ticked.

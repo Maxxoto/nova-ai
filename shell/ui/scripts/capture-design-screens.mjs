@@ -46,6 +46,14 @@
  *             (`docs/prd/honour-the-default-scope.md`, R6). The row is the
  *             shipping `ContextRow`; the scope comes from the panel's dev-QA
  *             `?scope=` query, because a browser has no screen to capture.
+ *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
+ *             `Keep captures` window both off their defaults, so the two
+ *             controls are legible beside the store's size and the `Delete
+ *             all…` button (`docs/prd/set-the-store-policy.md`, R4). The
+ *             browser has no shell behind the window, so the group seeds
+ *             `get_settings` and `capture_store_stats` through the same invoke
+ *             boundary; the row and its words are the shipping
+ *             `SettingsWindow`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -451,6 +459,67 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
   }
 }
 
+/** Settings → Privacy with the saved cap and `Keep captures` window the row
+ *  must show. In the app the shell answers `get_settings` and
+ *  `capture_store_stats`; in the browser there is no shell, so the group seeds
+ *  those two commands through the same `__TAURI_INTERNALS__.invoke` boundary
+ *  the e2e harness stubs (`shell/ui/e2e/store-policy.spec.ts`). The cap and the
+ *  window are the only supplied values — the sentence R1 extends, the two
+ *  controls and the `Delete all…` button are the shipping `SettingsWindow`.
+ */
+async function openPrivacy(browser, { baseUrl, quotaGb, retentionDays, stats, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ quotaGb, retentionDays, stats }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              quota_gb: quotaGb,
+              retention_days: retentionDays,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "capture_store_stats") return stats;
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { quotaGb, retentionDays, stats },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#privacy");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  /* The store summary is read from the stats the shell answers, so the row is
+     only showing the seeded store once the size line has left its placeholder. */
+  await page.getByText(/across 4210 captures/).waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -672,6 +741,22 @@ const GROUPS = {
    *  window, then the whole screen. `?scope=` is the panel's dev-QA seeding —
    *  in the app the row is filled from the `panel:capture` an unboxed ask
    *  emitted, and a browser has no screen to capture. */
+  /** Settings → Privacy with both store controls off their defaults — a cap
+   *  that is not the 5 GiB default and a finite `Keep captures` window — beside
+   *  the size line R1 extends and the `Delete all…` button that stays
+   *  (`docs/prd/set-the-store-policy.md`, R4), in the dawn theme. */
+  async "store-policy"(browser, baseUrl) {
+    const privacy = await openPrivacy(browser, {
+      baseUrl,
+      quotaGb: 12,
+      retentionDays: 30,
+      stats: { count: 4210, bytes: 3_435_973_837, oldest_ms: null },
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-store-policy.png", png: compose({ top: [privacy] }) }];
+  },
+
   async "default-scope"(browser, baseUrl) {
     const panel = (scope) => ({
       view: "panel",
