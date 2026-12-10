@@ -38,6 +38,7 @@ pub mod stt_language;
 pub mod supervisor;
 pub mod timeline;
 pub mod tts;
+pub mod tts_backend;
 pub mod tts_voice;
 pub mod voice;
 
@@ -112,6 +113,7 @@ pub fn run() {
             models::download_cancel,
             models::stt_select,
             models::stt_delete,
+            tts::tts_save_backend,
             tts::tts_save_voice,
             tts::tts_save_rate,
             tts::tts_kokoro_voices,

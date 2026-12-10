@@ -1,0 +1,243 @@
+//! Which execution provider the voice engine runs on (PRD `kokoro-one-voice`
+//! R3, RFC-0014 §4.2).
+//!
+//! `tts.backend` has two values — `metal` (ONNX Runtime's CoreML execution
+//! provider, the default) and `cpu` (the escape hatch) — and it is resolved
+//! **once**, when the engine loads, into the provider the process will
+//! actually run on. One line says which one: a setting that names a device the
+//! engine did not get is worse than no setting at all, because it makes every
+//! later bug report about the wrong thing.
+
+use kokoro_micro::device::CPU_PROVIDER;
+use kokoro_micro::Device;
+
+/// The provider a load asks for. Two values and no `auto`: RFC-0014 §4.2
+/// rejected a third name for a state the engine already reaches on its own
+/// (`fallback_to_cpu`), and there is one GPU provider on this platform.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TtsBackend {
+    /// ONNX Runtime's CoreML execution provider — the Apple GPU and Neural
+    /// Engine, through the vendored `kokoro-micro`.
+    Metal,
+    /// The CPU path every earlier release shipped, and the escape hatch a
+    /// profile takes when the GPU misbehaves on its machine.
+    Cpu,
+}
+
+impl TtsBackend {
+    /// The name the setting, the log line and the benchmark all use, so one
+    /// word cannot mean two devices in two places.
+    pub fn name(self) -> &'static str {
+        match self {
+            TtsBackend::Metal => "metal",
+            TtsBackend::Cpu => "cpu",
+        }
+    }
+
+    /// The device the vendored engine is asked for. `metal` asks for the GPU
+    /// **by name** (`Device::Gpu`) rather than `Device::Auto`: the request is
+    /// a decision, and a provider that will not come up is reported at load
+    /// instead of being absorbed by an `auto` that quietly runs on the CPU.
+    pub fn device(self) -> Device {
+        match self {
+            TtsBackend::Metal => Device::Gpu,
+            TtsBackend::Cpu => Device::Cpu,
+        }
+    }
+}
+
+/// The default device, and the owner's product decision (RFC-0014 §4.2): the
+/// accelerator is already in the binary, so the profile asks for it unless
+/// someone says otherwise.
+pub const DEFAULT_TTS_BACKEND: TtsBackend = TtsBackend::Metal;
+
+/// The reason a load landed where it did, in words a person reading the log
+/// should not have to work out — the same shape `stt_backend::Decision` uses.
+const REASON_REQUESTED_METAL: &str = "requested metal";
+const REASON_REQUESTED_CPU: &str = "requested cpu";
+const REASON_UNREADABLE: &str = "unrecognised tts.backend, treated as the default";
+const REASON_METAL_UNAVAILABLE: &str = "requested metal, but the provider would not load";
+
+/// A backend and the reason it was chosen, travelling together: the engine is
+/// handed the pair, so the line it logs cannot name a device it is not on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    /// The device the engine will run on.
+    pub backend: TtsBackend,
+    /// Which input decided it: a fixed sentence with no newline in it, so the
+    /// log line stays one line a reader can compare across machines.
+    pub reason: &'static str,
+}
+
+impl Decision {
+    pub fn device(self) -> Device {
+        self.backend.device()
+    }
+
+    /// The single line the engine logs when it loads (RFC-0014 §5): the
+    /// backend the profile asked for, the provider the session actually got,
+    /// and the reason it got it. `provider=` is read back from the engine, not
+    /// repeated from the request, so the line cannot claim a device the
+    /// session is not on.
+    pub fn line(self, provider: &str) -> String {
+        format!(
+            "ruoxi: tts backend={} provider={} reason={}",
+            self.backend.name(),
+            provider,
+            self.reason
+        )
+    }
+
+    /// The decision a load actually carried out.
+    ///
+    /// `metal` is requested by name, so a provider that cannot register comes
+    /// back as an error. This is where that error becomes what the product
+    /// promises: the engine still speaks, on the CPU, and the line says the
+    /// provider would not load. A failed CoreML registration must not cost the
+    /// answer its voice.
+    pub fn landed(self, failure: Option<String>) -> Decision {
+        match failure {
+            None => self,
+            Some(_) => Decision {
+                backend: TtsBackend::Cpu,
+                reason: REASON_METAL_UNAVAILABLE,
+            },
+        }
+    }
+}
+
+/// Resolves the `tts.backend` setting to the device the engine is asked for.
+///
+/// - `metal` asks for the CoreML provider (the default).
+/// - `cpu` is the escape hatch, and is honourable whatever the build has.
+/// - anything else — an empty string from an older profile, a typo, a value a
+///   newer build wrote — reads as [`DEFAULT_TTS_BACKEND`]. `settings::normalize`
+///   rewrites it on the next load, so a typo cannot pin a device, and the
+///   `reason=` half of the line names the substitution instead of hiding it.
+pub fn resolve(requested: &str) -> Decision {
+    match requested {
+        "metal" => Decision {
+            backend: TtsBackend::Metal,
+            reason: REASON_REQUESTED_METAL,
+        },
+        "cpu" => Decision {
+            backend: TtsBackend::Cpu,
+            reason: REASON_REQUESTED_CPU,
+        },
+        _ => Decision {
+            backend: DEFAULT_TTS_BACKEND,
+            reason: REASON_UNREADABLE,
+        },
+    }
+}
+
+/// What to say when the engine moved off the GPU during synthesis.
+///
+/// The vendored engine already rebuilds the session on the CPU and re-speaks
+/// the sentence that failed (`synthesize_with_options` → `fallback_to_cpu`),
+/// so the answer is not lost; what would be lost is the fact that it happened,
+/// and the next bug report would have no cause in it. Returns `None` when
+/// nothing moved, so a caller can log this once per transition, not per
+/// sentence.
+pub fn demotion_line(was: &str, now: &str) -> Option<String> {
+    if was == now || now != CPU_PROVIDER {
+        return None;
+    }
+    Some(format!(
+        "ruoxi: tts fell back to the cpu (was {was}); the sentence is re-spoken there"
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_setting_resolves_to_the_device_it_names() {
+        let metal = resolve("metal");
+        assert_eq!(metal.backend, TtsBackend::Metal);
+        assert_eq!(metal.reason, "requested metal");
+        assert_eq!(
+            metal.device(),
+            kokoro_micro::Device::Gpu,
+            "`metal` asks for the graph on the CoreML execution provider, not for whatever `auto` picks"
+        );
+
+        let cpu = resolve("cpu");
+        assert_eq!(cpu.backend, TtsBackend::Cpu);
+        assert_eq!(cpu.device(), kokoro_micro::Device::Cpu);
+
+        assert_eq!(
+            resolve("gpu").backend,
+            DEFAULT_TTS_BACKEND,
+            "an unreadable value never reaches the engine as a third mode"
+        );
+        assert_eq!(resolve("").backend, DEFAULT_TTS_BACKEND);
+        assert_eq!(DEFAULT_TTS_BACKEND, TtsBackend::Metal);
+    }
+
+    #[test]
+    fn the_load_line_names_the_backend_and_the_provider_it_got() {
+        let line = resolve("metal").line("CoreMLExecutionProvider");
+        assert_eq!(
+            line,
+            "ruoxi: tts backend=metal provider=CoreMLExecutionProvider reason=requested metal"
+        );
+        let line = resolve("cpu").line("CPU");
+        assert_eq!(
+            line,
+            "ruoxi: tts backend=cpu provider=CPU reason=requested cpu"
+        );
+    }
+
+    #[test]
+    fn a_metal_load_that_fails_falls_back_to_the_cpu_and_says_so() {
+        let landed = resolve("metal").landed(Some(
+            "register CoreMLExecutionProvider: no such provider".to_string(),
+        ));
+        assert_eq!(landed.backend, TtsBackend::Cpu);
+        assert_eq!(
+            landed.reason,
+            "requested metal, but the provider would not load"
+        );
+        assert_eq!(landed.device(), kokoro_micro::Device::Cpu);
+        assert_eq!(
+            landed.line("CPU"),
+            "ruoxi: tts backend=cpu provider=CPU \
+             reason=requested metal, but the provider would not load"
+        );
+    }
+
+    /// The half of R3 that lives in the vendored crate: the engine names
+    /// CoreML and accepts `metal` for it, so `Device::Gpu` can mean the
+    /// accelerator this platform has instead of a CUDA provider that is not
+    /// compiled in.
+    #[test]
+    fn the_vendored_engine_names_coreml_and_accepts_metal() {
+        assert_eq!(
+            kokoro_micro::Device::parse("metal").unwrap(),
+            kokoro_micro::Device::Gpu
+        );
+        assert!(
+            kokoro_micro::device::compiled_gpu_providers().contains(&"CoreMLExecutionProvider"),
+            "the `metal` feature must register CoreML, or `Device::Gpu` fails on macOS"
+        );
+    }
+
+    #[test]
+    fn a_mid_inference_demotion_is_reported_once() {
+        assert_eq!(
+            demotion_line("CoreMLExecutionProvider", "CPU"),
+            Some(
+                "ruoxi: tts fell back to the cpu (was CoreMLExecutionProvider); the sentence is re-spoken there"
+                    .to_string()
+            )
+        );
+        assert_eq!(demotion_line("CPU", "CPU"), None);
+        assert_eq!(
+            demotion_line("CPU", "CoreMLExecutionProvider"),
+            None,
+            "a promotion is not a demotion and has nothing to report"
+        );
+    }
+}

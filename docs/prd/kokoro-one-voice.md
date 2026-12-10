@@ -109,7 +109,7 @@ carries requirements with gates.
   - Serves: `Voice not found: Tingting` on every read-aloud.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::normalize` → passes, including `a_system_engine_and_a_macos_voice_are_migrated`
   - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R2.md
-- [ ] R3 — `tts.backend` (`metal` | `cpu`, default `metal`) shall resolve once at
+- [x] R3 — `tts.backend` (`metal` | `cpu`, default `metal`) shall resolve once at
   engine load, `metal` shall run ONNX Runtime's CoreML execution provider through a
   vendored `kokoro-micro`, and the engine shall log one line naming the backend and
   the provider it actually got. A GPU that fails mid-inference shall fall back to
@@ -200,3 +200,8 @@ shipping app once R7 lands.
   English voice, with one log line naming the replacement; `tts_voice::is_kokoro_id`
   is the one place that decides the shape, and a real-but-not-yet-offered id
   (`zf_xiaoni`) survives for R7's catalogue to narrow. Evidence in R2.md.
+- 2026-12-11 — R3 landed: `kokoro-micro` is vendored so its `metal` feature can
+  register ONNX Runtime's CoreML provider, `tts.backend` resolves once at engine
+  load into `Device::Gpu`/`Device::Cpu`, the engine logs
+  `backend= provider= reason=`, a failed `metal` load falls back to the CPU and
+  says why, and the benchmark names the arm it measured. Evidence in R3.md.

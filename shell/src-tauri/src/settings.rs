@@ -114,7 +114,15 @@ fn default_tts() -> TtsSettings {
         voice: String::new(),
         model: String::new(),
         rate: default_tts_rate(),
+        backend: default_tts_backend(),
     }
+}
+
+/// The device a fresh profile speaks on (RFC-0014 §4.2): the one
+/// `tts_backend::DEFAULT_TTS_BACKEND` names, so the settings default and the
+/// engine's default cannot drift apart.
+fn default_tts_backend() -> String {
+    crate::tts_backend::DEFAULT_TTS_BACKEND.name().to_string()
 }
 
 /// Speaking rate multiplier (1.0× = the engine's normal pace).
@@ -187,6 +195,12 @@ pub struct TtsSettings {
     pub model: String,
     #[serde(default = "default_tts_rate")]
     pub rate: f64,
+    /// `tts.backend` (RFC-0014 §5): `metal` or `cpu`, resolved once at engine
+    /// load by `tts_backend::resolve`. Kept as the raw string the way the
+    /// other enums are, so an unreadable value is a typo `normalize` repairs
+    /// rather than a load that cannot deserialize.
+    #[serde(default = "default_tts_backend")]
+    pub backend: String,
 }
 
 /// Non-secret LLM config; the API key lives in the macOS Keychain and is
@@ -295,6 +309,12 @@ impl Settings {
         }
         if !self.tts.rate.is_finite() || !(0.5..=2.0).contains(&self.tts.rate) {
             self.tts.rate = default_tts_rate();
+        }
+        // R3 (kokoro-one-voice): a device this build does not name must never
+        // reach the engine, where it would be read as "the default" while the
+        // profile says something else. Two values, and the typo is rewritten.
+        if !matches!(self.tts.backend.as_str(), "metal" | "cpu") {
+            self.tts.backend = default_tts_backend();
         }
         // R2 (kokoro-one-voice): a profile that still carries a macOS voice
         // name (`Tingting`) would reach Kokoro as `Voice not found` on every
@@ -689,6 +709,10 @@ mod tests {
         );
         assert_eq!(settings.tts.rate, 1.0);
         assert_eq!(
+            settings.tts.backend, "metal",
+            "a profile written before the device setting existed asks for the GPU, the RFC's default"
+        );
+        assert_eq!(
             settings.vault_path, None,
             "a fresh profile has no vault until the person picks one"
         );
@@ -780,6 +804,7 @@ mod tests {
                 voice: "Tingting".to_string(),
                 model: "kokoro-onnx-int8".to_string(),
                 rate: 1.2,
+                backend: "cpu".to_string(),
             },
             llm: LlmSettings {
                 base_url: "https://api.example.com/v1".to_string(),
@@ -888,6 +913,7 @@ mod tests {
             },
             tts: TtsSettings {
                 rate: 9.0,
+                backend: "gpu".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -904,6 +930,10 @@ mod tests {
             "an unreadable backend value falls back to the default, never to a fourth mode"
         );
         assert_eq!(invalid.tts.rate, 1.0);
+        assert_eq!(
+            invalid.tts.backend, "metal",
+            "an unreadable device falls back to the RFC's default, never to a third mode"
+        );
 
         let mut valid = Settings {
             answer_length: "normal".to_string(),
@@ -917,6 +947,7 @@ mod tests {
             },
             tts: TtsSettings {
                 rate: 1.4,
+                backend: "cpu".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -932,6 +963,10 @@ mod tests {
             "a forced CPU path survives normalize — it is a choice, not a typo"
         );
         assert_eq!(valid.tts.rate, 1.4);
+        assert_eq!(
+            valid.tts.backend, "cpu",
+            "the CPU escape hatch survives normalize — it is a choice, not a typo"
+        );
 
         // A dragged position is a first-class placement: normalize must keep
         // it (and its coordinates) verbatim.

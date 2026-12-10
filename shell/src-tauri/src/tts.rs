@@ -14,6 +14,28 @@ pub fn tts_save_rate(app: tauri::AppHandle, rate: f64) -> Result<(), String> {
     crate::settings::save(&app, &current)
 }
 
+/// Writes `tts.backend` and moves the already-loaded engine to it, so the
+/// device is reversible without a rebuild or a restart (RFC-0014 §4.5, §5).
+#[tauri::command]
+pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<(), String> {
+    if !matches!(backend.as_str(), "metal" | "cpu") {
+        return Err(format!("unknown backend: {backend}"));
+    }
+    let mut current = crate::settings::load(&app);
+    current.tts.backend = backend;
+    crate::settings::save(&app, &current)?;
+    let decision = crate::tts_backend::resolve(&current.tts.backend);
+    if let Some(engine) = KOKORO.get() {
+        engine.reload_on_device(decision.device())?;
+        let provider = engine.backend().provider;
+        eprintln!("{}", decision.line(&provider));
+        if let Ok(mut slot) = LOADED_PROVIDER.lock() {
+            *slot = Some(provider);
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn tts_save_voice(app: tauri::AppHandle, voice: String) -> Result<(), String> {
     let mut current = crate::settings::load(&app);
@@ -22,6 +44,11 @@ pub fn tts_save_voice(app: tauri::AppHandle, voice: String) -> Result<(), String
 }
 
 static KOKORO: tokio::sync::OnceCell<kokoro_micro::TtsEngine> = tokio::sync::OnceCell::const_new();
+
+/// The provider the load line named (RFC-0014 §5). Read back before/after each
+/// synthesis so a demotion the engine performs on its own is reported once,
+/// instead of leaving the load line claiming a device the session left.
+static LOADED_PROVIDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 
 /// The sink of the speech that is playing. Dropping it closes its stream, and
 /// that is what silences playback — with one engine there is one interruption
@@ -119,14 +146,40 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
     if !model_path.is_file() || !voices_path.is_file() {
         return Err("Kokoro not downloaded — Settings → Voice output".to_string());
     }
+    // R3 (kokoro-one-voice): the device is a setting, resolved here and asked
+    // for by name. `metal` requests CoreML explicitly rather than leaving the
+    // choice to the engine's `auto`, which this crate resolves to the CPU.
+    let decision = crate::tts_backend::resolve(&settings.tts.backend);
     let started = std::time::Instant::now();
     let engine = KOKORO
         .get_or_try_init(|| async {
-            kokoro_micro::TtsEngine::with_paths(
-                model_path.to_str().unwrap_or_default(),
-                voices_path.to_str().unwrap_or_default(),
-            )
-            .await
+            let model = model_path.to_str().unwrap_or_default();
+            let voices = voices_path.to_str().unwrap_or_default();
+            let (engine, landed) =
+                match kokoro_micro::TtsEngine::on_device(model, voices, decision.device()).await {
+                    Ok(engine) => (engine, decision),
+                    Err(e) => {
+                        // A GPU asked for by name fails loudly, which is what
+                        // makes `backend=metal` mean something. It must not
+                        // cost the answer its voice: say why, then load the
+                        // CPU path and let the line name what actually ran.
+                        let landed = decision.landed(Some(e.clone()));
+                        if landed.backend == decision.backend {
+                            return Err(e);
+                        }
+                        eprintln!("ruoxi: tts device: {e}");
+                        let engine =
+                            kokoro_micro::TtsEngine::on_device(model, voices, landed.device())
+                                .await?;
+                        (engine, landed)
+                    }
+                };
+            let provider = engine.backend().provider;
+            eprintln!("{}", landed.line(&provider));
+            if let Ok(mut slot) = LOADED_PROVIDER.lock() {
+                *slot = Some(provider);
+            }
+            Ok(engine)
         })
         .await;
     if started.elapsed().as_millis() > 0 {
@@ -137,6 +190,24 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
         );
     }
     engine
+}
+
+/// Reports the engine's provider moving off the GPU, once per transition
+/// (R3: "a GPU that fails mid-inference shall fall back to the CPU and say
+/// so"). The vendored engine rebuilds the session on the CPU and re-speaks the
+/// failed sentence inside `synthesize_with_options`; this reads that state
+/// back, so the next bug report carries a cause.
+fn report_backend(engine: &kokoro_micro::TtsEngine) {
+    let now = engine.backend().provider;
+    let mut slot = match LOADED_PROVIDER.lock() {
+        Ok(slot) => slot,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    let was = slot.clone().unwrap_or_else(|| now.clone());
+    if let Some(line) = crate::tts_backend::demotion_line(&was, &now) {
+        eprintln!("{line}");
+    }
+    *slot = Some(now);
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -284,6 +355,9 @@ fn speak_kokoro_chunked(
             1.0,
             None,
         );
+        // The engine demotes itself to the CPU when a GPU inference fails and
+        // re-speaks the sentence there; this is where that stops being silent.
+        report_backend(engine);
         let samples = match synthesized {
             Ok(samples) if !samples.is_empty() => samples,
             _ => continue,
