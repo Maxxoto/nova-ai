@@ -214,7 +214,7 @@ fn transcribe_with_settings(
     samples: &[f32],
     stt: &settings::SttSettings,
 ) -> Result<String, String> {
-    let decision = crate::stt_backend::decide_for_engine(&stt.backend);
+    let decision = crate::stt_backend::decide_for_engine_with_flash(&stt.backend, &stt.flash_attn);
     transcribe_with_backend(path, samples, decision, stt.language())
 }
 
@@ -335,10 +335,11 @@ pub fn transcribe_with_backend(
     decision: crate::stt_backend::Decision,
     language: crate::stt_language::SttLanguage,
 ) -> Result<String, String> {
-    // The shipping path is flash attention off: RFC-0013 is a proposal to
-    // change that, and until it is accepted and measured the parameter stays
-    // false here so the app keeps the graph it has always decoded with.
-    transcribe_with_flash_attn(path, samples, decision, false, language)
+    // Both halves of the graph come from the decision: the backend above it
+    // and, since RFC-0013 §9 R6, `stt_flash_attn` too. A profile that says
+    // nothing gets `RECORDED_FLASH_ATTN`, which is what every profile decoded
+    // with before the setting existed.
+    transcribe_with_flash_attn(path, samples, decision, decision.flash_attn, language)
 }
 
 /// The same pass with whisper.cpp's flash attention chosen explicitly
@@ -642,6 +643,70 @@ mod tests {
             stderr.contains("flash-child-failed:"),
             "the request reached the parakeet loader instead of the whisper one: {stderr:?}"
         );
+    }
+
+    /// RFC-0013 §9 R5 and R6: `stt_flash_attn` is a profile's choice, it
+    /// reaches whisper's `flash_attn` parameter, and it is named on the same
+    /// line as the backend. Proven like the backend line above: a child sets
+    /// the setting, prints, then fails at the load, so the assertion reads the
+    /// stream ggml writes to. The backend is pinned to `blas` so the test says
+    /// the same thing in a build with the `metal` feature and without it —
+    /// whisper builds the flash graph on both (RFC-0013 §4.3, voice.rs params).
+    #[test]
+    fn the_profile_chooses_the_flash_half_of_the_graph() {
+        use crate::settings::Settings;
+
+        const CHILD: &str = "RUOXI_STT_FLASH_SETTING";
+        const CHILD_OF: &str = "RUOXI_STT_FLASH_SETTING_CHILD_OF";
+
+        if std::env::var_os(CHILD_OF).is_some() {
+            let setting = std::env::var(CHILD).expect("the child carries the setting it runs");
+            let stt = crate::settings::SttSettings {
+                backend: "blas".to_string(),
+                flash_attn: setting,
+                ..Settings::default().stt
+            };
+            match transcribe_with_settings(
+                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                &[0.0, 0.1, 0.0, -0.1],
+                &stt,
+            ) {
+                Ok(text) => panic!("a missing model produced a transcript: {text:?}"),
+                Err(err) => eprintln!("engine-load-failed: {err}"),
+            }
+            return;
+        }
+
+        // `auto` is the recorded constant: off, today's graph. A profile that
+        // says nothing decodes exactly what every profile decoded before the
+        // setting existed.
+        let recorded = if crate::stt_backend::RECORDED_FLASH_ATTN {
+            "on"
+        } else {
+            "off"
+        };
+        for (setting, logged) in [("on", "on"), ("off", "off"), ("auto", recorded)] {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "voice::tests::the_profile_chooses_the_flash_half_of_the_graph",
+                    "--nocapture",
+                ])
+                .env(CHILD, setting)
+                .env(CHILD_OF, "1")
+                .output()
+                .expect("re-run this test to read the graph the engine was handed");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let expected = format!("backend=blas flash={logged}");
+            assert!(
+                stderr.contains(&expected),
+                "the setting {setting:?} must reach the engine line as {expected:?}: {stderr:?}"
+            );
+            assert!(
+                stderr.contains("engine-load-failed:"),
+                "the request reached the loader instead of stopping at the profile: {stderr:?}"
+            );
+        }
     }
 
     /// R2: the language every utterance was transcribed in came from the
