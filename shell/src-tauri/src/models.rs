@@ -112,6 +112,17 @@ pub const CATALOG: &[SttModel] = &[
         note: "quality option; larger RAM envelope",
     },
     SttModel {
+        id: "whisper-large-v3-turbo-q5",
+        kind: ModelKind::Stt,
+        family: ModelFamily::Whisper,
+        name: "Whisper Large v3 Turbo",
+        file: "ggml-large-v3-turbo-q5_0.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin",
+        size_bytes: 574_041_195,
+        zh: "good",
+        note: "largest multilingual model here; 574 MB download",
+    },
+    SttModel {
         id: "parakeet-tdt-0.6b",
         kind: ModelKind::Stt,
         family: ModelFamily::Parakeet,

@@ -82,11 +82,12 @@ instead of a shrug, and the row states its cost before the download starts.
 
 ## 3. Requirements
 
-- [ ] R1 — The catalogue shall carry a fourth speech-to-text row whose id is
+- [x] R1 — The catalogue shall carry a fourth speech-to-text row whose id is
   `whisper-large-v3-turbo-q5`, whose file is `ggml-large-v3-turbo-q5_0.bin`, whose
   size is `574_041_195`, and which reports the languages `auto`, `en` and `id`.
   - Serves: the ceiling in §1 that no row can raise.
   - Gate: `cd shell/src-tauri && cargo test --lib catalog_carries_the_large_turbo_row -- --exact` → `1 passed`
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R1.md
 - [ ] R2 — When the Models screen lists speech models, the new row shall state its
   download size and its measured resident cost, and shall not be marked selected
   while the setting is empty.
@@ -151,3 +152,4 @@ proposal.
 ## 6. History
 
 - 2026-12-10 — PRD written.
+- 2026-12-11 — R1 landed: the fourth catalogue row is in `models.rs`, and its test lives at the crate root because the gate's `-- --exact` matches the full `module::name` path that a `models::tests` test carries.

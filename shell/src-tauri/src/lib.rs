@@ -537,3 +537,26 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
         Err(e) => eprintln!("ruoxi: transcription: {e}"),
     }
 }
+
+/// R1 (`offer-whisper-large-v3-turbo`): the catalogue carries a fourth
+/// speech-to-text row — the largest multilingual one — so an Indonesian or
+/// mixed meeting is not transcribed by Small for want of anything better to
+/// pick. The row names the published ggml file and its real byte count, and it
+/// serves what a Whisper model serves: detection, English, Indonesian.
+///
+/// It sits at the crate root rather than in `models::tests` because the PRD's
+/// gate filters with `-- --exact`, and libtest matches the whole
+/// `module::name` path under `--exact`: the bare name only selects a test the
+/// crate root owns. The assertion is the requirement; its address is the gate.
+#[cfg(test)]
+#[test]
+fn catalog_carries_the_large_turbo_row() {
+    use crate::models::{catalog_entry, ModelFamily, ModelKind};
+    let row = catalog_entry("whisper-large-v3-turbo-q5")
+        .expect("the large-v3-turbo row is in the catalogue");
+    assert_eq!(row.kind, ModelKind::Stt);
+    assert_eq!(row.family, ModelFamily::Whisper);
+    assert_eq!(row.file, "ggml-large-v3-turbo-q5_0.bin");
+    assert_eq!(row.size_bytes, 574_041_195);
+    assert_eq!(row.info(false, false).languages, vec!["auto", "en", "id"]);
+}
