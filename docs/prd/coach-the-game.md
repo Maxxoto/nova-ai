@@ -88,9 +88,9 @@ focused" serves both.
   the default browser, and only `http(s)` URLs shall be openable. · evidence: docs/evidence/2026-12-10/coach-the-game/R5.md
   - Serves: a walkthrough the user cannot reach without leaving the game.
   - Gate: `cd shell/src-tauri && cargo test --lib guide_link_opens_only_http_urls` → `1 passed`
-- [ ] R6 — While watching, a tray mark and a stop control shall be visible;
+- [x] R6 — While watching, a tray mark and a stop control shall be visible;
   stopping shall release the stream and drop the buffer, and nothing shall be
-  written to the capture store unless the user saves it.
+  written to the capture store unless the user saves it. · evidence: docs/evidence/2026-12-10/coach-the-game/R6.md
   - Serves: an invisible watcher is a spy.
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_the_watch_drops_the_buffer` → `1 passed`
 - [ ] R7 — The PRD shall show the HUD over a watched window.
@@ -141,3 +141,8 @@ R4 lands.
   `WatchSettings`, a `Delivery` value the render path reads instead of deciding
   again, and the mode carried from settings into the running watch. Evidence:
   `docs/evidence/2026-12-10/coach-the-game/R4.md`.
+- 2026-12-10 — R6: watching is visible and stoppable — a tray mark naming the
+  watched window and its frame count, a live stop control beside it, and a
+  `Watcher::stop` that releases the capture path and drops the buffer without a
+  single write to the capture store. Evidence:
+  `docs/evidence/2026-12-10/coach-the-game/R6.md`.

@@ -31,6 +31,16 @@ pub const TRIM_ITEM_ID: &str = "last_trim";
 /// let a trim overwrite a live control with a report.
 pub const FORGET_ITEM_ID: &str = "forget_today";
 
+/// The id of R6's watch mark: the row naming the window being watched. A
+/// record, never a control — pressing it has nothing to do — and it is rewritten
+/// in place by [`note_watch`] on every tick.
+pub const WATCH_ITEM_ID: &str = "watching";
+
+/// The id of R6's stop control. Its own id, never the mark's: the mark is a
+/// record an accident can read, and the stop is the click that releases the
+/// watch, so the two cannot share a line.
+pub const STOP_WATCH_ITEM_ID: &str = "stop_watch";
+
 /// The installed last-trim item, kept so [`note_trim`] can rewrite its words
 /// without rebuilding the menu. The item's own text is the record — there is no
 /// second copy of the state to keep in step, and nothing to persist.
@@ -39,6 +49,15 @@ static LAST_TRIM_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::On
 /// The installed forget-today item, kept so [`refresh_forget_line`] can rewrite
 /// its words and its enabled state as the day fills without rebuilding the menu.
 static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The installed watch mark, kept so a tick can rewrite the row without
+/// rebuilding the menu; its text is the state, like every other record here.
+static WATCH_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The installed stop control. Its enabled state is the only thing 
+/// [`note_watch`] changes: the words are the control's name, and a live stop is
+/// the whole state a click needs.
+static STOP_WATCH_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 
 /// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
 /// Kept free of Tauri so the words are testable on their own.
@@ -296,6 +315,32 @@ pub fn refresh_forget_line(app: &tauri::AppHandle) {
     });
 }
 
+/// Rewrites the tray's watch mark and its stop control from the live watch
+/// (R6 of `docs/prd/coach-the-game.md`): the row names the window and what the
+/// buffer holds, and the stop is live only while there is a watch to stop.
+///
+/// Called on every tick — the count and the backing-off note are only as true
+/// as the last tick — and on start and stop, so the menu cannot show a watch that
+/// was released. Applied on the main thread like [`note_trim`]; a failure is
+/// logged and the previous words stay rather than the row going blank.
+pub fn note_watch(app: &tauri::AppHandle, mark: &crate::watcher::WatchMark) {
+    let label = mark.label();
+    let can_stop = mark.can_stop();
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        if let Some(item) = WATCH_ITEM.get() {
+            if let Err(e) = item.set_text(label) {
+                eprintln!("ruoxi: watch mark failed: {e}");
+            }
+        }
+        if let Some(item) = STOP_WATCH_ITEM.get() {
+            if let Err(e) = item.set_enabled(can_stop) {
+                eprintln!("ruoxi: stop control failed: {e}");
+            }
+        }
+    });
+}
+
 fn send_intent(
     intents: &Option<std::sync::mpsc::Sender<hotkeys::CaptureIntent>>,
     intent: hotkeys::CaptureIntent,
@@ -342,6 +387,35 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    // R6 of `docs/prd/coach-the-game.md`: the watch's three lines. The start
+    // control nominates the frontmost window — the same window a one-shot
+    // capture takes — the mark is a disabled record the ticker rewrites, and the
+    // stop installs dead, because nothing is being watched at launch.
+    let watch_frontmost = MenuItem::with_id(
+        app,
+        "watch_frontmost",
+        "Watch the Frontmost Window",
+        true,
+        None::<&str>,
+    )?;
+    let watching = MenuItem::with_id(
+        app,
+        WATCH_ITEM_ID,
+        crate::watcher::WatchMark::default().label(),
+        false,
+        None::<&str>,
+    )?;
+    let stop_watch = MenuItem::with_id(
+        app,
+        STOP_WATCH_ITEM_ID,
+        "Stop Watching",
+        false,
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so a watch that starts while the app
+    // is still starting has rows to write to.
+    let _ = WATCH_ITEM.set(watching.clone());
+    let _ = STOP_WATCH_ITEM.set(stop_watch.clone());
     // RFC-0003:133's notice: a disabled line installed with the empty report,
     // rewritten in place by `note_trim`. Disabled because it is a record, not a
     // control — there is nothing for a click on it to do.
@@ -383,6 +457,9 @@ pub fn install(
             &capture_region,
             &capture_window,
             &capture_fullscreen,
+            &watch_frontmost,
+            &watching,
+            &stop_watch,
             &last_trim,
             &forget_today,
             &sep1,
@@ -413,6 +490,35 @@ pub fn install(
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),
+            // R6: one window at a time, started from the window the person is
+            // already looking at — a nomination that costs no drag.
+            "watch_frontmost" => {
+                if crate::coach::watch_frontmost(app) {
+                    say(app, "Ruoxi — watching the frontmost window");
+                } else {
+                    say(app, "Ruoxi — no window to watch");
+                }
+            }
+            // R6's stop: the stream is released and the buffer dropped, so the
+            // report is a count of frames that no longer exist — never a save.
+            STOP_WATCH_ITEM_ID => match crate::coach::stop(app) {
+                Some(stopped) => {
+                    let noun = if stopped.frames_dropped == 1 {
+                        "frame"
+                    } else {
+                        "frames"
+                    };
+                    say(
+                        app,
+                        &format!(
+                            "Ruoxi — stopped watching {} · {} {noun} dropped",
+                            stopped.target.label(),
+                            stopped.frames_dropped
+                        ),
+                    );
+                }
+                None => say(app, "Ruoxi — nothing was being watched"),
+            },
             "show_settings" => crate::settings::show(app),
             "open_timeline" => crate::timeline::show(app),
             "pause_captures" => {

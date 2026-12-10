@@ -11,6 +11,7 @@ pub mod ask;
 pub mod brain;
 pub mod capture;
 pub mod capture_store;
+pub mod coach;
 pub mod memory;
 pub mod displays;
 pub mod guide;
