@@ -109,11 +109,12 @@ PRD's, and this PRD does not change the engine.
   - Serves: the ceiling in §1 that no row can raise.
   - Gate: `cd shell/src-tauri && cargo test --lib catalog_carries_the_large_turbo_row -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R1.md
-- [ ] R2 — When the Models screen lists speech models, the new row shall state its
+- [x] R2 — When the Models screen lists speech models, the new row shall state its
   download size and its measured resident cost, and shall not be marked selected
   while the setting is empty.
   - Serves: a person choosing a 574 MB model without being told what it costs.
   - Gate: `cd shell/src-tauri && cargo test --lib large_turbo_row_states_its_cost -- --exact` → `1 passed`
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R2.md
 - [ ] R3 — While the `stt.model` setting is empty, `resolve_model_path` shall still
   resolve `whisper-base-q5`, so adding the row cannot move the default.
   - Serves: a default that changed because a row was added, not because anyone decided it.
@@ -176,3 +177,4 @@ proposal.
 - 2026-12-10 — PRD written.
 - 2026-12-11 — R1 landed: the fourth catalogue row is in `models.rs`, and its test lives at the crate root because the gate's `-- --exact` matches the full `module::name` path that a `models::tests` test carries.
 - 2026-12-11 — R5 landed: `base`, `small` and the new row measured with `examples/stt_bench.rs` over five passes each on the reference Mac (M4, 16 GB, macOS 26.0.1), CPU/BLAS release build. Resident stays inside §4.7 (101.5 MB at end for the large row); the large row does not meet §4.6's latency on the CPU path — RTF p50 2.184, 7031 ms for a 3.219 s clip — and `small` misses the same p50 at 1435 ms. A first attempt under a competing speech bench measured 4.2× slower and is recorded as superseded in the evidence.
+- 2026-12-11 — R2 landed: the row carries `resident_mb` (measured 101.5 MB, R5's figure), the screen receives it and the speech-model list states it beside the download size; `row_selected` makes an empty `stt.model` tick no row, so adding the row cannot move the default by looking chosen.

@@ -579,3 +579,32 @@ fn catalog_carries_the_large_turbo_row() {
     assert_eq!(row.size_bytes, 574_041_195);
     assert_eq!(row.info(false, false).languages, vec!["auto", "en", "id"]);
 }
+
+/// R2 (`offer-whisper-large-v3-turbo`): the row adds a 574 MB download to a
+/// list whose other rows are 60–190 MB, and on this engine it costs ~102 MB of
+/// RAM and ~7 s per 3.2 s clip. A row that does not say that is a trap: the
+/// price is discovered after the download, in a slow transcript. The row
+/// therefore carries the download size and the resident bytes R5 measured,
+/// and an empty `stt.model` still marks nothing as selected — the base model
+/// is applied when a recording resolves a file, not by ticking a row.
+///
+/// Read through the serialized row because that is what the screen receives:
+/// a value the JSON does not carry is a value the screen cannot state.
+#[cfg(test)]
+#[test]
+fn large_turbo_row_states_its_cost() {
+    use crate::models::{catalog_entry, row_selected};
+    let entry = catalog_entry("whisper-large-v3-turbo-q5")
+        .expect("the large-v3-turbo row is in the catalogue");
+    let json = serde_json::to_value(entry.info(false, row_selected("", entry.id)))
+        .expect("a catalog row serialises for the screen");
+    assert_eq!(json["size_bytes"], 574_041_195, "the row states its download");
+    assert_eq!(
+        json["resident_mb"], 101.5,
+        "the row states the resident cost R5 measured"
+    );
+    assert_eq!(
+        json["selected"], false,
+        "an empty setting marks no row selected"
+    );
+}

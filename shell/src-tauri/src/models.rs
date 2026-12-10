@@ -53,6 +53,11 @@ pub struct SttModel {
     pub size_bytes: u64,
     pub zh: &'static str,
     pub note: &'static str,
+    /// The resident MiB this row was measured to hold with the model loaded,
+    /// as `examples/stt_bench.rs` reports it (RSS at the end of a pass). It is
+    /// `None` where nobody measured it: a row states the cost it has evidence
+    /// for, never an estimate (PRD `offer-whisper-large-v3-turbo` R2/R5).
+    pub resident_mb: Option<f64>,
 }
 
 impl SttModel {
@@ -75,6 +80,7 @@ impl SttModel {
             name: self.name.to_string(),
             file: self.file.to_string(),
             size_bytes: self.size_bytes,
+            resident_mb: self.resident_mb,
             zh: self.zh.to_string(),
             note: self.note.to_string(),
             languages: self
@@ -99,6 +105,7 @@ pub const CATALOG: &[SttModel] = &[
         size_bytes: 59_707_625,
         zh: "marginal",
         note: "RFC-0004 default for M1 bring-up",
+        resident_mb: None,
     },
     SttModel {
         id: "whisper-small-q5",
@@ -110,6 +117,7 @@ pub const CATALOG: &[SttModel] = &[
         size_bytes: 190_085_487,
         zh: "decent",
         note: "quality option; larger RAM envelope",
+        resident_mb: None,
     },
     SttModel {
         id: "whisper-large-v3-turbo-q5",
@@ -121,6 +129,12 @@ pub const CATALOG: &[SttModel] = &[
         size_bytes: 574_041_195,
         zh: "good",
         note: "largest multilingual model here; 574 MB download",
+        // Measured on the reference Mac by `examples/stt_bench.rs --runs 5`:
+        // RSS at the end of the pass, 101.5 MB. It is the only row whose cost
+        // is stated because it is the only row that leaves the RFC-0004 §4.7
+        // envelope by 3.8×, and the only one a person must be warned about
+        // before a 574 MB download (`docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md`).
+        resident_mb: Some(101.5),
     },
     SttModel {
         id: "parakeet-tdt-0.6b",
@@ -132,6 +146,7 @@ pub const CATALOG: &[SttModel] = &[
         size_bytes: 427_494_308,
         zh: "none",
         note: "fast English STT (whisper.cpp libparakeet); no Chinese",
+        resident_mb: None,
     },
 ];
 
@@ -149,6 +164,7 @@ pub const TTS_CATALOG: &[SttModel] = &[
         size_bytes: 325_532_387,
         zh: "8 zh voices (v1.0)",
         note: "neural TTS, RFC-0005 primary engine; engine-compatible export (tokens input)",
+        resident_mb: None,
     },
     SttModel {
         id: "kokoro-voices",
@@ -160,6 +176,7 @@ pub const TTS_CATALOG: &[SttModel] = &[
         size_bytes: 28_214_398,
         zh: "54 voices",
         note: "required by the Kokoro model",
+        resident_mb: None,
     },
 ];
 
@@ -171,6 +188,10 @@ pub struct SttModelInfo {
     pub name: String,
     pub file: String,
     pub size_bytes: u64,
+    /// The measured resident MiB with the model loaded (`SttModel::resident_mb`),
+    /// so the list can state what a row costs before its download starts.
+    #[serde(default)]
+    pub resident_mb: Option<f64>,
     pub zh: String,
     pub note: String,
     /// The `stt_language` names this model serves (`auto`, `en`, `id`). A row
@@ -363,6 +384,16 @@ pub fn tts_model_catalog(app: tauri::AppHandle) -> Result<Vec<SttModelInfo>, Str
     catalog_list(&app, TTS_CATALOG, &settings::load(&app).tts.model)
 }
 
+/// Whether a catalog row is the selected one, given the saved setting.
+///
+/// An empty setting selects nothing: the default (`whisper-base-q5`) is applied
+/// when a recording resolves its file (`voice::resolve_model_path`), not by
+/// ticking a row. So adding a row cannot make it look chosen before anyone
+/// chose it (PRD `offer-whisper-large-v3-turbo` R2).
+pub fn row_selected(setting: &str, id: &str) -> bool {
+    !setting.is_empty() && setting == id
+}
+
 fn catalog_list(
     app: &tauri::AppHandle,
     catalog: &'static [SttModel],
@@ -371,7 +402,7 @@ fn catalog_list(
     let dir = models_dir(app)?;
     Ok(catalog
         .iter()
-        .map(|m| m.info(dir.join(m.file).is_file(), selected == m.id))
+        .map(|m| m.info(dir.join(m.file).is_file(), row_selected(selected, m.id)))
         .collect())
 }
 
