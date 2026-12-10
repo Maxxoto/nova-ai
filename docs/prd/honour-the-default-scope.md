@@ -81,6 +81,16 @@ running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 235 filtered out; finished in 0.00s
 ```
 
+The 235 are the whole suite, not 235 tests of this field: `cargo test --lib` runs all 235,
+234 pass and one is `#[ignore = "needs a real display"]` (`capture.rs:450`), which is why the
+repository gate prints `rust: 234 passed` — the same count, not a second command:
+
+```
+$ cd shell/src-tauri && cargo test --lib
+running 235 tests
+test result: ok. 234 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.37s
+```
+
 The path the control's help line names sends an ask with no capture at all:
 
 ```
@@ -121,16 +131,43 @@ reason (`:301-307`). This is that PRD.
 An unboxed ask captures the scope the switch names, once there is a question to attach it to.
 `run_ptt_transcription` already holds the transcript when it builds the payload; before it
 sends, it asks a pure planner in `ask.rs` — `unboxed_capture(settings: &Settings, held: bool)`
-— for a plan: `None` when a capture is already held (that capture is the context) or no scope
-is set, and otherwise `Scope::Window` for `"window"` and `Scope::Fullscreen` for
-`"fullscreen"`. A planned scope runs through the two functions the capture hotkeys use,
+— for a plan: `None` when a capture is already held (that capture is the context), and
+otherwise `Scope::Window` for `"window"` and `Scope::Fullscreen` for `"fullscreen"`. Those two
+are the only values the planner can see: `settings::load` normalises every other string to the
+default on the way in (`settings.rs:273-275`), so there is no third, unscoped branch to plan.
+
+A planned scope runs through the two functions the capture hotkeys use,
 `capture::capture_window(std::process::id())` and
 `capture::capture_fullscreen(settings.fullscreen_display_id)`, inserts through the store the
 worker uses (`set_policy(settings.retention_policy())` then `insert`), and publishes the record
 with `emit_capture` (`lib.rs:497`) — so the panel's `ContextRow` names the scope and its pixel
 size, `ask::current_capture()` holds it, and the send carries `vec![record.capture_id]`. The
-planner is pure and takes the loaded `Settings`, so every rule above is a unit test and the
-value is read at ask time rather than at startup.
+planner is pure and takes the loaded `Settings`, so every mapping above is a unit test.
+
+The side-effecting half is one function whose two edges are injected, so R2 and R5 are honest
+unit tests instead of tests that pass because a headless machine refuses every grab — the
+`fullscreen_capture_runs` test that needs a real display stays the only `#[ignore]`d one
+(`capture.rs:450`):
+
+```rust
+// ask.rs — the only caller is run_ptt_transcription (lib.rs:515).
+pub fn take_unboxed_capture(
+    settings: &Settings,
+    source: &dyn Fn(Scope) -> Result<Captured, CaptureError>,
+    store: &CaptureStore,
+) -> Option<CaptureRecord>
+```
+
+`source` is the pair of `capture::capture_window` / `capture::capture_fullscreen` calls above,
+`store` is the app-data store at the call site and a `CaptureStore::open` on a temp directory
+in the test, and a refused grab returns `None` instead of the error. R2 drives a source that
+returns a `Captured` built around the bytes of a small PNG, R5 drives one that returns `Err`,
+and neither needs a screen, a permission grant or a Tauri app handle.
+
+`run_ptt_transcription` is the only place that wires the real source and the real store. It
+calls `settings::load(&handle)` (`settings.rs:392`) inside the `Ok(transcript)` arm — after the
+transcript is non-empty, immediately before planning — so the scope saved in Settings applies
+to this ask and not to a snapshot taken at startup.
 
 The failures stay honest. The capture is taken after a non-empty transcript, never at key-down,
 so "no speech detected" writes nothing. A refused capture — no Screen Recording grant, no
@@ -162,7 +199,10 @@ dedupe means asking twice about the same window does not write a second row.
 - [ ] R2 — When the transcript is non-empty and the plan is a scope, the shell shall take that
   capture through the same functions the capture hotkeys use, insert it in the capture store
   under the settings' retention policy, and make it the ask's capture, so `panel:capture`
-  carries the record and `session.ask` carries exactly its id in `capture_ids`.
+  carries the record and `session.ask` carries exactly its id in `capture_ids`; the capture
+  source and the store are arguments of the one function that does it (§2), so the test drives
+  a `Captured` built around the bytes of a small PNG and a `CaptureStore::open` on a temp
+  directory.
   - Serves: an answer with no screenshot behind it.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::an_unboxed_ask_carries_the_capture_it_took` → `1 passed`
 - [ ] R3 — The scope shall be read when the ask begins, not when the app starts, so a scope
@@ -178,7 +218,9 @@ dedupe means asking twice about the same window does not write a second row.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_held_capture_is_not_recaptured` → `1 passed`
 - [ ] R5 — When the capture is refused — no Screen Recording grant, no frontmost window, a
   store that cannot open — the ask shall still be sent with `capture_ids: []`, no record shall
-  be inserted and no `panel:capture` shall be emitted, and no error shall replace the answer.
+  be inserted and no `panel:capture` shall be emitted, and no error shall replace the answer;
+  the test drives a source that returns `Err` through the same seam, so the refusal is a
+  `None`, not a headless machine that refuses everything.
   - Serves: a permission prompt turning a question into a failure.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_refused_capture_still_asks` → `1 passed`
 - [ ] R6 — The PRD shall show the panel scoped to the capture an unboxed ask took, for both
@@ -212,8 +254,21 @@ node shell/ui/scripts/capture-design-screens.mjs --only default-scope \
 The image proves the row renders the scope the plan produced; the plan itself is proved by
 R1–R5, because a browser has no screen to capture.
 
+The image does not exist yet, and that is the proposal's honest state: it is written by the run
+that implements R6, under that run's own `docs/evidence/<date>/<slug>/` directory, because a
+picture of a row this PRD has not built would be a mock. This PRD is dated 2026-12-11 because
+that is the day it was written; a run that lands R6 later writes the image
+under its own date and updates R6's `Gate:` and this embed to that path in the same commit
+that adds the image, with a `### History` line naming the date.
+
 ## 5. Out of scope
 
+- Changing the panel-visible ask. With the panel on screen the ask is `ask::finish_ask` →
+  `ask_params` (`lib.rs:204-207`), which sends the held capture when there is one and
+  `capture_ids: []` when there is none, and never takes a new capture; the default-on plan
+  this PRD adds belongs to `run_ptt_transcription`, the panel-hidden route. So the shipped
+  default does not turn a panel-open ask with nothing held into a screenshot, and the person
+  who wants no capture keeps the route that already takes none.
 - An "off" state for the switch, or a first-run question that sets it: a consent decision of
   its own (see §2). The shipped default stays `window` (`settings.rs:50-52`) because that is
   what the control has always said; a person who wants no capture asks with the panel on
@@ -240,3 +295,11 @@ R1–R5, because a browser has no screen to capture.
   `settings.rs`: `default_scope` is stored, defaulted and validated, and read by nothing —
   neither in the shell nor in the WebView — while `make-the-answer-length-count.md:301-307`
   had already deferred exactly this control, and the payload it would fill, to its own PRD.
+- 2026-12-11 — review round on PR #91: §2 names the injected seam that makes R2 and R5 honest
+  unit tests (a `source` and a `store` argument, with `CaptureStore::open` on a temp directory)
+  and pins `settings::load` inside the `Ok(transcript)` arm of `run_ptt_transcription`; the
+  unreachable "no scope set" plan branch is dropped (`normalize` coerces every value to
+  `window` | `fullscreen`); §5 says the panel-visible ask is untouched, so the default-on plan
+  applies only to the panel-hidden route; §4 says the R6 image is written by the implementing
+  run and that the run moves this PRD's dated path to its own; §1 reconciles the 235-test
+  suite with the gate's 234 passed (one `#[ignore]`d real-display test).
