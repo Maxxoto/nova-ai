@@ -17,6 +17,8 @@ pub mod insert;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;
+pub mod meeting_capture;
+pub mod meeting_note;
 pub mod meeting_recorder;
 pub mod meeting_session;
 pub mod mixer;
@@ -132,7 +134,8 @@ pub fn run() {
             overlay::start_region_capture,
             overlay::capture_region_commit,
             meeting_recorder::meeting_indicator,
-            meeting_recorder::meeting_stop
+            meeting_capture::meeting_start,
+            meeting_capture::meeting_stop
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
