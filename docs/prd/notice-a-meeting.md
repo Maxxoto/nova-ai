@@ -97,11 +97,12 @@ Make detection produce a decision and recording produce a visible state:
   - Serves: a prompt that nags until it is dismissed reflexively.
   - Gate: `cd shell/src-tauri && cargo test --lib not_now_is_remembered_per_rule_for_the_session` → `1 passed`
   - evidence: docs/evidence/2026-12-10/notice-a-meeting/R3.md
-- [ ] R4 — The prompt and the indicator shall not appear while captures are
+- [x] R4 — The prompt and the indicator shall not appear while captures are
   paused or while the app is offline, and shall state which of the two stopped
   them if a match arrives in that state.
   - Serves: an offer to record in a state the user already switched off.
   - Gate: `cd shell/src-tauri && cargo test --lib no_offer_while_paused_or_offline` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R4.md
 - [ ] R5 — The indicator shall stop the meeting from its own control, and that
   stop shall keep the partial transcript and file the note exactly as the tray
   route does.
@@ -153,3 +154,7 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
 - 2026-12-10 — R3: **Not now** is remembered per rule for the session, and the
   answer expires when that rule stops matching a window, so a new meeting asks
   again (`SessionDeclines`).
+- 2026-12-10 — R4: a match in a paused or offline shell now raises no prompt and
+  no pill, and says which of the two refused it on the tray line — paused named
+  first, because that is the switch that resumes recording (`NoticeHold`,
+  `MeetingNotice`).

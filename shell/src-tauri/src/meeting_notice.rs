@@ -15,10 +15,12 @@
 //! microphone running under an unchanged desktop.
 //!
 //! R1, R2 and R3 of `docs/prd/notice-a-meeting.md`: the prompt, the pill, and
-//! the *Not now* that is remembered per rule until that meeting is gone. The
-//! paused/offline refusal is R4, the pill's own stop keeping the partial
-//! transcript is R5, and one window per surface with dismissal at the end is
-//! R6 — none of them live here yet.
+//! the *Not now* that is remembered per rule until that meeting is gone. R4 is
+//! the third reason a match is not asked about — the user already switched
+//! captures off, or set the app offline — and it states which of the two did it
+//! instead of going quiet about the meeting it saw. The pill's own stop keeping
+//! the partial transcript is R5, and one window per surface with dismissal at
+//! the end is R6 — neither of them lives here yet.
 
 use std::collections::BTreeSet;
 use std::sync::Mutex;
@@ -106,9 +108,133 @@ pub fn prompt_for_with(
     recording: bool,
     declines: &SessionDeclines,
 ) -> Option<MeetingPrompt> {
-    if recording {
-        return None;
+    notice_for(windows, rules, recording, None, declines).offer().cloned()
+}
+
+/// Why a matched meeting is not being asked about: one of the two switches the
+/// user already set, either of which means *record nothing* (R4).
+///
+/// The offer is the app's own initiative, so it is the app's job to respect a
+/// switch the user flipped. What it must not do is go quiet about the meeting it
+/// saw — a silence with no explanation is the same trust problem this PRD opens
+/// with, one surface over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeHold {
+    /// Tray → **Pause Captures** (`settings.pause_captures`).
+    CapturesPaused,
+    /// Tray → **Offline Mode** (`settings.offline`).
+    Offline,
+}
+
+impl NoticeHold {
+    /// The switch in force, if either. **Paused** wins when both are set: it is
+    /// the narrower answer about recording, and a line naming offline would send
+    /// the user to a switch that does not turn recording back on.
+    pub fn of(paused: bool, offline: bool) -> Option<Self> {
+        if paused {
+            Some(Self::CapturesPaused)
+        } else if offline {
+            Some(Self::Offline)
+        } else {
+            None
+        }
     }
+
+    /// The switch in words — the same words the tray line and the log use, so
+    /// two surfaces cannot name the same state differently.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::CapturesPaused => "captures are paused",
+            Self::Offline => "offline mode is on",
+        }
+    }
+}
+
+/// What one poll decided. `Held` is not a quieter `Offer`: it carries no
+/// [`MeetingPrompt`], so no window can be built out of a match the user refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MeetingNotice {
+    /// Nothing to say: no rule matched, a meeting already records, or this
+    /// rule's meeting was answered **Not now** and has not ended.
+    Idle,
+    /// A match worth asking about, with the title and the two answers.
+    Offer(MeetingPrompt),
+    /// A match the shell will not ask about, and the switch that stopped it.
+    Held {
+        /// The meeting it would have asked about — the state names it, so the
+        /// offer that never appeared is still a specific meeting.
+        title: String,
+        /// The rule that matched it, as [`MeetingPrompt::rule`] names it.
+        rule: String,
+        /// The switch in force (R4).
+        hold: NoticeHold,
+    },
+}
+
+impl MeetingNotice {
+    /// The offer to put on screen, if this poll produced one — the only way a
+    /// prompt window is ever built.
+    pub fn offer(&self) -> Option<&MeetingPrompt> {
+        match self {
+            Self::Offer(prompt) => Some(prompt),
+            _ => None,
+        }
+    }
+
+    /// The switch holding a matched meeting back, if one is.
+    pub fn hold(&self) -> Option<NoticeHold> {
+        match self {
+            Self::Held { hold, .. } => Some(*hold),
+            _ => None,
+        }
+    }
+
+    /// What a held match says on the tray: which meeting, and which switch
+    /// stopped it. `None` when this poll holds nothing back.
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Self::Held { title, hold, .. } => {
+                Some(format!("{title} — not recorded: {}", hold.reason()))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// One poll's decision, in one place: recording outranks a match, a switch the
+/// user set outranks the offer, *Not now* outranks the rule it answered, and a
+/// window with no title names nothing worth asking about.
+///
+/// `hold` comes from the persisted settings ([`NoticeHold::of`]) so the poll
+/// reads the same switches the tray draws; passing it in keeps the decision
+/// pure and the test free of a running app.
+pub fn notice_for(
+    windows: &[WindowMeta],
+    rules: &[MeetingRule],
+    recording: bool,
+    hold: Option<NoticeHold>,
+    declines: &SessionDeclines,
+) -> MeetingNotice {
+    if recording {
+        return MeetingNotice::Idle;
+    }
+    let Some((title, rule)) = first_match(windows, rules, declines) else {
+        return MeetingNotice::Idle;
+    };
+    match hold {
+        Some(hold) => MeetingNotice::Held { title, rule, hold },
+        None => MeetingNotice::Offer(MeetingPrompt::new(title, rule)),
+    }
+}
+
+/// The first window a rule matches, as its trimmed title and the rule's name,
+/// skipping blank titles and the rules this session already answered **Not now**
+/// for.
+fn first_match(
+    windows: &[WindowMeta],
+    rules: &[MeetingRule],
+    declines: &SessionDeclines,
+) -> Option<(String, String)> {
     windows.iter().find_map(|window| {
         let title = window.title.trim();
         if title.is_empty() {
@@ -118,7 +244,7 @@ pub fn prompt_for_with(
         if declines.is_declined(&rule) {
             return None;
         }
-        Some(MeetingPrompt::new(title, rule))
+        Some((title.to_string(), rule))
     })
 }
 
@@ -219,19 +345,48 @@ fn offered() -> Option<MeetingPrompt> {
 pub fn watch(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let mut reported = false;
+        // The switch the last poll stated, so a held match is written once
+        // instead of every five seconds, and cleared when it stops holding.
+        let mut stated: Option<NoticeHold> = None;
         loop {
             std::thread::sleep(POLL_INTERVAL);
             if crate::meeting_recorder::is_recording() {
                 continue;
             }
+            // The same switches the tray draws (R4): a paused or offline shell
+            // asks nothing, and says which of the two it was.
+            let settings = crate::settings::load(&app);
+            let hold = NoticeHold::of(settings.pause_captures, settings.offline);
             match crate::capture::windows() {
                 Ok(windows) => {
                     reported = false;
                     // A decline expires with the meeting it declined, so the
                     // prune runs on every list and the offer sees the result.
                     prune_declines(&windows, &[]);
-                    if let Some(prompt) = prompt_for_with(&windows, &[], false, &declines()) {
-                        show(&app, prompt);
+                    match notice_for(&windows, &[], false, hold, &declines()) {
+                        MeetingNotice::Offer(prompt) => {
+                            if stated.take().is_some() {
+                                crate::tray::refresh_meeting_line(&app);
+                            }
+                            show(&app, prompt);
+                        }
+                        held @ MeetingNotice::Held { hold, .. } => {
+                            // A prompt already on screen is withdrawn: the user
+                            // switched this off, and an offer they answered no
+                            // to is a microphone one click away.
+                            hide(&app);
+                            if stated != Some(hold) {
+                                stated = Some(hold);
+                                if let Some(line) = held.line() {
+                                    crate::tray::note_meeting_hold(&app, &line);
+                                }
+                            }
+                        }
+                        MeetingNotice::Idle => {
+                            if stated.take().is_some() {
+                                crate::tray::refresh_meeting_line(&app);
+                            }
+                        }
                     }
                 }
                 Err(e) => {
@@ -665,6 +820,101 @@ mod tests {
         assert!(prompt_for(&[window("zoom.us", "   ")], &[], false).is_none());
 
         drop(recorder);
+    }
+
+    #[test]
+    fn no_offer_while_paused_or_offline() {
+        let meet = [window(
+            "Google Chrome",
+            "Meet - abc-defg-hij - Google Chrome",
+        )];
+        let answered_nothing = SessionDeclines::default();
+
+        // With neither switch set, the same match is the offer R1 already made:
+        // R4 adds a reason to stay quiet, it does not change the reason to ask.
+        let free = notice_for(&meet, &[], false, NoticeHold::of(false, false), &answered_nothing);
+        assert!(matches!(free, MeetingNotice::Offer(_)));
+        assert_eq!(free.line(), None, "an offer is not a held match");
+
+        // **Pause Captures** is on: the meeting is seen, no prompt is built from
+        // it — so no window, and nothing one click away from a microphone — and
+        // the state names the meeting and the switch that stopped it.
+        let paused = notice_for(&meet, &[], false, NoticeHold::of(true, false), &answered_nothing);
+        assert!(paused.offer().is_none(), "a paused shell asks nothing");
+        assert_eq!(paused.hold(), Some(NoticeHold::CapturesPaused));
+        let paused_line = paused.line().expect("a held match is still stated");
+        assert!(
+            paused_line.contains("Meet - abc-defg-hij - Google Chrome"),
+            "the state names the meeting the prompt would have asked about: {paused_line}"
+        );
+        assert_eq!(NoticeHold::CapturesPaused.reason(), "captures are paused");
+        assert!(paused_line.contains("captures are paused"), "{paused_line}");
+
+        // **Offline Mode** refuses the same way and says so in its own words —
+        // a line naming the wrong switch sends the user to a control that does
+        // not turn recording back on.
+        let offline = notice_for(&meet, &[], false, NoticeHold::of(false, true), &answered_nothing);
+        assert!(offline.offer().is_none());
+        assert_eq!(offline.hold(), Some(NoticeHold::Offline));
+        assert_eq!(NoticeHold::Offline.reason(), "offline mode is on");
+        assert!(offline
+            .line()
+            .expect("a held match is stated")
+            .contains("offline mode is on"));
+
+        // Both on names the narrower one: pausing is what stops recording, so
+        // that is the switch the line sends the user back to.
+        assert_eq!(NoticeHold::of(true, true), Some(NoticeHold::CapturesPaused));
+        assert_eq!(NoticeHold::of(false, false), None);
+
+        // A fresh install starts offline (privacy default), so its first match
+        // is held rather than offered until the switch is turned off.
+        let fresh = crate::settings::Settings::default();
+        assert_eq!(
+            NoticeHold::of(fresh.pause_captures, fresh.offline),
+            Some(NoticeHold::Offline)
+        );
+
+        // A held match records nothing, so there is no recording state for a
+        // pill to describe: the only state a held poll produces is `Held`, and
+        // it carries no prompt a window could be built from.
+        assert!(matches!(
+            notice_for(&meet, &[], false, NoticeHold::of(true, true), &answered_nothing),
+            MeetingNotice::Held { .. }
+        ));
+
+        // The hold is a third reason to stay quiet, not a replacement for the
+        // two that were already there: recording still outranks it, and a rule
+        // answered **Not now** is still not asked again under either switch.
+        assert!(notice_for(
+            &meet,
+            &[],
+            true,
+            NoticeHold::of(true, false),
+            &answered_nothing
+        )
+        .offer()
+        .is_none());
+        let mut declines = SessionDeclines::default();
+        declines.decline("Google Meet");
+        assert_eq!(
+            notice_for(&meet, &[], false, NoticeHold::of(true, false), &declines),
+            MeetingNotice::Idle,
+            "an answered meeting is not held — it is not a question any more"
+        );
+
+        // Nothing on screen matches, so nothing is held either: there is no
+        // meeting to name.
+        assert_eq!(
+            notice_for(
+                &[window("Finder", "Documents")],
+                &[],
+                false,
+                NoticeHold::of(true, false),
+                &answered_nothing
+            ),
+            MeetingNotice::Idle
+        );
     }
 
     #[test]

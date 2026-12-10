@@ -322,6 +322,32 @@ pub fn refresh_meeting_line(app: &tauri::AppHandle) {
     });
 }
 
+/// Writes the meeting line for a match the user's own switches are holding back
+/// (R4): the line names the meeting and which of the two stopped it, and the
+/// tooltip says the same, so a prompt that never appeared is still stated
+/// somewhere the user can read.
+///
+/// Written on the main thread like [`note_trim`]; a failure is logged and the
+/// previous words stay. [`refresh_meeting_line`] puts the action back the moment
+/// the switches go back, because a held line left on the menu would offer a
+/// meeting that is no longer being seen.
+pub fn note_meeting_hold(app: &tauri::AppHandle, line: &str) {
+    let label = line.to_string();
+    let tooltip = line.to_string();
+    let runner = app.clone();
+    let handle = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = MEETING_ITEM.get() else {
+            eprintln!("ruoxi: meeting hold skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: meeting hold text failed: {e}");
+        }
+        say(&handle, &tooltip);
+    });
+}
+
 fn send_intent(
     intents: &Option<std::sync::mpsc::Sender<hotkeys::CaptureIntent>>,
     intent: hotkeys::CaptureIntent,
