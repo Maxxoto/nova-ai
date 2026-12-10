@@ -207,7 +207,8 @@ fn run(args: &Args) -> Result<(), String> {
             decision,
             decision.flash_attn,
             nova_shell::stt_language::SttLanguage::Auto,
-        )?;
+        )?
+        .text;
         wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         // Per-pass, not just the aggregate: a cold first pass (Metal pipeline
         // creation, shader compilation) hides inside a p50 and looks like
