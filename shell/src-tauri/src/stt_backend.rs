@@ -151,14 +151,20 @@ fn resolve_backend(requested: &str, inputs: BackendInputs) -> SttBackend {
 ///
 /// One line of source, read by the engine and by nothing else: flipping `auto`
 /// between the two backends is an edit here, not a rebuild of the product, and
-/// not a setting a person has to discover (PRD R6, RFC-0012 §4.2).
+/// not a setting a person has to discover (PRD R6, RFC-0012 §4.2, §4.5).
 ///
-/// It is still `Unmeasured` because nothing has decided it yet: R7 is the
-/// requirement that reads the numbers in
-/// `docs/evidence/2026-12-10/gpu-speech-backend/R5.md` and sets this constant
-/// to the verdict the measurement supports, so `auto` keeps the CPU path until
-/// then.
-pub const RECORDED_VERDICT: Verdict = Verdict::Unmeasured;
+/// It is `CpuFaster`, decided by R7 from the numbers in
+/// `docs/evidence/2026-12-10/gpu-speech-backend/R5.md`. Metal measured 2.3×
+/// faster at p50 on the meeting workload (591 ms against 1383 ms), within
+/// RFC-0004 §4.7's resident envelope (116 MB peak), and with fewer fallback
+/// lines per pass (2 against 4) — so it is neither slower nor noisier. It is
+/// **not transcript-identical**: one of eleven runs differs, stably, by one
+/// trailing character on `chunk01`. R7's rule is a disjunction, so that is
+/// enough, and a faster transcript that is not the same transcript is not a
+/// shipping path (RFC-0012 §4.3: "a faster wrong transcript is worthless").
+/// The `metal` feature stays compiled and stays usable for measurement; only
+/// `auto` declines it.
+pub const RECORDED_VERDICT: Verdict = Verdict::CpuFaster;
 
 /// Whether this Mac is in Low Power Mode. The GPU path is the first thing the
 /// OS throttles there, so `auto` declines it — the feature is a battery story
@@ -374,6 +380,55 @@ mod tests {
             decided(Verdict::CpuFaster),
             "the verdict is the only difference between the two answers, so one \
              line of source flips auto between the backends"
+        );
+    }
+
+    /// R7: the measurement's own numbers decide the verdict, and a faster
+    /// path that fails any other condition does not ship.
+    ///
+    /// `docs/evidence/2026-12-10/gpu-speech-backend/R5.md` recorded Metal 2.3×
+    /// faster at p50 on the meeting workload (591 ms against 1383 ms), with
+    /// fewer fallback lines per pass (2 against 4) — so not slower and not
+    /// noisier — and **one of eleven runs not transcript-identical**: Metal's
+    /// `chunk01` transcript closes a sentence the CPU run leaves open, stably,
+    /// on every repeat. R7 is a disjunction, so that one differing character is
+    /// enough: the verdict ships as CPU and the Metal build stays compiled.
+    #[test]
+    fn a_failed_verdict_keeps_the_cpu_path() {
+        // The verdict is a CPU verdict, not "unmeasured": a measurement exists
+        // and it failed a condition, which is a different state from never
+        // having measured. `Unmeasured` here would say nobody looked.
+        assert_eq!(
+            RECORDED_VERDICT,
+            Verdict::CpuFaster,
+            "R5 measured a stable transcript difference on one of eleven runs, \
+             so the recorded verdict ships the CPU path"
+        );
+
+        // "compiled but unused": a build that has the GPU path still runs the
+        // CPU when the verdict says so. This is the whole second clause of R7.
+        assert_eq!(
+            resolve("auto", inputs(true, Verdict::CpuFaster, false)),
+            SttBackend::Blas,
+            "a metal build with a CPU verdict must not use the GPU"
+        );
+
+        // The shipping answer, whatever feature set this test binary carries:
+        // default build because there is no Metal, metal build because the
+        // verdict declines it.
+        assert_eq!(
+            resolve_for_engine("auto"),
+            SttBackend::Blas,
+            "the engine's own answer is the CPU path, in every build"
+        );
+
+        // The build is kept, not deleted: the same Metal build would run the
+        // GPU if the verdict were the other one. A reader flipping the
+        // constant has to be able to see that answer change.
+        assert_eq!(
+            resolve("auto", inputs(true, Verdict::MetalFaster, false)),
+            SttBackend::Metal,
+            "the metal path is still compiled and still usable; only the verdict declines it"
         );
     }
 

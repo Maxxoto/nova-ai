@@ -106,11 +106,12 @@ this PRD asks for a defensible number, not for Metal.
   - Serves: a decision that cannot be reversed cheaply.
   - Gate: `cd shell/src-tauri && cargo test --lib auto_reads_the_recorded_verdict` → `1 passed`
   - evidence: docs/evidence/2026-12-10/gpu-speech-backend/R6.md
-- [ ] R7 — If the measured Metal path is slower, noisier (fallback lines per
+- [x] R7 — If the measured Metal path is slower, noisier (fallback lines per
   chunk) or not transcript-identical, the verdict shall ship as BLAS and the
   Metal build shall remain compiled but unused.
   - Serves: shipping a slower path because it was interesting.
   - Gate: `cd shell/src-tauri && cargo test --lib a_failed_verdict_keeps_the_cpu_path` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/gpu-speech-backend/R7.md
 
 ### Baseline gate
 
@@ -164,3 +165,9 @@ shipped.
   and a test fails if a second source of truth appears beside it. The constant
   still carries `Unmeasured`; R7 is what reads R5's numbers and sets it
   (`docs/evidence/2026-12-10/gpu-speech-backend/R6.md`).
+- 2026-12-10 — R7 landed: `RECORDED_VERDICT` is `CpuFaster`. Metal measured
+  faster and quieter than the CPU path in R5, but one of eleven runs was not
+  transcript-identical, and R7's rule is a disjunction — so `auto` ships the
+  CPU path even in a `--features metal` build, which stays compiled and stays
+  usable for measurement. Flipping `auto` back is one line of source
+  (`docs/evidence/2026-12-10/gpu-speech-backend/R7.md`).
