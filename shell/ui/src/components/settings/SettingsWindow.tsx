@@ -68,6 +68,12 @@ type Settings = {
   ping_interval_secs: number;
   /** R5 — the Obsidian vault a meeting note is written into; `null` = none. */
   vault_path: string | null;
+  /**
+   * RFC-0009 §5 `quota_gb` — the soft cap on the capture store, in GiB. The
+   * store trims to it; `null`/invalid values read as the 5 GiB default, exactly
+   * what `settings.rs`'s `normalize` does.
+   */
+  quota_gb: number;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -88,6 +94,7 @@ const DEFAULT_SETTINGS: Settings = {
   sidecar_args: ["-m", "app.interfaces.sidecar"],
   ping_interval_secs: 5,
   vault_path: null,
+  quota_gb: 5,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -388,6 +395,15 @@ function normalizeSettings(raw: unknown): Settings {
       typeof record.vault_path === "string" && record.vault_path.trim().length > 0
         ? record.vault_path
         : null,
+    /* Mirrors `settings.rs`'s `normalize`: a non-finite or non-positive cap is
+       rewritten to the default, so the row must show the value the store will
+       actually trim to, not the one the file happened to carry. */
+    quota_gb:
+      typeof record.quota_gb === "number" &&
+      Number.isFinite(record.quota_gb) &&
+      record.quota_gb > 0
+        ? record.quota_gb
+        : DEFAULT_SETTINGS.quota_gb,
   };
 }
 
@@ -427,10 +443,12 @@ function formatBytes(bytes: number): string {
   return `${exponent === 0 ? String(value) : value.toFixed(1)} ${units[exponent]}`;
 }
 
-function storeSummary(stats: CaptureStats): string {
+const GIB_BYTES = 1024 ** 3;
+
+function storeSummary(stats: CaptureStats, quotaGb: number): string {
   if (stats.count === 0) return "No captures yet.";
   const captures = `${stats.count} capture${stats.count === 1 ? "" : "s"}`;
-  return `${formatBytes(stats.bytes)} across ${captures} · encrypted at rest.`;
+  return `${formatBytes(stats.bytes)} of ${formatBytes(quotaGb * GIB_BYTES)} across ${captures} · encrypted at rest.`;
 }
 
 function applyThemeClass(theme: Theme) {
@@ -1062,7 +1080,8 @@ export default function SettingsWindow({
     invokeTauriAsync("show_onboarding")?.catch(() => undefined);
   };
 
-  const storeHelp = stats === null ? "Reading the local store…" : storeSummary(stats);
+  const storeHelp =
+    stats === null ? "Reading the local store…" : storeSummary(stats, settings.quota_gb);
   const pttHotkey = hotkeyKeycaps(settings.ptt_hotkey).join("");
 
   return (

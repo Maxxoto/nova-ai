@@ -176,10 +176,11 @@ picked.
 
 ## 3. Requirements
 
-- [ ] R1 — When the Privacy section draws the `Local store` row, it shall state
+- [x] R1 — When the Privacy section draws the `Local store` row, it shall state
   the cap the store trims to beside the bytes it holds (`3.2 GB of 5.0 GB
   across 4,210 captures …`), and keep every other clause of the sentence —
   including `encrypted at rest` — as it is today.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R1.md
   - Serves: the ceiling that deletes captures is invisible until it deletes one.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows the cap"` → `1 passed`
 - [ ] R2 — When the person changes the cap and commits the field, the row shall
@@ -280,3 +281,8 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   `0 days` and is not offered, since nothing normalises the window and the trim
   already cuts at `now`; the `normalize` citation is `323-325` everywhere and
   §1's `335-339` block is printed in full.
+- 2026-12-11 — R1 landed: the `Local store` row states the cap the store trims to
+  beside the bytes it holds (`2.0 GB of 5.0 GB across 2 captures · encrypted at
+  rest.`), read from the saved profile's `quota_gb` and falling back to the 5 GiB
+  default for a profile that carries none or a value `normalize` rewrites. The
+  controls R2 and R3 add are not built yet, so their boxes stay open.
