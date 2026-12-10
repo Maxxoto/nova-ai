@@ -1,0 +1,6 @@
+# pnpm 12 refuses to install while any dependency's build script is undecided.
+# esbuild's postinstall fetches its native binary; without it Vite cannot start,
+# and `make shell` / `make shell-dev` die on the `pnpm install` step before the
+# shell is ever launched.
+allowBuilds:
+  esbuild: true
