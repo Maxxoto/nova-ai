@@ -153,8 +153,8 @@ Two more details matter for continuous use:
   produces that verdict with real-time factor, percentiles and resident memory.
 
 Model files download on first use, with a size shown before the download starts,
-a progress event, and a sha256 check on the result. They land in the app data
-directory. You can also drop a file into `models/` by hand.
+a progress event, and the sha256 of what arrived written beside the file. They land
+in the app data directory. You can also drop a file into `models/` by hand.
 
 ### 🔊 Text to speech
 
@@ -251,8 +251,8 @@ refused, the recorder still runs on the microphone alone and says so.
 ## 🧩 Models
 
 Every model below is a file that the app downloads once, after it shows the size,
-and keeps after a sha256 check. The ids and the exact byte counts are in
-[`shell/src-tauri/src/models.rs`](shell/src-tauri/src/models.rs).
+and keeps with the sha256 it computed beside it. The ids and the exact byte counts
+are in [`shell/src-tauri/src/models.rs`](shell/src-tauri/src/models.rs).
 
 ### 🎙 Speech to text
 
