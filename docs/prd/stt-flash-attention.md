@@ -122,30 +122,47 @@ a case-or-punctuation condition.
     `stt_backend_auto_declines_metal_in_low_power_mode`
 - [ ] R2 — When the engine initialises, the one log line it prints before ggml's
   device enumeration shall name the engine family the model belongs to and the
-  backend that produced it, so a user's own log answers which decision applied
-  instead of only which backend ran. The family is named on every path,
+  backend that decision produced, so a user's own log answers which decision
+  applied instead of only which backend ran. The family is named on every path,
   including an explicit `stt_backend` value, where no verdict is read; the
-  existing `reason=` field carries whether the value came from the recorded
-  verdict or overrode it.
+  existing `reason=` field already carries whether the value came from the
+  recorded verdict or overrode it — `Decision::line()` prints
+  `backend= flash= reason=` (`shell/src-tauri/src/stt_backend.rs:117`), and
+  `reason()` reads `auto, and the recorded measurement prefers metal` on the
+  verdict path (`:155`) against `requested metal` on an override (`:146`) — so
+  naming the family adds a field to a line that exists rather than a second
+  mechanism.
   - Serves: a shared constant nobody can audit from a log.
-  - Gate: `cd shell/src-tauri && cargo test --lib stt_backend::tests::the_line_names_the_family_and_its_verdict`
-    → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib stt_backend::tests::the_line_names_the_family`
+    → `2 passed`, one test on the recorded-verdict path and one on an explicit
+    `stt_backend`, so the every-path clause has a test of its own rather than
+    leaning on a name that only covers the first path
 - [ ] R3 — The transcript condition **flash attention** must meet on the Whisper
   family shall be written down before it is applied — "same words, same order,
   differences only in case or punctuation" — and flash attention shall be
   re-measured on the ten-chunk meeting fixture under that condition, with the
   numbers recorded in `docs/evidence/2026-12-11/stt-flash-attention/R4.md` and
-  the outcome stated there as a `verdict: pass` or `verdict: fail` line.
+  the outcome stated there as a `verdict: pass` or `verdict: fail` line. That
+  file carries exactly one such line, so a re-run replaces the verdict instead
+  of appending a second and leaving "exactly when" ambiguous.
   `RECORDED_FLASH_ATTN` shall be `true` exactly when that line reads
-  `verdict: pass`, and shall stay `false` when it reads `verdict: fail`.
+  `verdict: pass`, and shall stay `false` when it reads `verdict: fail`. The
+  link between the record and the constant is a test rather than a reader's
+  memory: `the_flash_constant_matches_the_recorded_verdict` reads the `verdict:`
+  line out of `R4.md` and asserts the constant agrees, so a `verdict: fail`
+  cannot ship `true` and a later edit that moves the constant away from the
+  record goes red.
 
   What this bar does and does not decide, so neither is left to the reader. It
   is written before the ten-chunk number exists, and it is not stricter than it
   says: the matrix's own flash arm — `Capture` → `capture`, one character's case
-  — **meets it**. So the matrix no longer refuses flash by itself; the ten-chunk
-  fixture is the first measurement the bar is applied to, and it is what the
-  constant waits on. The bar also stops at the Whisper family. Parakeet's Metal
-  arm differs by a trailing full stop
+  — **meets it**, and the matrix says so in two checkable places
+  (`docs/evidence/2026-12-11/stt-flash-attention/matrix.md:175`,
+  `words differing: [('Capture', 'capture')]`; `:243`, the byte-identical
+  condition recorded as **fail** for that arm). So the matrix no longer refuses
+  flash by itself; the ten-chunk fixture is what the constant waits on. The bar
+  also stops at the Whisper family. Parakeet's Metal arm differs by a trailing
+  full stop
   (`docs/evidence/2026-12-10/gpu-speech-backend/R5.md` §"Transcript equality"),
   which a case-or-punctuation condition would wave through, so R1's Parakeet
   rationale stays the byte-identical rule it was declined under and this bar
@@ -156,8 +173,8 @@ a case-or-punctuation condition.
   `matrix.md`, `R5.md` and `R6.md`, so the re-measurement writes beside them
   whichever day it runs.
   - Serves: a bar invented after the number is known, which is not a bar.
-  - Gate: `grep -q 'same words, same order' docs/prd/stt-flash-attention.md && grep -qxE 'verdict: (pass|fail)' docs/evidence/2026-12-11/stt-flash-attention/R4.md`
-    → exit 0
+  - Gate: `test "$(grep -cxE 'verdict: (pass|fail)' docs/evidence/2026-12-11/stt-flash-attention/R4.md)" = 1 && grep -q 'same words, same order' docs/prd/stt-flash-attention.md && cd shell/src-tauri && cargo test --lib stt_backend::tests::the_flash_constant_matches_the_recorded_verdict`
+    → `1 passed`
 
 ### Baseline gate
 
@@ -199,3 +216,13 @@ says. `visual: false`.
   fixture is what the constant waits on, requires a recorded verdict line, and
   fixes the evidence path to the campaign. R2 no longer assumes a verdict was
   read on every path.
+- 2026-12-11 — second review, six findings, all answered in the document rather
+  than in a reply alone: R2's "the backend that produced it" regained its
+  antecedent (the decision produces the backend), the every-path clause stopped
+  leaning on a single test name and now names two, and R2 cites the existing
+  `reason=` sentences that already carry recorded-versus-override. R3 stopped
+  contradicting itself — the matrix arm meets the bar, so the ten-chunk fixture
+  is what the constant waits on, not the first thing the bar touches — cited the
+  two `matrix.md` lines the `Capture` → `capture` claim rests on, limited
+  `R4.md` to one verdict line the way `grep -cx` now enforces, and closed the
+  constant-to-record link with a test instead of leaving it to the reviewer.
