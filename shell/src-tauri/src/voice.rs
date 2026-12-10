@@ -631,21 +631,43 @@ fn transcribe_whisper(
     Ok(utterance)
 }
 
-pub(crate) fn resolve_model_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
-    let selected = settings::load(app).stt.model;
+/// Which row an unset `stt.model` means. The RFC-0004 §4.2 bring-up model,
+/// named once so the fallback the catalogue depends on is not a string
+/// scattered through the file resolution.
+pub(crate) const DEFAULT_MODEL_ID: &str = "whisper-base-q5";
+
+/// The file a recording resolves to, from the profile's `stt.model` and the
+/// directory the downloads land in. Split out of `resolve_model_path` so the
+/// rule is a unit test rather than a claim about an app handle (R3
+/// `offer-whisper-large-v3-turbo`): an empty selection is
+/// [`DEFAULT_MODEL_ID`], never the newest or the largest row — a catalogue
+/// that grows must not move the model an unconfigured profile loads.
+///
+/// The missing-file refusal is here too, so "the row is selected" and "the
+/// row is on disk" are answered by one function (R4).
+pub(crate) fn resolve_model_path_in(
+    models_dir: &std::path::Path,
+    selected: &str,
+) -> Result<std::path::PathBuf, String> {
     let id = if selected.is_empty() {
-        "whisper-base-q5"
+        DEFAULT_MODEL_ID
     } else {
-        selected.as_str()
+        selected
     };
     let entry = crate::models::any_entry(id)
         .filter(|m| m.kind == crate::models::ModelKind::Stt)
         .ok_or_else(|| format!("unknown stt model: {id}"))?;
-    let path = crate::models::models_dir(app)?.join(entry.file);
+    let path = models_dir.join(entry.file);
     if !path.is_file() {
         return Err("no voice model downloaded — Settings → Voice input".to_string());
     }
     Ok(path)
+}
+
+pub(crate) fn resolve_model_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let selected = settings::load(app).stt.model;
+    let models_dir = crate::models::models_dir(app)?;
+    resolve_model_path_in(&models_dir, &selected)
 }
 
 #[cfg(test)]
@@ -1557,5 +1579,81 @@ mod auto_stop_tests {
             }
         }
         assert!(stopped, "30s cap");
+    }
+}
+
+/// The one rule a chosen speech row must satisfy: the file a recording runs is
+/// the row a person picked, and an empty setting still resolves the base model.
+/// It lives here, beside `resolve_model_path_in`, rather than at the crate root.
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    /// R3 (`offer-whisper-large-v3-turbo`): a better row is not a default. With no
+    /// `stt.model` chosen, a recording still resolves the RFC-0004 §4.2 bring-up
+    /// model — `whisper-base-q5` — so the catalogue can grow a 574 MB row without
+    /// the app quietly loading it on a Mac whose person never picked it.
+    ///
+    /// Every speech file the catalogue names is present in the directory, so the
+    /// only thing that can choose the base row is the rule and not what happens to
+    /// be downloaded: a resolution that followed the catalogue's best row would
+    /// answer with `ggml-large-v3-turbo-q5_0.bin` here.
+    ///
+    /// It lives in `voice::model_tests` beside the resolution rule it pins; the
+    /// PRD's gate names the full `voice::model_tests::...` path.
+    #[test]
+    fn empty_selection_still_resolves_the_base_model() {
+        use crate::models::{ModelKind, CATALOG};
+
+        let dir = tempfile::tempdir().expect("a temp models directory");
+        for entry in CATALOG.iter().filter(|m| m.kind == ModelKind::Stt) {
+            std::fs::write(dir.path().join(entry.file), b"placeholder")
+                .expect("a placeholder for every catalogued speech model");
+        }
+
+        let resolved = crate::voice::resolve_model_path_in(dir.path(), "")
+            .expect("an empty stt.model resolves the base model");
+
+        assert_eq!(
+            resolved,
+            dir.path().join("ggml-base-q5_1.bin"),
+            "an empty setting resolves whisper-base-q5, not the row this PRD adds"
+        );
+    }
+
+    /// R4 (`offer-whisper-large-v3-turbo`): a row a person selected is the file a
+    /// recording runs, and a row they selected but never downloaded refuses before
+    /// the engine is opened — with the message Settings already shows, not an
+    /// unknown-model error. The rule itself is `voice::resolve_model_path_in`,
+    /// which R3 split out of the app handle so it is a unit test; this is the leg
+    /// the PRD's own row needs proved, because a resolution that quietly fell back
+    /// to the base model would transcribe with a model nobody chose.
+    ///
+    /// Only the large row is on disk, so a fallback to `whisper-base-q5` or a
+    /// lookup of Small's file refuses here instead of passing by accident.
+    ///
+    /// It lives in `voice::model_tests` beside the rule it pins; the PRD's gate
+    /// names the full `voice::model_tests::...` path.
+    #[test]
+    fn resolve_model_path_finds_the_large_turbo_file() {
+        const LARGE: &str = "ggml-large-v3-turbo-q5_0.bin";
+        let dir = tempfile::tempdir().expect("a temp models directory");
+        let on_disk = dir.path().join(LARGE);
+        std::fs::write(&on_disk, b"placeholder").expect("a placeholder for the large row");
+
+        let resolved = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
+            .expect("the selected large row resolves its own file under the models directory");
+        assert_eq!(
+            resolved, on_disk,
+            "the selected row resolves the file the catalogue names for it"
+        );
+
+        std::fs::remove_file(&on_disk).expect("remove the placeholder");
+        let refused = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
+            .expect_err("a selected row with no file on disk refuses");
+        assert_eq!(
+            refused, "no voice model downloaded — Settings → Voice input",
+            "the refusal is the message Settings shows, not an unknown-model error"
+        );
     }
 }

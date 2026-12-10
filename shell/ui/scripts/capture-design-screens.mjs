@@ -293,6 +293,21 @@ const LANGUAGE_MODELS = [
     downloaded: false,
   },
   {
+    id: "whisper-large-v3-turbo-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Large v3 Turbo",
+    file: "ggml-large-v3-turbo-q5_0.bin",
+    size_bytes: 574_041_195,
+    zh: "good",
+    note: "largest multilingual model here; 574 MB download",
+    languages: ["auto", "en", "id"],
+    // The one row `models.rs` measures, so the one whose cost is stated
+    // (`docs/prd/offer-whisper-large-v3-turbo.md`, R2 and R6).
+    resident_mb: 101.5,
+    downloaded: false,
+  },
+  {
     id: "parakeet-tdt-0.6b",
     kind: "stt",
     family: "parakeet",
@@ -306,8 +321,16 @@ const LANGUAGE_MODELS = [
   },
 ];
 
-/** Settings → Models with `selected` speech-to-text model and a pinned language. */
-async function openModels(browser, { baseUrl, language, selected, colorScheme }) {
+/** Settings → Models with `selected` speech-to-text model and a pinned language.
+ *
+ *  `expandPicker` shots the speech-to-text `<select>` itself, expanded into the
+ *  browser's own listbox rendering. The shipping control is a native select:
+ *  its option list is painted by the browser outside the page, so no page
+ *  screenshot can hold it, and the closed control is 230 px wide, which clips
+ *  the cost a measured row states. Setting `size` to the rows the picker
+ *  carries is the only change; the option labels are the shipping `sttGroups`,
+ *  unmodified (`docs/prd/offer-whisper-large-v3-turbo.md`, R6). */
+async function openModels(browser, { baseUrl, language, selected, colorScheme, expandPicker = false }) {
   const page = await browser.newPage({
     viewport: SETTINGS_SIZE,
     deviceScaleFactor: 2,
@@ -354,7 +377,20 @@ async function openModels(browser, { baseUrl, language, selected, colorScheme })
   await row.waitFor({ state: "visible", timeout: 15_000 });
   await page.waitForTimeout(400);
   try {
-    return await row.screenshot();
+    if (!expandPicker) return await row.screenshot();
+    const picker = page.locator('select[aria-label="Speech to text model"]');
+    await picker.evaluate((select) => {
+      const inGroups = select.querySelectorAll("optgroup").length;
+      // Every option plus the family heading each group draws, so the last
+      // model is not scrolled out of the box.
+      select.size = select.options.length + inGroups;
+      select.style.maxWidth = "none";
+      select.style.width = "auto";
+      select.style.height = "auto";
+      select.style.padding = "4px 8px";
+    });
+    await page.waitForTimeout(200);
+    return await picker.screenshot();
   } finally {
     await page.close();
   }
@@ -583,14 +619,23 @@ const GROUPS = {
   /** The language a transcript is taken in (R6 of `docs/prd/transcribe-my-language.md`):
    *  a Whisper model pinned to Indonesian, then Parakeet pinned to the same language —
    *  English only, and refused in the shell's own words — then that same refusal in
-   *  the night theme. */
+   *  the night theme. Beside the Whisper row, the picker it opens, which is where
+   *  every speech row lives: four of them, the large multilingual row included
+   *  (`docs/prd/offer-whisper-large-v3-turbo.md`, R6). */
   async language(browser, baseUrl) {
-    const [whisper, parakeet, parakeetNight] = await Promise.all([
+    const [whisper, rows, parakeet, parakeetNight] = await Promise.all([
       openModels(browser, {
         baseUrl,
         language: "id",
         selected: "whisper-base-q5",
         colorScheme: "light",
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "whisper-large-v3-turbo-q5",
+        colorScheme: "light",
+        expandPicker: true,
       }),
       openModels(browser, {
         baseUrl,
@@ -607,7 +652,7 @@ const GROUPS = {
     ]);
 
     return [
-      { name: "ui-language-row.png", png: composeRows([[whisper], [parakeet], [parakeetNight]]) },
+      { name: "ui-language-row.png", png: composeRows([[whisper, rows], [parakeet], [parakeetNight]]) },
     ];
   },
 

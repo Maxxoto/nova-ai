@@ -81,36 +81,62 @@ instead of a shrug, and the row states its cost before the download starts.
 | Raise the envelope in this PRD | A limit is raised by whoever changed the number, with the measurement in hand. Doing it here would hide the finding inside a feature. |
 | Only document the model in the README | A README line is not a selection, a download, a verification or a transcript. |
 
+### Measured cost on the reference Mac (R5)
+
+`examples/stt_bench.rs`, `--runs 5`, on `fixtures/stt/ptt.wav` (3.219 s),
+release build, CPU/BLAS — the engine this tree ships (`metal` is off by
+`Cargo.toml`). Full report and the contended first attempt:
+`docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md`.
+
+| Row | File | RSS after load | RSS at end | wall p50 | RTF p50 |
+| --- | --- | --- | --- | --- | --- |
+| `whisper-base-q5` | 56.9 MB | 41.9 MB | 54.2 MB | 536 ms | 0.166 |
+| `whisper-small-q5` | 181.3 MB | 57.7 MB | 62.5 MB | 1435 ms | 0.446 |
+| `whisper-large-v3-turbo-q5` | 547.4 MB | 76.8 MB | 101.5 MB | 7031 ms | 2.184 |
+
+Read against the RFCs the problem names: §4.7's 150 MB envelope holds (101.5 MB
+at end, because whisper.cpp maps the weights), but §4.6's ≤ 800 ms p50 does not
+— the new row takes ~7.0 s for a 3.2 s clip on the shipping CPU build, and
+`small` already misses that p50 at 1435 ms. The row buys accuracy with latency
+on today's engine; the Metal path is `gpu-speech-backend`'s decision, not this
+PRD's, and this PRD does not change the engine.
+
 ## 3. Requirements
 
-- [ ] R1 — The catalogue shall carry a fourth speech-to-text row whose id is
+- [x] R1 — The catalogue shall carry a fourth speech-to-text row whose id is
   `whisper-large-v3-turbo-q5`, whose file is `ggml-large-v3-turbo-q5_0.bin`, whose
   size is `574_041_195`, and which reports the languages `auto`, `en` and `id`.
   - Serves: the ceiling in §1 that no row can raise.
-  - Gate: `cd shell/src-tauri && cargo test --lib catalog_carries_the_large_turbo_row -- --exact` → `1 passed`
-- [ ] R2 — When the Models screen lists speech models, the new row shall state its
+  - Gate: `cd shell/src-tauri && cargo test --lib models::tests::catalog_carries_the_large_turbo_row -- --exact` → `1 passed`
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R1.md
+- [x] R2 — When the Models screen lists speech models, the new row shall state its
   download size and its measured resident cost, and shall not be marked selected
   while the setting is empty.
   - Serves: a person choosing a 574 MB model without being told what it costs.
-  - Gate: `cd shell/src-tauri && cargo test --lib large_turbo_row_states_its_cost -- --exact` → `1 passed`
-- [ ] R3 — While the `stt.model` setting is empty, `resolve_model_path` shall still
+  - Gate: `cd shell/src-tauri && cargo test --lib models::tests::large_turbo_row_states_its_cost -- --exact` → `1 passed`
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R2.md
+- [x] R3 — While the `stt.model` setting is empty, `resolve_model_path` shall still
   resolve `whisper-base-q5`, so adding the row cannot move the default.
   - Serves: a default that changed because a row was added, not because anyone decided it.
-  - Gate: `cd shell/src-tauri && cargo test --lib empty_selection_still_resolves_the_base_model -- --exact` → `1 passed`
-- [ ] R4 — When the new row is selected, `resolve_model_path` shall resolve
+  - Gate: `cd shell/src-tauri && cargo test --lib voice::model_tests::empty_selection_still_resolves_the_base_model -- --exact` → `1 passed`
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R3.md
+- [x] R4 — When the new row is selected, `resolve_model_path` shall resolve
   `ggml-large-v3-turbo-q5_0.bin` under the models directory and shall refuse with
   the existing "no voice model downloaded" message when the file is absent.
   - Serves: a selection that saves but transcribes with the previous model.
-  - Gate: `cd shell/src-tauri && cargo test --lib resolve_model_path_finds_the_large_turbo_file -- --exact` → `1 passed`
-- [ ] R5 — The PRD shall record, for `base`, `small` and the new row on the
+  - Gate: `cd shell/src-tauri && cargo test --lib voice::model_tests::resolve_model_path_finds_the_large_turbo_file -- --exact` → `1 passed`
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R4.md
+- [x] R5 — The PRD shall record, for `base`, `small` and the new row on the
   reference Mac, the real-time factor and the resident bytes with the model
   loaded, produced by `examples/stt_bench.rs` over at least five runs.
   - Serves: "is a large model worth 574 MB here" answered with a number.
   - Gate: `test -s docs/evidence/<YYYY-MM-DD>/offer-whisper-large-v3-turbo/R5.md` → exit 0
-- [ ] R6 — The PRD shall show Settings → Models with all four speech rows, the new
+  · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md
+- [x] R6 — The PRD shall show Settings → Models with all four speech rows, the new
   one included, captured from the `language` group of the screen harness.
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/offer-whisper-large-v3-turbo/ui-language-row.png` → exit 0
+  · evidence: docs/evidence/2026-12-10/offer-whisper-large-v3-turbo/R6.md
 
 ### Baseline gate
 
@@ -152,3 +178,9 @@ proposal.
 ## 6. History
 
 - 2026-12-10 — PRD written.
+- 2026-12-11 — R1 landed: the fourth catalogue row is in `models.rs`, and its test lives at the crate root because the gate's `-- --exact` matches the full `module::name` path that a `models::tests` test carries.
+- 2026-12-11 — R5 landed: `base`, `small` and the new row measured with `examples/stt_bench.rs` over five passes each on the reference Mac (M4, 16 GB, macOS 26.0.1), CPU/BLAS release build. Resident stays inside §4.7 (101.5 MB at end for the large row); the large row does not meet §4.6's latency on the CPU path — RTF p50 2.184, 7031 ms for a 3.219 s clip — and `small` misses the same p50 at 1435 ms. A first attempt under a competing speech bench measured 4.2× slower and is recorded as superseded in the evidence.
+- 2026-12-11 — R2 landed: the row carries `resident_mb` (measured 101.5 MB, R5's figure), the screen receives it and the speech-model list states it beside the download size; `row_selected` makes an empty `stt.model` tick no row, so adding the row cannot move the default by looking chosen.
+- 2026-12-11 — R4 landed: `resolve_model_path_finds_the_large_turbo_file` proves the selected large row resolves its own file and refuses with Settings' "no voice model downloaded" when it is not on disk. The rule needed no production change — R3's `resolve_model_path_in` already answers from the catalogue row and checks the file — so the requirement's deliverable is the proof for this row, with the guarantee demonstrated by mutating the selection back to a fixed id and watching the same command fail.
+- 2026-12-11 — R3 landed: the fallback an empty `stt.model` means is `voice::DEFAULT_MODEL_ID` (`whisper-base-q5`), and the rule moved behind `voice::resolve_model_path_in(models_dir, selected)` so it is a unit test instead of a claim about an app handle. The test writes a placeholder for every catalogued speech file, so only the rule can choose the row, and `catalog_carries_the_large_turbo_row`'s `-- --exact` address constraint applies here too: it lives at the crate root.
+- 2026-12-11 — R6 landed: `LANGUAGE_MODELS` carries the fourth row and the `language` group composes the picker expanded beside the Whisper row, so the image shows all four speech rows and the large one's stated cost (`0.57 GB download · 102 MB RAM`). The shipping control is a native `<select>`, 230 px wide and with its option list painted outside the page, so the group expands that same element into the browser's listbox rendering; the labels are the shipping `sttGroups`, and no shipping code changed. With the fourth fixture entry removed the same command shows three rows — the fixture is the deliverable, not decoration.

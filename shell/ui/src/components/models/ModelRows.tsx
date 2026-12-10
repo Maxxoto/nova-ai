@@ -32,6 +32,12 @@ export type CatalogModel = {
   name: string;
   file: string;
   size_bytes: number;
+  /**
+   * Resident MiB with the model loaded, measured by `examples/stt_bench.rs`.
+   * Absent or `null` for a row nobody measured — the list then says nothing
+   * about its cost rather than inventing an estimate.
+   */
+  resident_mb?: number | null;
   zh: string;
   note: string;
   /** The `stt_language` names this model serves — `auto`, `en`, `id`. */
@@ -591,10 +597,17 @@ export function useModelSetup() {
     const group = sttGroups.find((item) => item.label === label);
     // The limit belongs on the choice, not on the failure: a model that serves
     // English only says so before it is picked (PRD `transcribe-my-language` R5).
-    const option: PickerOption = {
-      value: entry.id,
-      label: englishOnly(entry) ? `${entry.name} · English only` : entry.name,
-    };
+    const name = englishOnly(entry) ? `${entry.name} · English only` : entry.name;
+    // A row that carries a measured resident cost says it in the list, beside
+    // its download size, so the price of the big multilingual model is on the
+    // choice instead of arriving as a slow transcript (PRD
+    // `offer-whisper-large-v3-turbo` R2). A row nobody measured stays a plain
+    // name.
+    const cost =
+      entry.resident_mb != null
+        ? ` · ${gbValue(entry.size_bytes)} GB download · ${Math.round(entry.resident_mb)} MB RAM`
+        : "";
+    const option: PickerOption = { value: entry.id, label: `${name}${cost}` };
     if (group) group.options.push(option);
     else sttGroups.push({ label, options: [option] });
   }
