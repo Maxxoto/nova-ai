@@ -94,8 +94,9 @@ that language say so before it is used:
   language. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R4.md
   - Serves: a confident note in the wrong language.
   - Gate: `uv run pytest -q tests/unit/test_meeting_note.py -k the_note_records_its_language` → `1 passed`
-- [ ] R5 — The Settings voice row shall show the current language and shall mark
+- [x] R5 — The Settings voice row shall show the current language and shall mark
   Parakeet as English only before the model is selected, not after it fails.
+  · evidence: docs/evidence/2026-12-10/transcribe-my-language/R5.md
   - Serves: a model row that hides its only limitation.
   - Gate: `cd shell/src-tauri && cargo test --lib the_model_row_reports_its_languages` → `1 passed`
 - [ ] R6 — The PRD shall show the language row and the Parakeet refusal.
@@ -146,3 +147,7 @@ once R5 lands.
   before anything loads, naming the model, the language and the Whisper
   alternative; `ModelFamily::stt_languages()` is the one list of what a family
   can transcribe.
+- 2026-12-10 — R5: a catalog row carries the languages it serves, so Settings
+  shows the language next to the model, marks Parakeet as English only in the
+  picker before it is chosen, and repeats the shell's refusal sentence when the
+  current pair cannot work.
