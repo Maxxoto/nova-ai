@@ -127,7 +127,7 @@ a case-or-punctuation condition.
   including an explicit `stt_backend` value, where no verdict is read; the
   existing `reason=` field already carries whether the value came from the
   recorded verdict or overrode it — `Decision::line()` prints
-  `backend= flash= reason=` (`shell/src-tauri/src/stt_backend.rs:117`), and
+  `backend= flash= reason=` (`shell/src-tauri/src/stt_backend.rs:119`), and
   `reason()` reads `auto, and the recorded measurement prefers metal` on the
   verdict path (`:155`) against `requested metal` on an override (`:146`) — so
   naming the family adds a field to a line that exists rather than a second
@@ -146,12 +146,15 @@ a case-or-punctuation condition.
   file carries exactly one such line, so a re-run replaces the verdict instead
   of appending a second and leaving "exactly when" ambiguous.
   `RECORDED_FLASH_ATTN` shall be `true` exactly when that line reads
-  `verdict: pass`, and shall stay `false` when it reads `verdict: fail`. The
-  link between the record and the constant is a test rather than a reader's
-  memory: `the_flash_constant_matches_the_recorded_verdict` reads the `verdict:`
-  line out of `R4.md` and asserts the constant agrees, so a `verdict: fail`
-  cannot ship `true` and a later edit that moves the constant away from the
-  record goes red.
+  `verdict: pass`, and shall stay `false` when it reads `verdict: fail`. Both
+  halves of that "exactly when" live in the test, not in a reader's memory:
+  `the_flash_constant_matches_the_recorded_verdict` reads `R4.md`, fails when
+  the file does not hold exactly one `verdict: (pass|fail)` line, and asserts
+  the constant agrees with the line it found — so a `verdict: fail` cannot ship
+  `true`, an appended second verdict goes red instead of leaving the read
+  ambiguous, and a later edit that moves the constant away from the record goes
+  red. The gate below counts the same lines in one shot; the test is what keeps
+  counting them after the gate has run.
 
   What this bar does and does not decide, so neither is left to the reader. It
   is written before the ten-chunk number exists, and it is not stricter than it
@@ -171,7 +174,7 @@ a case-or-punctuation condition.
   The evidence directory is dated by the campaign, not by the run:
   `docs/evidence/2026-12-11/stt-flash-attention/` already holds this campaign's
   `matrix.md`, `R5.md` and `R6.md`, so the re-measurement writes beside them
-  whichever day it runs.
+  regardless of which day it runs.
   - Serves: a bar invented after the number is known, which is not a bar.
   - Gate: `test "$(grep -cxE 'verdict: (pass|fail)' docs/evidence/2026-12-11/stt-flash-attention/R4.md)" = 1 && grep -q 'same words, same order' docs/prd/stt-flash-attention.md && cd shell/src-tauri && cargo test --lib stt_backend::tests::the_flash_constant_matches_the_recorded_verdict`
     → `1 passed`
@@ -226,3 +229,10 @@ says. `visual: false`.
   two `matrix.md` lines the `Capture` → `capture` claim rests on, limited
   `R4.md` to one verdict line the way `grep -cx` now enforces, and closed the
   constant-to-record link with a test instead of leaving it to the reviewer.
+- 2026-12-11 — third review, two edits and a checked list. Every citation the
+  review could not see from the diff was re-read in the tree at `14d02dc`: five
+  held exactly, and `Decision::line()`'s format string was at `:119`, not
+  `:117`, which the document now says. `R4.md`'s exactly-one-verdict rule moved
+  from the one-shot gate into `the_flash_constant_matches_the_recorded_verdict`,
+  so the durable guard enforces both halves of "exactly when" and an appended
+  verdict goes red without a human re-running the gate.
