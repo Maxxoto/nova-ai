@@ -1,6 +1,6 @@
 # RFC-0001 — Ruoxi Desktop Companion (Technical Design)
 
-- **Status:** Draft for review
+- **Status:** Accepted (2026-12-10) — implementation is partial: M0–M2 landed in [#6](https://github.com/Maxxoto/nova-ai/pull/6), and three of the seven covering PRDs shipped ([#70](https://github.com/Maxxoto/nova-ai/pull/70), [#53](https://github.com/Maxxoto/nova-ai/pull/53), [#71](https://github.com/Maxxoto/nova-ai/pull/71)); `coach-the-game` [#58](https://github.com/Maxxoto/nova-ai/pull/58), `live-companion` [#66](https://github.com/Maxxoto/nova-ai/pull/66) and `research-assistant` [#85](https://github.com/Maxxoto/nova-ai/pull/85) are open and `shop-keeper` is postponed, so the umbrella design is not complete. The child RFCs below carry their own state
 - **Author:** Dani
 - **Companion doc:** [Business PRD](../ruoxi_prd.md)
 - **Covers (PRD):** [`capture-system-audio`](../prd/capture-system-audio.md) · [`coach-the-game`](../prd/coach-the-game.md) · [`live-companion`](../prd/live-companion.md) · [`meeting-secretary`](../prd/meeting-secretary.md) · [`notice-a-meeting`](../prd/notice-a-meeting.md) · [`research-assistant`](../prd/research-assistant.md) · [`shop-keeper`](../prd/shop-keeper.md) — no component RFC records their decision yet, so the umbrella is their parent until one is written

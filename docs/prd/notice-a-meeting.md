@@ -12,7 +12,7 @@ depends: [meeting-secretary]
 # Notice a meeting, and ask first
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 7/7 requirements ticked, merged in [#71](https://github.com/Maxxoto/nova-ai/pull/71); evidence in [`docs/evidence/2026-12-10/notice-a-meeting/`](../evidence/2026-12-10/notice-a-meeting/)
 - **Refs:** `shell/src-tauri/src/tray.rs:305-315` (`refresh_meeting_line` — the
   menu item flips between "Start Meeting" and "Stop Meeting", and that is the
   whole indicator) · `:448` (the tray route that starts and stops) ·
@@ -177,3 +177,4 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   shipping components at the windows' own sizes, in the dawn and the night theme, and
   composes them into `ui-meeting-notice.png` beside R7's evidence.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

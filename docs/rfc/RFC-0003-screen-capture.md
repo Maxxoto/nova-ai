@@ -1,6 +1,6 @@
 # RFC-0003 — Screen Capture & Visual Context Pipeline
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-12-10) — capture, store and timeline shipped in [#6](https://github.com/Maxxoto/nova-ai/pull/6), [#26](https://github.com/Maxxoto/nova-ai/pull/26), [#32](https://github.com/Maxxoto/nova-ai/pull/32), [#34](https://github.com/Maxxoto/nova-ai/pull/34), [#36](https://github.com/Maxxoto/nova-ai/pull/36), [#72](https://github.com/Maxxoto/nova-ai/pull/72), [#77](https://github.com/Maxxoto/nova-ai/pull/77); open: annotation ([#54](https://github.com/Maxxoto/nova-ai/pull/54)) and the zoom viewer past its first requirement
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)

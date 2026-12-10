@@ -12,7 +12,7 @@ depends: [meeting-secretary]
 # Capture the other side of the call
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 5/5 requirements ticked, merged in [#70](https://github.com/Maxxoto/nova-ai/pull/70); evidence in [`docs/evidence/2026-12-10/capture-system-audio/`](../evidence/2026-12-10/capture-system-audio/)
 - **Refs:** `shell/src-tauri/src/meeting_capture.rs:32-36` (the tap, deliberately absent) ·
   `:186-190` (`forward` pushes the microphone straight into `meeting_recorder::push_audio`) ·
   `shell/src-tauri/src/mixer.rs:1-14` (`TimelineMixer` — built for two sources, called by
@@ -155,3 +155,4 @@ UI once R3 lands.
 - 2026-12-10 — R5 landed: the panel's band shows the sources, and
   `docs/evidence/2026-12-10/capture-system-audio/ui-system-audio.png` shows both states.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

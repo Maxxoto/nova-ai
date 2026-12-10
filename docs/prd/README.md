@@ -45,6 +45,22 @@ or merged PR is skipped, and the next feature is worked: **the loop never waits 
 request to merge.** When no box is left to work, the job is **propose** — the run
 researches one gap and writes a new PRD for review.
 
+The `- **Status:**` line at the top of each PRD says where the file is, so a reader does not
+have to count boxes to find out. The loop ignores it: it reads the checkboxes.
+
+| Status | Means |
+| --- | --- |
+| `Proposed — awaiting review` | Written, not yet read by the owner |
+| `Ready` | Reviewed; no code yet |
+| `In progress — <what merged so far>` | Some requirements landed, some open |
+| `Implemented (<date>) — <n>/<n> requirements ticked, merged in #<pr>` | Every requirement ticked and merged; names the PR and the evidence directory |
+| `Blocked — <why>` | Waits for a human |
+| `Postponed — <why>` · `Withdrawn — <why>` | Not being built, and the reason |
+
+The status moves in the same pull request as the work, and the last tick is the one that
+sets `Implemented`. A PRD still marked `Ready` with every box ticked is a stale record, not a
+plan.
+
 ## Rules a PRD must satisfy
 
 - Every PRD names the desktop surface it serves in `surface:`, and only the desktop app is

@@ -12,7 +12,7 @@ depends: []
 # Reach the captures older than the newest page
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 4/4 requirements ticked, merged in [#77](https://github.com/Maxxoto/nova-ai/pull/77); evidence in [`docs/evidence/2026-12-10/reach-the-older-captures/`](../evidence/2026-12-10/reach-the-older-captures/)
 - **Refs:** `shell/ui/src/components/timeline/TimelineView.tsx:20` (`LOAD_LIMIT = 1000`) ·
   `:264` (the only `timeline_list` call, with no offset) · `:290-310` (the filter runs over
   the loaded rows) · `:76-77` and `:466-472` (the window counts what it left out and offers
@@ -154,3 +154,4 @@ group of `capture-design-screens.mjs` seeds one through the same
   the newest thousand did not hold. The image comes from a new `timeline` group in
   `capture-design-screens.mjs`, which seeds the store through the invoke boundary the e2e
   harness already stubs.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
