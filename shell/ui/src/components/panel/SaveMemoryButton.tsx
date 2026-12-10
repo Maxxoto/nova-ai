@@ -27,16 +27,22 @@ const UNDO_MS = 4000;
 
 /**
  * "Save to memory" — stores the answer in the semantic memory store
- * (RFC-0011 F-10) with the capture as its provenance. An identical body
+ * (RFC-0011 F-10) with the capture, and for a live-context answer the frames
+ * it read, as its provenance. An identical body
  * returns the existing note ("Already saved"); a fresh save offers a 4 s
  * Undo, which archives the note it just created (nothing is hard-deleted).
  */
 export default function SaveMemoryButton({
   answer,
   captureId,
+  liveRefs,
 }: {
   answer: string;
   captureId?: string;
+  /** R5 of `docs/prd/live-companion.md`: the frames a live answer was read
+      from. They are recorded as provenance, so the note says what it came
+      from after the buffer is gone. */
+  liveRefs?: string[];
 }) {
   const [state, setState] = useState<SaveState>("idle");
   const [savedId, setSavedId] = useState<string | null>(null);
@@ -57,7 +63,7 @@ export default function SaveMemoryButton({
         title: "Saved answer",
         body: answer,
         tags: [],
-        sourceRefs: captureId ? [captureId] : [],
+        sourceRefs: [...(captureId ? [captureId] : []), ...(liveRefs ?? [])],
       })) as { id?: string; created?: boolean } | null;
       if (!result?.id) {
         setState("idle");

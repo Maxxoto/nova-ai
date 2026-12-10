@@ -9,7 +9,8 @@ use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
 
 use crate::capture_store::{self, ForgottenDay, LocalDay, Trimmed};
-use crate::{hotkeys, settings};
+use crate::live_context::{LiveContext, LiveMark};
+use crate::{hotkeys, power, settings};
 
 /// Binary units, the same ladder and labels the timeline's `formatBytes` uses
 /// (`shell/ui/src/components/timeline/format.ts:102`), so a size reads the same
@@ -33,6 +34,16 @@ pub const FORGET_ITEM_ID: &str = "forget_today";
 /// The meeting control's id: the one line that starts and stops a call.
 pub const MEETING_ITEM_ID: &str = "meeting_toggle";
 
+/// The id of R6's watch mark: the row naming the window being watched. A
+/// record, never a control — pressing it has nothing to do — and it is rewritten
+/// in place by [`note_watch`] on every tick.
+pub const WATCH_ITEM_ID: &str = "watching";
+
+/// The id of R6's stop control. Its own id, never the mark's: the mark is a
+/// record an accident can read, and the stop is the click that releases the
+/// watch, so the two cannot share a line.
+pub const STOP_WATCH_ITEM_ID: &str = "stop_watch";
+
 /// The installed last-trim item, kept so [`note_trim`] can rewrite its words
 /// without rebuilding the menu. The item's own text is the record — there is no
 /// second copy of the state to keep in step, and nothing to persist.
@@ -44,6 +55,25 @@ static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceL
 /// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
 /// call records. Rewritten in place by [`refresh_meeting_line`].
 static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The id of the live-context row (R3 of `docs/prd/live-companion.md`). Its own
+/// id like every other record line: the tray is the surface that says whether
+/// the app is watching the screen, so the answer cannot be written over by a
+/// trim report or sit behind a settings window.
+pub const LIVE_ITEM_ID: &str = "live_context";
+
+/// The installed live-context row, kept so [`refresh_live_line`] can rewrite its
+/// words when the switch or the pause moves without rebuilding the menu.
+static LIVE_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The installed watch mark, kept so a tick can rewrite the row without
+/// rebuilding the menu; its text is the state, like every other record here.
+static WATCH_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The installed stop control. Its enabled state is the only thing 
+/// [`note_watch`] changes: the words are the control's name, and a live stop is
+/// the whole state a click needs.
+static STOP_WATCH_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 
 /// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
 /// Kept free of Tauri so the words are testable on their own.
@@ -237,11 +267,55 @@ fn apply_variant(app: &tauri::AppHandle, variant: StateVariant) {
     });
 }
 
+/// The words the live-context row carries: the state the buffer is in, said in
+/// the tray rather than left to be inferred from an icon that means something
+/// else. `Terminal — last 40 s` while it is holding, one word when it is not.
+fn live_label(mark: &LiveMark) -> String {
+    match mark {
+        LiveMark::Off => "Live Context: Off".to_string(),
+        LiveMark::Paused => "Live Context: Paused".to_string(),
+        LiveMark::LowPower => "Live Context: Paused on Low Power".to_string(),
+        LiveMark::Asleep => "Live Context: Paused — Display Asleep".to_string(),
+        LiveMark::Waiting => "Live Context: Waiting for a Frame".to_string(),
+        LiveMark::Watch { .. } => format!("Live Context: {}", mark.label()),
+    }
+}
+
 /// Re-derives the tray icon from persisted settings (paused wins over idle;
 /// the offline kill-switch is carried in words, not in the glyph).
 pub fn refresh_icon(app: &tauri::AppHandle) {
     let current = settings::load(app);
     apply_variant(app, state_variant(current.pause_captures));
+    // The row follows the same settings the icon does: the switch and
+    // `pause_captures` decide what the tray says about live context, and so
+    // does the machine's own state (R4) — a Mac in low power or with its
+    // display asleep is not watching, whatever the switch says. A caller
+    // holding a running buffer passes its own mark instead
+    // (`refresh_live_line`).
+    let mark = LiveContext::from_settings(&current)
+        .with_power(power::current())
+        .mark();
+    refresh_live_line(app, &mark);
+}
+
+/// Writes the live-context row: `mark` is what the buffer is in — off, paused,
+/// waiting, or the window and seconds it is holding — and the row is the one
+/// place the tray says so without a click.
+///
+/// Applied on the main thread like every other tray write; a failure is logged
+/// and the previous words stay rather than the row going blank.
+pub fn refresh_live_line(app: &tauri::AppHandle, mark: &LiveMark) {
+    let label = live_label(mark);
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = LIVE_ITEM.get() else {
+            eprintln!("ruoxi: live-context line skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: live-context line text failed: {e}");
+        }
+    });
 }
 
 /// Shows the listening glyph while the push-to-talk mic is open.
@@ -322,6 +396,32 @@ pub fn refresh_meeting_line(app: &tauri::AppHandle) {
     });
 }
 
+/// Rewrites the tray's watch mark and its stop control from the live watch
+/// (R6 of `docs/prd/coach-the-game.md`): the row names the window and what the
+/// buffer holds, and the stop is live only while there is a watch to stop.
+///
+/// Called on every tick — the count and the backing-off note are only as true
+/// as the last tick — and on start and stop, so the menu cannot show a watch that
+/// was released. Applied on the main thread like [`note_trim`]; a failure is
+/// logged and the previous words stay rather than the row going blank.
+pub fn note_watch(app: &tauri::AppHandle, mark: &crate::watcher::WatchMark) {
+    let label = mark.label();
+    let can_stop = mark.can_stop();
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        if let Some(item) = WATCH_ITEM.get() {
+            if let Err(e) = item.set_text(label) {
+                eprintln!("ruoxi: watch mark failed: {e}");
+            }
+        }
+        if let Some(item) = STOP_WATCH_ITEM.get() {
+            if let Err(e) = item.set_enabled(can_stop) {
+                eprintln!("ruoxi: stop control failed: {e}");
+            }
+        }
+    });
+}
+
 fn send_intent(
     intents: &Option<std::sync::mpsc::Sender<hotkeys::CaptureIntent>>,
     intent: hotkeys::CaptureIntent,
@@ -372,6 +472,35 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    // R6 of `docs/prd/coach-the-game.md`: the watch's three lines. The start
+    // control nominates the frontmost window — the same window a one-shot
+    // capture takes — the mark is a disabled record the ticker rewrites, and the
+    // stop installs dead, because nothing is being watched at launch.
+    let watch_frontmost = MenuItem::with_id(
+        app,
+        "watch_frontmost",
+        "Watch the Frontmost Window",
+        true,
+        None::<&str>,
+    )?;
+    let watching = MenuItem::with_id(
+        app,
+        WATCH_ITEM_ID,
+        crate::watcher::WatchMark::default().label(),
+        false,
+        None::<&str>,
+    )?;
+    let stop_watch = MenuItem::with_id(
+        app,
+        STOP_WATCH_ITEM_ID,
+        "Stop Watching",
+        false,
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so a watch that starts while the app
+    // is still starting has rows to write to.
+    let _ = WATCH_ITEM.set(watching.clone());
+    let _ = STOP_WATCH_ITEM.set(stop_watch.clone());
     // RFC-0003:133's notice: a disabled line installed with the empty report,
     // rewritten in place by `note_trim`. Disabled because it is a record, not a
     // control — there is nothing for a click on it to do.
@@ -390,6 +519,13 @@ pub fn install(
     // day holding nothing installs the line disabled. `refresh_forget_line`
     // keeps it true as captures land.
     let today = today_captures(app);
+    // R3: what the tray says about live context, read from the settings that
+    // just loaded — off on a fresh profile, paused under `pause_captures` —
+    // and from the machine (R4), which stops the feed on low power or a
+    // sleeping display.
+    let current_live = LiveContext::from_settings(&current)
+        .with_power(power::current())
+        .mark();
     let forget_today = MenuItem::with_id(
         app,
         FORGET_ITEM_ID,
@@ -400,6 +536,19 @@ pub fn install(
     // Registered before the menu is built, so the first insert of the session
     // has a line to rewrite.
     let _ = FORGET_ITEM.set(forget_today.clone());
+    // R3: the tray is where "is it watching me?" is answered. A record line,
+    // not a control — the switch is the person's, in settings — installed with
+    // the state the settings describe and rewritten in place as it changes.
+    let live = MenuItem::with_id(
+        app,
+        LIVE_ITEM_ID,
+        live_label(&current_live),
+        false,
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so a switch or a pause moved while
+    // the app is starting has a row to write to.
+    let _ = LIVE_ITEM.set(live.clone());
     let settings_item = MenuItem::with_id(app, "show_settings", "Settings…", true, None::<&str>)?;
     let timeline_item = MenuItem::with_id(app, "open_timeline", "Timeline", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Ruoxi", true, None::<&str>)?;
@@ -413,9 +562,13 @@ pub fn install(
             &capture_region,
             &capture_window,
             &capture_fullscreen,
+            &watch_frontmost,
+            &watching,
+            &stop_watch,
             &last_trim,
             &meeting,
             &forget_today,
+            &live,
             &sep1,
             &timeline_item,
             &sep2,
@@ -454,6 +607,35 @@ pub fn install(
                 }
                 refresh_meeting_line(app);
             }
+            // R6: one window at a time, started from the window the person is
+            // already looking at — a nomination that costs no drag.
+            "watch_frontmost" => {
+                if crate::coach::watch_frontmost(app) {
+                    say(app, "Ruoxi — watching the frontmost window");
+                } else {
+                    say(app, "Ruoxi — no window to watch");
+                }
+            }
+            // R6's stop: the stream is released and the buffer dropped, so the
+            // report is a count of frames that no longer exist — never a save.
+            STOP_WATCH_ITEM_ID => match crate::coach::stop(app) {
+                Some(stopped) => {
+                    let noun = if stopped.frames_dropped == 1 {
+                        "frame"
+                    } else {
+                        "frames"
+                    };
+                    say(
+                        app,
+                        &format!(
+                            "Ruoxi — stopped watching {} · {} {noun} dropped",
+                            stopped.target.label(),
+                            stopped.frames_dropped
+                        ),
+                    );
+                }
+                None => say(app, "Ruoxi — nothing was being watched"),
+            },
             "show_settings" => crate::settings::show(app),
             "open_timeline" => crate::timeline::show(app),
             "pause_captures" => {
@@ -537,6 +719,42 @@ mod tests {
             capture_ids: ids.iter().map(|id| id.to_string()).collect(),
             bytes,
         }
+    }
+
+    #[test]
+    fn the_live_row_says_what_the_tray_is_holding() {
+        // R3 of `docs/prd/live-companion.md`: the tray is where the person sees
+        // whether the app is watching, so the row carries the state in words
+        // instead of leaving it to an icon that means something else.
+        assert_eq!(live_label(&LiveMark::Off), "Live Context: Off");
+        assert_eq!(live_label(&LiveMark::Paused), "Live Context: Paused");
+        assert_eq!(
+            live_label(&LiveMark::LowPower),
+            "Live Context: Paused on Low Power",
+            "R4: the row says the Mac stopped it, not that the person did"
+        );
+        assert_eq!(
+            live_label(&LiveMark::Asleep),
+            "Live Context: Paused — Display Asleep",
+            "R4: a sleeping display has its own words"
+        );
+        assert_eq!(
+            live_label(&LiveMark::Waiting),
+            "Live Context: Waiting for a Frame"
+        );
+        assert_eq!(
+            live_label(&LiveMark::Watch {
+                app: "Terminal".to_string(),
+                secs: 40
+            }),
+            "Live Context: Terminal — last 40 s",
+            "a holding buffer names the window and the seconds it covers"
+        );
+
+        // Its own id: the trim record and the forget control rewrite their own
+        // lines in place, and a shared id would let one overwrite another.
+        assert_ne!(LIVE_ITEM_ID, TRIM_ITEM_ID);
+        assert_ne!(LIVE_ITEM_ID, FORGET_ITEM_ID);
     }
 
     #[test]

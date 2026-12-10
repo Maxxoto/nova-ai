@@ -48,6 +48,22 @@ export function canonicalStateOf(state: PanelState): CanonicalState {
 
 export type CaptureScope = "region" | "window" | "screen";
 
+/** R6 of `docs/prd/live-companion.md`: the context row for an answer the shell
+    read from the live buffer — the window and the seconds it used. The shell
+    composes the words, so the panel and the answer name the same window; the
+    panel draws the row it is handed instead of a capture it never had. */
+export type ContextRowInfo = { live: boolean; label: string };
+
+export function isContextRowInfo(v: unknown): v is ContextRowInfo {
+  if (!v || typeof v !== "object") return false;
+  const row = v as { live?: unknown; label?: unknown };
+  return (
+    typeof row.live === "boolean" &&
+    typeof row.label === "string" &&
+    row.label.trim().length > 0
+  );
+}
+
 export type CaptureInfo = {
   id: string;
   time: string;

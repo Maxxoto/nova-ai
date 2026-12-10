@@ -688,6 +688,23 @@ html.panel-view body {
   font-size: 11px;
   color: hsl(var(--muted-foreground));
 }
+/* R6 of `docs/prd/live-companion.md`: an answer read from the live buffer
+   names the window and the seconds instead of a capture's scope and pixels,
+   and the row says so instead of looking like a capture that was aimed. */
+.ctx.is-live {
+  border-color: hsl(var(--primary) / 0.25);
+  background: hsl(var(--primary-soft));
+}
+.ctx.is-live svg {
+  color: hsl(var(--primary-active));
+}
+.ctx.is-live .ctx-label {
+  color: hsl(var(--primary-active));
+}
+.ctx.is-live .ctx-dim {
+  color: hsl(var(--primary-active));
+  text-transform: lowercase;
+}
 .ask-stage {
   display: grid;
   place-items: center;

@@ -227,6 +227,83 @@ mod mac {
         Ok(captured)
     }
 
+    /// One window of the enumeration as the watcher reads it: the same fields
+    /// `capture_window` builds, so presence and pixels can never disagree about
+    /// which window is the nominated one.
+    fn window_meta(w: &Window) -> WindowMeta {
+        WindowMeta {
+            pid: w.pid().unwrap_or(0),
+            app: w.app_name().unwrap_or_default(),
+            title: w.title().unwrap_or_default(),
+            minimized: w.is_minimized().unwrap_or(true),
+            focused: w.is_focused().unwrap_or(false),
+            w: w.width().unwrap_or(0),
+            h: w.height().unwrap_or(0),
+        }
+    }
+
+    /// The window a watch was nominated for, by the pid it was nominated at and
+    /// — when the nomination carried one — the title it had. A window whose title
+    /// has changed since is still the same window: the pid wins, and a title only
+    /// narrows between several windows of one app.
+    fn nominated_index(windows: &[Window], target: &crate::watcher::WatchTarget) -> Option<usize> {
+        let same_pid: Vec<usize> = windows
+            .iter()
+            .enumerate()
+            .filter(|(_, w)| w.pid().ok() == Some(target.pid))
+            .map(|(i, _)| i)
+            .collect();
+        same_pid
+            .iter()
+            .copied()
+            .find(|i| windows[*i].title().unwrap_or_default() == target.title)
+            .or_else(|| same_pid.first().copied())
+    }
+
+    /// The window to nominate for a watch: the same window a one-shot capture
+    /// would take, named so the tray can hold it.
+    pub fn watch_candidate(own_pid: u32) -> Option<crate::watcher::WatchTarget> {
+        let windows = Window::all().ok()?;
+        let metas: Vec<WindowMeta> = windows.iter().map(window_meta).collect();
+        let idx = super::frontmost_candidate(&metas, own_pid)?;
+        Some(crate::watcher::WatchTarget::from_window(&metas[idx]))
+    }
+
+    /// What the nominated window is doing now (R2): frontmost, in the
+    /// background, minimised, or gone. A window that cannot be enumerated is
+    /// gone — the watch backs off rather than capturing whatever is in front.
+    pub fn watch_presence(target: &crate::watcher::WatchTarget) -> crate::watcher::Presence {
+        use crate::watcher::Presence;
+        let windows = match Window::all() {
+            Ok(windows) => windows,
+            Err(_) => return Presence::Gone,
+        };
+        match nominated_index(&windows, target) {
+            Some(idx) => Presence::from_window(&window_meta(&windows[idx])),
+            None => Presence::Gone,
+        }
+    }
+
+    /// A frame of one nominated window, in memory and only in memory (R6): no
+    /// `Captured`, no origin, no record — a watched frame is a PNG and its size,
+    /// and the capture store never sees it.
+    pub fn capture_nominated(
+        target: &crate::watcher::WatchTarget,
+    ) -> Result<crate::watcher::WatchedFrame, CaptureError> {
+        let windows = Window::all()?;
+        let idx = nominated_index(&windows, target).ok_or(CaptureError::NoTarget)?;
+        let image = windows[idx].capture_image()?;
+        let (w, h) = (image.width(), image.height());
+        let png = super::encode_png(image.as_raw(), w, h)?;
+        Ok(crate::watcher::WatchedFrame {
+            png,
+            w_px: w,
+            h_px: h,
+            // Stamped by `Watcher::step`, which owns the watch's clock.
+            at_ms: 0,
+        })
+    }
+
     pub fn capture_window(own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
         let metas: Vec<WindowMeta> = windows
@@ -311,7 +388,10 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{capture_fullscreen, capture_region_interactive, capture_window};
+pub use mac::{
+    capture_fullscreen, capture_nominated, capture_region_interactive, capture_window,
+    watch_candidate, watch_presence,
+};
 
 #[cfg(target_os = "macos")]
 pub(crate) use mac::cursor_point;
@@ -330,6 +410,23 @@ pub fn capture_window(_own_pid: u32) -> Result<Captured, CaptureError> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
+    Err(CaptureError::Unsupported)
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn watch_candidate(_own_pid: u32) -> Option<crate::watcher::WatchTarget> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn watch_presence(_target: &crate::watcher::WatchTarget) -> crate::watcher::Presence {
+    crate::watcher::Presence::Gone
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn capture_nominated(
+    _target: &crate::watcher::WatchTarget,
+) -> Result<crate::watcher::WatchedFrame, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 

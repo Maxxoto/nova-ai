@@ -59,36 +59,43 @@ the memory store gains meeting notes and sessions as first-class sources.
 
 ## 3. Requirements
 
-- [ ] R1 — While live context is on, the shell shall keep a ring buffer of the
+- [x] R1 — While live context is on, the shell shall keep a ring buffer of the
   frontmost window's frames and titles covering at most the configured window
   (default 60 s at 1 frame per 2 s), dropping the oldest frame first and never
   growing past its bound.
+  · evidence: docs/evidence/2026-12-10/live-companion/R1.md
   - Serves: "the last few minutes" has no path.
   - Gate: `cd shell/src-tauri && cargo test --lib ring_buffer_drops_the_oldest_frame` → `1 passed`
-- [ ] R2 — When the user asks without capturing anything, the answer shall be
+- [x] R2 — When the user asks without capturing anything, the answer shall be
   grounded in that buffer and say which window and how many seconds of it the
   answer used.
+  · evidence: docs/evidence/2026-12-10/live-companion/R2.md
   - Serves: a question the user should not have to set up.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k answers_from_the_buffer_with_its_source` → `1 passed`
-- [ ] R3 — While live context is on, the tray shall show it, `pause_captures`
+- [x] R3 — While live context is on, the tray shall show it, `pause_captures`
   shall stop it, and any app on the user's off-list shall never enter the buffer.
+  · evidence: docs/evidence/2026-12-10/live-companion/R3.md
   - Serves: an always-on watcher that cannot be seen or scoped.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context_respects_pause_and_the_off_list` → `1 passed`
-- [ ] R4 — While the machine is on low power or the display is asleep, the buffer
+- [x] R4 — While the machine is on low power or the display is asleep, the buffer
   shall stop capturing and say so, resuming without losing what it held.
+  · evidence: docs/evidence/2026-12-10/live-companion/R4.md
   - Serves: a companion that costs battery to be present.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context_stops_under_low_power` → `1 passed`
-- [ ] R5 — While live context is on, nothing shall be written to memory or the
+- [x] R5 — While live context is on, nothing shall be written to memory or the
   capture store unless the user saves it, and saving shall record which frames
   the answer used.
+  · evidence: docs/evidence/2026-12-10/live-companion/R5.md
   - Serves: context that becomes a permanent record without being asked.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k nothing_is_remembered_unless_asked` → `1 passed`
-- [ ] R6 — While the panel answers from live context, it shall say so in the
+- [x] R6 — While the panel answers from live context, it shall say so in the
   panel's context row (window name, seconds) instead of the capture chip it shows
   today.
+  · evidence: docs/evidence/2026-12-10/live-companion/R6.md
   - Serves: an answer whose provenance is invisible.
   - Gate: `cd shell/src-tauri && cargo test --lib panel_context_row_names_live_context` → `1 passed`
-- [ ] R7 — The PRD shall show the panel answering from live context.
+- [x] R7 — The PRD shall show the panel answering from live context.
+  · evidence: docs/evidence/2026-12-10/live-companion/R7.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/live-companion/ui-live-context.png` → exit 0
 
@@ -102,9 +109,12 @@ and R6 touch Rust and name their own `cargo test --lib` command above.
 
 ![The panel answering from live context, with the window and seconds it used](docs/evidence/2026-12-10/live-companion/ui-live-context.png)
 
-The panel's context row showing "Terminal — last 40 s" instead of a capture, with
-the tray mark that says live context is on. Captured from the shipping app once R6
-lands.
+The panel's context row showing `Terminal — last 40 s`, marked live, in place of a
+capture chip — in the panel's dawn theme and its night theme, captured from the
+shipping panel (`shell/ui/scripts/capture-design-screens.mjs --only live`). The
+tray mark that says live context is on is native menu-bar UI, which the gallery
+cannot render; R3's gate proves that state, and
+`docs/evidence/2026-12-10/live-companion/R3.md` records it.
 
 ## 5. Out of scope
 
@@ -121,3 +131,36 @@ lands.
 
 - 2026-12-10 — PRD written. Milestone 3: the app stops being a camera that must
   be aimed.
+- 2026-12-10 — R1 landed: `shell/src-tauri/src/live_context.rs` keeps a bounded
+  ring buffer of the frontmost window's frames and titles, off by default, with
+  the window clamped to 5–600 s; `Settings::live_context` carries the switch and
+  the window.
+- 2026-12-10 — R2 landed: `AskParams.live_context` carries the buffer's newest frames, the
+  ask attaches them inside RFC-0003 §4.5's vision budget (`capture_image.resize_png`), and the
+  answer opens with the window and the seconds it was read from.
+- 2026-12-10 — R3 landed: `LiveContext::admit` is the one door into the buffer and it refuses
+  with `LiveSkip::{Off, Paused, OffList}` — `pause_captures` stops the feed without dropping
+  what it held, an app named in `live_context.off_list` never enters it, and no frame enters
+  while the switch is off. The tray grows its own record row (`LIVE_ITEM_ID`) with
+  `LiveMark::label()`, so "is it watching me?" is answered in the menu bar.
+- 2026-12-10 — R4 landed: `LivePower { Normal, LowPower, Asleep }` is a fourth door into the
+  buffer, decided from the machine (`power::current()`: a sleeping display via
+  `CGDisplay::is_asleep`, otherwise Low Power Mode via `NSProcessInfo`) rather than from a
+  setting. A stopped buffer keeps its frames and its span, so plugging back in resumes where it
+  left off, and the tray row says which state stopped it.
+- 2026-12-10 — R5 landed: a live-context answer is not a record. The sidecar hands back
+  `live_source` (`window`, `seconds`, `refs` — one `live:<app>@<at_ms>` per frame it read) and
+  never writes the frames anywhere; `log_episodic` leaves a screen-derived turn out of the
+  episodic store; and the panel's Save button records those refs as the note's `source_refs`,
+  so a saved answer says which frames it came from.
+- 2026-12-10 — R6 landed: the panel's context row names live context. The shell
+  composes the row from the answer's own `live_source` (`panel::live_context_row`:
+  `Terminal — "make test" — last 8 s`), ships it on `panel:complete`, and the panel
+  draws it in place of the capture row — marked live, cleared when the next
+  question starts. A capture answer keeps the row it always had.
+- 2026-12-10 — R7 landed: the capture generator grew a `live` group, so
+  `--only live` writes `ui-live-context.png` — the panel answering at
+  `?live=Terminal&secs=40` in both themes — and `compose()` takes its bottom row as
+  optional for a group that is panels only. The PRD's image is now a file that
+  exists instead of a path nobody had produced; the tray mark stays R3's, since a
+  native menu is not a page.

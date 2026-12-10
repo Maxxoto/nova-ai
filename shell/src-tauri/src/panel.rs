@@ -31,6 +31,51 @@ pub fn is_visible() -> bool {
     PANEL_VISIBLE.load(Ordering::Relaxed)
 }
 
+// --- The context row (live context) ----------------------------------------
+//
+// R6 of `docs/prd/live-companion.md`. The panel's row says what the answer was
+// read from: an aimed capture shows its scope and pixel size, and an answer
+// read from the live buffer shows the window the buffer held and how many
+// seconds of it were used. The shell composes the live row because it is the
+// only side that holds the buffer; the panel draws the words it is handed.
+
+/// The panel's context row for a live answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PanelContextRow {
+    /// `Terminal — "make test" — last 8 s`, or `Terminal — the current frame`
+    /// when the buffer held one frame.
+    pub label: String,
+    /// Always true: the row exists only for a live answer, and the panel draws
+    /// it in place of the capture row.
+    pub live: bool,
+}
+
+impl PanelContextRow {
+    /// The same row as the `panel:complete` payload carries it.
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({ "live": self.live, "label": self.label })
+    }
+}
+
+/// The row a live answer shows (R6): the window the buffer held, and the span
+/// the answer read. `window` is the sidecar's own label for the newest frame
+/// (`Terminal — "make test"`), so the row and the answer's opening line name
+/// the same window; a window the shell could not read is named as the buffer
+/// rather than as an app that was never there.
+pub fn live_context_row(window: &str, seconds: u64) -> PanelContextRow {
+    let window = window.trim();
+    let window = if window.is_empty() { "live context" } else { window };
+    let span = if seconds > 0 {
+        format!("last {seconds} s")
+    } else {
+        "the current frame".to_string()
+    };
+    PanelContextRow {
+        label: format!("{window} — {span}"),
+        live: true,
+    }
+}
+
 // --- Placement (mini mode + panel placement) -------------------------------
 //
 // Pure geometry only — no ObjC — so the placement contract is unit-testable.
@@ -160,7 +205,11 @@ pub fn place_panel(
 /// way; only y flips: the capture's bottom edge sits `capture_cg.1 +
 /// capture_cg.3` below the screen's CG top, which is `screen_ns.1 +
 /// screen_ns.3` in AppKit coords.
-fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
+///
+/// Shared with [`crate::annotations`]: the annotation layer draws on the same
+/// capture the panel places beside, in the same space, so the two cannot
+/// disagree about where it is.
+pub(crate) fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
     (
         capture_cg.0,
         screen_ns.1 + screen_ns.3 + screen_cg.1 - capture_cg.1 - capture_cg.3,
@@ -240,16 +289,20 @@ fn open_mode_pref(app: &AppHandle) -> String {
     }
 }
 
-const NS_STYLE_NONACTIVATING: usize = 1 << 7;
-const NS_COLL_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
-const NS_COLL_IGNORES_CYCLE: usize = 1 << 6;
-const NS_COLL_FULLSCREEN_AUXILIARY: usize = 1 << 8;
+// Shared with `annotations`: the annotation layer is a second window with the
+// panel's ordering promise (above a fullscreen app, on every Space) and a
+// stronger one (it never takes a click or a keystroke), so the bits and the
+// level are one definition, not two that can drift.
+pub(crate) const NS_STYLE_NONACTIVATING: usize = 1 << 7;
+pub(crate) const NS_COLL_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+pub(crate) const NS_COLL_IGNORES_CYCLE: usize = 1 << 6;
+pub(crate) const NS_COLL_FULLSCREEN_AUXILIARY: usize = 1 << 8;
 
 const ESC_KEYCODE: i64 = 53; // kVK_Escape
 
 /// A fullscreen app lives in its own Space and outranks Tauri's floating
 /// level (3); pop-up-menu level is what keeps the panel drawn above it.
-const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
+pub(crate) const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
 
 /// One-time macOS window tuning: non-activating, visible on every space
 /// incl. fullscreen, excluded from the window cycle.
@@ -277,8 +330,9 @@ pub fn apply_macos_panel_style(app: &AppHandle) {
 
 /// The CGDirectDisplayID of an NSScreen (0 when its device description
 /// carries none) — the key both the capture-display match and the drag
-/// watcher's screen lookup dispatch on.
-fn screen_number(screen: &objc2_app_kit::NSScreen) -> u32 {
+/// watcher's screen lookup dispatch on, and what the annotation layer picks the
+/// display it draws on by.
+pub(crate) fn screen_number(screen: &objc2_app_kit::NSScreen) -> u32 {
     let key = objc2_foundation::NSString::from_str("NSScreenNumber");
     let description = screen.deviceDescription();
     match description.objectForKey(&key) {
@@ -971,6 +1025,35 @@ mod tests {
     const VIS: Rect = (0.0, 0.0, 1920.0, 1080.0);
     const WIN: (f64, f64) = (PANEL_W, PANEL_H);
     const CENTRED: (f64, f64) = (748.0, 300.0);
+
+    #[test]
+    fn panel_context_row_names_live_context() {
+        // R6 of `docs/prd/live-companion.md`: an answer read from the live
+        // buffer names the window and the seconds it used, in the panel's
+        // context row — in place of the capture row an aimed capture draws.
+        let row = live_context_row("Terminal — \"make test\"", 8);
+        assert!(row.live, "the row has to say it is live context: {row:?}");
+        assert_eq!(row.label, "Terminal — \"make test\" — last 8 s");
+        assert_eq!(
+            row.to_json(),
+            serde_json::json!({ "live": true, "label": "Terminal — \"make test\" — last 8 s" }),
+            "the panel reads the row off the complete event, not off the capture"
+        );
+
+        // One held frame has no span to report: the row says that instead of
+        // claiming a second of screen it never held.
+        assert_eq!(
+            live_context_row("Terminal", 0).label,
+            "Terminal — the current frame"
+        );
+
+        // A frame whose window the shell could not name is still live context;
+        // the row names the buffer rather than inventing an app.
+        assert_eq!(
+            live_context_row("   ", 40).label,
+            "live context — last 40 s"
+        );
+    }
 
     #[test]
     fn fixed_anchor_grid_covers_all_nine_cells() {

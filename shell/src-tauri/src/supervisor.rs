@@ -238,9 +238,37 @@ async fn stream_ask(
                         serde_json::json!({ "step": step, "of": of, "tool": tool }),
                     );
                 }
-                AskSignal::Complete(answer) => {
-                    emit(app, "panel:complete", serde_json::json!({ "answer": answer }));
-                    crate::tts::speak_answer(app, &answer);
+                AskSignal::Complete {
+                    answer,
+                    draw_ops,
+                    live_refs,
+                    context_row,
+                } => {
+                    emit(
+                        app,
+                        "panel:complete",
+                        serde_json::json!({
+                            "answer": answer,
+                            "live_source": { "refs": live_refs },
+                            "context_row": context_row.map(|row| row.to_json()),
+                        }),
+                    );
+                    // R5 of `docs/prd/coach-the-game.md`: the guide this answer
+                    // cites is remembered for the one keystroke that opens it,
+                    // and an answer that cites none clears the last one so the
+                    // key cannot open a guide the answer on screen does not name.
+                    match crate::guide::remember(&answer) {
+                        Some(link) => emit(
+                            app,
+                            "guide:cited",
+                            serde_json::json!({ "url": link.url() }),
+                        ),
+                        None => emit(app, "guide:cited", serde_json::json!({ "url": null })),
+                    }
+                    // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
+                    // is handed the drawing too, so a label is named in the order
+                    // its op is drawn instead of the voice running ahead of it.
+                    crate::annotations::speak_answer(app, &answer, &draw_ops);
                     log_episodic(app, params, &answer);
                     return true;
                 }
@@ -269,11 +297,25 @@ enum AskEvent {
     Closed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum AskSignal {
     Token(String),
     ToolStep(u32, u32, String),
-    Complete(String),
+    /// The answer, with the drawing the sidecar emitted beside it (R1). An op
+    /// the shell cannot deserialize is dropped here rather than failing the
+    /// answer: the drawing is the second channel, never the message.
+    ///
+    /// `live_refs` is who the answer read (R5 of `docs/prd/live-companion.md`):
+    /// the frames it was grounded in, named but never carried, so the panel can
+    /// hand them to a save and the note keeps its provenance. `context_row` is
+    /// the row that same answer shows (R6): the window and the seconds the
+    /// answer used, in place of the capture row.
+    Complete {
+        answer: String,
+        draw_ops: Vec<crate::annotations::DrawOp>,
+        live_refs: Vec<String>,
+        context_row: Option<crate::panel::PanelContextRow>,
+    },
     Failed(String),
     Ignored,
 }
@@ -289,7 +331,45 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                 .get("answer")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            return AskSignal::Complete(answer.to_string());
+            let draw_ops = result
+                .get("draw_ops")
+                .and_then(Value::as_array)
+                .map(|ops| {
+                    ops.iter()
+                        .filter_map(|op| {
+                            serde_json::from_value::<crate::annotations::DrawOp>(op.clone()).ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let live_refs = result
+                .pointer("/live_source/refs")
+                .and_then(Value::as_array)
+                .map(|refs| {
+                    refs.iter()
+                        .filter_map(|r| r.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            // R6 of `docs/prd/live-companion.md`: the same source names the
+            // panel's context row. An answer with no live source carries no
+            // row, and the panel keeps the capture row it already draws.
+            let context_row = result
+                .pointer("/live_source/window")
+                .and_then(Value::as_str)
+                .map(|window| {
+                    let seconds = result
+                        .pointer("/live_source/seconds")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    crate::panel::live_context_row(window, seconds)
+                });
+            return AskSignal::Complete {
+                answer: answer.to_string(),
+                draw_ops,
+                live_refs,
+                context_row,
+            };
         }
         let message = value
             .pointer("/error/message")
@@ -352,7 +432,22 @@ impl RequestRouter for ChainedRouter {
 
 /// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
 /// entry referencing its captures. Never agent-writable.
+///
+/// R5 of `docs/prd/live-companion.md` closes the door on one kind of turn: an
+/// answer grounded in the live buffer is the user's own screen, and it is not a
+/// record until they ask for it. Its provenance rides with the answer instead,
+/// so a save records which frames it used.
+fn remembers_turn(params: &Value) -> bool {
+    match params.get("live_context").and_then(Value::as_array) {
+        Some(frames) => frames.is_empty(),
+        None => true,
+    }
+}
+
 fn log_episodic(app: &tauri::AppHandle, params: &Value, answer: &str) {
+    if !remembers_turn(params) {
+        return;
+    }
     use tauri::Manager;
     let Ok(dir) = app.path().app_data_dir() else {
         return;
@@ -577,13 +672,83 @@ mod tests {
         let done = r#"{"jsonrpc":"2.0","id":7,"result":{"answer_id":"ans_1","answer":"done","steps":[],"aborted":false}}"#;
         assert_eq!(
             classify_ask_line(done, 7),
-            AskSignal::Complete("done".to_string())
+            AskSignal::Complete {
+                answer: "done".to_string(),
+                draw_ops: Vec::new(),
+                live_refs: Vec::new(),
+                context_row: None,
+            }
         );
+        // R7: the answer's drawing arrives with it, in the order the sidecar
+        // emitted it, and an op that does not deserialize costs the drawing and
+        // not the answer.
+        let drawn = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"here","draw_ops":[{"shape":"arrow","start":[0.1,0.2],"end":[0.8,0.9]},{"shape":"label","at":[0.5,0.5],"text":"hypotenuse"},{"nonsense":true}]}}"#;
+        let AskSignal::Complete {
+            answer, draw_ops, ..
+        } = classify_ask_line(drawn, 7)
+        else {
+            panic!("a result is a complete answer");
+        };
+        assert_eq!(answer, "here");
+        assert_eq!(draw_ops.len(), 2);
+        assert_eq!(draw_ops[0].shape, "arrow");
+        assert_eq!(draw_ops[1].text.as_deref(), Some("hypotenuse"));
         let aborted = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
         assert_eq!(
             classify_ask_line(aborted, 7),
             AskSignal::Failed("aborted by user".to_string())
         );
+    }
+
+    #[test]
+    fn live_refs_ride_with_the_answer_and_nothing_else() {
+        // R5 of `docs/prd/live-companion.md`: an answer read from the buffer
+        // hands the shell the frames it used, named but not carried, so the
+        // panel can hand them to a save.
+        let live = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"live","live_source":{"window":"Terminal — \"make test\"","seconds":4,"refs":["live:Terminal@1000","live:Terminal@3000"]}}}"#;
+        let AskSignal::Complete { live_refs, .. } = classify_ask_line(live, 7) else {
+            panic!("a result is a complete answer");
+        };
+        assert_eq!(
+            live_refs,
+            vec!["live:Terminal@1000".to_string(), "live:Terminal@3000".to_string()]
+        );
+        // R6: the same payload names the panel's context row for that answer,
+        // so the panel says which window and how long instead of drawing a
+        // capture it never had.
+        let AskSignal::Complete { context_row, .. } = classify_ask_line(live, 7) else {
+            panic!("a result is a complete answer");
+        };
+        let row = context_row.expect("a live answer carries a context row");
+        assert!(row.live, "the row has to say it is live context");
+        assert_eq!(row.label, "Terminal — \"make test\" — last 4 s");
+        // A capture-based answer claims no live source at all — and no row, so
+        // the panel keeps its own capture row.
+        let plain = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"captured","live_source":{}}}"#;
+        let AskSignal::Complete {
+            live_refs,
+            context_row,
+            ..
+        } = classify_ask_line(plain, 7)
+        else {
+            panic!("a result is a complete answer");
+        };
+        assert!(live_refs.is_empty());
+        assert!(context_row.is_none(), "a capture answer was given a live row");
+    }
+
+    #[test]
+    fn a_live_context_turn_is_not_written_to_memory_by_itself() {
+        // The first half of R5: an answer read from the live buffer is not a
+        // permanent record until the user saves it.
+        let live = serde_json::json!({ "transcript": "what was that?", "live_context": [{ "app": "Terminal", "at_ms": 1000 }] });
+        assert!(!remembers_turn(&live), "a live-context turn was auto-remembered");
+        let capture = serde_json::json!({ "transcript": "what is this?", "capture_ids": ["cap_1"] });
+        assert!(remembers_turn(&capture), "a captured turn stopped being logged");
+        let empty = serde_json::json!({ "transcript": "hello", "live_context": [] });
+        assert!(remembers_turn(&empty), "an empty buffer turned logging off");
+        let bare = serde_json::json!({ "transcript": "hello" });
+        assert!(remembers_turn(&bare), "a plain turn stopped being logged");
     }
 
     #[test]

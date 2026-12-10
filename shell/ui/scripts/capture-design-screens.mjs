@@ -16,6 +16,11 @@
  *   meeting → ui-meeting-indicator.png — the panel recording a call in the dawn
  *             theme and in the night theme, beside the Settings row that picks
  *             the Obsidian vault (`docs/prd/meeting-secretary.md`, R9).
+ *   live    → ui-live-context.png — the panel answering from the live buffer in
+ *             both themes, with the context row naming the window and the
+ *             seconds it used (`docs/prd/live-companion.md`, R7). The native
+ *             tray mark is not a page and is not in this shot: R3 proves it in
+ *             `cargo test --lib live_context_respects_pause_and_the_off_list`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -93,15 +98,16 @@ function base64(png) {
   return png.toString("base64");
 }
 
-/** Stack the tiles into one image: the panels side by side, the row beneath. */
+/** Stack the tiles into one image: the panels side by side, the row beneath
+    when there is one. */
 function compose({ top, bottom }) {
   const topWidth = top.reduce((sum, png, index) => sum + readWidth(png) + (index === 0 ? 0 : GAP), 0);
   const topHeight = Math.max(...top.map(readHeight));
-  const bottomWidth = readWidth(bottom);
-  const bottomHeight = readHeight(bottom);
+  const bottomWidth = bottom ? readWidth(bottom) : 0;
+  const bottomHeight = bottom ? readHeight(bottom) : 0;
   const contentWidth = Math.max(topWidth, bottomWidth);
   const width = contentWidth + PAD * 2;
-  const height = PAD * 2 + topHeight + GAP + bottomHeight;
+  const height = PAD * 2 + topHeight + (bottom ? GAP + bottomHeight : 0);
 
   let x = PAD + Math.round((contentWidth - topWidth) / 2);
   const topImages = top.map((png) => {
@@ -109,15 +115,17 @@ function compose({ top, bottom }) {
     x += readWidth(png) + GAP;
     return image;
   });
-  const bottomImage = {
-    png: bottom,
-    x: PAD + Math.round((contentWidth - bottomWidth) / 2),
-    y: PAD + topHeight + GAP,
-    w: bottomWidth,
-    h: bottomHeight,
-  };
+  const bottomImage = bottom
+    ? {
+        png: bottom,
+        x: PAD + Math.round((contentWidth - bottomWidth) / 2),
+        y: PAD + topHeight + GAP,
+        w: bottomWidth,
+        h: bottomHeight,
+      }
+    : null;
 
-  const tiles = [...topImages, bottomImage]
+  const tiles = [...topImages, ...(bottomImage ? [bottomImage] : [])]
     .map(
       (tile) =>
         `<image x="${tile.x}" y="${tile.y}" width="${tile.w}" height="${tile.h}" ` +
@@ -179,6 +187,33 @@ const GROUPS = {
     });
 
     return [{ name: "ui-meeting-indicator.png", png: compose({ top: [dawn, night], bottom: vault }) }];
+  },
+  async live(browser, baseUrl) {
+    /* The window and the span are R6's row; `?live=` is the dev-QA hook the
+       panel already reads, so this is the shipping row and not a mock of one. */
+    const panelQuery = {
+      view: "panel",
+      state: "complete",
+      live: "Terminal",
+      secs: "40",
+    };
+
+    const dawn = await shot(browser, {
+      baseUrl,
+      query: panelQuery,
+      selector: ".panel-surface",
+      colorScheme: "light",
+      size: PANEL_SIZE,
+    });
+    const night = await shot(browser, {
+      baseUrl,
+      query: panelQuery,
+      selector: ".panel-surface",
+      colorScheme: "dark",
+      size: PANEL_SIZE,
+    });
+
+    return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
   },
 };
 
