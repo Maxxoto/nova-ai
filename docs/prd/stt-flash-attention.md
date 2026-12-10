@@ -90,8 +90,12 @@ Resolve `auto` from the verdict recorded for the engine family that will
 actually run, not from one constant that describes one of them: the Whisper
 family reads the 2.29× byte-identical verdict from `matrix.md`, and the
 Parakeet family keeps the verdict measured on its own artifact. State the
-transcript bar flash attention would have to meet, and re-measure it on the ten
-chunk meeting fixture before its constant is allowed to change.
+transcript bar flash attention would have to meet **on the Whisper family** — a
+condition about words, written before the ten-chunk number is known — and
+re-measure it on the ten-chunk meeting fixture before its constant is allowed to
+change. Parakeet is not re-measured under that bar: it keeps the byte-identical
+rule its Metal arm was declined under, because a trailing full stop would clear
+a case-or-punctuation condition.
 
 | Rejected | Reason |
 | --- | --- |
@@ -117,21 +121,42 @@ chunk meeting fixture before its constant is allowed to change.
     `stt_backend_blas_never_uses_the_gpu` and
     `stt_backend_auto_declines_metal_in_low_power_mode`
 - [ ] R2 — When the engine initialises, the one log line it prints before ggml's
-  device enumeration shall name the engine family whose verdict was read and the
-  backend that verdict produced, so a user's own log answers which decision
-  applied instead of only which backend ran.
+  device enumeration shall name the engine family the model belongs to and the
+  backend that produced it, so a user's own log answers which decision applied
+  instead of only which backend ran. The family is named on every path,
+  including an explicit `stt_backend` value, where no verdict is read; the
+  existing `reason=` field carries whether the value came from the recorded
+  verdict or overrode it.
   - Serves: a shared constant nobody can audit from a log.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_backend::tests::the_line_names_the_family_and_its_verdict`
     → `1 passed`
-- [ ] R3 — The transcript condition a numerically different graph must meet shall
-  be written down before it is applied — "same words, same order, differences
-  only in case or punctuation" — and flash attention shall be re-measured on the
-  ten-chunk meeting fixture under that condition, with the numbers recorded in
-  `docs/evidence/2026-12-11/stt-flash-attention/R4.md`. `RECORDED_FLASH_ATTN`
-  shall change only if that measurement passes, and shall stay `false` if it
-  does not.
+- [ ] R3 — The transcript condition **flash attention** must meet on the Whisper
+  family shall be written down before it is applied — "same words, same order,
+  differences only in case or punctuation" — and flash attention shall be
+  re-measured on the ten-chunk meeting fixture under that condition, with the
+  numbers recorded in `docs/evidence/2026-12-11/stt-flash-attention/R4.md` and
+  the outcome stated there as a `verdict: pass` or `verdict: fail` line.
+  `RECORDED_FLASH_ATTN` shall be `true` exactly when that line reads
+  `verdict: pass`, and shall stay `false` when it reads `verdict: fail`.
+
+  What this bar does and does not decide, so neither is left to the reader. It
+  is written before the ten-chunk number exists, and it is not stricter than it
+  says: the matrix's own flash arm — `Capture` → `capture`, one character's case
+  — **meets it**. So the matrix no longer refuses flash by itself; the ten-chunk
+  fixture is the first measurement the bar is applied to, and it is what the
+  constant waits on. The bar also stops at the Whisper family. Parakeet's Metal
+  arm differs by a trailing full stop
+  (`docs/evidence/2026-12-10/gpu-speech-backend/R5.md` §"Transcript equality"),
+  which a case-or-punctuation condition would wave through, so R1's Parakeet
+  rationale stays the byte-identical rule it was declined under and this bar
+  does not reopen it.
+
+  The evidence directory is dated by the campaign, not by the run:
+  `docs/evidence/2026-12-11/stt-flash-attention/` already holds this campaign's
+  `matrix.md`, `R5.md` and `R6.md`, so the re-measurement writes beside them
+  whichever day it runs.
   - Serves: a bar invented after the number is known, which is not a bar.
-  - Gate: `grep -q 'same words, same order' docs/prd/stt-flash-attention.md && test -s docs/evidence/2026-12-11/stt-flash-attention/R4.md`
+  - Gate: `grep -q 'same words, same order' docs/prd/stt-flash-attention.md && grep -qxE 'verdict: (pass|fail)' docs/evidence/2026-12-11/stt-flash-attention/R4.md`
     → exit 0
 
 ### Baseline gate
@@ -169,3 +194,8 @@ says. `visual: false`.
 
 - 2026-12-11 — PRD written from RFC-0013 §9, carrying the two rows §9 left open
   (R3, R4 there) and the per-family split neither RFC-0012 nor RFC-0013 records.
+- 2026-12-11 — review asked what the R3 bar actually decides. It now names its
+  family, says plainly that the matrix's flash arm meets it so the ten-chunk
+  fixture is what the constant waits on, requires a recorded verdict line, and
+  fixes the evidence path to the campaign. R2 no longer assumes a verdict was
+  read on every path.
