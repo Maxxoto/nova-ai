@@ -38,6 +38,8 @@ pub mod stt_language;
 pub mod supervisor;
 pub mod timeline;
 pub mod tts;
+pub mod tts_backend;
+pub mod tts_voice;
 pub mod voice;
 
 #[cfg(target_os = "macos")]
@@ -111,10 +113,8 @@ pub fn run() {
             models::download_cancel,
             models::stt_select,
             models::stt_delete,
-            tts::tts_list_voices,
-            tts::tts_test_voice,
+            tts::tts_save_backend,
             tts::tts_save_voice,
-            tts::tts_save_engine,
             tts::tts_save_rate,
             tts::tts_kokoro_voices,
             tts::tts_download_kokoro,

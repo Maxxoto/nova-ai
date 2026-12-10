@@ -4,7 +4,7 @@
  * (`onboarding/ModelsStep.tsx`), so the two surfaces can never drift.
  *
  * Data comes from the shipped Tauri commands (`stt_catalog`,
- * `tts_model_catalog`, `tts_kokoro_voices`, `tts_list_voices`, `get_settings`,
+ * `tts_model_catalog`, `tts_kokoro_voices`, `get_settings`,
  * `tts_bundle_bytes`) and the `model:progress` / `model:done` / `model:error`
  * events. Nothing here is mocked; outside Tauri `invokeTauriAsync` returns
  * null and the rows fall back to the static "Available in the desktop app."
@@ -46,7 +46,6 @@ export type CatalogModel = {
   selected: boolean;
 };
 
-export type SystemVoice = { name: string; lang: string };
 export type KokoroVoice = { id: string; label: string };
 export type LlmConfig = { base_url: string; model: string; vision_model: string; api_key_set: boolean };
 export type TestResult = { ok: boolean; message?: string; model?: string; reply?: string };
@@ -241,7 +240,7 @@ export function DownloadProgress({
 }
 
 /**
- * The whole Models data layer: catalogs, download progress, TTS voices/engine,
+ * The whole Models data layer: catalogs, download progress, TTS voices,
  * and the LLM config. Both the Settings section and the onboarding step mount
  * this so their wiring is byte-for-byte the same.
  */
@@ -251,10 +250,8 @@ export function useModelSetup() {
   const [progress, setProgress] = useState<Record<string, number>>({});
   const [ttsBundleBytes, setTtsBundleBytes] = useState(0);
 
-  const [engine, setEngine] = useState("system");
   const [voice, setVoice] = useState("");
   const [rate, setRate] = useState(1);
-  const [systemVoices, setSystemVoices] = useState<SystemVoice[]>([]);
   const [kokoroVoices, setKokoroVoices] = useState<KokoroVoice[]>([]);
 
   const [sttChoice, setSttChoice] = useState<string | null>(null);
@@ -301,16 +298,12 @@ export function useModelSetup() {
       (raw) => setKokoroVoices((raw as KokoroVoice[]) ?? []),
       () => setKokoroVoices([]),
     );
-    invokeTauriAsync("tts_list_voices")?.then(
-      (raw) => setSystemVoices((raw as SystemVoice[]) ?? []),
-      () => setSystemVoices([]),
-    );
   };
   const refreshLlm = () => {
     invokeTauriAsync("get_settings")?.then(
       (raw) => {
         const settings = raw as {
-          tts?: { engine?: string; voice?: string; rate?: number };
+          tts?: { voice?: string; rate?: number };
           stt?: { language?: string };
           llm?: LlmConfig;
         } | null;
@@ -318,7 +311,6 @@ export function useModelSetup() {
           setSttLanguage(settings.stt.language);
         }
         if (settings?.tts) {
-          setEngine(settings.tts.engine ?? "system");
           setVoice(settings.tts.voice ?? "");
           setRate(typeof settings.tts.rate === "number" ? settings.tts.rate : 1);
         }
@@ -455,16 +447,9 @@ export function useModelSetup() {
     });
   };
 
-  const pickVoice = (value: string) => {
-    const separator = value.indexOf(":");
-    if (separator < 0) return;
-    const kind = value.slice(0, separator);
-    const picked = value.slice(separator + 1);
-    if (kind !== "kokoro" && kind !== "system") return;
-    setEngine(kind);
+  const pickVoice = (picked: string) => {
     setVoice(picked);
     setTestError(undefined);
-    invokeTauriAsync("tts_save_engine", { engine: kind });
     invokeTauriAsync("tts_save_voice", { voice: picked });
   };
 
@@ -509,10 +494,7 @@ export function useModelSetup() {
   const testVoice = () => {
     setTestState("testing");
     setTestError(undefined);
-    const pending =
-      engine === "kokoro"
-        ? invokeTauriAsync("tts_synthesize", { text: "", voice })
-        : invokeTauriAsync("tts_test_voice", { voice, text: "" });
+    const pending = invokeTauriAsync("tts_synthesize", { text: "", voice });
     if (!pending) {
       setTestState("idle");
       return;
@@ -565,21 +547,13 @@ export function useModelSetup() {
     invokeTauriAsync("llm_clear_api_key")?.then(() => setKeySet(false));
   };
 
-  const voiceValue =
-    engine === "kokoro" && voice
-      ? `kokoro:${voice}`
-      : engine === "system" && voice
-        ? `system:${voice}`
-        : "";
+  const voiceValue = voice;
 
   const voiceOptions: PickerOption[] = [];
   if (kokoroReady && kokoroVoices.length > 0) {
     for (const item of kokoroVoices) {
-      voiceOptions.push({ value: `kokoro:${item.id}`, label: item.label });
+      voiceOptions.push({ value: item.id, label: item.label });
     }
-  }
-  for (const item of systemVoices) {
-    voiceOptions.push({ value: `system:${item.name}`, label: `${item.name} (${item.lang})` });
   }
   const voiceGroups: PickerGroup[] = [
     {
@@ -637,10 +611,8 @@ export function useModelSetup() {
     sttModels,
     ttsModels,
     ttsBundleBytes,
-    engine,
     voice,
     rate,
-    systemVoices,
     kokoroVoices,
     sttDlId,
     testState,
@@ -779,7 +751,6 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     ttsPct,
     kokoroReady,
     ttsBundleBytes,
-    engine,
     voice,
     voiceOptions,
     voiceValue,
@@ -808,10 +779,8 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
               <>
                 {!kokoroReady ? (
                   <Tag>Not Installed · {gbValue(ttsBundleBytes)} GB</Tag>
-                ) : engine === "kokoro" ? (
-                  <Tag tone="ok">On-Device</Tag>
                 ) : (
-                  <Tag>System</Tag>
+                  <Tag tone="ok">On-Device</Tag>
                 )}
                 {!kokoroReady ? (
                   <button type="button" onClick={downloadKokoro} className={CHANGE_BUTTON}>

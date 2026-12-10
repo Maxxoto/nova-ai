@@ -21,10 +21,7 @@ export function ModelsSection({
   onTurnOffOffline: () => void;
 }) {
   const setup = useModelSetup();
-  const ttsHelp =
-    setup.engine === "kokoro"
-      ? "Kokoro, running on this Mac."
-      : "macOS system voice — always available.";
+  const ttsHelp = "Kokoro, running on this Mac.";
 
   return (
     <Section id="models" title="Models">

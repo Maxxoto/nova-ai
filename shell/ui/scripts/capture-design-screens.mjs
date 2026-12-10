@@ -348,13 +348,12 @@ async function openModels(browser, { baseUrl, language, selected, colorScheme, e
             return {
               offline: true,
               stt: { language },
-              tts: { engine: "system", voice: "", rate: 1 },
+              tts: { voice: "", rate: 1 },
               llm: null,
             };
           }
           if (cmd === "tts_model_catalog") return [];
           if (cmd === "tts_kokoro_voices") return [];
-          if (cmd === "tts_list_voices") return [];
           if (cmd === "tts_bundle_bytes") return 0;
           if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
           if (cmd === "list_displays") return [];
@@ -419,14 +418,13 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
               offline: true,
               answer_length: answerLength,
               stt: { language: "auto" },
-              tts: { engine: "system", voice: "", rate: 1 },
+              tts: { voice: "", rate: 1 },
               llm: null,
             };
           }
           if (cmd === "stt_catalog") return [];
           if (cmd === "tts_model_catalog") return [];
           if (cmd === "tts_kokoro_voices") return [];
-          if (cmd === "tts_list_voices") return [];
           if (cmd === "tts_bundle_bytes") return 0;
           if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
           if (cmd === "list_displays") return [];
