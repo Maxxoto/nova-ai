@@ -59,6 +59,21 @@ class ErrorCode(IntEnum):
     INTERNAL = -32603
 
 
+class WatchFrame(BaseModel):
+    """One frame of a watched window, as the shell holds it (R3 of
+    ``docs/prd/coach-the-game.md``).
+
+    A watched frame never reaches the capture store, so there is no id to look
+    up and no file to read: the shell sends the PNG bytes inline, oldest first,
+    and the size/tick are the watch's own record of when it was taken.
+    """
+
+    png_b64: str
+    w_px: int = 0
+    h_px: int = 0
+    at_ms: int = 0
+
+
 class AskParams(BaseModel):
     """Params for ``session.ask``.
 
@@ -66,9 +81,14 @@ class AskParams(BaseModel):
     read by the shell when the ask went out (R4 of
     ``docs/prd/write-the-answer-in-place.md``). It is the text the answer
     rewrites, so it travels as context, not as part of the question.
+
+    ``frames`` is what a coach ask carries instead of ``capture_ids``: the last
+    few seconds of the window being watched, in memory, so the answer is about
+    what the user just saw rather than about a screenshot they had to aim.
     """
 
     transcript: str = Field(min_length=1)
     capture_ids: list[str] = Field(default_factory=list)
     mode: Literal["ask", "save"] = "ask"
     selection: str | None = None
+    frames: list[WatchFrame] = Field(default_factory=list)
