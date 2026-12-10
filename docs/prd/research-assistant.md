@@ -104,10 +104,11 @@ provenance — and, when a vault is configured, written as a markdown file
   - Serves: the answer with no provenance.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k every_finding_cites_a_fetched_url` → `1 passed`
   - evidence: docs/evidence/2026-12-10/research-assistant/R5.md
-- [ ] R6 — While the job runs, the panel shall show the current step and its tool;
+- [x] R6 — While the job runs, the panel shall show the current step and its tool;
   Esc shall abort it, and an aborted job shall keep the findings it already had.
   - Serves: a minute of nothing happening, then a wall of text.
   - Gate: `cd shell/src-tauri && cargo test --lib research_steps_reach_the_panel_and_abort_keeps_findings` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/research-assistant/R6.md
 - [ ] R7 — When a brief is saved, it shall land in memory with its sources as
   provenance, and — when a vault is configured — as one markdown file, never
   overwriting an existing note.
@@ -162,3 +163,8 @@ Sources list. Captured from the shipping app once R6 and R5 land.
   every redirect hop) and drops every finding that cites anything else — a search result, a
   page's prose, or the model's memory. Sources are rebuilt from the survivors, and a brief
   with no sourced finding says so instead of printing a summary of the facts just dropped.
+- 2026-12-10 — R6 landed: the panel can watch a research job. The shell streams
+  `research.start` — its plan, every step with the job's own budget and the tool that
+  ran, the brief as it streams — and Esc stops the job without discarding what it had
+  already found. A job that ends `-32000` now ends `aborted`, not `error`; the ask path
+  keeps the error it always showed, because an ask has no findings to keep.

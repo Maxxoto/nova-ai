@@ -89,6 +89,18 @@ pub fn session_ask(
     )
 }
 
+/// Starts a research job: the sidecar plans, searches and reads pages, and the
+/// supervisor streams the plan, every step and the brief into the panel
+/// (`docs/prd/research-assistant.md` R6). The question is the user's; the step
+/// budget is the job's own.
+#[tauri::command]
+pub fn research_start(brain: tauri::State<BrainLink>, question: String) -> Result<(), String> {
+    if question.trim().is_empty() {
+        return Err("a research job needs a question".to_string());
+    }
+    brain.send("research.start", json!({ "question": question }))
+}
+
 #[tauri::command]
 pub fn session_abort(brain: tauri::State<BrainLink>) -> Result<(), String> {
     brain.send("session.abort", json!({}))

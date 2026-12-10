@@ -105,6 +105,7 @@ pub fn run() {
             memory::memory_archived_list,
             memory::memory_restore,
             brain::session_ask,
+            brain::research_start,
             brain::session_abort,
             models::stt_catalog,
             models::stt_download,

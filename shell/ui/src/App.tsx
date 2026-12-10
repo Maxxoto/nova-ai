@@ -17,7 +17,7 @@ import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
 import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -41,6 +41,9 @@ type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
 type CompletePayload = { answer: string };
 type ErrorPayload = { message: string };
+type ResearchPlanPayload = { questions?: string[] };
+type ToolStepPayload = { step?: number; of?: number; tool?: string };
+type AbortedPayload = { answer?: string };
 
 function formatHHMM(atMs: number): string {
   const d = new Date(atMs);
@@ -253,6 +256,7 @@ export default function App() {
   const [liveAnswer, setLiveAnswer] = useState("");
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
+  const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
@@ -419,6 +423,7 @@ export default function App() {
       track(
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
+          setLiveResearch(null);
           setLiveState("transcribing");
         }),
       );
@@ -442,6 +447,7 @@ export default function App() {
       track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
+          setLiveResearch(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("listening");
@@ -470,6 +476,37 @@ export default function App() {
         await listenTauri<CompletePayload>("panel:complete", (p) => {
           setLiveAnswer(p.answer);
           setLiveState("complete");
+        }),
+      );
+      /* R6: a research job reports its plan before the first search, every step
+         with its tool, and — when Esc stops it — ends aborted with the findings
+         it already had, which stay on screen. */
+      track(
+        await listenTauri<ResearchPlanPayload>("panel:research_plan", (p) => {
+          setLiveResearch({
+            plan: Array.isArray(p?.questions) ? p.questions : [],
+            step: null,
+            aborted: false,
+          });
+          setLiveState("thinking");
+        }),
+      );
+      track(
+        await listenTauri<ToolStepPayload>("panel:tool_step", (p) => {
+          if (typeof p?.step !== "number" || typeof p?.of !== "number") return;
+          const step: ResearchStep = { step: p.step, of: p.of, tool: p.tool ?? "" };
+          setLiveResearch((prev) => ({ plan: prev?.plan ?? [], step, aborted: false }));
+        }),
+      );
+      track(
+        await listenTauri<AbortedPayload>("panel:aborted", (p) => {
+          if (typeof p?.answer === "string" && p.answer.trim()) setLiveAnswer(p.answer);
+          setLiveResearch((prev) => ({
+            plan: prev?.plan ?? [],
+            step: prev?.step ?? null,
+            aborted: true,
+          }));
+          setLiveState("aborted");
         }),
       );
       track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
@@ -622,6 +659,7 @@ export default function App() {
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
+          research={isTauri ? liveResearch : null}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}

@@ -8,7 +8,7 @@ import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
-import type { CaptureInfo, NetState, PanelState } from "./types";
+import type { CaptureInfo, NetState, PanelState, ResearchView } from "./types";
 
 /** What the shell may offer for a finished answer — `insert::WriteAffordance`
     (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
@@ -68,6 +68,9 @@ export type ResultPanelProps = {
   reducedMotion?: boolean;
   /** R9: the meeting recording now, or nothing. The band hides when idle. */
   meeting?: MeetingState;
+  /** R6: the running research job, or nothing. The shell reports it; the panel
+      only renders the step and the tool it names. */
+  research?: ResearchView | null;
   meetingNow?: number;
   onStopMeeting?: () => void;
   onDismiss?: () => void;
@@ -92,6 +95,7 @@ export default function ResultPanel({
   hotkeyLabel,
   reducedMotion,
   meeting,
+  research,
   meetingNow,
   onStopMeeting,
   onDismiss,
@@ -322,6 +326,7 @@ export default function ResultPanel({
           transcript={transcript}
           capture={capture}
           net={net}
+          research={research}
           hotkeyLabel={hotkeyLabel}
           onPttStart={onPttStart}
           onPttStop={onPttStop}
