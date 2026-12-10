@@ -8,6 +8,9 @@ requirement at a time.
 
 R2 — the job's budget is its own: twelve steps by default, reported as they run,
 while the ask keeps its three.
+R3 — the job writes its plan before it looks anything up.
+R4 — the fetcher reads an http(s) page from a public host, and at most one page of
+bytes from it.
 """
 
 from __future__ import annotations
@@ -21,6 +24,13 @@ import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
+from app.infrastructure.tools.web import (
+    WEB_FETCH_MAX_BYTES,
+    WebFetchTool,
+    _fetch,
+    _public_addresses,
+    _read_capped,
+)
 from app.interfaces.sidecar.research import (
     ResearchJob,
     run_research_job,
@@ -341,3 +351,134 @@ def test_plan_falls_back_to_the_question_when_unparseable() -> None:
 
     assert plans == [("what changed in X this year",)], "the question is the plan of last resort"
     assert brief == "the brief"
+
+
+# ---------------------------------------------------------------------------
+# R4 — the fetcher reads an http(s) page from a public host, and no more
+# ---------------------------------------------------------------------------
+
+
+class _FakeBody:
+    """A response body the fetcher has to cap, without a network in the test."""
+
+    def __init__(self, blob: bytes) -> None:
+        self._blob = blob
+
+    async def iter_chunked(self, size: int):
+        for start in range(0, len(self._blob), size):
+            yield self._blob[start : start + size]
+
+
+class _FakeResponse:
+    """One scripted hop: a status, its headers, and a body."""
+
+    def __init__(
+        self,
+        status: int,
+        headers: dict[str, str] | None = None,
+        body: bytes = b"",
+        charset: str = "utf-8",
+    ) -> None:
+        self.status = status
+        self.headers = headers or {}
+        self.content = _FakeBody(body)
+        self.charset = charset
+
+    async def __aenter__(self) -> "_FakeResponse":
+        return self
+
+    async def __aexit__(self, *exc: object) -> None:
+        return None
+
+
+class _FakeSession:
+    """The hops a job is allowed to request, and the ones it actually asked for."""
+
+    def __init__(self, hops: dict[str, _FakeResponse]) -> None:
+        self._hops = hops
+        self.requested: list[str] = []
+
+    def get(self, url: str, **kwargs: object) -> _FakeResponse:
+        self.requested.append(url)
+        return self._hops.get(url, _FakeResponse(599))
+
+
+def _test_resolver(host: str, port: int | None = None) -> list[str]:
+    """Resolve the test's public host, and every other host for real."""
+    if host == "public.test":
+        return ["93.184.216.34"]
+    return _public_addresses(host, port)
+
+
+def test_fetch_refuses_non_http_and_private_hosts() -> None:
+    """R4: a source is an http(s) page on a public host — nothing else is read.
+
+    A research job follows whatever the model and the pages tell it to, so the
+    fetcher is the boundary: `file:` reads the disk it runs on, and a loopback,
+    link-local or private address is the machine itself (``169.254.169.254`` is
+    the cloud metadata service), not a source. A redirect is a URL the page
+    chose, so every hop is checked, not only the first.
+    """
+    tool = WebFetchTool()
+
+    for url in (
+        "file:///etc/passwd",
+        "javascript:alert(document.cookie)",
+        "ftp://example.com/paper.pdf",
+    ):
+        answer = asyncio.run(tool.execute(url))
+        assert answer.startswith("Error:"), f"{url} must be refused, saw {answer}"
+
+    for url in (
+        "http://127.0.0.1:8080/admin",
+        "http://localhost:11434/api/generate",
+        "http://169.254.169.254/latest/meta-data/",
+        "http://10.1.2.3/internal",
+        "http://192.168.0.5/router",
+        "http://[::1]:8080/",
+    ):
+        answer = asyncio.run(tool.execute(url))
+        assert answer.startswith("Error:"), f"{url} must be refused, saw {answer}"
+        assert "public" in answer, f"the refusal must say why, saw {answer}"
+
+    # A public page that redirects the job at a private address is refused at the
+    # hop, and the private host is never requested.
+    session = _FakeSession(
+        {
+            "http://public.test/article": _FakeResponse(
+                302, {"Location": "http://169.254.169.254/latest/meta-data/"}
+            ),
+        }
+    )
+    answer = asyncio.run(
+        _fetch(
+            session,  # type: ignore[arg-type]
+            "http://public.test/article",
+            headers={},
+            timeout=None,
+            resolve=_test_resolver,
+        )
+    )
+    assert answer.startswith("Error:"), f"the redirect must be refused, saw {answer}"
+    assert "public" in answer, f"the refusal must say why, saw {answer}"
+    assert session.requested == ["http://public.test/article"], (
+        f"only the public hop may be requested, saw {session.requested}"
+    )
+
+
+def test_fetch_caps_the_bytes_it_reads_per_source() -> None:
+    """R4: one source spends one page of bytes, not the job's whole window."""
+    blob = b"x" * (WEB_FETCH_MAX_BYTES + 5_000)
+    text, truncated = asyncio.run(
+        _read_capped(SimpleNamespace(content=_FakeBody(blob), charset="utf-8"))
+    )
+
+    assert truncated is True, "a body over the cap must be reported as truncated"
+    assert len(text.encode()) == WEB_FETCH_MAX_BYTES, (
+        f"the fetcher reads exactly {WEB_FETCH_MAX_BYTES} bytes, saw {len(text)}"
+    )
+
+    small, cut = asyncio.run(
+        _read_capped(SimpleNamespace(content=_FakeBody(b"a page"), charset="utf-8"))
+    )
+    assert (small, cut) == ("a page", False), "a body under the cap is read whole"

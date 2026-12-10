@@ -93,10 +93,11 @@ provenance — and, when a vault is configured, written as a markdown file
   - Serves: three steps means no plan, and no plan means one narrow source.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k plans_sub_questions_before_searching` → `1 passed`
   - evidence: docs/evidence/2026-12-10/research-assistant/R3.md
-- [ ] R4 — When a page is fetched, the fetcher shall refuse any scheme other than
+- [x] R4 — When a page is fetched, the fetcher shall refuse any scheme other than
   `http(s)`, refuse a private address, and cap the bytes it reads per source.
   - Serves: a research job that follows whatever it is told to.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k fetch_refuses_non_http_and_private_hosts` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/research-assistant/R4.md
 - [ ] R5 — When the brief is emitted, every finding shall cite a URL that the job
   actually fetched, and a fact with no fetched source shall be dropped rather than
   emitted uncited.
@@ -151,3 +152,7 @@ Sources list. Captured from the shipping app once R6 and R5 land.
 - 2026-12-10 — R3 landed: the job asks for its sub-questions in one tools-disabled call
   (`research.plan`) before the loop starts, briefs the loop with them numbered in order, and
   falls back to the question when the reply is not a plan.
+- 2026-12-10 — R4 landed: `web_fetch` is a boundary instead of a pass-through. Every hop —
+  the request and each redirect — must be `http(s)` and resolve only to public addresses, and
+  the body is read up to `WEB_FETCH_MAX_BYTES` (2 MB). A loopback page that the old fetcher
+  read is now refused; the test names the private hop and asserts it is never requested.
