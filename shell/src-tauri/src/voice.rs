@@ -200,8 +200,22 @@ pub fn transcribe(app: &tauri::AppHandle, samples: &[f32]) -> Result<String, Str
     if samples.is_empty() {
         return Ok(String::new());
     }
-    let decision = crate::stt_backend::decide_for_engine(&settings::load(app).stt.backend);
-    transcribe_with_backend(&resolve_model_path(app)?, samples, decision)
+    let stt = settings::load(app).stt;
+    transcribe_with_settings(&resolve_model_path(app)?, samples, &stt)
+}
+
+/// Where a profile's STT settings become the engine's parameters: the backend
+/// decision and the language both come from `stt`, so neither can be handed a
+/// literal the profile did not choose (PRD `transcribe-my-language` R2).
+/// Separately testable because it is the seam a setting crosses, and the one
+/// below it needs a model file.
+fn transcribe_with_settings(
+    path: &std::path::Path,
+    samples: &[f32],
+    stt: &settings::SttSettings,
+) -> Result<String, String> {
+    let decision = crate::stt_backend::decide_for_engine(&stt.backend);
+    transcribe_with_backend(path, samples, decision, stt.language())
 }
 
 /// Loader owner for a model file, resolved from the catalog by file name.
@@ -228,9 +242,15 @@ fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
 /// ≥1.9, every other STT family goes through the whisper loader.
 pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
     // No profile here (the examples call this directly), so the engine makes
-    // the `auto` decision: the build, the recorded verdict, Low Power Mode.
+    // the `auto` decision: the build, the recorded verdict, Low Power Mode —
+    // and the model detects the language, as it did before R2.
     let decision = crate::stt_backend::decide_for_engine("auto");
-    transcribe_with_backend(path, samples, decision)
+    transcribe_with_backend(
+        path,
+        samples,
+        decision,
+        crate::stt_language::SttLanguage::Auto,
+    )
 }
 
 /// The one path both entry points take: the backend was resolved before the
@@ -245,20 +265,51 @@ pub fn transcribe_with_backend(
     path: &std::path::Path,
     samples: &[f32],
     decision: crate::stt_backend::Decision,
+    language: crate::stt_language::SttLanguage,
 ) -> Result<String, String> {
     eprintln!("{}", decision.line());
     let backend = decision.backend;
     if family_for_path(path) == crate::models::ModelFamily::Parakeet {
         return transcribe_parakeet(path, samples, backend);
     }
-    transcribe_whisper(path, samples, backend)
+    transcribe_whisper(path, samples, backend, language)
+}
+
+/// The language string whisper's params take for a language the app can pin
+/// (PRD `transcribe-my-language` R2). `auto` is whisper.cpp's own spelling for
+/// "detect one" — it reads `nullptr`, `""` and `"auto"` alike
+/// (`vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp:6938`) — so detection
+/// stays a request to the model rather than a language picked here.
+fn whisper_language_param(
+    language: crate::stt_language::SttLanguage,
+) -> Option<&'static str> {
+    Some(language.name())
 }
 
 fn transcribe_whisper(
     path: &std::path::Path,
     samples: &[f32],
     backend: crate::stt_backend::SttBackend,
+    language: crate::stt_language::SttLanguage,
 ) -> Result<String, String> {
+    // The decoder parameters are built — and the language set — before the
+    // model loads: a load that fails still says which language the engine was
+    // handed, the same reason the backend line precedes the device
+    // enumeration.
+    let mut full = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy {
+        best_of: 1,
+    });
+    let language_param = whisper_language_param(language);
+    full.set_language(language_param);
+    eprintln!(
+        "ruoxi: stt-language={} (whisper)",
+        language_param.unwrap_or("none")
+    );
+    full.set_translate(false);
+    full.set_print_progress(false);
+    full.set_print_special(false);
+    full.set_print_realtime(false);
+    full.set_print_timestamps(false);
     let mut params =
         whisper_rs::WhisperContextParameters::new();
     params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
@@ -269,15 +320,6 @@ fn transcribe_whisper(
     )
     .map_err(|e| format!("load whisper model: {e}"))?;
     let mut state = context.create_state().map_err(|e| format!("whisper state: {e}"))?;
-    let mut full = whisper_rs::FullParams::new(whisper_rs::SamplingStrategy::Greedy {
-        best_of: 1,
-    });
-    full.set_language(Some("auto"));
-    full.set_translate(false);
-    full.set_print_progress(false);
-    full.set_print_special(false);
-    full.set_print_realtime(false);
-    full.set_print_timestamps(false);
     state
         .full(full, samples)
         .map_err(|e| format!("transcription failed: {e}"))?;
@@ -344,6 +386,7 @@ mod tests {
                 std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
                 &[0.0, 0.1, 0.0, -0.1],
                 decision,
+                crate::stt_language::SttLanguage::Auto,
             );
             match result {
                 Ok(text) => panic!("a missing model produced a transcript: {text:?}"),
@@ -379,6 +422,64 @@ mod tests {
             line.contains("backend=") && line.contains("reason="),
             "the emitted line names the backend and the reason: {line:?}"
         );
+    }
+
+    /// R2: the language every utterance was transcribed in came from the
+    /// `auto` literal in the loader, not from the profile. Prove the chain
+    /// the requirement names — the stored setting, through the shared entry
+    /// point, into the parameter the whisper loader sets — and that `auto`
+    /// still asks the model to detect rather than pinning a language.
+    ///
+    /// whisper-rs keeps the parameter private (no `get_language`) and
+    /// building it needs no model, so the proof is two halves: the mapping
+    /// the loader hands the params, and the line the loader prints after
+    /// setting them, read from a child that stops at the load.
+    #[test]
+    fn the_setting_reaches_the_whisper_params() {
+        use crate::settings::Settings;
+        use crate::stt_language::SttLanguage;
+
+        assert_eq!(whisper_language_param(SttLanguage::Auto), Some("auto"));
+        assert_eq!(whisper_language_param(SttLanguage::En), Some("en"));
+        assert_eq!(whisper_language_param(SttLanguage::Id), Some("id"));
+
+        const CHILD: &str = "RUOXI_STT_LANGUAGE_CHILD";
+
+        if let Ok(setting) = std::env::var(CHILD) {
+            let stt = crate::settings::SttSettings {
+                language: setting,
+                ..Settings::default().stt
+            };
+            match transcribe_with_settings(
+                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                &[0.0, 0.1, 0.0, -0.1],
+                &stt,
+            ) {
+                Ok(text) => panic!("a missing model produced a transcript: {text:?}"),
+                Err(err) => eprintln!("engine-load-failed: {err}"),
+            }
+            return;
+        }
+
+        for (setting, handed) in
+            [("id", "id"), ("en", "en"), ("auto", "auto"), ("de", "auto")]
+        {
+            let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+                .args([
+                    "--exact",
+                    "voice::tests::the_setting_reaches_the_whisper_params",
+                    "--nocapture",
+                ])
+                .env(CHILD, setting)
+                .output()
+                .expect("re-run this test to read the language the engine was handed");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            let line = format!("stt-language={handed}");
+            assert!(
+                stderr.contains(&line),
+                "the setting {setting:?} must reach the whisper params as {handed:?}: {stderr:?}"
+            );
+        }
     }
 
     #[test]

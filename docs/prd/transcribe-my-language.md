@@ -78,9 +78,9 @@ that language say so before it is used:
   reach the engine. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R1.md
   - Serves: no way to pin a language.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_language_round_trips_and_rejects_unknown` → `1 passed`
-- [ ] R2 — When a Whisper model transcribes, the language shall come from
+- [x] R2 — When a Whisper model transcribes, the language shall come from
   `stt_language` and not from the hardcoded `auto`, and `auto` shall still ask
-  Whisper to detect.
+  Whisper to detect. · evidence: docs/evidence/2026-12-10/transcribe-my-language/R2.md
   - Serves: `voice.rs:249` for every utterance.
   - Gate: `cd shell/src-tauri && cargo test --lib the_setting_reaches_the_whisper_params` → `1 passed`
 - [ ] R3 — When Parakeet is the selected model and `stt_language` is a language
@@ -134,3 +134,6 @@ once R5 lands.
   `set_language(Some("auto"))` is hardcoded and Parakeet cannot serve Indonesian.
 - 2026-12-10 — R1: `stt_language` is a setting the profile stores and a closed
   `SttLanguage` the engine is handed; an unknown value reads as `auto`.
+- 2026-12-10 — R2: the profile's language reaches the Whisper params instead of
+  the hardcoded `auto`; the loader prints the language it set before the model
+  loads, and `auto` is still handed as whisper's own detection spelling.
