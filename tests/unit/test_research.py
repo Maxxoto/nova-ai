@@ -808,6 +808,29 @@ def test_a_read_page_is_recognised_by_the_header_the_fetcher_writes() -> None:
     )
 
 
+def test_a_title_with_a_newline_is_still_one_header_line() -> None:
+    """R5: a page title cannot push its own URL past the reader.
+
+    The reader matches the header line by line, so a `<title>` that carries a
+    newline put the URL line where the regex no longer looked and the page was
+    dropped as a source after it had been read. The one place that writes the
+    header flattens the title into a single line.
+    """
+    from app.interfaces.sidecar.research import FetchedPages
+
+    header = read_page_header("Annual\nreport", "https://example.org/report")
+    assert header == "Title: Annual report\n\nURL: https://example.org/report\n\n", (
+        f"the title is one line, saw {header!r}"
+    )
+
+    pages = FetchedPages()
+    pages.record("web_fetch", header + "Adoption grew 40% this year.")
+    assert pages.has("https://example.org/report"), (
+        "a title with a newline must not hide the page's URL, saw "
+        f"{pages.urls()!r}"
+    )
+
+
 def test_a_blank_question_is_refused_and_leaves_the_sidecar_idle(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

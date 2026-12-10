@@ -34,8 +34,12 @@ def read_page_header(title: str, url: str) -> str:
     check recognises a *fetched* URL by this header and nothing else
     (``sidecar/research.py``: ``FetchedPages.record``), so a change here is
     caught by a test rather than silently dropping every finding in production.
+
+    The title is flattened to one line because the reader matches line by line:
+    a ``<title>`` that carries a newline would otherwise put its URL past the
+    regex and drop a page that had been read.
     """
-    return f"Title: {title}\n\nURL: {url}\n\n"
+    return f"Title: {' '.join(title.split())}\n\nURL: {url}\n\n"
 
 
 def _public_addresses(host: str, port: Optional[int] = None) -> List[str]:
