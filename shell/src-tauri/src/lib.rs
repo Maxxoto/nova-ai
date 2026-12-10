@@ -22,6 +22,7 @@ pub mod meeting_note;
 pub mod meeting_recorder;
 pub mod meeting_session;
 pub mod mixer;
+mod system_audio;
 pub mod models;
 pub mod overlay;
 pub mod reflect;

@@ -73,11 +73,12 @@ for. The `screencapturekit` crate is the only ScreenCaptureKit binding on crates
 
 ## 3. Requirements
 
-- [ ] R1 — When a meeting starts, the tap shall be asked for one declared stream shape:
+- [x] R1 — When a meeting starts, the tap shall be asked for one declared stream shape:
   16 kHz, mono, our own process's audio excluded, so the tap's request is a value a test can
   read instead of a side effect of an Apple call.
   - Serves: "nothing ever opens the other side of the call".
   - Gate: `cd shell/src-tauri && cargo test --lib tap_shape_is_mono_sixteen_kilohertz_and_excludes_us` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/capture-system-audio/R1.md
 - [ ] R2 — While a meeting records, the microphone and the system audio shall be mixed into
   the one 16 kHz timeline the recorder reads, so a sentence from either side lands in the
   transcript in order.
