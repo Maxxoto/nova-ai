@@ -191,11 +191,13 @@ pub const TTS_CATALOG: &[SttModel] = &[
         family: ModelFamily::Kokoro,
         name: "Kokoro voicepacks",
         file: "voices-v1.0.bin",
-        // GitHub's release-asset endpoint, by the asset's immutable id: the
-        // `model-files-v1.1` tag it was uploaded under can be re-pointed at a
-        // re-upload, and the digest would then refuse every download. The id is
-        // read with `Accept: application/octet-stream` (`fetch_to`), which is
-        // what makes the API answer with the bytes instead of the asset's JSON.
+        // GitHub's release-asset endpoint, by the asset's immutable id, which
+        // was read from the release API's JSON (`releases/tags/model-files-v1.1`
+        // → the `voices-v1.0.bin` asset): the tag it was uploaded under can be
+        // re-pointed at a re-upload, and the digest would then refuse every
+        // download. `fetch_to` sends `Accept: application/octet-stream` because
+        // without it this URL answers with the asset's JSON, not the bytes. The
+        // endpoint is metered — 60 requests an hour unauthenticated.
         url: "https://api.github.com/repos/thewh1teagle/kokoro-onnx/releases/assets/520134664",
         sha256: "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
         size_bytes: 28_214_398,
