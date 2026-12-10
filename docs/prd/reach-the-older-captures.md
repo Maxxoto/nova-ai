@@ -77,8 +77,9 @@ fetched one at a time — so a page costs one query, not one decode per row.
 
 ## 3. Requirements
 
-- [ ] R1 — When a caller asks the timeline for a page, the shell shall pass that page's offset
-  to the store, and an absent offset shall mean the first page.
+- [x] R1 — When a caller asks the timeline for a page, the shell shall pass that page's offset
+  to the store, and an absent offset shall mean the first page. · evidence:
+  docs/evidence/2026-12-10/reach-the-older-captures/R1.md
   - Serves: no caller can ask the timeline for capture 1001.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline::tests::the_query_carries_the_offset_it_was_asked_for` → `1 passed`
 - [ ] R2 — When the person asks for older captures at the end of the list, the timeline window
@@ -134,3 +135,6 @@ goes under `## Proof` in the pull request.
 
 - 2026-12-10 — PRD written. The timeline stops at the newest thousand rows: the query has no
   offset to ask with and the window never asks twice.
+- 2026-12-10 — R1 done: `TimelineQuery.offset` reaches `TimelineFilter.offset` instead of the
+  hard-coded zero, so the store's `LIMIT ?4 OFFSET ?5` is now reachable from the desktop
+  path. The window does not page yet — R2 owns the ask.
