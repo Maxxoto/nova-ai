@@ -94,7 +94,8 @@ the memory store gains meeting notes and sessions as first-class sources.
   · evidence: docs/evidence/2026-12-10/live-companion/R6.md
   - Serves: an answer whose provenance is invisible.
   - Gate: `cd shell/src-tauri && cargo test --lib panel_context_row_names_live_context` → `1 passed`
-- [ ] R7 — The PRD shall show the panel answering from live context.
+- [x] R7 — The PRD shall show the panel answering from live context.
+  · evidence: docs/evidence/2026-12-10/live-companion/R7.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/live-companion/ui-live-context.png` → exit 0
 
@@ -108,9 +109,12 @@ and R6 touch Rust and name their own `cargo test --lib` command above.
 
 ![The panel answering from live context, with the window and seconds it used](docs/evidence/2026-12-10/live-companion/ui-live-context.png)
 
-The panel's context row showing "Terminal — last 40 s" instead of a capture, with
-the tray mark that says live context is on. Captured from the shipping app once R6
-lands.
+The panel's context row showing `Terminal — last 40 s`, marked live, in place of a
+capture chip — in the panel's dawn theme and its night theme, captured from the
+shipping panel (`shell/ui/scripts/capture-design-screens.mjs --only live`). The
+tray mark that says live context is on is native menu-bar UI, which the gallery
+cannot render; R3's gate proves that state, and
+`docs/evidence/2026-12-10/live-companion/R3.md` records it.
 
 ## 5. Out of scope
 
@@ -154,3 +158,9 @@ lands.
   `Terminal — "make test" — last 8 s`), ships it on `panel:complete`, and the panel
   draws it in place of the capture row — marked live, cleared when the next
   question starts. A capture answer keeps the row it always had.
+- 2026-12-10 — R7 landed: the capture generator grew a `live` group, so
+  `--only live` writes `ui-live-context.png` — the panel answering at
+  `?live=Terminal&secs=40` in both themes — and `compose()` takes its bottom row as
+  optional for a group that is panels only. The PRD's image is now a file that
+  exists instead of a path nobody had produced; the tray mark stays R3's, since a
+  native menu is not a page.
