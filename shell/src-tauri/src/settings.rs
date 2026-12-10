@@ -682,7 +682,10 @@ mod tests {
                 width: "thick".to_string(),
                 ttl_ms: 9_000,
             },
-            watch: crate::watcher::WatchSettings { interval_ms: 5_000 },
+            watch: crate::watcher::WatchSettings {
+                interval_ms: 5_000,
+                ..Default::default()
+            },
             live_context: crate::live_context::LiveContextSettings {
                 enabled: true,
                 window_secs: 90,
@@ -743,6 +746,83 @@ mod tests {
             crate::capture_store::RetentionPolicy {
                 window_days: Some(14),
                 quota_bytes: 2_684_354_560,
+            }
+        );
+    }
+
+    /// R4 of `docs/prd/coach-the-game.md`: the answer reaches the person in one
+    /// of two modes, and which one is the person's setting — not a decision the
+    /// render path makes again on every answer, which would lose the choice at
+    /// the next launch.
+    #[test]
+    fn hud_mode_round_trips_through_settings() {
+        use crate::watcher::{AnswerMode, Delivery, WatchSettings, WatchTarget, Watcher};
+
+        let mut settings = Settings::default();
+        assert_eq!(
+            settings.watch.answer,
+            AnswerMode::Hud,
+            "a fresh profile draws the answer in the HUD above the watched window"
+        );
+
+        settings.watch.answer = AnswerMode::Voice;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(
+            text.contains(r#""answer":"voice""#),
+            "the mode is written as the word the settings file carries: {text}"
+        );
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            back.watch.answer,
+            AnswerMode::Voice,
+            "voice only survives a restart instead of reading back as the HUD"
+        );
+
+        // A `settings.json` written before this key existed configured a watch
+        // whose answers were drawn; the upgraded profile draws them too.
+        let legacy: Settings =
+            serde_json::from_str(r#"{"watch":{"interval_ms":3000}}"#).unwrap();
+        assert_eq!(legacy.watch.answer, AnswerMode::Hud);
+        assert_eq!(
+            legacy.watch.interval_ms, 3_000,
+            "the rest of the watch settings are untouched by the missing key"
+        );
+
+        // The mode decides where the answer goes, and the two paths never fall
+        // back to each other.
+        assert_eq!(
+            WatchSettings::default().delivery(" Vault the ledge "),
+            Delivery::Hud {
+                text: "Vault the ledge".to_string()
+            }
+        );
+        assert_eq!(
+            WatchSettings {
+                answer: AnswerMode::Voice,
+                ..WatchSettings::default()
+            }
+            .delivery("Vault the ledge"),
+            Delivery::Voice {
+                text: "Vault the ledge".to_string()
+            },
+            "voice only says it and paints nothing over the game"
+        );
+
+        // A running watch carries the mode it was opened with, so an answer is
+        // delivered the way the person chose for this watch.
+        let watched = Watcher::from_settings(
+            WatchTarget {
+                pid: 7,
+                app: "Game".to_string(),
+                title: "Match".to_string(),
+            },
+            &settings,
+        );
+        assert_eq!(watched.answer_mode(), AnswerMode::Voice);
+        assert_eq!(
+            watched.delivery("Save it"),
+            Delivery::Voice {
+                text: "Save it".to_string()
             }
         );
     }

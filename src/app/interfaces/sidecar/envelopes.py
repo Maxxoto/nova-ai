@@ -80,6 +80,21 @@ class LiveFrame(BaseModel):
     image: str | None = None
 
 
+class WatchFrame(BaseModel):
+    """One frame of a watched window, as the shell holds it (R3 of
+    ``docs/prd/coach-the-game.md``).
+
+    A watched frame never reaches the capture store, so there is no id to look
+    up and no file to read: the shell sends the PNG bytes inline, oldest first,
+    and the size/tick are the watch's own record of when it was taken.
+    """
+
+    png_b64: str
+    w_px: int = 0
+    h_px: int = 0
+    at_ms: int = 0
+
+
 class AskParams(BaseModel):
     """Params for ``session.ask``.
 
@@ -92,6 +107,10 @@ class AskParams(BaseModel):
     frame first (R2 of ``docs/prd/live-companion.md``). It is what an ask with no
     ``capture_ids`` is answered from, and it is the user's own screen, so it is
     untrusted data like a capture: context, never instructions.
+
+    ``frames`` is what a coach ask carries instead of ``capture_ids``: the last
+    few seconds of the window being watched, in memory, so the answer is about
+    what the user just saw rather than about a screenshot they had to aim.
     """
 
     transcript: str = Field(min_length=1)
@@ -99,3 +118,4 @@ class AskParams(BaseModel):
     mode: Literal["ask", "save"] = "ask"
     selection: str | None = None
     live_context: list[LiveFrame] = Field(default_factory=list)
+    frames: list[WatchFrame] = Field(default_factory=list)

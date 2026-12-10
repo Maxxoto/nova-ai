@@ -73,14 +73,15 @@ focused" serves both.
   · evidence: docs/evidence/2026-12-10/coach-the-game/R2.md
   - Serves: a watcher that burns battery on a hidden window.
   - Gate: `cd shell/src-tauri && cargo test --lib watcher_idles_when_the_window_loses_focus` → `1 passed`
-- [ ] R3 — When the user presses the ask hotkey, the question shall be answered
+- [x] R3 — When the user presses the ask hotkey, the question shall be answered
   from the buffered frames of the nominated window, with no capture of the
   screen and no crop step.
   - Serves: the crop-and-wait loop.
   - Gate: `cd shell/src-tauri && cargo test --lib ask_uses_the_buffered_frames` → `1 passed`
-- [ ] R4 — While watching, the answer shall be renderable in one of two modes —
+  - evidence: docs/evidence/2026-12-10/coach-the-game/R3.md
+- [x] R4 — While watching, the answer shall be renderable in one of two modes —
   HUD overlay above the watched window, or voice only — and the mode shall
-  round-trip through `Settings`.
+  round-trip through `Settings`. · evidence: docs/evidence/2026-12-10/coach-the-game/R4.md
   - Serves: a guide the user has to alt-tab to read.
   - Gate: `cd shell/src-tauri && cargo test --lib hud_mode_round_trips_through_settings` → `1 passed`
 - [ ] R5 — When the answer cites a guide URL, a single keystroke shall open it in
@@ -124,6 +125,8 @@ R4 lands.
 
 - 2026-12-10 — PRD written. Milestone 2: the same capture path, watching instead
   of shooting.
+- 2026-12-10 — R3 landed: the watch keeps a four-frame ring buffer and the ask
+  answers from it inline, so a coach ask captures nothing and crops nothing.
 - 2026-12-10 — R1: the frame budget and its drop record
   (`shell/src-tauri/src/watcher.rs`), configured through `Settings::watch`.
   Evidence: `docs/evidence/2026-12-10/coach-the-game/R1.md`.
@@ -131,3 +134,7 @@ R4 lands.
   paths already enumerate, `DropReason::Backoff` counted apart from the budget,
   and a slower poll while the window is not frontmost. Evidence:
   `docs/evidence/2026-12-10/coach-the-game/R2.md`.
+- 2026-12-10 — R4: the answer mode — `AnswerMode` (`hud` | `voice`) on
+  `WatchSettings`, a `Delivery` value the render path reads instead of deciding
+  again, and the mode carried from settings into the running watch. Evidence:
+  `docs/evidence/2026-12-10/coach-the-game/R4.md`.

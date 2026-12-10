@@ -18,7 +18,7 @@
 //! store, so a watched frame cannot land on disk by accident. Writing one is
 //! the user's choice, in a later requirement.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -45,22 +45,100 @@ pub const MAX_FRAME_INTERVAL_MS: u64 = 30_000;
 /// noticed before the user finishes the keystroke that asks about it.
 pub const BACKOFF_POLL_MS: u64 = 2_000;
 
+/// How many frames a watch keeps. At the default two-second budget that is the
+/// last eight seconds of play — "what just happened" — and it is a count, not a
+/// duration, so the memory a watch holds is bounded by the budget the person
+/// chose instead of by how long they left it running.
+pub const WATCH_BUFFER_FRAMES: usize = 4;
+
 fn default_interval_ms() -> u64 {
     DEFAULT_FRAME_INTERVAL_MS
 }
 
-/// The person's watch settings. Only the budget so far; the ask mode (R4 of
-/// `docs/prd/coach-the-game.md`) joins it there.
+/// Where an answer goes while a window is being watched (R4 of
+/// `docs/prd/coach-the-game.md`).
+///
+/// A person watching a game is not looking at Ruoxi's panel, so the answer has
+/// to arrive without the panel: either painted over the window they are already
+/// looking at, or said out loud with nothing drawn. Which one is theirs to
+/// choose, and the choice is a setting — not something the render path decides
+/// again for every answer, which would lose it at the next launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerMode {
+    /// The HUD in the overlay window above the watched window: the answer, and
+    /// the guide it can open (R5).
+    #[default]
+    Hud,
+    /// Nothing on screen: the answer is spoken and the game keeps the display.
+    Voice,
+}
+
+impl AnswerMode {
+    /// The word `settings.json` carries, so a log or a tray row reads the same
+    /// name the file does.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnswerMode::Hud => "hud",
+            AnswerMode::Voice => "voice",
+        }
+    }
+}
+
+/// What one answer becomes while a watch is running. The two modes are a value
+/// rather than a boolean, so the path that paints the HUD and the path that
+/// speaks cannot disagree about which one the person picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    /// Drawn in the overlay above the watched window.
+    Hud { text: String },
+    /// Spoken only; nothing is painted over the game.
+    Voice { text: String },
+}
+
+impl Delivery {
+    /// The words being delivered, whichever way they are delivered.
+    pub fn text(&self) -> &str {
+        match self {
+            Delivery::Hud { text } | Delivery::Voice { text } => text,
+        }
+    }
+
+    pub fn shows_hud(&self) -> bool {
+        matches!(self, Delivery::Hud { .. })
+    }
+}
+
+impl AnswerMode {
+    /// How this mode delivers `answer`. The text is trimmed once, here, so a
+    /// HUD line and a spoken sentence carry the same words.
+    pub fn delivery(self, answer: &str) -> Delivery {
+        let text = answer.trim().to_string();
+        match self {
+            AnswerMode::Hud => Delivery::Hud { text },
+            AnswerMode::Voice => Delivery::Voice { text },
+        }
+    }
+}
+
+/// The person's watch settings: the frame budget, and how the answer comes
+/// back to them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSettings {
     #[serde(default = "default_interval_ms")]
     pub interval_ms: u64,
+    /// How an answer reaches the person (R4). Absent from an older
+    /// `settings.json` reads as the HUD, which is what a watch without the key
+    /// meant.
+    #[serde(default)]
+    pub answer: AnswerMode,
 }
 
 impl Default for WatchSettings {
     fn default() -> Self {
         Self {
             interval_ms: default_interval_ms(),
+            answer: AnswerMode::default(),
         }
     }
 }
@@ -76,6 +154,13 @@ impl WatchSettings {
 
     pub fn frame_budget(&self) -> FrameBudget {
         FrameBudget::new(self.interval_ms)
+    }
+
+    /// How this watch's answers reach the person. Pure: the settings decide,
+    /// so the render path and its test read the same value with no window on
+    /// screen.
+    pub fn delivery(&self, answer: &str) -> Delivery {
+        self.answer.delivery(answer)
     }
 }
 
@@ -236,16 +321,93 @@ impl WatchStats {
     }
 }
 
+/// The last few seconds of a watch, in memory, oldest first. Bounded by frame
+/// count: a push that overflows drops the oldest frame, and nothing here ever
+/// writes a pixel anywhere — a watched frame is not a capture record, and the
+/// store learns about it only when the person saves one (R6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchBuffer {
+    capacity: usize,
+    frames: VecDeque<WatchedFrame>,
+}
+
+impl Default for WatchBuffer {
+    fn default() -> Self {
+        Self::new(WATCH_BUFFER_FRAMES)
+    }
+}
+
+impl WatchBuffer {
+    /// A buffer of at most `capacity` frames; a zero capacity keeps nothing,
+    /// which is a watch that can be read but never asked about.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            frames: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    /// Adds the newest frame, dropping the oldest when the buffer is full. What
+    /// falls out is not recorded: the buffer is the window a question is asked
+    /// about, not a log of everything the watch ever saw.
+    pub fn push(&mut self, frame: WatchedFrame) {
+        if self.capacity == 0 {
+            return;
+        }
+        if self.frames.len() == self.capacity {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+    }
+
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.frames.clear();
+    }
+
+    pub fn latest(&self) -> Option<&WatchedFrame> {
+        self.frames.back()
+    }
+
+    /// The frames as an owned, oldest-first list — what crosses the wire on an
+    /// ask, so the model reads the last few seconds in the order they happened.
+    pub fn snapshot(&self) -> Vec<WatchedFrame> {
+        self.frames.iter().cloned().collect()
+    }
+
+    /// How much play the buffer covers, from its oldest frame to its newest.
+    pub fn span_ms(&self) -> u64 {
+        match (self.frames.front(), self.frames.back()) {
+            (Some(first), Some(last)) => last.at_ms.saturating_sub(first.at_ms),
+            _ => 0,
+        }
+    }
+}
+
 /// One watch of one nominated window.
 #[derive(Debug)]
 pub struct Watcher {
     target: WatchTarget,
     budget: FrameBudget,
+    /// How an answer about this watch reaches the person (R4), carried from
+    /// the settings the watch was opened with so the mode cannot change under
+    /// a running watch.
+    answer: AnswerMode,
     last_capture_ms: Option<u64>,
     /// The presence last observed, so the poll delay the caller reads reflects
     /// the window as it is now rather than as it was when the watch opened.
     presence: Presence,
     stats: WatchStats,
+    /// The last few seconds of this watch, in memory. R3 answers from it and R6
+    /// drops it when the watch stops.
+    buffer: WatchBuffer,
 }
 
 impl Watcher {
@@ -253,20 +415,36 @@ impl Watcher {
         Self {
             target,
             budget,
+            answer: AnswerMode::default(),
             last_capture_ms: None,
             presence: Presence::Frontmost,
             stats: WatchStats::default(),
+            buffer: WatchBuffer::default(),
         }
     }
 
     /// A watch configured by the person's settings: the budget is theirs, the
-    /// window is the one they nominated.
+    /// window is the one they nominated, and an answer comes back in the mode
+    /// they chose.
     pub fn from_settings(target: WatchTarget, settings: &Settings) -> Self {
-        Self::new(target, settings.watch.frame_budget())
+        let mut watcher = Self::new(target, settings.watch.frame_budget());
+        watcher.answer = settings.watch.answer;
+        watcher
     }
 
     pub fn target(&self) -> &WatchTarget {
         &self.target
+    }
+
+    /// The mode an answer about this watch is delivered in (R4).
+    pub fn answer_mode(&self) -> AnswerMode {
+        self.answer
+    }
+
+    /// How this watch delivers `answer` — the HUD above its window, or voice
+    /// only.
+    pub fn delivery(&self, answer: &str) -> Delivery {
+        self.answer.delivery(answer)
     }
 
     pub fn budget(&self) -> FrameBudget {
@@ -275,6 +453,19 @@ impl Watcher {
 
     pub fn stats(&self) -> WatchStats {
         self.stats.clone()
+    }
+
+    /// The frames this watch is holding: what a hotkey ask answers from instead
+    /// of capturing the screen again.
+    pub fn buffer(&self) -> &WatchBuffer {
+        &self.buffer
+    }
+
+    /// Drops every buffered frame without touching the target or the budget.
+    /// R6's stop calls it; asking about a frame again afterwards is an ask with
+    /// nothing to read.
+    pub fn drop_frames(&mut self) {
+        self.buffer.clear();
     }
 
     /// Whether the watch is currently idling because its window is not
@@ -321,6 +512,7 @@ impl Watcher {
                 frame.at_ms = now_ms;
                 self.last_capture_ms = Some(now_ms);
                 self.stats.captured += 1;
+                self.buffer.push(frame.clone());
                 Step::Captured(frame)
             }
             Err(e) => {
