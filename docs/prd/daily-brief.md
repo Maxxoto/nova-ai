@@ -109,7 +109,7 @@ key and the egress decision stay where every other call keeps them.
 
 ## 3. Requirements
 
-- [ ] R1 — When a brief is built, it shall hold exactly one greeting line, one
+- [x] R1 — When a brief is built, it shall hold exactly one greeting line, one
       brief line and at most three highlights; a day whose digest holds nothing
       shall still produce a card, and a fourth highlight shall be dropped.
   - Serves: J6's "re-orient instantly" — a card read in one glance has a fixed
@@ -205,3 +205,10 @@ corrects the comment in the same change.
 - 2026-12-10 — PRD written. The loop found no open requirement, checked the
   product PRD (F-12, J6), DESIGN.md and RFC-0006/0007, and found the feature
   specified in four documents and absent from the code and the backlog.
+- 2026-12-10 — R1 implemented: `brief::BriefCard::from_answer` enforces the
+  one-greeting/one-line/three-highlight shape and still builds a card on an
+  empty day. Evidence: `docs/evidence/2026-12-10/daily-brief/R1.md`.
+- 2026-12-10 — R1 hardened after review: every field crosses the boundary
+  through `one_line`, an unreadable highlight is dropped before the cap, the
+  `DEFAULT_GREETING`/`QUIET_DAY` fallbacks are pinned by the test, and the
+  quiet line reports on yesterday. Evidence: same file, review follow-up.
