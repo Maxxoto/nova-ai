@@ -414,7 +414,8 @@ function normalizeSettings(raw: unknown): Settings {
         : DEFAULT_SETTINGS.quota_gb,
     /* Nothing normalises the window (`settings.rs` guards only `quota_gb`), so
        this reads the stored number back unchanged — `0` and a value outside the
-       list included — and only a non-number or a negative reads as `Forever`. */
+       list included — and only a non-number, a non-integer (`14.5`) or a
+       negative reads as `Forever`. */
     retention_days:
       typeof record.retention_days === "number" &&
       Number.isInteger(record.retention_days) &&
@@ -475,13 +476,24 @@ function storeSummary(stats: CaptureStats, quotaGb: number): string {
  * 5 GiB default (`shell/src-tauri/src/settings.rs:323-325`). Saving one would
  * look accepted in the row and be replaced on the next load, so the row says
  * why instead. A positive finite value, `0.5` included, is kept as typed.
+ *
+ * A cap the store cannot honour is refused the same way: `quota_bytes()` casts
+ * `quota_gb * GIB` to a `u64` (`settings.rs:357`), and that cast saturates at
+ * `u64::MAX` — 2^64 bytes, i.e. `MAX_QUOTA_GB` GiB. A larger value is stored as
+ * typed and trimmed to a different number, and a large enough one renders the
+ * size line as `Infinity TB`.
  */
+const MAX_QUOTA_GB = 2 ** 64 / GIB_BYTES;
+
 function capProblem(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) return "Enter a size in GB.";
   const value = Number(trimmed);
   if (!Number.isFinite(value) || value <= 0) {
-    return "Enter a size above 0 GB. The store replaces 0, a negative, NaN and Infinity with 5 GB, so this cap was not saved.";
+    return `Enter a size above 0 GB. The store replaces 0, a negative, NaN and Infinity with ${DEFAULT_SETTINGS.quota_gb} GB, so this cap was not saved.`;
+  }
+  if (value > MAX_QUOTA_GB) {
+    return `Enter a size up to ${MAX_QUOTA_GB} GB. The store counts its bytes in a 64-bit integer, so a larger cap would trim to ${MAX_QUOTA_GB} GB instead of what was typed.`;
   }
   return null;
 }
@@ -975,7 +987,6 @@ export default function SettingsWindow({
      refused value was not saved. `null` means "show the saved cap". */
   const [capDraft, setCapDraft] = useState<string | null>(null);
   const [capNote, setCapNote] = useState<string | null>(null);
-  const capInputId = useId();
 
   const commitCap = () => {
     const raw = capDraft ?? String(settingsRef.current.quota_gb);
@@ -1246,7 +1257,6 @@ export default function SettingsWindow({
               <>
                 <div className="flex items-center gap-1">
                   <input
-                    id={capInputId}
                     aria-label="Storage cap in GB"
                     inputMode="decimal"
                     spellCheck={false}

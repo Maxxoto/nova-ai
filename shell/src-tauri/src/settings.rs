@@ -862,6 +862,43 @@ mod tests {
     }
 
     #[test]
+    fn set_settings_payload_carries_the_cap_and_a_null_window() {
+        // The Settings window writes the whole profile through `set_settings`
+        // (`SettingsWindow.tsx`, `setField`), and `Forever` goes over IPC as an
+        // explicit `null` rather than an omitted key. `set_settings`
+        // deserialises that payload into `Settings`, so this is the seam the
+        // two store controls depend on: a `null` window has to read as `None`,
+        // not fail the load, and a `0.5` cap has to reach `quota_bytes()`
+        // unrounded (review, PR #110 finding 1).
+        let mut payload: Settings = serde_json::from_str(
+            r#"{"theme":"night","quota_gb":0.5,"retention_days":null}"#,
+        )
+        .expect("the UI's null window deserialises as Option::None");
+        assert_eq!(payload.theme, "night");
+        assert_eq!(payload.retention_days, None);
+        assert_eq!(payload.quota_gb, 0.5);
+
+        // `normalize` is what `load` runs on the way back in; it must leave a
+        // valid cap and the absent window alone.
+        payload.normalize();
+        assert_eq!(payload.quota_gb, 0.5);
+        assert_eq!(payload.retention_days, None);
+        assert_eq!(payload.quota_bytes(), 536_870_912);
+        assert_eq!(payload.retention_policy(), crate::capture_store::RetentionPolicy {
+            window_days: None,
+            quota_bytes: 536_870_912,
+        });
+
+        // And a `None` window is saved as the key's absence, which is what the
+        // next `load` reads back as `Forever`.
+        let saved = serde_json::to_string(&payload).unwrap();
+        assert!(!saved.contains("retention_days"), "Forever stores no key: {saved}");
+        let reloaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(reloaded.retention_days, None);
+        assert_eq!(reloaded.quota_gb, 0.5);
+    }
+
+    #[test]
     fn retention_defaults_keep_everything_under_a_five_gib_cap() {
         // A `settings.json` written before the retention keys existed has to
         // load with the RFC's defaults, not fail — an upgraded profile must

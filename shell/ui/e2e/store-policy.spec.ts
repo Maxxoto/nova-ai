@@ -140,6 +140,32 @@ test("refuses the caps normalize rewrites", async ({ page }) => {
   await expect(localStoreHelp(page)).toContainText("of 512.0 MB");
 });
 
+test("refuses a cap the store cannot hold", async ({ page }) => {
+  await openSettings(page, { quota_gb: 5 }, { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null });
+
+  const cap = page.getByLabel("Storage cap in GB");
+  const refusal = page.locator("#privacy [role='alert']");
+  const save = page.getByRole("button", { name: "Save cap" });
+
+  // R2, review finding 3: `quota_bytes()` casts `quota_gb * GIB` to a `u64`
+  // (`settings.rs:357`), which saturates at `u64::MAX`. A cap above that is
+  // stored as typed and trimmed to a different number — and renders as
+  // `Infinity TB` — so it is refused instead of saved.
+  await cap.fill("1e300");
+  await save.click();
+  await expect(refusal).toBeVisible();
+  await expect(refusal).toContainText("up to 17179869184 GB");
+  expect(await settingsWrites(page)).toHaveLength(0);
+  await expect(localStoreHelp(page)).toContainText("of 5.0 GB");
+
+  // The largest value the store reads back exactly is still accepted.
+  await cap.fill(String(2 ** 34));
+  await save.click();
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].quota_gb).toBe(2 ** 34);
+  await expect(refusal).toHaveCount(0);
+});
+
 test("persists the window through set_settings", async ({ page }) => {
   await openSettings(
     page,

@@ -741,22 +741,6 @@ const GROUPS = {
    *  window, then the whole screen. `?scope=` is the panel's dev-QA seeding —
    *  in the app the row is filled from the `panel:capture` an unboxed ask
    *  emitted, and a browser has no screen to capture. */
-  /** Settings → Privacy with both store controls off their defaults — a cap
-   *  that is not the 5 GiB default and a finite `Keep captures` window — beside
-   *  the size line R1 extends and the `Delete all…` button that stays
-   *  (`docs/prd/set-the-store-policy.md`, R4), in the dawn theme. */
-  async "store-policy"(browser, baseUrl) {
-    const privacy = await openPrivacy(browser, {
-      baseUrl,
-      quotaGb: 12,
-      retentionDays: 30,
-      stats: { count: 4210, bytes: 3_435_973_837, oldest_ms: null },
-      colorScheme: "light",
-    });
-
-    return [{ name: "ui-store-policy.png", png: compose({ top: [privacy] }) }];
-  },
-
   async "default-scope"(browser, baseUrl) {
     const panel = (scope) => ({
       view: "panel",
@@ -782,6 +766,22 @@ const GROUPS = {
     ]);
 
     return [{ name: "ui-default-scope.png", png: compose({ top: [window, fullscreen] }) }];
+  },
+
+  /** Settings → Privacy with both store controls off their defaults — a cap
+   *  that is not the 5 GiB default and a finite `Keep captures` window — beside
+   *  the size line R1 extends and the `Delete all…` button that stays
+   *  (`docs/prd/set-the-store-policy.md`, R4), in the dawn theme. */
+  async "store-policy"(browser, baseUrl) {
+    const privacy = await openPrivacy(browser, {
+      baseUrl,
+      quotaGb: 12,
+      retentionDays: 30,
+      stats: { count: 4210, bytes: 3_435_973_837, oldest_ms: null },
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-store-policy.png", png: compose({ top: [privacy] }) }];
   },
 };
 
