@@ -333,6 +333,14 @@ export function useModelSetup() {
           setKeySet(Boolean(llmConfig.api_key_set));
         }
         setSearchKeySet(Boolean(settings?.search_key_set));
+        // The Keychain is the truth, not the flag: `settings.search_key_set` is
+        // only written when this app sets or clears the key, so an entry removed
+        // outside it would leave this row saying "Ready" over a spawn that
+        // injects nothing. `search_key_set` reads the entry itself.
+        invokeTauriAsync("search_key_set")?.then(
+          (raw) => setSearchKeySet(raw === true),
+          () => undefined,
+        );
       },
       () => undefined,
     );

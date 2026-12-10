@@ -59,9 +59,10 @@ StepCallback = Callable[[ResearchStep], Awaitable[None]]
 # ---------------------------------------------------------------------------
 
 # A tool answers a read page with this header before its text
-# (``infrastructure/tools/web.py``: ``Title: …\n\nURL: …\n\n<body>``). The
-# header is the only place a *fetched* URL comes from: a search result and a
-# page's own prose both contain URLs, and neither is a source.
+# (``infrastructure/tools/web.py``: ``read_page_header``, ``Title: …\n\nURL: …\n\n``).
+# The header is the only place a *fetched* URL comes from: a search result and a
+# page's own prose both contain URLs, and neither is a source. The producer and
+# this reader are pinned together by a test that feeds the real header in.
 _READ_PAGE_RE = re.compile(r"\ATitle:[^\n]*\n+URL:\s*(\S+)\s*\n")
 
 # A URL as the brief may carry it: a markdown link target or a bare one. The

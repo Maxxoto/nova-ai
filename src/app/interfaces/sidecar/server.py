@@ -1053,7 +1053,6 @@ class SidecarServer:
         first `agent.tool_step`, so the panel can show what the job means to
         settle while it is settling it.
         """
-        job = ResearchJob(question=params.question)
         reported: list[dict[str, object]] = []
         plan_questions: list[str] = []
 
@@ -1065,15 +1064,19 @@ class SidecarServer:
             reported.append(step.as_params())
             await self._notify_tool_step(answer_id, step.step, step.tool, step.of)
 
-        messages = [
-            {"role": "system", "content": _RESEARCH_INSTRUCTION},
-            {"role": "user", "content": job.question},
-        ]
-        LOG.info(
-            "research %s | budget=%d question=%r",
-            answer_id, job.budget, job.question[:80],
-        )
         try:
+            # Built inside the try, not before it: a job that refuses its own
+            # question must still answer the request id and clear `_busy`, or
+            # the sidecar is wedged until restart.
+            job = ResearchJob(question=params.question)
+            messages = [
+                {"role": "system", "content": _RESEARCH_INSTRUCTION},
+                {"role": "user", "content": job.question},
+            ]
+            LOG.info(
+                "research %s | budget=%d question=%r",
+                answer_id, job.budget, job.question[:80],
+            )
             if self._abort.is_set():
                 await self._send_aborted(request_id)
                 return

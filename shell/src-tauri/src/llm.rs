@@ -11,7 +11,10 @@ use serde_json::Value;
 use crate::brain::BrainLink;
 use crate::settings::LlmSettings;
 
-const KEYCHAIN_SERVICE: &str = "com.ruoxi.shell";
+/// The macOS Keychain service both entries live in. One declaration for the
+/// app, shared with the search key (`search.rs`): two copies of this string are
+/// two ways to land the same key in different services.
+pub(crate) const KEYCHAIN_SERVICE: &str = "com.ruoxi.shell";
 const KEYCHAIN_USER: &str = "llm-api-key";
 
 /// The account this module's Keychain entry occupies. Exposed so the search key

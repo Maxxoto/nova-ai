@@ -14,7 +14,10 @@ use std::time::Duration;
 
 use keyring::Entry;
 
-const KEYCHAIN_SERVICE: &str = "com.ruoxi.shell";
+/// The service is the app's, not this module's: the search key is a second
+/// account in the same Keychain service as the model key (`llm.rs`), declared
+/// once so the two entries cannot drift into different services.
+use crate::llm::KEYCHAIN_SERVICE;
 
 /// The account name of the search entry. A second entry beside the model key's
 /// (`llm::keychain_user()`): clearing one must never clear the other, and a

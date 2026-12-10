@@ -32,6 +32,7 @@ from app.infrastructure.tools.web import (
     _fetch,
     _public_addresses,
     _read_capped,
+    read_page_header,
 )
 from app.interfaces.sidecar.research import (
     ResearchJob,
@@ -780,3 +781,73 @@ def test_a_finished_job_files_its_brief_through_the_sidecar(
     assert record["note"], "the injected vault path is where the note lands"
     assert Path(str(record["note"])).exists()
     assert Path(str(record["note"])).parent == tmp_path / "research"
+
+
+def test_a_read_page_is_recognised_by_the_header_the_fetcher_writes() -> None:
+    """R5: `FetchedPages` and `web_fetch`'s header are pinned together.
+
+    The citation check finds the fetched URL in the header `_fetch` writes. That
+    header used to be matched against a copy of itself written into this file, so
+    a formatting change in `web.py` passed every test while production dropped
+    every finding as unsourced. The header here is the fetcher's own.
+    """
+    from app.interfaces.sidecar.research import FetchedPages
+
+    pages = FetchedPages()
+    pages.record(
+        "web_fetch",
+        read_page_header("Annual report", "https://example.org/report")
+        + "Adoption grew 40% this year.",
+    )
+
+    assert pages.has("https://example.org/report"), (
+        "a page read through web_fetch is a source, saw " f"{pages.urls()!r}"
+    )
+    assert pages.urls() == ["https://example.org/report"], (
+        f"one page is one source, saw {pages.urls()!r}"
+    )
+
+
+def test_a_blank_question_is_refused_and_leaves_the_sidecar_idle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A whitespace-only question is refused instead of wedging the sidecar.
+
+    `min_length=1` let `"   "` through, the job raised in its `__post_init__`
+    before the handler's `try`, and the request was never answered while `_busy`
+    stayed set: every later `research.start` was refused as BUSY until restart.
+    The protocol boundary refuses it, answers the request id and stays idle.
+    """
+    import io
+
+    from app.interfaces.sidecar.envelopes import ErrorCode, RpcRequest
+    from app.interfaces.sidecar.server import SidecarServer
+
+    monkeypatch.setenv("RUOXI_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("RUOXI_OFFLINE", "1")
+    out = io.StringIO()
+    server = SidecarServer(io.StringIO(), out)
+
+    async def scenario() -> None:
+        await server._dispatch(
+            RpcRequest(
+                jsonrpc="2.0",
+                id=7,
+                method="research.start",
+                params={"question": "   \n\t "},
+            )
+        )
+        if server._ask_task is not None:
+            await asyncio.gather(server._ask_task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    replies = [json.loads(line) for line in out.getvalue().splitlines() if line]
+    assert replies, "a refused job still answers the request it was given"
+    assert replies[-1]["id"] == 7, f"the reply names the request, saw {replies[-1]!r}"
+    assert replies[-1]["error"]["code"] == int(ErrorCode.INVALID_PARAMS), (
+        f"a blank question is bad params, saw {replies[-1]!r}"
+    )
+    assert server._busy is False, (
+        "a refused job must not leave the sidecar busy for every later job"
+    )

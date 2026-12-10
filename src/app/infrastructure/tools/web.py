@@ -1,5 +1,6 @@
 """Web tools for searching and fetching content."""
 
+import asyncio
 import ipaddress
 import json
 import socket
@@ -26,8 +27,24 @@ WEB_FETCH_MAX_REDIRECTS = 5
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 
 
+def read_page_header(title: str, url: str) -> str:
+    """The header a read page answers with, before its text.
+
+    The one place this format is written. It is also read: the brief's citation
+    check recognises a *fetched* URL by this header and nothing else
+    (``sidecar/research.py``: ``FetchedPages.record``), so a change here is
+    caught by a test rather than silently dropping every finding in production.
+    """
+    return f"Title: {title}\n\nURL: {url}\n\n"
+
+
 def _public_addresses(host: str, port: Optional[int] = None) -> List[str]:
-    """Every address a host resolves to, as literal IP strings."""
+    """Every address a host resolves to, as literal IP strings.
+
+    This is a blocking resolver call, so callers on the event loop run it under
+    ``asyncio.to_thread`` (``_fetch`` does): one slow DNS answer would otherwise
+    freeze the whole sidecar, Esc handling included.
+    """
     infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     return [info[4][0].split("%")[0] for info in infos]
 
@@ -139,7 +156,9 @@ async def _fetch(
     """
     current = url
     for _ in range(WEB_FETCH_MAX_REDIRECTS + 1):
-        rejection = _fetch_rejection(current, resolve)
+        # The check resolves the host, and resolving is a blocking call: it runs
+        # in a worker thread so a slow answer cannot stall the event loop.
+        rejection = await asyncio.to_thread(_fetch_rejection, current, resolve)
         if rejection is not None:
             return rejection
         try:
@@ -176,7 +195,7 @@ async def _fetch(
             )
         if truncated:
             text += f"\n\n[Source truncated at {WEB_FETCH_MAX_BYTES} bytes]"
-        return f"Title: {title}\n\nURL: {current}\n\n{text}"
+        return read_page_header(title, current) + text
 
     return (
         f"Error: Refusing to fetch {url} — more than {WEB_FETCH_MAX_REDIRECTS} "

@@ -9,7 +9,7 @@ from __future__ import annotations
 from enum import IntEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 PROTO_VER = 1
 JSONRPC = "2.0"
@@ -83,3 +83,17 @@ class ResearchParams(BaseModel):
     """
 
     question: str = Field(min_length=1)
+
+    @field_validator("question")
+    @classmethod
+    def question_must_not_be_blank(cls, v: str) -> str:
+        """A whitespace-only question is not a question.
+
+        ``min_length=1`` lets ``"   "`` through, and the job it built used to
+        raise before the caller's ``try``, so the request was never answered and
+        the sidecar stayed ``busy`` until restart. Refusing it here is the
+        protocol boundary's job: the shell is told INVALID_PARAMS.
+        """
+        if not v.strip():
+            raise ValueError("a research job needs a question")
+        return v
