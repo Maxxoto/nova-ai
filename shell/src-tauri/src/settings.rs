@@ -705,6 +705,19 @@ mod tests {
         );
         typo.normalize();
         assert_eq!(typo.stt.language, "auto");
+
+        // The alias spelling is not the served one: `from_setting` matches the
+        // lowercase names the engine takes, so `EN` falls back to the same
+        // default `normalize` used before the rewrite rather than becoming `en`
+        // (review, PR #80 finding 3).
+        let mut alias: Settings =
+            serde_json::from_str(r#"{"stt":{"language":"EN"}}"#).unwrap();
+        alias.normalize();
+        assert_eq!(
+            alias.stt.language,
+            default_stt_language(),
+            "a spelling the engine does not take normalises to the default"
+        );
     }
 
     #[test]

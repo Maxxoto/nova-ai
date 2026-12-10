@@ -501,11 +501,12 @@ mod tests {
     /// is to fail at the load with the line already printed.
     #[test]
     fn engine_load_logs_the_backend_line_before_the_model() {
-        const CHILD: &str = "RUOXI_STT_INIT_LINE_CHILD";
-        // Two variables mark the child, not one: a stray `CHILD` in the
-        // parent's environment would otherwise take this branch, which returns
-        // before asserting anything and passes having proved nothing — the
-        // same hazard review, PR #79 finding 9 named on the language test.
+        // One variable marks the child, and only the spawn below sets it: with a
+        // name a parent's environment could already carry, the branch would
+        // return before asserting anything and pass having proved nothing — the
+        // hazard review, PR #79 finding 9 named on the language test. This child
+        // carries no setting, so unlike that test it needs no second marker
+        // (review, PR #80 finding 5).
         const CHILD_OF: &str = "RUOXI_STT_INIT_LINE_CHILD_OF";
         let decision = crate::stt_backend::decide_for_engine("auto");
 
@@ -529,7 +530,6 @@ mod tests {
                 "voice::tests::engine_load_logs_the_backend_line_before_the_model",
                 "--nocapture",
             ])
-            .env(CHILD, "1")
             .env(CHILD_OF, "1")
             .output()
             .expect("re-run this test to capture its stderr");
@@ -650,8 +650,9 @@ mod tests {
             "the model that would serve it is named: {refusal}"
         );
         assert!(
-            !refusal.contains("  ") && !refusal.contains("serves  only"),
-            "an empty language list must not be joined into a double space: {refusal}"
+            !refusal.contains("  "),
+            "an empty language list must not be joined into a double space \
+             (\"it serves  only\"): {refusal}"
         );
     }
 
