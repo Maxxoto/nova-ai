@@ -30,4 +30,7 @@ curl -s -o /dev/null http://localhost:5173/ || {
 
 echo "ruoxi: starting the shell (cargo run)"
 cd src-tauri
-cargo run
+# Forward the caller's arguments to cargo, so a dev run can carry a feature the
+# default build does not compile in — `./shell/dev.sh --features metal` is the
+# GPU build (RFC-0012 §4.2), and plain `./shell/dev.sh` stays the CPU one.
+cargo run "$@"
