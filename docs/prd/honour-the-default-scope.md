@@ -205,9 +205,10 @@ dedupe means asking twice about the same window does not write a second row.
   directory. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R2.md
   - Serves: an answer with no screenshot behind it.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::an_unboxed_ask_carries_the_capture_it_took` → `1 passed`
-- [ ] R3 — The scope shall be read when the ask begins, not when the app starts, so a scope
+- [x] R3 — The scope shall be read when the ask begins, not when the app starts, so a scope
   saved in Settings applies to the next unboxed ask with no relaunch; the planner shall take
   the loaded settings as an argument, so a test can pass two settings and get two plans.
+  · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R3.md
   - Serves: a switch that would otherwise need a restart to be believed.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::the_scope_is_read_at_ask_time` → `1 passed`
 - [ ] R4 — When a capture is already held, the unboxed ask shall ask about that capture and
@@ -314,3 +315,12 @@ that adds the image, with a `### History` line naming the date.
   id. A refused grab or a store that cannot insert answers `None` rather than an error. Pinned
   by `ask::tests::an_unboxed_ask_carries_the_capture_it_took`; the call site (`settings::load`
   inside the `Ok(transcript)` arm, `panel:capture`, the send) is R3's subject.
+- 2026-12-11 — R3 landed: `run_ptt_transcription` loads the settings inside the
+  non-empty-transcript arm, immediately before planning, and hands them to
+  `ask::unboxed_ask(settings, transcript, source, store)` — the capture half of R2 plus
+  `ask_params` and this ask's length. The plan runs through the capture hotkeys' own
+  `capture_window` / `capture_fullscreen` pair, the taken record is published with
+  `panel:capture` directly (`emit_capture` would re-open the mic), and the send carries its
+  id. A store that will not open leaves the ask exactly as it was (`capture_ids: []`), never
+  blocked by a capture. Pinned by `ask::tests::the_scope_is_read_at_ask_time`: two settings,
+  read at two ask times, give two plans.

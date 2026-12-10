@@ -219,6 +219,44 @@ pub fn take_unboxed_capture(
     }
 }
 
+/// R3: one unboxed ask, assembled from the settings it began with.
+///
+/// [`unboxed_ask`] hands it back so the caller can emit the record's
+/// `panel:capture` and send `params` without rebuilding either.
+pub struct UnboxedAsk {
+    /// The `session.ask` params: transcript, this ask's `capture_ids`, the
+    /// answer length, and the selection when there is one.
+    pub params: Value,
+    /// The capture this ask took; `None` when one was already held or the
+    /// grab was refused (the ask is then sent unscoped).
+    pub capture: Option<CaptureRecord>,
+}
+
+/// R3: builds an unboxed ask from settings the caller loaded *when the ask
+/// begins*, not at app start — `run_ptt_transcription` calls
+/// `settings::load(&handle)` inside its non-empty-transcript arm and passes
+/// the result here, so a scope saved in Settings applies to this ask with no
+/// relaunch, and a test can pass two settings and get two plans.
+///
+/// The capture half is [`take_unboxed_capture`] (R2); the payload half is
+/// [`ask_params`] (which now reads the capture just taken) plus this ask's
+/// length, so the route that has the panel hidden sends the same shape the
+/// panel route does.
+pub fn unboxed_ask(
+    settings: &crate::settings::Settings,
+    transcript: &str,
+    source: &dyn Fn(
+        crate::capture_store::Scope,
+    ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
+    store: &crate::capture_store::CaptureStore,
+) -> UnboxedAsk {
+    let capture = take_unboxed_capture(settings, source, store);
+    UnboxedAsk {
+        params: with_answer_length(ask_params(transcript), &settings.answer_length),
+        capture,
+    }
+}
+
 fn px_dim(value: i64) -> u32 {
     value.clamp(0, u32::MAX as i64) as u32
 }
@@ -653,6 +691,68 @@ mod tests {
             json!([second.capture_id.clone()])
         );
 
+        clear_current_capture();
+    }
+
+    /// R3: the settings an ask begins with decide that ask. Two settings read
+    /// at two ask times give two plans, so a switch moved in Settings applies
+    /// to the next unboxed ask with no relaunch — the ask holds no copy taken
+    /// at startup.
+    #[test]
+    fn the_scope_is_read_at_ask_time() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        // What Settings holds when the first ask begins.
+        let mut before = crate::settings::Settings::default();
+        before.default_scope = "window".to_string();
+        before.answer_length = "short".to_string();
+        let first_planned = std::cell::RefCell::new(None);
+        let first = unboxed_ask(
+            &before,
+            "why is this failing?",
+            &|scope| {
+                *first_planned.borrow_mut() = Some(scope);
+                Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x33))
+            },
+            &store,
+        );
+
+        // The person moves the switch and the length; nothing restarts.
+        clear_current_capture();
+        let mut after = crate::settings::Settings::default();
+        after.default_scope = "fullscreen".to_string();
+        after.answer_length = "normal".to_string();
+        let second_planned = std::cell::RefCell::new(None);
+        let second = unboxed_ask(
+            &after,
+            "and now?",
+            &|scope| {
+                *second_planned.borrow_mut() = Some(scope);
+                Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x44))
+            },
+            &store,
+        );
+
+        assert_eq!(
+            *first_planned.borrow(),
+            Some(crate::capture_store::Scope::Window),
+            "the first ask plans from the settings it began with"
+        );
+        assert_eq!(
+            *second_planned.borrow(),
+            Some(crate::capture_store::Scope::Fullscreen),
+            "the next ask plans from the settings saved after it"
+        );
+        assert_eq!(first.params["answer_length"], json!("short"));
+        assert_eq!(second.params["answer_length"], json!("normal"));
+        assert_ne!(
+            first.params["capture_ids"],
+            second.params["capture_ids"],
+            "each ask carries its own capture, not the first one's"
+        );
         clear_current_capture();
     }
 
