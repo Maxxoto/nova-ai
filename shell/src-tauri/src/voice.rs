@@ -335,6 +335,31 @@ pub fn transcribe_with_backend(
     decision: crate::stt_backend::Decision,
     language: crate::stt_language::SttLanguage,
 ) -> Result<String, String> {
+    // The shipping path is flash attention off: RFC-0013 is a proposal to
+    // change that, and until it is accepted and measured the parameter stays
+    // false here so the app keeps the graph it has always decoded with.
+    transcribe_with_flash_attn(path, samples, decision, false, language)
+}
+
+/// The same pass with whisper.cpp's flash attention chosen explicitly
+/// (`vendor/whisper-rs-sys/whisper.cpp/src/whisper.cpp:2173`, RFC-0013 §4.3).
+///
+/// This is the seam a measurement crosses: the flag reaches
+/// `whisper_context_params.flash_attn` and nothing else changes, so a flash-on
+/// pass and a flash-off pass differ in one field of one struct. It is public
+/// so `examples/stt_bench.rs` can put the same engine the app loads into the
+/// arm the RFC needs, rather than a re-implementation of it.
+///
+/// Parakeet takes no such parameter — its own library builds its graph — so a
+/// flash request against one says so on the log and transcribes on the path
+/// it always does.
+pub fn transcribe_with_flash_attn(
+    path: &std::path::Path,
+    samples: &[f32],
+    decision: crate::stt_backend::Decision,
+    flash_attn: bool,
+    language: crate::stt_language::SttLanguage,
+) -> Result<String, String> {
     // R3: the language is checked against the model before the model is
     // touched, so a pair that cannot work transcribes nothing instead of
     // producing a confident transcript in the wrong language.
@@ -343,9 +368,12 @@ pub fn transcribe_with_backend(
     eprintln!("{}", decision.line());
     let backend = decision.backend;
     if family == crate::models::ModelFamily::Parakeet {
+        if flash_attn {
+            eprintln!("ruoxi: flash attention is a whisper parameter; parakeet ignores it");
+        }
         return transcribe_parakeet(path, samples, backend);
     }
-    transcribe_whisper(path, samples, backend, language)
+    transcribe_whisper(path, samples, backend, flash_attn, language)
 }
 
 /// The language string whisper's params take for a language the app can pin
@@ -365,6 +393,7 @@ fn transcribe_whisper(
     path: &std::path::Path,
     samples: &[f32],
     backend: crate::stt_backend::SttBackend,
+    flash_attn: bool,
     language: crate::stt_language::SttLanguage,
 ) -> Result<String, String> {
     // The decoder parameters are built — and the language set — before the
@@ -385,6 +414,14 @@ fn transcribe_whisper(
     let mut params =
         whisper_rs::WhisperContextParameters::new();
     params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
+    // whisper.cpp builds a `ggml_flash_attn_ext` graph from this one field
+    // (`whisper.cpp:2173`) on **every** backend, not only the GPU path — the
+    // CPU kernels implement that op too (`ggml-cpu/ggml-cpu.c:2025`). What is
+    // gated on `use_gpu` is only the KV-cache padding (`whisper.cpp:1148`), so
+    // flash attention on the BLAS path changes the graph and the padding it
+    // does not get. That is why the measurement in RFC-0013 §4.3 has a
+    // flash-on arm on all four builds.
+    params.flash_attn = flash_attn;
     let path_str = path.display().to_string();
     let context = whisper_rs::WhisperContext::new_with_params(
         &path_str,
@@ -559,6 +596,51 @@ mod tests {
             stderr.matches("uncatalogued model").count(),
             1,
             "the fallback loader is named once per resolution: {stderr:?}"
+        );
+    }
+
+    /// RFC-0013 §5: flash attention is a whisper parameter, and a request
+    /// against a Parakeet model is not silently swallowed — the engine says so
+    /// on the log and then transcribes on the path it always does. Proven the
+    /// same way as the backend line above: a child that prints, then fails at
+    /// the load, so the assertion reads the stream ggml writes to.
+    #[test]
+    fn flash_attention_is_reported_as_whisper_only() {
+        const CHILD_OF: &str = "RUOXI_STT_FLASH_CHILD_OF";
+        let decision = crate::stt_backend::decide_for_engine("auto");
+
+        if std::env::var_os(CHILD_OF).is_some() {
+            let err = transcribe_with_flash_attn(
+                std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin"),
+                &[0.0, 0.1, 0.0, -0.1],
+                decision,
+                true,
+                crate::stt_language::SttLanguage::En,
+            )
+            .expect_err("a missing parakeet model produced a transcript");
+            eprintln!("flash-child-failed: {err}");
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "voice::tests::flash_attention_is_reported_as_whisper_only",
+                "--nocapture",
+            ])
+            .env(CHILD_OF, "1")
+            .output()
+            .expect("re-run this test to capture its stderr");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(
+            stderr.matches("flash attention is a whisper parameter").count(),
+            1,
+            "the engine says the flag did not apply, once: {stderr:?}"
+        );
+        assert!(
+            stderr.contains("flash-child-failed:"),
+            "the request reached the parakeet loader instead of the whisper one: {stderr:?}"
         );
     }
 
