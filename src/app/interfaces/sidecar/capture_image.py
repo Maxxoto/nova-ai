@@ -123,3 +123,44 @@ def _resample(path: str, max_edge: int) -> bytes | None:
             )
             return None
         return Path(out).read_bytes()
+
+
+def resize_png(data: bytes, max_edge: int = MAX_EDGE_PX) -> bytes | None:
+    """``data`` as the bytes to attach, scaled to ``max_edge`` like a capture.
+
+    The live-context path (R2 of ``docs/prd/live-companion.md``) hands over PNG
+    bytes the shell holds in memory, not a path, so there is no stored file to
+    leave untouched — but the same budget applies, because a watched window is
+    the whole screen and every frame is paid for at vision prices. ``sips``
+    still does the work; the bytes are written to a scratch file only long
+    enough to be resampled, and never to a capture path.
+
+    Bytes that are not a PNG, or are already inside the budget, come back
+    unchanged; a resample that fails degrades to the original bytes, exactly as
+    :func:`for_model` does.
+    """
+    if not data:
+        return None
+    size = png_dimensions(data)
+    if size is None or max(size) <= max_edge:
+        return data
+
+    with tempfile.TemporaryDirectory(prefix="nova-live-") as scratch:
+        source = os.path.join(scratch, "frame.png")
+        try:
+            Path(source).write_bytes(data)
+        except OSError as exc:
+            LOG.warning("live frame unwritable for resample: %s", exc)
+            return data
+        scaled = _resample(source, max_edge)
+
+    if scaled is None:
+        return data
+    scaled_size = png_dimensions(scaled)
+    if scaled_size is None or max(scaled_size) > max_edge:
+        LOG.warning(
+            "live frame still %s after resample, handed over as-is", scaled_size
+        )
+        return data
+    LOG.info("live frame %s → %s for the model", size, scaled_size)
+    return scaled

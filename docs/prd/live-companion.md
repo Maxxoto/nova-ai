@@ -66,9 +66,10 @@ the memory store gains meeting notes and sessions as first-class sources.
   · evidence: docs/evidence/2026-12-10/live-companion/R1.md
   - Serves: "the last few minutes" has no path.
   - Gate: `cd shell/src-tauri && cargo test --lib ring_buffer_drops_the_oldest_frame` → `1 passed`
-- [ ] R2 — When the user asks without capturing anything, the answer shall be
+- [x] R2 — When the user asks without capturing anything, the answer shall be
   grounded in that buffer and say which window and how many seconds of it the
   answer used.
+  · evidence: docs/evidence/2026-12-10/live-companion/R2.md
   - Serves: a question the user should not have to set up.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k answers_from_the_buffer_with_its_source` → `1 passed`
 - [ ] R3 — While live context is on, the tray shall show it, `pause_captures`
@@ -126,3 +127,6 @@ lands.
   ring buffer of the frontmost window's frames and titles, off by default, with
   the window clamped to 5–600 s; `Settings::live_context` carries the switch and
   the window.
+- 2026-12-10 — R2 landed: `AskParams.live_context` carries the buffer's newest frames, the
+  ask attaches them inside RFC-0003 §4.5's vision budget (`capture_image.resize_png`), and the
+  answer opens with the window and the seconds it was read from.

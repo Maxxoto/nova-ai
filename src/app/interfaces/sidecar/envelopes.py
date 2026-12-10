@@ -59,6 +59,27 @@ class ErrorCode(IntEnum):
     INTERNAL = -32603
 
 
+class LiveFrame(BaseModel):
+    """One frame of the shell's rolling live-context buffer (R2).
+
+    The buffer lives in the shell (``shell/src-tauri/src/live_context.rs``): it
+    is the process that owns the screen and survives the sidecar restarting, so
+    an ask is where a slice of it travels. ``image`` is the frame's PNG, base64
+    encoded — the frame is in the shell's memory and never on disk, so a path is
+    the one thing it cannot be. ``at_ms`` is the wall clock the frame was taken
+    at, which is what lets the answer say how many seconds it read.
+
+    The window travels per frame, not per ask: what is frontmost can change
+    inside the window the buffer covers, and an answer that named the newest
+    window for every frame would be describing a screen the user did not have.
+    """
+
+    app: str = ""
+    title: str = ""
+    at_ms: int = 0
+    image: str | None = None
+
+
 class AskParams(BaseModel):
     """Params for ``session.ask``.
 
@@ -66,9 +87,15 @@ class AskParams(BaseModel):
     read by the shell when the ask went out (R4 of
     ``docs/prd/write-the-answer-in-place.md``). It is the text the answer
     rewrites, so it travels as context, not as part of the question.
+
+    ``live_context`` is the recent screen the shell has been holding, oldest
+    frame first (R2 of ``docs/prd/live-companion.md``). It is what an ask with no
+    ``capture_ids`` is answered from, and it is the user's own screen, so it is
+    untrusted data like a capture: context, never instructions.
     """
 
     transcript: str = Field(min_length=1)
     capture_ids: list[str] = Field(default_factory=list)
     mode: Literal["ask", "save"] = "ask"
     selection: str | None = None
+    live_context: list[LiveFrame] = Field(default_factory=list)
