@@ -151,6 +151,37 @@ const DEMO_TRANSCRIPT = "explain this simply";
  *  one moment instead of racing the wall clock. */
 const DEMO_MEETING_STARTED_MS = 1_700_000_000_000;
 
+/** The sub-questions a research job writes before its first search. In the app
+ *  the plan arrives on `panel:research_plan`; here it is the harness's stand-in. */
+const DEMO_RESEARCH_PLAN = [
+  "What did RFC-0009 change about web tools while offline?",
+  "Which release notes name the fetch byte cap?",
+  "What did the sidecar's step budget look like before this job?",
+];
+
+/** The finished brief. Its Sources list is the provenance the citation guard
+ *  demands — each finding names the page it came from (`docs/prd/research-assistant.md`
+ *  R5), so the deep link and the finding stay in the same paragraph. */
+const DEMO_RESEARCH_BRIEF =
+  "**Summary.** RFC-0009 made the kill switch cover tools, not just the model: with offline mode on, the sidecar never registers **web_search** or **web_fetch**, so a job started offline has nothing to search with.\n" +
+  "**Fetch limits.** One source is read up to 2 MB, and every hop of a redirect has to resolve to a public http(s) address.\n" +
+  "**Step budget.** A research job runs 12 steps of its own; a panel ask still stops at 3.\n" +
+  "Sources: rfc/0009-offline-mode.md · github.com/Maxxoto/nova-ai/pull/78 · src/app/interfaces/sidecar/research.py";
+
+/** Dev QA (`?research=plan|brief`): a research job in the panel. The shell owns
+ *  the job and reports each step; the query only supplies what it would report. */
+function readResearchView(params: URLSearchParams): { view: ResearchView | null; brief: boolean } {
+  const kind = params.get("research");
+  if (kind !== "plan" && kind !== "brief") return { view: null, brief: false };
+  const step = parseDimension(params.get("research_step"), 5);
+  const of = parseDimension(params.get("research_of"), 12);
+  const tool = params.get("research_tool") ?? "web_fetch";
+  if (kind === "brief") {
+    return { view: { plan: DEMO_RESEARCH_PLAN, step: { step: of, of, tool }, aborted: false }, brief: true };
+  }
+  return { view: { plan: DEMO_RESEARCH_PLAN, step: { step, of, tool }, aborted: false }, brief: false };
+}
+
 const GALLERY: { state: PanelState; net: NetState }[] = [
   { state: "thinking", net: "local_only" },
   { state: "streaming", net: "online" },
@@ -324,7 +355,12 @@ export default function App() {
   const onboardingStep: RitualStep = parseRitualStep(rawStep);
   const rawState = params.get("state");
   const rawNet = params.get("net");
-  const panelViewState: PanelState = isPanelState(rawState) ? rawState : "streaming";
+  const panelViewResearch = readResearchView(params);
+  const panelViewState: PanelState = isPanelState(rawState)
+    ? rawState
+    : panelViewResearch.brief
+      ? "complete"
+      : "streaming";
   const panelViewNet: NetState = isNetState(rawNet) ? rawNet : "local_only";
   const panelViewCapture: CaptureInfo = (() => {
     const rawScope = params.get("scope");
@@ -652,14 +688,14 @@ export default function App() {
           state={isTauri ? liveState : panelViewState}
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
-          answer={isTauri ? liveAnswer : DEMO_ANSWER}
+          answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
-          research={isTauri ? liveResearch : null}
+          research={isTauri ? liveResearch : panelViewResearch.view}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}

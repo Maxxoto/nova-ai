@@ -115,9 +115,10 @@ provenance — and, when a vault is configured, written as a markdown file
   - Serves: research that has to be re-done because it was never written down.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k brief_is_saved_with_its_sources` → `1 passed`
   - evidence: docs/evidence/2026-12-10/research-assistant/R7.md
-- [ ] R8 — The PRD shall show a running research job and the finished brief.
+- [x] R8 — The PRD shall show a running research job and the finished brief.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/research-assistant/ui-research-brief.png` → exit 0
+  - evidence: docs/evidence/2026-12-10/research-assistant/R8.md
 
 ### Baseline gate
 
@@ -129,8 +130,11 @@ touch Rust and name their own `cargo test --lib` command above.
 
 ![A research job's progress in the panel and the cited brief it produced](docs/evidence/2026-12-10/research-assistant/ui-research-brief.png)
 
-The panel mid-job ("Step 5 of 12 — web_fetch") and the finished brief with its
-Sources list. Captured from the shipping app once R6 and R5 land.
+The panel mid-job ("Step 5 of 12 — web_fetch", under the plan it wrote before its
+first search) and the finished brief with its Sources list, each in the dawn and
+the night theme. Captured from the shipping components with
+`node shell/ui/scripts/capture-design-screens.mjs --only research`; the commands
+and their output are in `docs/evidence/2026-12-10/research-assistant/R8.md`.
 
 ## 5. Out of scope
 
@@ -174,3 +178,9 @@ Sources list. Captured from the shipping app once R6 and R5 land.
   filed in the vault the meetings already use as one note per brief under `research/`,
   created exclusively so an existing note is never replaced. The shell hands the brain the
   vault path it validated, as `RUOXI_VAULT_PATH` at spawn.
+- 2026-12-10 — R8 landed: the job and its brief are in the PRD as one image. The capture
+  script gained a `research` group and `App.tsx` the dev-QA state that feeds it (`?research=`),
+  so the shot is `ResultPanel` rendering a plan, a step and a cited brief rather than a mock.
+  The shot found a lie the feature had introduced: a running job counted `Step 5 of 12` above
+  a footer reading *Three steps maximum*, the ask's budget hardcoded into `ResultPanel`. The
+  footer now names the job's own `of` while one runs, and still says three steps for an ask.

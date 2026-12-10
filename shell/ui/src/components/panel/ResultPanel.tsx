@@ -292,9 +292,13 @@ export default function ResultPanel({
     invokeTauriAsync("begin_panel_drag")?.catch(() => undefined);
   };
 
+  /* A research job runs its own, larger budget (R2 of
+     `docs/prd/research-assistant.md`), so the footer names the job's number
+     while it runs instead of promising three steps to a twelve-step job. */
   const caption = (
     <span className="font-ui text-[11px] font-medium leading-[1.4] text-muted-foreground">
-      Three steps maximum · <span className="font-mono">Esc</span> aborts
+      {research?.step ? `${research.step.of} steps maximum` : "Three steps maximum"} ·{" "}
+      <span className="font-mono">Esc</span> aborts
     </span>
   );
   const inFlight =
