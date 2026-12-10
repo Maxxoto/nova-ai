@@ -79,7 +79,16 @@ fn default_ptt_hotkey() -> String {
 fn default_stt() -> SttSettings {
     SttSettings {
         model: String::new(),
+        backend: default_stt_backend(),
     }
+}
+
+/// Which ggml backend the speech engine runs on (PRD `gpu-speech-backend` R3).
+/// `auto` lets the build, the recorded verdict and Low Power Mode decide;
+/// `metal` and `blas` force one, the first for measurement and the second as
+/// the escape hatch.
+fn default_stt_backend() -> String {
+    "auto".to_string()
 }
 
 fn default_tts() -> TtsSettings {
@@ -121,6 +130,12 @@ fn default_quota_gb() -> f64 {
 pub struct SttSettings {
     #[serde(default)]
     pub model: String,
+    /// `auto` | `metal` | `blas` (PRD R3, RFC-0012 §4.2). Absent from an older
+    /// `settings.json` reads as `auto`, so an upgraded profile makes the same
+    /// decision a fresh one does. Exposing it as a Settings row is a later
+    /// PRD; this is the value that PRD would write.
+    #[serde(default = "default_stt_backend")]
+    pub backend: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -245,6 +260,9 @@ impl Settings {
         }
         if !self.tts.rate.is_finite() || !(0.5..=2.0).contains(&self.tts.rate) {
             self.tts.rate = default_tts_rate();
+        }
+        if !matches!(self.stt.backend.as_str(), "auto" | "metal" | "blas") {
+            self.stt.backend = default_stt_backend();
         }
         if crate::hotkeys::ptt_keycode(&self.ptt_hotkey).is_none() {
             self.ptt_hotkey = default_ptt_hotkey();
@@ -604,6 +622,10 @@ mod tests {
         assert_eq!(settings.panel_custom_y, None);
         assert_eq!(settings.fullscreen_display_id, None);
         assert_eq!(settings.ptt_hotkey, "Alt+Shift+V");
+        assert_eq!(
+            settings.stt.backend, "auto",
+            "a profile written before the backend setting existed runs the engine on auto"
+        );
         assert_eq!(settings.tts.rate, 1.0);
         assert_eq!(
             settings.vault_path, None,
@@ -635,6 +657,7 @@ mod tests {
             ping_interval_secs: 2,
             stt: SttSettings {
                 model: "whisper-base-q5".to_string(),
+                backend: "metal".to_string(),
             },
             tts: TtsSettings {
                 engine: "kokoro".to_string(),
@@ -670,6 +693,10 @@ mod tests {
         assert_eq!(back.fullscreen_display_id, Some(7));
         assert_eq!(back.ptt_hotkey, "Cmd+Shift+Space");
         assert_eq!(back.stt.model, "whisper-base-q5");
+        assert_eq!(
+            back.stt.backend, "metal",
+            "the backend the engine resolves is the one the profile stored"
+        );
         assert_eq!(back.tts.voice, "Tingting");
         assert_eq!(back.tts.engine, "kokoro");
         assert_eq!(back.tts.model, "kokoro-onnx-int8");
@@ -740,6 +767,10 @@ mod tests {
             panel_placement: "beside".to_string(),
             panel_anchor: "top-right".to_string(),
             panel_open_as: "huge".to_string(),
+            stt: SttSettings {
+                backend: "gpu".to_string(),
+                ..Settings::default().stt
+            },
             tts: TtsSettings {
                 rate: 9.0,
                 ..Settings::default().tts
@@ -753,6 +784,10 @@ mod tests {
         assert_eq!(invalid.panel_placement, "near");
         assert_eq!(invalid.panel_anchor, "tr");
         assert_eq!(invalid.panel_open_as, "mini");
+        assert_eq!(
+            invalid.stt.backend, "auto",
+            "an unreadable backend value falls back to the default, never to a fourth mode"
+        );
         assert_eq!(invalid.tts.rate, 1.0);
 
         let mut valid = Settings {
@@ -761,6 +796,10 @@ mod tests {
             default_scope: "fullscreen".to_string(),
             panel_placement: "fixed".to_string(),
             panel_anchor: "mc".to_string(),
+            stt: SttSettings {
+                backend: "blas".to_string(),
+                ..Settings::default().stt
+            },
             tts: TtsSettings {
                 rate: 1.4,
                 ..Settings::default().tts
@@ -773,6 +812,10 @@ mod tests {
         assert_eq!(valid.default_scope, "fullscreen");
         assert_eq!(valid.panel_placement, "fixed");
         assert_eq!(valid.panel_anchor, "mc");
+        assert_eq!(
+            valid.stt.backend, "blas",
+            "a forced CPU path survives normalize — it is a choice, not a typo"
+        );
         assert_eq!(valid.tts.rate, 1.4);
 
         // A dragged position is a first-class placement: normalize must keep

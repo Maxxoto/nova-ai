@@ -200,7 +200,8 @@ pub fn transcribe(app: &tauri::AppHandle, samples: &[f32]) -> Result<String, Str
     if samples.is_empty() {
         return Ok(String::new());
     }
-    transcribe_with(&resolve_model_path(app)?, samples)
+    let decision = crate::stt_backend::decide_for_engine(&settings::load(app).stt.backend);
+    transcribe_with_backend(&resolve_model_path(app)?, samples, decision)
 }
 
 /// Loader owner for a model file, resolved from the catalog by file name.
@@ -226,16 +227,41 @@ fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
 /// Routes by catalog family: parakeet has its own library in whisper.cpp
 /// ≥1.9, every other STT family goes through the whisper loader.
 pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
-    if family_for_path(path) == crate::models::ModelFamily::Parakeet {
-        return transcribe_parakeet(path, samples);
-    }
-    transcribe_whisper(path, samples)
+    // No profile here (the examples call this directly), so the engine makes
+    // the `auto` decision: the build, the recorded verdict, Low Power Mode.
+    let decision = crate::stt_backend::decide_for_engine("auto");
+    transcribe_with_backend(path, samples, decision)
 }
 
-fn transcribe_whisper(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
+/// The one path both entry points take: the backend was resolved before the
+/// engine was created (PRD `gpu-speech-backend` R3, RFC-0012 §4.2), so a
+/// recording never loads a model on one backend and runs it on another.
+///
+/// The decision's line is logged here, before the model loads, because that
+/// load is where ggml enumerates its devices and prints `no GPU found` (PRD
+/// R4): the enumeration is never on the log without the line that explains
+/// the backend that produced it.
+pub fn transcribe_with_backend(
+    path: &std::path::Path,
+    samples: &[f32],
+    decision: crate::stt_backend::Decision,
+) -> Result<String, String> {
+    eprintln!("{}", decision.line());
+    let backend = decision.backend;
+    if family_for_path(path) == crate::models::ModelFamily::Parakeet {
+        return transcribe_parakeet(path, samples, backend);
+    }
+    transcribe_whisper(path, samples, backend)
+}
+
+fn transcribe_whisper(
+    path: &std::path::Path,
+    samples: &[f32],
+    backend: crate::stt_backend::SttBackend,
+) -> Result<String, String> {
     let mut params =
         whisper_rs::WhisperContextParameters::new();
-    params.use_gpu = true;
+    params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
     let path_str = path.display().to_string();
     let context = whisper_rs::WhisperContext::new_with_params(
         &path_str,
@@ -302,6 +328,59 @@ mod tests {
         assert_eq!(TARGET_RATE, 16_000);
     }
 
+    /// R4: the line is not a value this test can read off a struct — it is
+    /// what a person reading the app's log sees. Prove the emission: the load
+    /// path prints the backend decision on stderr before it touches a model,
+    /// which is the stream ggml's device enumeration goes to. The child spawn
+    /// is deterministic — no network, no model, no timing — and its only job
+    /// is to fail at the load with the line already printed.
+    #[test]
+    fn engine_load_logs_the_backend_line_before_the_model() {
+        const CHILD: &str = "RUOXI_STT_INIT_LINE_CHILD";
+        let decision = crate::stt_backend::decide_for_engine("auto");
+
+        if std::env::var_os(CHILD).is_some() {
+            let result = transcribe_with_backend(
+                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                &[0.0, 0.1, 0.0, -0.1],
+                decision,
+            );
+            match result {
+                Ok(text) => panic!("a missing model produced a transcript: {text:?}"),
+                Err(err) => eprintln!("engine-load-failed: {err}"),
+            }
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "voice::tests::engine_load_logs_the_backend_line_before_the_model",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("re-run this test to capture its stderr");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = decision.line();
+
+        let logged = stderr
+            .find(&line)
+            .unwrap_or_else(|| panic!("the engine load did not log `{line}`: {stderr:?}"));
+        let load = stderr
+            .find("engine-load-failed:")
+            .unwrap_or_else(|| panic!("the child never reached the load: {stderr:?}"));
+        assert!(
+            logged < load,
+            "the backend line must come before the model load, which is where the device \
+             enumeration prints: {stderr:?}"
+        );
+        assert!(
+            line.contains("backend=") && line.contains("reason="),
+            "the emitted line names the backend and the reason: {line:?}"
+        );
+    }
+
     #[test]
     fn family_routing_follows_the_catalog_not_the_shared_ggml_magic() {
         use crate::models::ModelFamily;
@@ -331,6 +410,78 @@ mod tests {
         assert_eq!(
             family_for_path(std::path::Path::new("")),
             ModelFamily::Whisper
+        );
+    }
+
+    /// The `[features]` table of a `Cargo.toml` as `(key, raw value)` pairs,
+    /// so a build-shape claim is read from the file cargo reads and not from a
+    /// second copy of it.
+    fn feature_entries(cargo: &str) -> Vec<(String, String)> {
+        let mut out = Vec::new();
+        let mut inside = false;
+        for line in cargo.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                inside = line == "[features]";
+                continue;
+            }
+            if !inside || line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                out.push((key.trim().to_string(), value.trim().to_string()));
+            }
+        }
+        out
+    }
+
+    /// R2: the Metal engine is reachable through exactly one feature and the
+    /// default build does not turn it on. A build with the GPU in it is a
+    /// decision (`--features metal`), never something a plain `cargo build`
+    /// acquires by accident.
+    #[test]
+    fn the_metal_engine_is_one_feature_and_off_by_default() {
+        let entries = feature_entries(include_str!("../Cargo.toml"));
+
+        let metal: Vec<_> = entries
+            .iter()
+            .filter(|(key, _)| key.contains("metal"))
+            .collect();
+        assert_eq!(
+            metal.len(),
+            1,
+            "the Metal engine must be exactly one feature of this crate, found {metal:?}"
+        );
+        let (_, value) = metal[0];
+        assert!(
+            value.contains("whisper-rs/metal"),
+            "`metal` must reach the speech engine it enables, got `{value}`"
+        );
+
+        let default = entries.iter().find(|(key, _)| key == "default");
+        if let Some((_, value)) = default {
+            assert!(
+                !value.contains("metal"),
+                "the default build must stay the CPU/BLAS one, got `default = {value}`"
+            );
+        }
+    }
+
+    /// R2: the Metal build links `ggml-metal` statically with its kernels
+    /// embedded, which is what keeps a `.metallib` out of the app bundle. The
+    /// vendored build script owns that pair of flags, so a vendor bump that
+    /// drops either one is caught here instead of at packaging time.
+    #[test]
+    fn the_metal_build_embeds_its_metallib_instead_of_shipping_one() {
+        let build = include_str!("../vendor/whisper-rs-sys/build.rs");
+        assert!(
+            build.contains("GGML_METAL_EMBED_LIBRARY"),
+            "the vendored engine no longer embeds its Metal library — packaging would need a \
+             sidecar .metallib"
+        );
+        assert!(
+            build.contains("cargo:rustc-link-lib=static=ggml-metal"),
+            "the vendored engine no longer links ggml-metal statically"
         );
     }
 }
@@ -441,13 +592,19 @@ mod parakeet_ffi {
 
 /// Parakeet TDT route (English-only; whisper.cpp's sibling library).
 /// Model loads per call, mirroring the whisper lifecycle.
-fn transcribe_parakeet(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
+fn transcribe_parakeet(
+    path: &std::path::Path,
+    samples: &[f32],
+    backend: crate::stt_backend::SttBackend,
+) -> Result<String, String> {
     use parakeet_ffi::*;
     let path_c = std::ffi::CString::new(path.display().to_string())
         .map_err(|e| format!("path: {e}"))?;
     unsafe {
         let mut ctx_params = parakeet_context_default_params();
-        ctx_params.use_gpu = true;
+        // The resolved backend, not a hardcoded `true`: with Metal compiled
+        // out this stops asking ggml for a device it does not have.
+        ctx_params.use_gpu = backend == crate::stt_backend::SttBackend::Metal;
         let ctx = parakeet_init_from_file_with_params(path_c.as_ptr(), ctx_params);
         if ctx.is_null() {
             return Err("load parakeet model: InitError".to_string());
