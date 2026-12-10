@@ -83,10 +83,11 @@ provenance — and, when a vault is configured, written as a markdown file
   - Serves: "web_search can only answer that it is not configured".
   - Gate: `cd shell/src-tauri && cargo test --lib search_key_round_trips_through_the_keychain` → `1 passed`
   - evidence: docs/evidence/2026-12-10/research-assistant/R1.md
-- [ ] R2 — When a research job runs, it shall use its own declared step budget
+- [x] R2 — When a research job runs, it shall use its own declared step budget
   (default 12) and report every step, while a normal ask keeps `_MAX_TOOL_STEPS = 3`.
   - Serves: three calls is not a research budget.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k research_budget_is_separate_from_the_ask_budget` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/research-assistant/R2.md
 - [ ] R3 — When a research job starts, it shall write the sub-questions it intends
   to answer before its first search, and the brief shall answer them in order.
   - Serves: three steps means no plan, and no plan means one narrow source.
@@ -143,3 +144,6 @@ Sources list. Captured from the shipping app once R6 and R5 land.
   (`search-api-key`) written from Settings → Models, injected into the brain as
   `BRAVE_API_KEY` at spawn by `llm::env_for_sidecar`. Nothing was exported, and
   the sidecar needed no change — it already read that variable.
+- 2026-12-10 — R2 landed: the job has its own budget (12) in
+  `src/app/interfaces/sidecar/research.py`, `research.start` runs it, every step reaches the
+  panel as `agent.tool_step` with that budget, and the ask still stops at 3.

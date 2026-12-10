@@ -72,3 +72,14 @@ class AskParams(BaseModel):
     capture_ids: list[str] = Field(default_factory=list)
     mode: Literal["ask", "save"] = "ask"
     selection: str | None = None
+
+
+class ResearchParams(BaseModel):
+    """Params for ``research.start``.
+
+    The question is the user's; the step budget is not a caller's choice. It is
+    declared by the job (``sidecar/research.py``) so an aborted or overlong job
+    is a number a review can see, never one the shell can raise for a keystroke.
+    """
+
+    question: str = Field(min_length=1)
