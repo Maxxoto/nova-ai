@@ -211,9 +211,9 @@ dedupe means asking twice about the same window does not write a second row.
   · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R3.md
   - Serves: a switch that would otherwise need a restart to be believed.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::the_scope_is_read_at_ask_time` → `1 passed`
-- [ ] R4 — When a capture is already held, the unboxed ask shall ask about that capture and
+- [x] R4 — When a capture is already held, the unboxed ask shall ask about that capture and
   take no new one: the plan is `None`, no row is inserted, and the payload names the held
-  capture.
+  capture. · evidence: docs/evidence/2026-12-11/honour-the-default-scope/R4.md
   - Serves: a second screenshot of the same window, and a context row that moves under the
     person mid-answer.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_held_capture_is_not_recaptured` → `1 passed`
@@ -324,3 +324,9 @@ that adds the image, with a `### History` line naming the date.
   id. A store that will not open leaves the ask exactly as it was (`capture_ids: []`), never
   blocked by a capture. Pinned by `ask::tests::the_scope_is_read_at_ask_time`: two settings,
   read at two ask times, give two plans.
+- 2026-12-11 — R4 landed: a capture already held is the ask's context. The plan is `None` (the
+  source is never called, the store gains no row) and the payload names the held id — both
+  pinned by `ask::tests::a_held_capture_is_not_recaptured`, which fails when the held guard is
+  removed. `unboxed_ask` now takes `store: Option<&CaptureStore>`, because a held capture needs
+  no store to be named; `run_ptt_transcription` no longer builds its own store-less payload,
+  which had dropped a held capture to `capture_ids: []` whenever the store could not open.

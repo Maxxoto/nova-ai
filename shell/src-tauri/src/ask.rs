@@ -242,15 +242,24 @@ pub struct UnboxedAsk {
 /// [`ask_params`] (which now reads the capture just taken) plus this ask's
 /// length, so the route that has the panel hidden sends the same shape the
 /// panel route does.
+///
+/// R4: a capture already held is asked about and not retaken — the plan is
+/// `None`, so `source` is never called and no row is written, while the
+/// payload still names the held capture. The store is `Option` because it is
+/// only where a *taken* capture goes: a store that cannot open removes the
+/// capture, never the answer, and never a capture the ask already holds.
 pub fn unboxed_ask(
     settings: &crate::settings::Settings,
     transcript: &str,
     source: &dyn Fn(
         crate::capture_store::Scope,
     ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
-    store: &crate::capture_store::CaptureStore,
+    store: Option<&crate::capture_store::CaptureStore>,
 ) -> UnboxedAsk {
-    let capture = take_unboxed_capture(settings, source, store);
+    let capture = match store {
+        Some(store) => take_unboxed_capture(settings, source, store),
+        None => None,
+    };
     UnboxedAsk {
         params: with_answer_length(ask_params(transcript), &settings.answer_length),
         capture,
@@ -717,7 +726,7 @@ mod tests {
                 *first_planned.borrow_mut() = Some(scope);
                 Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x33))
             },
-            &store,
+            Some(&store),
         );
 
         // The person moves the switch and the length; nothing restarts.
@@ -733,7 +742,7 @@ mod tests {
                 *second_planned.borrow_mut() = Some(scope);
                 Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x44))
             },
-            &store,
+            Some(&store),
         );
 
         assert_eq!(
@@ -753,6 +762,66 @@ mod tests {
             second.params["capture_ids"],
             "each ask carries its own capture, not the first one's"
         );
+        clear_current_capture();
+    }
+
+    /// R4: a capture already held is this ask's context. The plan is `None`,
+    /// the source is never asked for a second screenshot, no row is written,
+    /// and the payload names the held capture — with or without a store,
+    /// because the store is only where a *taken* capture goes.
+    #[test]
+    fn a_held_capture_is_not_recaptured() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "the store starts empty"
+        );
+
+        let held = record("window", 640, 400);
+        set_current_capture(&held, (10.0, 20.0));
+
+        let calls = std::cell::Cell::new(0);
+        let source = |scope: crate::capture_store::Scope| {
+            calls.set(calls.get() + 1);
+            Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x55))
+        };
+
+        // The switch says "fullscreen"; the held capture still wins.
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "fullscreen".to_string();
+
+        let asked = unboxed_ask(&settings, "what does this say?", &source, Some(&store));
+        assert_eq!(calls.get(), 0, "a held capture is asked about, not retaken");
+        assert!(asked.capture.is_none(), "the plan is None");
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!(["cap_test"]),
+            "the payload names the held capture"
+        );
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "no row is inserted for an ask that took no capture"
+        );
+
+        // A store that cannot open is no reason to drop a capture already
+        // held: naming it needs no store, so the same ask still carries it.
+        let without_store = unboxed_ask(&settings, "and this?", &source, None);
+        assert_eq!(calls.get(), 0, "no store never means a capture either");
+        assert!(without_store.capture.is_none());
+        assert_eq!(without_store.params["capture_ids"], json!(["cap_test"]));
+
+        // With nothing held, no store means an unscoped ask — the answer is
+        // still sent, exactly as before this PRD.
+        clear_current_capture();
+        let unscoped = unboxed_ask(&settings, "nothing held?", &source, None);
+        assert_eq!(calls.get(), 0);
+        assert_eq!(unscoped.params["capture_ids"], json!([]));
+
         clear_current_capture();
     }
 
