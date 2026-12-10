@@ -335,19 +335,35 @@ fn download(app: tauri::AppHandle, id: String) {
     }
 }
 
+/// The shell's own `User-Agent` on every model download. GitHub's release-asset
+/// API rejects a request that carries none, and `ureq`'s default (`ureq/3.x`) is
+/// a library detail a version bump can change: the row that downloads through
+/// `api.github.com` must not depend on it. Naming the app here also makes the
+/// request in `docs/evidence/2026-12-11/verify-the-model-checksum/R1.md`
+/// reproducible from outside the shell.
+const DOWNLOAD_USER_AGENT: &str = concat!("ruoxi-shell/", env!("CARGO_PKG_VERSION"));
+
+/// One model download request, built the same way for `fetch_to` and for the
+/// live test that proves the release-asset URL answers.
+///
+/// `Accept: application/octet-stream` is what makes a release-asset URL
+/// (`api.github.com/.../releases/assets/<id>`) answer with the file: without it
+/// the API returns the asset's JSON metadata. Every other row serves bytes
+/// whatever the header says, and GitHub's 302 to its storage host is followed by
+/// ureq.
+fn download_request(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    ureq::get(url)
+        .header("Accept", "application/octet-stream")
+        .header("User-Agent", DOWNLOAD_USER_AGENT)
+}
+
 fn fetch_to(
     app: &tauri::AppHandle,
     id: &str,
     model: &SttModel,
     part_path: &std::path::Path,
 ) -> Result<String, String> {
-    // `Accept: application/octet-stream` is what makes a release-asset URL
-    // (`api.github.com/.../releases/assets/<id>`) answer with the file: without
-    // it the API returns the asset's JSON metadata. Every other row serves bytes
-    // whatever the header says, and GitHub's 302 to the storage host is
-    // followed by ureq.
-    let response = ureq::get(model.url)
-        .header("Accept", "application/octet-stream")
+    let response = download_request(model.url)
         .call()
         .map_err(|e| format!("download request failed: {e}"))?;
     let total: u64 = response
@@ -792,5 +808,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The voices row is the one download that goes through GitHub's API instead
+    /// of a plain file URL, and that endpoint is stricter than the storage host:
+    /// it rejects a request with no `User-Agent`, and every request is charged to
+    /// the unauthenticated 60-per-hour bucket. A curl transcript proves the URL
+    /// serves the file; this proves the client the app uses gets it, through the
+    /// same `download_request` `fetch_to` calls, and that the bytes are the ones
+    /// the row publishes.
+    ///
+    /// Ignored in the gate on purpose: it needs the network and downloads 28 MB.
+    /// The run that answered R1's review executed it and the output is in
+    /// `docs/evidence/2026-12-11/verify-the-model-checksum/R1.md`.
+    #[test]
+    #[ignore = "downloads 28 MB from api.github.com; run explicitly for R1's evidence"]
+    fn voices_asset_url_answers_with_the_file_through_the_app_client() {
+        let row = any_entry("kokoro-voices").expect("the voices row is in the catalogue");
+        let response = download_request(row.url)
+            .call()
+            .expect("the release-asset URL answers a request that names a User-Agent");
+        assert_eq!(response.status(), 200, "the asset endpoint serves the file");
+        let served_length: u64 = response
+            .headers()
+            .get("Content-Length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+            .expect("the storage host states the file's length");
+        let mut reader = response.into_body().into_reader();
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut read: u64 = 0;
+        let mut hasher = Sha256::new();
+        loop {
+            let n = reader.read(&mut buffer).expect("the body reads");
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+            read += n as u64;
+        }
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        println!("kokoro-voices: {read} bytes, sha256 {digest}");
+        assert_eq!(
+            served_length, row.size_bytes,
+            "the served length and the row's size_bytes disagree"
+        );
+        assert_eq!(read, row.size_bytes, "the whole file arrived");
+        assert_eq!(
+            digest, row.sha256,
+            "the bytes the asset id serves are not the ones the row publishes"
+        );
     }
 }
