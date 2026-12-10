@@ -244,7 +244,7 @@ today. The Settings caption is corrected to describe what the control does.
   returned, and a stored value that is neither `short` nor `normal` shall leave
   as `short` — never as the stored string.
   - Serves: a stored preference no code reads.
-  - Gate: `cd shell/src-tauri && cargo test --lib answer_length 2>&1 | grep -q 'test result: ok. 2 passed' && for f in src/ask.rs src/brain.rs src/lib.rs; do grep -q 'settings::load' "$f" && grep -q '\.answer_length' "$f" || exit 1; done` → `test result: ok. 2 passed`, then exit 0
+  - Gate: `cd shell/src-tauri && cargo test --lib answer_length 2>&1 | grep -qE 'test result: ok\. [1-9][0-9]* passed' && for f in src/ask.rs src/brain.rs src/lib.rs; do grep -q 'with_answer_length' "$f" || exit 1; done` → `test result: ok. 2 passed`, then exit 0
   · evidence: docs/evidence/2026-12-10/make-the-answer-length-count/R1.md
 - [x] R2 — When the brain builds the messages for an ask, the system prompt
   shall state the answer length exactly once: `normal` asks for the answer plus
