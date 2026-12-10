@@ -2,6 +2,7 @@
 feature: pin-a-capture-against-the-trim
 branch: feat/pin-a-capture-against-the-trim
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 65
 depends: [trim-the-capture-store]

@@ -2,6 +2,7 @@
 feature: reach-the-older-captures
 branch: feat/reach-the-older-captures
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: shell
 visual: true
 order: 95

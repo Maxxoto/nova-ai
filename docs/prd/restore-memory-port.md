@@ -2,6 +2,7 @@
 feature: restore-memory-port
 branch: feat/restore-memory-port
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: harness
 order: 10
 depends: []

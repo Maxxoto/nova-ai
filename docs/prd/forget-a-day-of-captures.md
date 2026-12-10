@@ -2,6 +2,7 @@
 feature: forget-a-day-of-captures
 branch: feat/forget-a-day-of-captures
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 85
 depends: []

@@ -2,6 +2,7 @@
 feature: zoom-a-capture
 branch: feat/zoom-a-capture
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: ui
 visual: true
 order: 160

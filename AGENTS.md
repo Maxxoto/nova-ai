@@ -170,6 +170,8 @@ Run these on the branch before pushing, and paste the real output — not a memo
 | Same, without the harness | `uv run pytest -q` · `uv run python -c "import app.interfaces.sidecar"` · `python3 scripts/verify_design_md.py` · `cd shell/src-tauri && cargo test --lib` | pytest count, no output, `ALL CHECKS PASSED`, `rust: <n> passed` |
 | Requirement | the PRD's own `Gate:` line | the stated result, e.g. `1 passed` |
 | PRD shape | `python3 ~/.orca/automations/nova-ai-loop/features.py prd-check docs/prd/<slug>.md` | `is queueable` |
+| RFC shape | `python3 ~/.orca/automations/nova-ai-loop/features.py rfc-check docs/rfc/<file>.md` | `is a decision document` |
+| Document links | `python3 scripts/verify_docs.py` (also `uv run pytest -q`, `tests/unit/test_verify_docs.py`) | `RFC LINKS OK` |
 | Evidence | `docs/evidence/<date>/<slug>/<R-id>.md` exists for every ticked box | present, with the command and its output |
 
 A requirement is never ticked on a red gate, and a gate is never weakened to go green. If the
@@ -200,6 +202,7 @@ A task is finished when every line is true, and the report names the command tha
 - [ ] `bash ~/.orca/automations/nova-ai-loop/gate.sh` printed `GATE: PASS` on this branch, and the output is pasted
 - [ ] New behaviour has a test that fails without the change (red, then green)
 - [ ] Every ticked PRD box has its `docs/evidence/...` file
+- [ ] Every PRD names its RFC in `rfc:`, and that RFC exists and passes `rfc-check`
 - [ ] The commit carries the problem, the proof and `Owner: Maxxoto`
 - [ ] The PR body names what this does not do and which rules got weaker
 - [ ] The commit is authored `Maxxoto`, the PR is authored as `Maxxoto`, and review is requested from `nova-ruoxi`

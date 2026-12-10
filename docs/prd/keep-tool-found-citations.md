@@ -2,6 +2,7 @@
 feature: keep-tool-found-citations
 branch: feat/keep-tool-found-citations
 base: stage
+rfc: docs/rfc/RFC-0008-base-tools.md
 surface: sidecar
 order: 15
 depends: []

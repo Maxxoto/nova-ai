@@ -2,6 +2,7 @@
 feature: restore-the-shell-build
 branch: feat/restore-the-shell-build
 base: stage
+rfc: docs/rfc/RFC-0002-platform-shell.md
 surface: shell
 order: 30
 depends: []

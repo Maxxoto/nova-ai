@@ -2,6 +2,7 @@
 feature: abort-cancels-the-turn
 branch: feat/abort-cancels-the-turn
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: sidecar
 order: 35
 depends: []

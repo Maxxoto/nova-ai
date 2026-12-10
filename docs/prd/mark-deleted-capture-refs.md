@@ -2,6 +2,7 @@
 feature: mark-deleted-capture-refs
 branch: feat/mark-deleted-capture-refs
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 50
 depends: []

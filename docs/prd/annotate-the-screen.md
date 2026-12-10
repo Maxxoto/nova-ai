@@ -2,6 +2,7 @@
 feature: annotate-the-screen
 branch: feat/annotate-the-screen
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: shell
 visual: true
 order: 110

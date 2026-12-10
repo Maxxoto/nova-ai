@@ -2,6 +2,7 @@
 feature: remember-the-panel-conversation
 branch: feat/remember-the-panel-conversation
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: sidecar
 order: 40
 depends: []
