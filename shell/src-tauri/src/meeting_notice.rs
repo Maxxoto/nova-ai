@@ -9,9 +9,15 @@
 //! microphone until Record is the answer: the offer is a value, the prompt is a
 //! window, and the start is `answer`'s only job.
 //!
-//! R1 of `docs/prd/notice-a-meeting.md`. The indicator while a call records is
-//! R2, the remembered *Not now* is R3, and the paused/offline refusal is R4 —
-//! none of them live here yet.
+//! The second half is the other end of the same promise: once a meeting does
+//! record, the shell says so on screen — a pill above every window with the
+//! meeting's name, the clock and one **Stop** — so a recording is never a
+//! microphone running under an unchanged desktop.
+//!
+//! R1 and R2 of `docs/prd/notice-a-meeting.md`. The remembered *Not now* is R3,
+//! the paused/offline refusal is R4, the pill's own stop keeping the partial
+//! transcript is R5, and one window per surface with dismissal at the end is
+//! R6 — none of them live here yet.
 
 use std::sync::Mutex;
 use std::time::Duration;
@@ -20,6 +26,7 @@ use serde::Serialize;
 
 use crate::capture::WindowMeta;
 use crate::meeting::{matching_rule, MeetingRule};
+use crate::meeting_recorder::{MeetingIndicator, STOP_ACCELERATOR};
 
 /// The window's label, the same string the view is built from and the shell
 /// raises — one window for the prompt, never a second copy of the offer.
@@ -213,6 +220,192 @@ pub fn hide(app: &tauri::AppHandle) {
     }
 }
 
+// ---- the indicator while a meeting records (R2) -----------------------------
+
+/// The pill's window label, the same string its view is built from.
+pub const INDICATOR_LABEL: &str = "meeting-indicator";
+
+/// The pill's one control. The words are the shell's, so the view draws what
+/// the value says instead of inventing a second vocabulary for the same act.
+pub const STOP_ACTION: &str = "Stop";
+
+/// The pill's size: one line of title, clock and the stop control.
+pub const INDICATOR_W: f64 = 320.0;
+pub const INDICATOR_H: f64 = 52.0;
+
+/// The window rules the pill is built with, as values rather than as calls
+/// buried in a builder: R2 says *above full-screen apps*, *never the keyboard*,
+/// and this is what those words mean to AppKit. [`show_indicator`] is the only
+/// reader, so the assertion in the test pins the builder instead of describing
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PillWindow {
+    /// Above ordinary windows, so it is not hidden behind the call's own tab.
+    pub always_on_top: bool,
+    /// Tagged onto a full-screen app's Space (the panel's collection
+    /// behaviour, applied by `panel::raise_above_fullscreen`).
+    pub joins_fullscreen_spaces: bool,
+    /// False: the pill is read, never typed into, so it must not take the
+    /// keyboard from the call.
+    pub takes_focus: bool,
+}
+
+pub const PILL_WINDOW: PillWindow = PillWindow {
+    always_on_top: true,
+    joins_fullscreen_spaces: true,
+    takes_focus: false,
+};
+
+/// What the pill says while a meeting records: the meeting's own name, when it
+/// started (the view ticks the clock from this), and the control that ends it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MeetingPill {
+    /// The meeting, as the note will be filed and the tray already names it.
+    pub title: String,
+    /// Epoch ms the recording started — what the clock counts from.
+    pub started_ms: u64,
+    /// [`STOP_ACTION`], the pill's only control.
+    pub control: String,
+    /// The shortcut that does the same thing ([`STOP_ACCELERATOR`]).
+    pub shortcut: String,
+}
+
+impl MeetingPill {
+    /// How long the call has run in whole seconds.
+    pub fn elapsed_seconds(&self, now_ms: u64) -> u64 {
+        now_ms.saturating_sub(self.started_ms) / 1000
+    }
+
+    /// The clock the pill shows: `m:ss`, and `h:mm:ss` once a call passes an
+    /// hour — the same reading the panel's banner gives the same meeting.
+    pub fn clock(&self, now_ms: u64) -> String {
+        let seconds = self.elapsed_seconds(now_ms);
+        let (hours, minutes, rest) = (seconds / 3600, (seconds % 3600) / 60, seconds % 60);
+        if hours > 0 {
+            format!("{hours}:{minutes:02}:{rest:02}")
+        } else {
+            format!("{minutes}:{rest:02}")
+        }
+    }
+}
+
+/// The pill due for this recorder state, or none. Pure, and read off the
+/// recorder's own indicator: a meeting that is not running — or one that has
+/// already ended — has nothing on screen, so the pill cannot outlive the audio
+/// it describes.
+pub fn pill_for(indicator: &MeetingIndicator) -> Option<MeetingPill> {
+    if !indicator.active || indicator.ended_ms.is_some() {
+        return None;
+    }
+    Some(MeetingPill {
+        title: indicator.title.clone(),
+        started_ms: indicator.started_ms,
+        control: STOP_ACTION.to_string(),
+        shortcut: STOP_ACCELERATOR.to_string(),
+    })
+}
+
+/// The pill currently on screen, if any: written before the window is built so
+/// the view's first read finds it.
+static PILL: Mutex<Option<MeetingPill>> = Mutex::new(None);
+
+fn pill_slot() -> std::sync::MutexGuard<'static, Option<MeetingPill>> {
+    PILL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Puts the running meeting on screen, above every window, and re-uses the
+/// window that is already there instead of stacking a second copy. Called by
+/// the one path a meeting starts from (`meeting_capture::meeting_start`), so
+/// the tray, the prompt's Record and any later route all raise the same pill.
+pub fn show_indicator(app: &tauri::AppHandle, indicator: &MeetingIndicator) {
+    use tauri::{Emitter, Manager};
+
+    let Some(pill) = pill_for(indicator) else {
+        hide_indicator(app);
+        return;
+    };
+
+    {
+        let mut slot = pill_slot();
+        *slot = Some(pill.clone());
+    }
+    let _ = app.emit_to(INDICATOR_LABEL, "meeting:pill", &pill);
+
+    if let Some(win) = app.get_webview_window(INDICATOR_LABEL) {
+        if PILL_WINDOW.joins_fullscreen_spaces {
+            crate::panel::raise_above_fullscreen(app, &win, INDICATOR_LABEL, None);
+        } else {
+            let _ = win.show();
+        }
+        return;
+    }
+
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        INDICATOR_LABEL,
+        tauri::WebviewUrl::App("index.html?view=meeting-indicator".into()),
+    )
+    .title("Ruoxi — recording")
+    .inner_size(INDICATOR_W, INDICATOR_H)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .skip_taskbar(true)
+    .shadow(false)
+    // The pill is a state, not a question: it is read from the corner of the
+    // screen and never takes the keyboard from the call it reports on.
+    // `accept_first_mouse` lets Stop land on the first click anyway.
+    .focused(PILL_WINDOW.takes_focus)
+    .accept_first_mouse(true)
+    .always_on_top(PILL_WINDOW.always_on_top)
+    .visible(true)
+    .build();
+
+    match built {
+        Ok(win) => {
+            if PILL_WINDOW.joins_fullscreen_spaces {
+                crate::panel::raise_above_fullscreen(app, &win, INDICATOR_LABEL, None);
+            }
+        }
+        Err(e) => {
+            pill_slot().take();
+            eprintln!("ruoxi: meeting indicator window failed: {e}");
+        }
+    }
+}
+
+/// Takes the pill off the screen. The window is hidden, not destroyed: the next
+/// recording re-uses it.
+pub fn hide_indicator(app: &tauri::AppHandle) {
+    use tauri::Manager;
+
+    pill_slot().take();
+    if let Some(win) = app.get_webview_window(INDICATOR_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+/// The pill the view draws on mount — the window is built after the value is
+/// stored, so a view that asks immediately sees it.
+#[tauri::command]
+pub fn meeting_indicator_state() -> Option<MeetingPill> {
+    pill_slot().clone()
+}
+
+/// The pill's **Stop** control. It ends the meeting through the same path the
+/// tray's stop and the panel's stop use, so nothing the transcriber already
+/// heard is dropped and the note is filed exactly as it is from the menu, then
+/// puts the pill away and answers the state the surfaces redraw from.
+#[tauri::command]
+pub fn meeting_indicator_stop(
+    app: tauri::AppHandle,
+) -> std::result::Result<crate::meeting_recorder::MeetingState, String> {
+    let state = crate::meeting_capture::meeting_stop(app.clone(), None)?;
+    hide_indicator(&app);
+    crate::tray::refresh_meeting_line(&app);
+    Ok(state)
+}
+
 /// The prompt the view draws on mount — the window is built after the offer is
 /// stored, so a view that asks immediately sees it. `None` when nothing is
 /// being offered.
@@ -254,6 +447,66 @@ mod tests {
             w: 1280,
             h: 800,
         }
+    }
+
+    #[test]
+    fn the_indicator_names_counts_and_stops() {
+        // Nothing records, so nothing is on screen: an idle shell has no pill
+        // to name a meeting it is not recording.
+        assert!(pill_for(&MeetingIndicator::idle()).is_none());
+
+        let started_ms = 1_767_000_000_000u64;
+        let recording = MeetingIndicator {
+            active: true,
+            id: "meeting-1".to_string(),
+            title: "Meet with Andi".to_string(),
+            rule: "Google Meet".to_string(),
+            started_ms,
+            ended_ms: None,
+            transcript_chunks: 3,
+        };
+        let pill = pill_for(&recording).expect("a recording is on screen");
+
+        // It names the meeting the tray and the note name, never a generic
+        // "recording" — the pill's whole job is to say which call this is.
+        assert_eq!(pill.title, "Meet with Andi");
+        assert_eq!(pill.started_ms, started_ms);
+
+        // It counts: from the recorder's own start, in m:ss, and h:mm:ss once
+        // a call passes an hour.
+        assert_eq!(pill.clock(started_ms), "0:00");
+        assert_eq!(pill.clock(started_ms + 9_000), "0:09");
+        assert_eq!(pill.clock(started_ms + 65_000), "1:05");
+        assert_eq!(pill.clock(started_ms + 3_725_000), "1:02:05");
+        assert_eq!(pill.elapsed_seconds(started_ms + 3_725_000), 3_725);
+        // A clock cannot run before its meeting started.
+        assert_eq!(pill.clock(started_ms - 60_000), "0:00");
+
+        // It offers exactly one control — the stop the tray and the panel
+        // already have, with the same shortcut — so the pill is not a fourth
+        // vocabulary for ending a call.
+        assert_eq!(pill.control, STOP_ACTION);
+        assert_eq!(pill.control, "Stop");
+        assert_eq!(pill.shortcut, crate::meeting_recorder::STOP_ACCELERATOR);
+
+        // The window it draws in: above full-screen apps (top level plus the
+        // panel's full-screen-auxiliary collection behaviour) and never the
+        // keyboard, which is the rule R2 states in words.
+        assert!(PILL_WINDOW.always_on_top, "the pill is above ordinary windows");
+        assert!(
+            PILL_WINDOW.joins_fullscreen_spaces,
+            "a call in a full-screen app still shows its indicator"
+        );
+        assert!(!PILL_WINDOW.takes_focus, "the pill is read, never typed into");
+        assert_eq!(INDICATOR_LABEL, "meeting-indicator");
+
+        // A meeting that has ended has no pill, even before the recorder is
+        // torn down: the pill cannot outlive the audio it describes.
+        let ended = MeetingIndicator {
+            ended_ms: Some(started_ms + 60_000),
+            ..recording
+        };
+        assert!(pill_for(&ended).is_none());
     }
 
     #[test]

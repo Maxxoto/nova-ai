@@ -137,6 +137,8 @@ pub fn run() {
             meeting_recorder::meeting_indicator,
             meeting_notice::meeting_prompt_state,
             meeting_notice::meeting_prompt_answer,
+            meeting_notice::meeting_indicator_state,
+            meeting_notice::meeting_indicator_stop,
             meeting_capture::meeting_start,
             meeting_capture::meeting_stop
         ])

@@ -1388,3 +1388,23 @@ html.meeting-prompt-view #root {
 .meeting-prompt-shell {
   padding: 6px;
 }
+
+/* The Tauri `meeting-indicator` window loads ?view=meeting-indicator: the pill
+   a running meeting puts above every window. Same rules as the prompt — no page
+   paint, no scrolling — because the window is sized to the pill and a scrollbar
+   inside an indicator reads as a broken app. */
+html.meeting-indicator-view,
+html.meeting-indicator-view body {
+  background: transparent;
+}
+
+html.meeting-indicator-view,
+html.meeting-indicator-view body,
+html.meeting-indicator-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.meeting-indicator-shell {
+  padding: 4px;
+}

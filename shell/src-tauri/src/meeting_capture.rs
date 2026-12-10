@@ -252,7 +252,11 @@ pub fn meeting_start(
         Ok(capture) => {
             install_capture(capture);
             eprintln!("ruoxi: meeting started ({title}) under {}", root.display());
-            Ok(meeting_recorder::state_of(&meeting_recorder::indicator()))
+            // The recording is now visible: a call that runs behind an
+            // unchanged desktop is the trust problem this PRD removes (R2).
+            let indicator = meeting_recorder::indicator();
+            crate::meeting_notice::show_indicator(&app, &indicator);
+            Ok(meeting_recorder::state_of(&indicator))
         }
         Err(e) => {
             let _ = meeting_recorder::stop_active(crate::capture_store::now_ms());
