@@ -1,6 +1,6 @@
 # RFC-0009 — Privacy, Offline Mode & Data Governance
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-09-20) — the kill-switch and the cloud indicator shipped with M0–M2 ([#6](https://github.com/Maxxoto/nova-ai/pull/6)): `settings.offline` defaults to `true` (`shell/src-tauri/src/settings.rs:334`), `RUOXI_OFFLINE` gates egress (`shell/src-tauri/src/llm.rs:20`), and the panel chip shows live egress (`shell/ui/src/App.tsx:82`); no PRD covers it yet
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)

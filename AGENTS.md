@@ -104,8 +104,13 @@ gh-personal pr create --repo Maxxoto/nova-ai --base stage --head <branch> \
 - **Reviewer:** `nova-ruoxi`, always. GitHub refuses to add the author as its own reviewer, so
   the request goes to the other account; it has write access and is the identity the automated
   review already uses.
-- **Merging:** the owner merges. An agent never merges its own PR, and the loop never merges
-  at all.
+- **Merging:** the owner merges, with one bounded exception. A pull request whose review
+  decision is `APPROVED`, whose base is `stage`, which is not a draft, which GitHub reports as
+  `MERGEABLE` and `CLEAN`, and which carries no unanswered comment, is merged by the PR-attend
+  automation below with `gh-personal pr merge <n> --squash`. Nothing else merges: not a `main`
+  base, not a pull request with an open finding, not a merge GitHub has not computed yet, and
+  not the feature loop, which never merges at all. An approval on `stage` is the owner's own
+  cue, so the automation acts on that cue instead of waiting for a click.
 
 ### The identities, and the tools that carry them
 
@@ -143,6 +148,15 @@ who wrote the change.
   `GH_TOKEN` (never `gh auth switch` — the feature loop switches the same global account),
   and it has no write path: no push, no merge, no branch edit, and neither automation
   approves its own work.
+- **PR-attend automation:** a third Orca automation ("nova-ai PR attend") works the author's
+  side of the review loop: it answers what a reviewer asked, fixes what is broken, and merges
+  what the rule above allows. It is scheduled every minute, and `attend-precheck.sh` backs the
+  next check off 1 → 5 → 15 → 30 → 60 minutes while nothing moves, so an idle repository costs
+  a shell script and no agent run. Its front door is
+  `~/.orca/automations/nova-ai-loop/pr-attend.sh`, its contract is `ATTEND.md` next to it, and
+  it speaks as `Maxxoto` through `gh-personal` (never `gh auth switch`). It answers a question
+  with a comment rather than a commit, never answers a pull request whose newest word is its
+  own, and never weakens a gate to make a branch pushable.
 - **Body:** [`.github/pull_request_template.md`](.github/pull_request_template.md), section
   for section, with real output pasted under `## Proof`.
 
@@ -156,6 +170,8 @@ Run these on the branch before pushing, and paste the real output — not a memo
 | Same, without the harness | `uv run pytest -q` · `uv run python -c "import app.interfaces.sidecar"` · `python3 scripts/verify_design_md.py` · `cd shell/src-tauri && cargo test --lib` | pytest count, no output, `ALL CHECKS PASSED`, `rust: <n> passed` |
 | Requirement | the PRD's own `Gate:` line | the stated result, e.g. `1 passed` |
 | PRD shape | `python3 ~/.orca/automations/nova-ai-loop/features.py prd-check docs/prd/<slug>.md` | `is queueable` |
+| RFC shape | `python3 ~/.orca/automations/nova-ai-loop/features.py rfc-check docs/rfc/<file>.md` | `is a decision document` |
+| Document links | `python3 scripts/verify_docs.py` (also `uv run pytest -q`, `tests/unit/test_verify_docs.py`) | `RFC LINKS OK` |
 | Evidence | `docs/evidence/<date>/<slug>/<R-id>.md` exists for every ticked box | present, with the command and its output |
 
 A requirement is never ticked on a red gate, and a gate is never weakened to go green. If the
@@ -186,6 +202,7 @@ A task is finished when every line is true, and the report names the command tha
 - [ ] `bash ~/.orca/automations/nova-ai-loop/gate.sh` printed `GATE: PASS` on this branch, and the output is pasted
 - [ ] New behaviour has a test that fails without the change (red, then green)
 - [ ] Every ticked PRD box has its `docs/evidence/...` file
+- [ ] Every PRD names its RFC in `rfc:`, and that RFC exists and passes `rfc-check`
 - [ ] The commit carries the problem, the proof and `Owner: Maxxoto`
 - [ ] The PR body names what this does not do and which rules got weaker
 - [ ] The commit is authored `Maxxoto`, the PR is authored as `Maxxoto`, and review is requested from `nova-ruoxi`
@@ -199,3 +216,8 @@ A task is finished when every line is true, and the report names the command tha
   `nova-ruoxi` reviews. The automated review runs as `nova-ruoxi`, and GitHub will not let an
   account review its own work, so the author had to become the owner and the reviewer the
   automation's account.
+- 2026-12-10 — the merge rule gained one exception: an approved pull request on `stage` merges
+  itself through the PR-attend automation. The owner set it, and it is bounded by the five
+  conditions in §3 rather than by trust in the agent. In its first passes the automation merged
+  `#80` and `#83` on its own, and it refused to lower a condition while GitHub answered HTTP 500
+  to its merge attempts.

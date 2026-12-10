@@ -2,6 +2,7 @@
 feature: forget-a-day-of-captures
 branch: feat/forget-a-day-of-captures
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 85
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Forget the day the timeline shows
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-09) — 5/5 requirements ticked, merged in [#51](https://github.com/Maxxoto/nova-ai/pull/51); evidence in [`docs/evidence/2026-12-10/forget-a-day-of-captures/`](../evidence/2026-12-10/forget-a-day-of-captures/)
 - **Refs:** RFC-0003 §4.7 (`docs/rfc/RFC-0003-screen-capture.md:32`, `:134`) ·
   `shell/src-tauri/src/capture_store.rs:360` · `shell/src-tauri/src/capture_store.rs:650` ·
   `shell/ui/src/components/timeline/format.ts:84` · `shell/src-tauri/src/tray.rs:105`
@@ -139,3 +140,4 @@ offset once through `localtime_r`, so `local_day` stays pure arithmetic.
 tooltip (`Ruoxi — forgot 7 captures · 2 notes marked`, from `forget_local_day`'s own report) and
 re-reads the line from the store, so the day it just emptied reads `No Captures Today` and can no
 longer be pressed.
+- 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

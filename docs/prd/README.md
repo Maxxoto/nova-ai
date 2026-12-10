@@ -13,6 +13,7 @@ The frontmatter, then the checkbox lines.
 feature: restore-memory-port
 branch: feat/restore-memory-port
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: harness
 order: 10
 depends: []
@@ -24,6 +25,7 @@ depends: []
 | `feature` | the filename | Feature slug used in evidence paths |
 | `surface` | — (required) | The desktop surface the work serves: `shell`, `ui`, `sidecar` or `harness`. A PRD naming anything else is refused by `prd-check` and never queued — see *Scope* in `~/.orca/automations/nova-ai-loop/LOOP.md` |
 | `visual` | on for `surface: ui`, off otherwise | Whether the PRD has to carry an image of the change: a `## Visual` section embedding a picture under `docs/`, plus one requirement whose `Gate:` asserts that file (`test -s`). `prd-check` refuses a visual PRD without both |
+| `rfc` | — (required) | The RFC that governs this PRD's technical decision, as a repository path: `docs/rfc/RFC-<NNNN>-<slug>.md`. A PRD with no RFC is a wish whose mechanism nobody wrote down, so `prd-check` refuses it and `scripts/verify_docs.py` fails the repository gate. The RFC is written from [`docs/templates/rfc.md`](../templates/rfc.md) and is asked to name this PRD back in its `Covers (PRD):` line. That back-link is a convention, not a check: the gate proves the PRD's pointer resolves, and the legacy RFCs still list F-xx features rather than PRD paths |
 | `branch` | `feat/<filename>` | The branch the loop works on |
 | `base` | `stage` | The branch the feature branch is cut from, and the PR target |
 | `order` | `0` | Lower runs first |
@@ -43,6 +45,22 @@ or merged PR is skipped, and the next feature is worked: **the loop never waits 
 request to merge.** When no box is left to work, the job is **propose** — the run
 researches one gap and writes a new PRD for review.
 
+The `- **Status:**` line at the top of each PRD says where the file is, so a reader does not
+have to count boxes to find out. The loop ignores it: it reads the checkboxes.
+
+| Status | Means |
+| --- | --- |
+| `Proposed — awaiting review` | Written, not yet read by the owner |
+| `Ready` | Reviewed; no code yet |
+| `In progress — <what merged so far>` | Some requirements landed, some open |
+| `Implemented (<date>) — <n>/<n> requirements ticked, merged in #<pr>` | Every requirement ticked and merged; names the PR and the evidence directory |
+| `Blocked — <why>` | Waits for a human |
+| `Postponed — <why>` · `Withdrawn — <why>` | Not being built, and the reason |
+
+The status moves in the same pull request as the work, and the last tick is the one that
+sets `Implemented`. A PRD still marked `Ready` with every box ticked is a stale record, not a
+plan.
+
 ## Rules a PRD must satisfy
 
 - Every PRD names the desktop surface it serves in `surface:`, and only the desktop app is
@@ -51,6 +69,13 @@ researches one gap and writes a new PRD for review.
   instead of spending the fire on it.
 - Every requirement has a `Gate:` line with a command and an expected result. If you
   cannot write the command, the requirement is not ready.
+- Every PRD names the RFC that governs its technical decision in `rfc:`, and that RFC exists.
+  Write the RFC first when the decision is not recorded yet, or point at the component RFC
+  that already governs the surface. When no component RFC covers the feature, the umbrella
+  design ([`RFC-0001`](../rfc/RFC-0001-desktop-companion.md)) is the honest parent, and the
+  gap it hides is worth a component RFC of its own. The umbrella lists the seven PRDs it
+  parents in its own `Covers (PRD):` line, which doubles as the list of component RFCs still
+  owed.
 - Every requirement cites the problem it removes (`Serves:`).
 - The problem quotes evidence — a `file:line`, a command and its output, or a document
   line. A problem nobody has observed is an assumption, and it says so.

@@ -16,6 +16,13 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::capture_store::CaptureRecord;
 
+/// What a person sees when the engine itself declined the take. It says what
+/// happened in their terms — the words were not heard — instead of naming a
+/// log-probability they cannot act on, and it does not pretend the recording
+/// was silent.
+pub(crate) const GAVE_UP: &str =
+    "I couldn't make out the words in that recording — try again, closer to the microphone.";
+
 /// The capture the panel is showing; the ask is scoped to it. `scope` uses
 /// the wire labels (`region` | `window` | `screen`), not the store's
 /// `fullscreen` spelling.
@@ -234,6 +241,17 @@ pub fn ask_params_with_selection(transcript: &str, selection: Option<&str>) -> V
     params
 }
 
+/// R1: the answer length the person picked, set on the params a send site has
+/// already built. `capture_ids` and `selection` are never rewritten here — this
+/// only adds the one field. A stored value that is neither `short` nor `normal`
+/// leaves as `short`, the shell's default, so a hand-edited `settings.json`
+/// cannot send the brain a length it does not know.
+pub fn with_answer_length(params: Value, length: &str) -> Value {
+    let mut params = params;
+    params["answer_length"] = json!(if length == "normal" { "normal" } else { "short" });
+    params
+}
+
 fn recorder_slot() -> std::sync::MutexGuard<'static, Option<crate::voice::Recording>> {
     // A poisoned lock still owns a usable slot; recover instead of panicking.
     ASK_RECORDER.lock().unwrap_or_else(|e| e.into_inner())
@@ -338,10 +356,23 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
     emit(app, "panel:transcribing", json!({}));
     let samples = recording.stop();
     eprintln!(
-        "ruoxi: ask captured {} samples ({:.1}s)",
+        "ruoxi: ask captured {} samples ({:.1}s) rms={:.4}",
         samples.len(),
-        samples.len() as f64 / crate::voice::TARGET_RATE as f64
+        samples.len() as f64 / crate::voice::TARGET_RATE as f64,
+        crate::voice::rms(&samples)
     );
+
+    // The take is the only evidence of what the engine was handed, and the one
+    // thing that cannot be reconstructed after a bad transcript (
+    // `avg_logprobs = -5.06` on a 1.7 s clip left nothing to re-run with another
+    // model or without flash attention). Opt-in, so a normal run writes nothing:
+    // `RUOXI_STT_CORPUS_DIR=/tmp/corpus`.
+    if let Ok(dir) = std::env::var("RUOXI_STT_CORPUS_DIR") {
+        match crate::voice::write_corpus_wav(&dir, &samples) {
+            Ok(path) => eprintln!("ruoxi: ask corpus {}", path.display()),
+            Err(e) => eprintln!("ruoxi: ask corpus failed: {e}"),
+        }
+    }
 
     if !generation_live(generation) {
         eprintln!("ruoxi: ask {generation} cancelled while recording; dropping samples");
@@ -358,7 +389,7 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
         settle(&mut state, generation);
         return Ok(());
     }
-    let transcription = crate::voice::transcribe(app, &samples);
+    let transcription = crate::voice::transcribe_utterance(app, &samples);
     // The result leaves under the state lock: a cancel either lands before
     // this block (nothing goes out) or after the ask was already sent, so a
     // re-check followed by an unlocked emit cannot lose an Esc race.
@@ -368,11 +399,28 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
         return Ok(());
     }
     match transcription {
-        Ok(transcript) if !transcript.is_empty() => {
-            eprintln!("ruoxi: ask transcript: {transcript}");
-            emit(app, "panel:transcript", json!({ "text": transcript }));
+        // The engine rated this decode as failed and kept it anyway
+        // (`avg_logprob < -1.00` and it is not silence). Sending it asks a
+        // question nobody asked: it becomes a search query, a paid completion
+        // and something read aloud in the wrong language.
+        Ok(utterance) if !utterance.text.is_empty() && utterance.gave_up => {
+            eprintln!(
+                "ruoxi: ask: whisper gave up on this take ({}); not sending it as a question",
+                utterance.line()
+            );
+            emit(
+                app,
+                "panel:error",
+                json!({ "message": GAVE_UP }),
+            );
+            emit(app, "panel:ask_cancelled", json!({}));
+        }
+        Ok(utterance) if utterance.usable() => {
+            eprintln!("ruoxi: ask transcript: {}", utterance.text);
+            emit(app, "panel:transcript", json!({ "text": utterance.text }));
             let brain = app.state::<crate::brain::BrainLink>();
-            if let Err(e) = brain.send("session.ask", ask_params(&transcript)) {
+            let length = crate::settings::load(app).answer_length;
+            if let Err(e) = brain.send("session.ask", with_answer_length(ask_params(&utterance.text), &length)) {
                 eprintln!("ruoxi: ask send failed: {e}");
             }
         }
@@ -634,6 +682,22 @@ mod tests {
     }
 
     #[test]
+    fn answer_length_rides_on_the_site_payload_without_touching_it() {
+        let payload = json!({ "transcript": "why did it fail", "capture_ids": ["cap_1"] });
+        let with_length = with_answer_length(payload, "normal");
+        assert_eq!(with_length["answer_length"], "normal");
+        assert_eq!(with_length["transcript"], "why did it fail");
+        assert_eq!(with_length["capture_ids"], json!(["cap_1"]));
+    }
+
+    #[test]
+    fn answer_length_reads_an_unknown_stored_value_as_short() {
+        let payload = json!({ "transcript": "why did it fail", "capture_ids": [] });
+        let with_length = with_answer_length(payload, "verbose");
+        assert_eq!(with_length["answer_length"], "short");
+    }
+
+    #[test]
     fn is_active_tracks_recording_and_transcribing() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         *ask_slot() = fresh_state();
@@ -644,5 +708,30 @@ mod tests {
         assert!(is_active(), "transcription is still an in-flight ask");
         assert!(cancel_state(&mut ask_slot()));
         assert!(!is_active());
+    }
+
+    /// The refusal a person sees when the engine declined the take says what
+    /// happened in their terms. It must not repeat the engine's vocabulary back
+    /// at them: `avg_logprob` and `no_speech` are for the log, not the panel.
+    #[test]
+    fn the_gave_up_message_is_for_a_person_not_a_log() {
+        assert!(
+            GAVE_UP.contains("couldn't make out"),
+            "it says what went wrong: {GAVE_UP}"
+        );
+        assert!(
+            GAVE_UP.contains("try again"),
+            "it says what to do next: {GAVE_UP}"
+        );
+        assert!(
+            !GAVE_UP.contains("logprob") && !GAVE_UP.contains("no_speech"),
+            "no engine vocabulary reaches the panel: {GAVE_UP}"
+        );
+        // Silence is not this message: a silent take is "no speech detected",
+        // and telling a person the model misheard nothing would be a lie.
+        assert!(
+            !GAVE_UP.contains("silence") && !GAVE_UP.contains("no speech"),
+            "a failed decode is not reported as silence: {GAVE_UP}"
+        );
     }
 }

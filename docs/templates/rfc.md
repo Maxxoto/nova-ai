@@ -130,3 +130,7 @@ set this one to `Status: Superseded`, and link the replacement.
 - Every decision with a product effect has a PRD requirement in §9.
 - A build-time or packaging decision needs all of the above. That is the class of decision
   nobody notices until a release is broken.
+- The check agrees before the RFC is published:
+  `python3 ~/.orca/automations/nova-ai-loop/features.py rfc-check docs/rfc/RFC-<NNNN>-<slug>.md`
+  prints `is a decision document` only when the header, the eleven sections, the `In`/`Out`
+  scope, the rollback and the summary's citation are all there.

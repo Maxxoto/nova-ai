@@ -80,6 +80,7 @@ fn default_stt() -> SttSettings {
     SttSettings {
         model: String::new(),
         backend: default_stt_backend(),
+        flash_attn: default_stt_flash_attn(),
         language: default_stt_language(),
     }
 }
@@ -97,6 +98,14 @@ fn default_stt_language() -> String {
 /// `metal` and `blas` force one, the first for measurement and the second as
 /// the escape hatch.
 fn default_stt_backend() -> String {
+    "auto".to_string()
+}
+
+/// Whether the engine decodes with flash attention (RFC-0013 §4.5, §9 R6).
+/// `auto` is the recorded constant, not a third opinion: the setting exists so
+/// a profile can choose the other graph, and silence means the measurement's
+/// own answer.
+fn default_stt_flash_attn() -> String {
     "auto".to_string()
 }
 
@@ -145,6 +154,15 @@ pub struct SttSettings {
     /// PRD; this is the value that PRD would write.
     #[serde(default = "default_stt_backend")]
     pub backend: String,
+    /// `auto` | `on` | `off` — whisper.cpp's flash attention (RFC-0013 §4.5,
+    /// §9 R6). `auto` reads `stt_backend::RECORDED_FLASH_ATTN`, so a profile
+    /// that says nothing decodes the graph the measurement recorded, and a
+    /// profile that wants the faster graph says `on` instead of rebuilding the
+    /// product. A closed list for the same reason `language` is one: an
+    /// unreadable value falls back to `auto` and `normalize` rewrites it, so a
+    /// typo can never pin a graph nobody asked for.
+    #[serde(default = "default_stt_flash_attn")]
+    pub flash_attn: String,
     /// `auto` | `en` | `id` (PRD `transcribe-my-language` R1). A closed list,
     /// because the value reaches a speech engine that transcribes in whatever
     /// it is handed: an unknown value reads as `auto` and `normalize` rewrites
@@ -287,6 +305,9 @@ impl Settings {
         }
         if !matches!(self.stt.backend.as_str(), "auto" | "metal" | "blas") {
             self.stt.backend = default_stt_backend();
+        }
+        if !matches!(self.stt.flash_attn.as_str(), "auto" | "on" | "off") {
+            self.stt.flash_attn = default_stt_flash_attn();
         }
         // The closed set is `SttLanguage`'s own: interpreting the string and
         // writing its name back normalises any value in one place, so a fourth
@@ -745,6 +766,7 @@ mod tests {
             stt: SttSettings {
                 model: "whisper-base-q5".to_string(),
                 backend: "metal".to_string(),
+                flash_attn: "on".to_string(),
                 language: "id".to_string(),
             },
             tts: TtsSettings {
@@ -920,6 +942,63 @@ mod tests {
         assert_eq!(dragged.panel_open_as, "panel");
         assert_eq!(dragged.panel_custom_x, Some(120.5));
         assert_eq!(dragged.panel_custom_y, Some(88.0));
+    }
+
+    /// RFC-0013 §9 R6: `stt_flash_attn` is a per-profile choice with a closed
+    /// set, absent from an older profile reads as `auto`, and an unreadable
+    /// value is rewritten instead of carried into the engine — the same
+    /// contract `backend` has, so a typo can never pin a graph nobody asked
+    /// for.
+    #[test]
+    fn flash_attn_is_a_closed_set_that_defaults_to_auto() {
+        assert_eq!(
+            Settings::default().stt.flash_attn,
+            "auto",
+            "a fresh profile takes the recorded graph"
+        );
+        assert_eq!(
+            serde_json::from_str::<Settings>(r#"{"stt":{"model":"whisper-small-q5"}}"#)
+                .unwrap()
+                .stt
+                .flash_attn,
+            "auto",
+            "a settings.json written before the key existed reads as auto"
+        );
+
+        for value in ["on", "off"] {
+            let settings = Settings {
+                stt: SttSettings {
+                    flash_attn: value.to_string(),
+                    ..Settings::default().stt
+                },
+                ..Settings::default()
+            };
+            let back: Settings =
+                serde_json::from_str(&serde_json::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(
+                back.stt.flash_attn, value,
+                "{value} must survive the round trip"
+            );
+            let mut normalised = back.clone();
+            normalised.normalize();
+            assert_eq!(
+                normalised.stt.flash_attn, value,
+                "{value} is a choice, not a typo"
+            );
+        }
+
+        let mut typo = Settings {
+            stt: SttSettings {
+                flash_attn: "yes".to_string(),
+                ..Settings::default().stt
+            },
+            ..Settings::default()
+        };
+        typo.normalize();
+        assert_eq!(
+            typo.stt.flash_attn, "auto",
+            "an unreadable value falls back to the recorded graph, never to a fourth mode"
+        );
     }
 
     #[test]

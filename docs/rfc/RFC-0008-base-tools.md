@@ -1,6 +1,6 @@
 # RFC-0008 — Base Tool Catalog & Registry (v0)
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-12-10) — the registry and core tool set shipped in [#6](https://github.com/Maxxoto/nova-ai/pull/6), and the citation path in [#14](https://github.com/Maxxoto/nova-ai/pull/14); `keep-tool-found-citations` is fully ticked
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)

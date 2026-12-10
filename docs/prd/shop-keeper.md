@@ -2,6 +2,7 @@
 feature: shop-keeper
 branch: feat/shop-keeper
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: sidecar
 visual: true
 order: 150
@@ -138,3 +139,4 @@ Captured from the shipping app once R4 and R6 land.
   `(blocked: postponed …)`, which is how the queue skips a feature without deleting it.
   R1 (catalogue validation) and R2 (`catalog_lookup`) are implemented on the unpublished
   `feat/shop-keeper` branch with their evidence; they wait there with the rest.
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
