@@ -132,10 +132,11 @@ PRD's, and this PRD does not change the engine.
   - Serves: "is a large model worth 574 MB here" answered with a number.
   - Gate: `test -s docs/evidence/<YYYY-MM-DD>/offer-whisper-large-v3-turbo/R5.md` → exit 0
   · evidence: docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md
-- [ ] R6 — The PRD shall show Settings → Models with all four speech rows, the new
+- [x] R6 — The PRD shall show Settings → Models with all four speech rows, the new
   one included, captured from the `language` group of the screen harness.
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/offer-whisper-large-v3-turbo/ui-language-row.png` → exit 0
+  · evidence: docs/evidence/2026-12-10/offer-whisper-large-v3-turbo/R6.md
 
 ### Baseline gate
 
@@ -182,3 +183,4 @@ proposal.
 - 2026-12-11 — R2 landed: the row carries `resident_mb` (measured 101.5 MB, R5's figure), the screen receives it and the speech-model list states it beside the download size; `row_selected` makes an empty `stt.model` tick no row, so adding the row cannot move the default by looking chosen.
 - 2026-12-11 — R4 landed: `resolve_model_path_finds_the_large_turbo_file` proves the selected large row resolves its own file and refuses with Settings' "no voice model downloaded" when it is not on disk. The rule needed no production change — R3's `resolve_model_path_in` already answers from the catalogue row and checks the file — so the requirement's deliverable is the proof for this row, with the guarantee demonstrated by mutating the selection back to a fixed id and watching the same command fail.
 - 2026-12-11 — R3 landed: the fallback an empty `stt.model` means is `voice::DEFAULT_MODEL_ID` (`whisper-base-q5`), and the rule moved behind `voice::resolve_model_path_in(models_dir, selected)` so it is a unit test instead of a claim about an app handle. The test writes a placeholder for every catalogued speech file, so only the rule can choose the row, and `catalog_carries_the_large_turbo_row`'s `-- --exact` address constraint applies here too: it lives at the crate root.
+- 2026-12-11 — R6 landed: `LANGUAGE_MODELS` carries the fourth row and the `language` group composes the picker expanded beside the Whisper row, so the image shows all four speech rows and the large one's stated cost (`0.57 GB download · 102 MB RAM`). The shipping control is a native `<select>`, 230 px wide and with its option list painted outside the page, so the group expands that same element into the browser's listbox rendering; the labels are the shipping `sttGroups`, and no shipping code changed. With the fourth fixture entry removed the same command shows three rows — the fixture is the deliverable, not decoration.
