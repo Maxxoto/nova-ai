@@ -1,15 +1,18 @@
 //! Watching one nominated window instead of shooting it (R1 of
 //! `docs/prd/coach-the-game.md`): the frame budget and the record of what it
-//! threw away.
+//! threw away, and the focus backoff that keeps it from watching a window
+//! nobody is looking at (R2).
 //!
 //! A `screencapture`-style one-shot is aimed by a person and costs a drag; a
 //! watch is aimed once, by naming a window, and then ticks on its own. What
 //! keeps that from becoming a screen recorder is the budget: the loop may tick
 //! as often as it likes, but only a tick [`FrameBudget::allows`] admits reaches
-//! the capture, and every tick it refused is counted with its reason. Nothing
-//! here decides *when* to tick — the caller owns the clock, and hands each tick
-//! the wall-clock milliseconds it happened at, which is what makes the budget
-//! provable without a sleep.
+//! the capture, and every tick it refused is counted with its reason. What keeps
+//! it from becoming a battery drain is [`Presence`]: a window that is not
+//! frontmost is not captured at all, and [`Watcher::poll_delay_ms`] slows the
+//! poll while it idles. Nothing here decides *when* to tick — the caller owns the
+//! clock, and hands each tick the wall-clock milliseconds it happened at, which
+//! is what makes the budget provable without a sleep.
 //!
 //! The frame itself is a PNG in memory and nothing else: this module knows no
 //! store, so a watched frame cannot land on disk by accident. Writing one is
@@ -34,6 +37,13 @@ pub const MIN_FRAME_INTERVAL_MS: u64 = 250;
 /// Above this a frame is older than the moment it is asked about, so the
 /// buffer R3 answers from would be empty when the hotkey arrives.
 pub const MAX_FRAME_INTERVAL_MS: u64 = 30_000;
+
+/// How often the caller looks at a window that is not frontmost. Polling a
+/// hidden window at the frame budget spends the budget on nothing: the window
+/// cannot change while nothing renders to it, and the check is the only cost
+/// left. Two seconds is still fast enough that a tab back into the game is
+/// noticed before the user finishes the keystroke that asks about it.
+pub const BACKOFF_POLL_MS: u64 = 2_000;
 
 fn default_interval_ms() -> u64 {
     DEFAULT_FRAME_INTERVAL_MS
@@ -128,19 +138,58 @@ impl WatchTarget {
     }
 }
 
-/// Why a tick did not take a frame. R2's focus backoff adds its own reason here
-/// rather than reusing this one: a frame dropped because the window was hidden
-/// says something different from one dropped because it was too soon.
+/// Why a tick did not take a frame. A frame dropped because the window was
+/// hidden says something different from one dropped because it was too soon, so
+/// the two are counted apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DropReason {
     Budget,
+    /// The nominated window was not frontmost, so there was nothing of it to
+    /// capture. The cause is in [`Presence`]; the reason a tray row shows is
+    /// that the watch is idling, not that it is keeping up.
+    Backoff,
 }
 
 impl DropReason {
     pub fn as_str(self) -> &'static str {
         match self {
             DropReason::Budget => "budget",
+            DropReason::Backoff => "backoff",
         }
+    }
+}
+
+/// What the nominated window looked like at one tick. The caller observes this
+/// (the same `WindowMeta` enumeration every capture path uses) because a
+/// watcher that guessed would capture whatever happened to be in front and
+/// answer questions about the wrong window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Presence {
+    #[default]
+    Frontmost,
+    /// Visible, but another app has the focus.
+    Background,
+    Minimised,
+    /// The window no longer exists, or the system stopped reporting it.
+    Gone,
+}
+
+impl Presence {
+    pub fn from_window(window: &WindowMeta) -> Self {
+        if window.minimized {
+            Presence::Minimised
+        } else if window.focused {
+            Presence::Frontmost
+        } else {
+            Presence::Background
+        }
+    }
+
+    /// Only a frontmost window is worth a frame. A background window may still
+    /// render (a timer, a stream), but its frames are not what the person is
+    /// asking about, and a minimised or gone one renders nothing at all.
+    pub fn admits_frames(self) -> bool {
+        matches!(self, Presence::Frontmost)
     }
 }
 
@@ -193,6 +242,9 @@ pub struct Watcher {
     target: WatchTarget,
     budget: FrameBudget,
     last_capture_ms: Option<u64>,
+    /// The presence last observed, so the poll delay the caller reads reflects
+    /// the window as it is now rather than as it was when the watch opened.
+    presence: Presence,
     stats: WatchStats,
 }
 
@@ -202,6 +254,7 @@ impl Watcher {
             target,
             budget,
             last_capture_ms: None,
+            presence: Presence::Frontmost,
             stats: WatchStats::default(),
         }
     }
@@ -224,16 +277,40 @@ impl Watcher {
         self.stats.clone()
     }
 
-    /// The tick at `now_ms`: take a frame through `capture` when the budget
-    /// admits one, otherwise record the refusal.
+    /// Whether the watch is currently idling because its window is not
+    /// frontmost — what a tray row shows instead of a frame count.
+    pub fn is_backing_off(&self) -> bool {
+        !self.presence.admits_frames()
+    }
+
+    /// How long the caller may wait before the next tick. The frame budget while
+    /// the window is frontmost; at least [`BACKOFF_POLL_MS`] while it is not.
+    pub fn poll_delay_ms(&self) -> u64 {
+        if self.is_backing_off() {
+            self.budget.interval_ms.max(BACKOFF_POLL_MS)
+        } else {
+            self.budget.interval_ms
+        }
+    }
+
+    /// The tick at `now_ms`: take a frame through `capture` when the window is
+    /// frontmost and the budget admits one, otherwise record the refusal with
+    /// its reason.
     ///
+    /// `presence` is what the caller observed about the nominated window and
     /// `capture` is the caller's path to the pixels — the shell passes the
-    /// window capture, the test passes a counter — so the budget is the only
-    /// thing this module decides, and it is provable without a display.
-    pub fn step<F>(&mut self, now_ms: u64, capture: F) -> Step
+    /// window capture, the test passes a counter — so presence and budget are
+    /// the only things this module decides, and both are provable without a
+    /// display.
+    pub fn step<F>(&mut self, now_ms: u64, presence: Presence, capture: F) -> Step
     where
         F: FnOnce(&WatchTarget) -> Result<WatchedFrame, CaptureError>,
     {
+        self.presence = presence;
+        if self.is_backing_off() {
+            *self.stats.dropped.entry(DropReason::Backoff).or_insert(0) += 1;
+            return Step::Dropped(DropReason::Backoff);
+        }
         if !self.budget.allows(self.last_capture_ms, now_ms) {
             *self.stats.dropped.entry(DropReason::Budget).or_insert(0) += 1;
             return Step::Dropped(DropReason::Budget);
@@ -287,7 +364,7 @@ mod tests {
         let mut landed = Vec::new();
         for tick in 0..=40u64 {
             let now_ms = tick * 100;
-            let step = watcher.step(now_ms, |_target| {
+            let step = watcher.step(now_ms, Presence::Frontmost, |_target| {
                 taken.set(taken.get() + 1);
                 Ok(frame(1920, 1080))
             });
@@ -317,6 +394,88 @@ mod tests {
             watcher.budget().interval_ms,
             DEFAULT_FRAME_INTERVAL_MS,
             "the watcher keeps the budget it was given — one frame per two seconds by default"
+        );
+    }
+
+    /// A nominated window that is not frontmost costs nothing: the watch stops
+    /// capturing, records every refused tick as backoff, and reports a slower
+    /// poll so the caller backs off with it. It resumes the moment the window is
+    /// frontmost again — the buffer is not filled with frames of whatever
+    /// happened to be in front instead.
+    #[test]
+    fn watcher_idles_when_the_window_loses_focus() {
+        let mut watcher = Watcher::new(nominated(), FrameBudget::new(DEFAULT_FRAME_INTERVAL_MS));
+        assert_eq!(
+            watcher.poll_delay_ms(),
+            DEFAULT_FRAME_INTERVAL_MS,
+            "a fresh watch polls at its frame budget, not slower"
+        );
+
+        let taken = Cell::new(0u32);
+        let captures = Cell::new(0u32);
+        let observe = |watcher: &mut Watcher, presence: Presence, tick: u64| {
+            let step = watcher.step(tick * 100, presence, |_target| {
+                taken.set(taken.get() + 1);
+                Ok(frame(1920, 1080))
+            });
+            if matches!(step, Step::Captured(_)) {
+                captures.set(captures.get() + 1);
+            }
+            step
+        };
+
+        // Two seconds frontmost: a frame on the first tick and one at 2 s.
+        for t in 0..=20u64 {
+            observe(&mut watcher, Presence::Frontmost, t);
+        }
+        assert_eq!(captures.get(), 2, "a frontmost window is watched on its budget");
+
+        // Ten seconds in the background: not one frame, and every one of the
+        // hundred ticks is recorded as backoff rather than silently skipped.
+        let before = watcher.stats().dropped_for(DropReason::Backoff);
+        for t in 21..=120u64 {
+            observe(&mut watcher, Presence::Background, t);
+        }
+        assert_eq!(
+            captures.get(),
+            2,
+            "a window that lost focus is not captured — not even once over ten seconds"
+        );
+        assert_eq!(
+            watcher.stats().dropped_for(DropReason::Backoff) - before,
+            100,
+            "every backing-off tick is recorded with its reason"
+        );
+        assert!(
+            watcher.poll_delay_ms() >= BACKOFF_POLL_MS,
+            "backing off slows the poll instead of spinning on a hidden window"
+        );
+
+        // Minimised is the same fact with a different cause, and is not a
+        // capture either.
+        for t in 121..=220u64 {
+            observe(&mut watcher, Presence::Minimised, t);
+        }
+        assert_eq!(captures.get(), 2, "a minimised window is not captured");
+
+        // Frontmost again: the watch resumes on the first tick, at its budget
+        // poll, without waiting out an interval it slept through.
+        let step = observe(&mut watcher, Presence::Frontmost, 221);
+        assert!(
+            matches!(step, Step::Captured(_)),
+            "the watch resumes as soon as its window is frontmost again"
+        );
+        assert_eq!(captures.get(), 3);
+        assert_eq!(
+            watcher.poll_delay_ms(),
+            DEFAULT_FRAME_INTERVAL_MS,
+            "resuming restores the frame budget's poll"
+        );
+        assert_eq!(watcher.stats().captured, 3);
+        assert_eq!(
+            taken.get(),
+            3,
+            "the capture never runs for a tick the window was not frontmost on"
         );
     }
 
