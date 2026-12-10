@@ -115,9 +115,10 @@ Make detection produce a decision and recording produce a visible state:
   - Serves: `README.md` — "never takes keyboard focus".
   - Gate: `cd shell/src-tauri && cargo test --lib the_notice_windows_never_take_focus` → `1 passed`
   - evidence: docs/evidence/2026-12-10/notice-a-meeting/R6.md
-- [ ] R7 — The PRD shall show the prompt and the running indicator.
+- [x] R7 — The PRD shall show the prompt and the running indicator.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/notice-a-meeting/ui-meeting-notice.png` → exit 0
+  - evidence: docs/evidence/2026-12-10/notice-a-meeting/R7.md
 
 ### Baseline gate
 
@@ -170,3 +171,7 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   they read their constants; and `on_screen`/`settle` dismiss alike from the poll's
   `Idle` and `Held` and from every stop — the tray's and the panel's stop now take
   the pill with them, which the pill's own control was the only one doing.
+- 2026-12-10 — R7: the two windows are shown — `capture-design-screens.mjs` grows a
+  `notice` group that renders `?view=meeting-prompt` and `?view=meeting-indicator` in the
+  shipping components at the windows' own sizes, in the dawn and the night theme, and
+  composes them into `ui-meeting-notice.png` beside R7's evidence.
