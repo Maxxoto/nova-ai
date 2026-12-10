@@ -200,8 +200,8 @@ pub fn transcribe(app: &tauri::AppHandle, samples: &[f32]) -> Result<String, Str
     if samples.is_empty() {
         return Ok(String::new());
     }
-    let backend = crate::stt_backend::resolve_for_engine(&settings::load(app).stt.backend);
-    transcribe_with_backend(&resolve_model_path(app)?, samples, backend)
+    let decision = crate::stt_backend::decide_for_engine(&settings::load(app).stt.backend);
+    transcribe_with_backend(&resolve_model_path(app)?, samples, decision)
 }
 
 /// Loader owner for a model file, resolved from the catalog by file name.
@@ -229,18 +229,25 @@ fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
 pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
     // No profile here (the examples call this directly), so the engine makes
     // the `auto` decision: the build, the recorded verdict, Low Power Mode.
-    let backend = crate::stt_backend::resolve_for_engine("auto");
-    transcribe_with_backend(path, samples, backend)
+    let decision = crate::stt_backend::decide_for_engine("auto");
+    transcribe_with_backend(path, samples, decision)
 }
 
 /// The one path both entry points take: the backend was resolved before the
 /// engine was created (PRD `gpu-speech-backend` R3, RFC-0012 §4.2), so a
 /// recording never loads a model on one backend and runs it on another.
+///
+/// The decision's line is logged here, before the model loads, because that
+/// load is where ggml enumerates its devices and prints `no GPU found` (PRD
+/// R4): the enumeration is never on the log without the line that explains
+/// the backend that produced it.
 pub fn transcribe_with_backend(
     path: &std::path::Path,
     samples: &[f32],
-    backend: crate::stt_backend::SttBackend,
+    decision: crate::stt_backend::Decision,
 ) -> Result<String, String> {
+    eprintln!("{}", decision.line());
+    let backend = decision.backend;
     if family_for_path(path) == crate::models::ModelFamily::Parakeet {
         return transcribe_parakeet(path, samples, backend);
     }
@@ -319,6 +326,59 @@ mod tests {
     #[test]
     fn target_rate_is_whisper_native() {
         assert_eq!(TARGET_RATE, 16_000);
+    }
+
+    /// R4: the line is not a value this test can read off a struct — it is
+    /// what a person reading the app's log sees. Prove the emission: the load
+    /// path prints the backend decision on stderr before it touches a model,
+    /// which is the stream ggml's device enumeration goes to. The child spawn
+    /// is deterministic — no network, no model, no timing — and its only job
+    /// is to fail at the load with the line already printed.
+    #[test]
+    fn engine_load_logs_the_backend_line_before_the_model() {
+        const CHILD: &str = "RUOXI_STT_INIT_LINE_CHILD";
+        let decision = crate::stt_backend::decide_for_engine("auto");
+
+        if std::env::var_os(CHILD).is_some() {
+            let result = transcribe_with_backend(
+                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                &[0.0, 0.1, 0.0, -0.1],
+                decision,
+            );
+            match result {
+                Ok(text) => panic!("a missing model produced a transcript: {text:?}"),
+                Err(err) => eprintln!("engine-load-failed: {err}"),
+            }
+            return;
+        }
+
+        let output = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args([
+                "--exact",
+                "voice::tests::engine_load_logs_the_backend_line_before_the_model",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .expect("re-run this test to capture its stderr");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = decision.line();
+
+        let logged = stderr
+            .find(&line)
+            .unwrap_or_else(|| panic!("the engine load did not log `{line}`: {stderr:?}"));
+        let load = stderr
+            .find("engine-load-failed:")
+            .unwrap_or_else(|| panic!("the child never reached the load: {stderr:?}"));
+        assert!(
+            logged < load,
+            "the backend line must come before the model load, which is where the device \
+             enumeration prints: {stderr:?}"
+        );
+        assert!(
+            line.contains("backend=") && line.contains("reason="),
+            "the emitted line names the backend and the reason: {line:?}"
+        );
     }
 
     #[test]

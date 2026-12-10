@@ -124,20 +124,22 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
 /// on a Mac without the feature, a measurement may not.
 fn resolve_backend(
     choice: Choice,
-) -> Result<(nova_shell::stt_backend::SttBackend, String), String> {
+) -> Result<(nova_shell::stt_backend::Decision, String), String> {
     let requested = match choice {
         Choice::Auto => "auto",
         Choice::Metal => "metal",
         Choice::Blas => "blas",
     };
-    let backend = nova_shell::stt_backend::resolve_for_engine(requested);
-    if choice == Choice::Metal && backend != nova_shell::stt_backend::SttBackend::Metal {
+    let decision = nova_shell::stt_backend::decide_for_engine(requested);
+    if choice == Choice::Metal
+        && decision.backend != nova_shell::stt_backend::SttBackend::Metal
+    {
         return Err(
             "metal is not compiled into this build — rebuild with `cargo build --features metal`"
                 .into(),
         );
     }
-    Ok((backend, format!("--backend {requested}")))
+    Ok((decision, format!("--backend {requested}")))
 }
 
 fn run(args: &Args) -> Result<(), String> {
@@ -147,7 +149,7 @@ fn run(args: &Args) -> Result<(), String> {
     if !args.model.is_file() {
         return Err(format!("model not found: {}", args.model.display()));
     }
-    let (backend, reason) = resolve_backend(args.backend)?;
+    let (decision, reason) = resolve_backend(args.backend)?;
 
     let samples = read_wav_mono_16k(&args.audio)?;
     let audio_ms = samples.len() as f64 * 1000.0 / f64::from(nova_shell::stt_bench::TARGET_RATE);
@@ -164,7 +166,7 @@ fn run(args: &Args) -> Result<(), String> {
         "stt_bench: model={} file={model_mb:.1} MB",
         args.model.display()
     );
-    println!("stt_bench: backend={} ({reason})", backend.name());
+    println!("stt_bench: backend={} ({reason})", decision.backend.name());
 
     let before = resident_mb();
     let mut wall_ms = Vec::with_capacity(args.runs);
@@ -172,7 +174,7 @@ fn run(args: &Args) -> Result<(), String> {
     let mut transcript = String::new();
     for pass in 0..args.runs {
         let started = Instant::now();
-        transcript = voice::transcribe_with_backend(&args.model, &samples, backend)?;
+        transcript = voice::transcribe_with_backend(&args.model, &samples, decision)?;
         wall_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         if pass == 0 {
             after_load = resident_mb();

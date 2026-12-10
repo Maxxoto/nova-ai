@@ -68,6 +68,69 @@ pub struct BackendInputs {
 /// newer build must not crash a recording, and the app's own `normalize`
 /// rewrites it to the default on the next load.
 pub fn resolve(requested: &str, inputs: BackendInputs) -> SttBackend {
+    decide(requested, inputs).backend
+}
+
+/// A backend and the reason it was chosen, travelling together (PRD R4): the
+/// engine is handed the pair, so the line it logs cannot name a backend it is
+/// not running on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    /// The backend the engine will run on.
+    pub backend: SttBackend,
+    /// Which input decided it. A fixed set of sentences with no newline in
+    /// them, so the log line is one line a reader can compare.
+    pub reason: &'static str,
+}
+
+impl Decision {
+    /// The single line the engine logs when it initialises (PRD R4). One
+    /// `backend=` for the machine and one `reason=` for the person, so the
+    /// device enumeration ggml prints on the next line has an answer above it.
+    pub fn line(self) -> String {
+        format!(
+            "ruoxi: stt backend={} reason={}",
+            self.backend.name(),
+            self.reason
+        )
+    }
+}
+
+/// `resolve` plus the reason, so the decision and its explanation cannot be
+/// made separately and drift.
+pub fn decide(requested: &str, inputs: BackendInputs) -> Decision {
+    let backend = resolve_backend(requested, inputs);
+    Decision {
+        backend,
+        reason: reason(requested, inputs, backend),
+    }
+}
+
+/// Which input decided `backend`, in words a person reading the log should
+/// not have to work out. Each variant is a distinct sentence: an `auto` that
+/// lands on the CPU for four different reasons must say which one, or the
+/// line repeats the enumeration instead of explaining it.
+fn reason(requested: &str, inputs: BackendInputs, backend: SttBackend) -> &'static str {
+    match requested {
+        "metal" if backend == SttBackend::Metal => "requested metal",
+        "metal" => "requested metal, but this build has no metal",
+        "blas" => "requested blas",
+        "auto" => match (inputs.metal_compiled, inputs.verdict, inputs.low_power) {
+            (false, _, _) => "auto, but this build has no metal",
+            (true, Verdict::Unmeasured, _) => "auto, and no measurement is recorded",
+            (true, Verdict::CpuFaster, _) => "auto, and the recorded measurement prefers the CPU",
+            (true, Verdict::MetalFaster, true) => "auto, but low power mode is on",
+            (true, Verdict::MetalFaster, false) => {
+                "auto, and the recorded measurement prefers metal"
+            }
+        },
+        // An unreadable value is resolved as `auto`; saying so is the only
+        // way a person can find out their settings file carries a typo.
+        _ => "unrecognised stt_backend, treated as auto",
+    }
+}
+
+fn resolve_backend(requested: &str, inputs: BackendInputs) -> SttBackend {
     match requested {
         "metal" if inputs.metal_compiled => SttBackend::Metal,
         "metal" => SttBackend::Blas,
@@ -109,18 +172,25 @@ pub fn low_power_mode() -> bool {
     false
 }
 
-/// `resolve` against this process: what the build compiled, the verdict the
-/// repository recorded, and this Mac's power state. Called once per engine
-/// load, so an engine is never half on one backend.
+/// What this process is allowed to consider: what the build compiled, the
+/// verdict the repository recorded, and this Mac's power state.
+pub fn engine_inputs() -> BackendInputs {
+    BackendInputs {
+        metal_compiled: cfg!(feature = "metal"),
+        verdict: recorded_verdict(),
+        low_power: low_power_mode(),
+    }
+}
+
+/// `decide` against this process. Called once per engine load, so an engine is
+/// never half on one backend.
+pub fn decide_for_engine(requested: &str) -> Decision {
+    decide(requested, engine_inputs())
+}
+
+/// `decide_for_engine` when only the backend matters.
 pub fn resolve_for_engine(requested: &str) -> SttBackend {
-    resolve(
-        requested,
-        BackendInputs {
-            metal_compiled: cfg!(feature = "metal"),
-            verdict: recorded_verdict(),
-            low_power: low_power_mode(),
-        },
-    )
+    decide_for_engine(requested).backend
 }
 
 #[cfg(test)]
@@ -190,6 +260,84 @@ mod tests {
             SttBackend::Metal,
             "with the GPU compiled in, a Metal verdict and no throttle, auto is Metal"
         );
+    }
+
+    /// R4: the line the engine logs when it initialises names the backend it
+    /// runs and the reason it runs there. `backend=blas` on its own cannot
+    /// tell the person reading their log whether they asked for CPU, the
+    /// build has no GPU path, nothing was measured, or the Mac was throttled.
+    #[test]
+    fn the_backend_line_names_the_reason() {
+        let line_for = |requested: &str, metal: bool, verdict: Verdict, low_power: bool| {
+            decide(requested, inputs(metal, verdict, low_power)).line()
+        };
+
+        let not_compiled = line_for("auto", false, Verdict::MetalFaster, false);
+        let unmeasured = line_for("auto", true, Verdict::Unmeasured, false);
+        let cpu_faster = line_for("auto", true, Verdict::CpuFaster, false);
+        let low_power = line_for("auto", true, Verdict::MetalFaster, true);
+        let metal = line_for("auto", true, Verdict::MetalFaster, false);
+        let forced_blas = line_for("blas", true, Verdict::MetalFaster, false);
+
+        for line in [
+            &not_compiled,
+            &unmeasured,
+            &cpu_faster,
+            &low_power,
+            &metal,
+            &forced_blas,
+        ] {
+            assert_eq!(
+                line.lines().count(),
+                1,
+                "the backend line is one line, got {line:?}"
+            );
+            assert!(
+                line.contains("backend="),
+                "the line names the chosen backend: {line:?}"
+            );
+            assert!(
+                line.contains("reason="),
+                "the line names the reason, not only the backend: {line:?}"
+            );
+        }
+
+        assert!(
+            metal.contains("backend=metal"),
+            "a Metal verdict logs metal, got {metal:?}"
+        );
+        assert!(
+            not_compiled.contains("backend=blas") && not_compiled.contains("build has no metal"),
+            "auto declines the GPU because this build has none, got {not_compiled:?}"
+        );
+        assert!(
+            unmeasured.contains("measure"),
+            "auto with no verdict says nothing was measured, got {unmeasured:?}"
+        );
+        assert!(
+            cpu_faster.contains("CPU") || cpu_faster.contains("cpu"),
+            "a CPU verdict names the measurement, got {cpu_faster:?}"
+        );
+        assert!(
+            low_power.contains("low power") || low_power.contains("Low Power"),
+            "a throttled Mac names the throttle, got {low_power:?}"
+        );
+        assert!(
+            forced_blas.contains("requested"),
+            "a forced value says it was requested, got {forced_blas:?}"
+        );
+
+        // The four ways `auto` can end up on the CPU are four different
+        // sentences: a log that says the same thing every time explains nothing.
+        let reasons: Vec<&str> = [&not_compiled, &unmeasured, &cpu_faster, &low_power]
+            .into_iter()
+            .map(|line| &line[line.find("reason=").expect("reason=") + "reason=".len()..])
+            .collect();
+        for (index, left) in reasons.iter().enumerate() {
+            for right in reasons.iter().skip(index + 1) {
+                assert_ne!(left, right, "two different declines logged the same reason");
+            }
+        }
     }
 
     /// The shipping build: `cargo test` and the app's default build have no

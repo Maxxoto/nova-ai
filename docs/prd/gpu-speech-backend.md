@@ -88,10 +88,11 @@ this PRD asks for a defensible number, not for Metal.
   - Serves: a backend nobody chose.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_backend_auto_falls_back_when_metal_is_not_compiled` → `1 passed`
   - evidence: docs/evidence/2026-12-10/gpu-speech-backend/R3.md
-- [ ] R4 — When the engine initialises, it shall log one line naming the chosen
+- [x] R4 — When the engine initialises, it shall log one line naming the chosen
   backend and the reason, and shall never log the device enumeration without it.
   - Serves: `no GPU found` on a machine with a GPU, with no explanation.
   - Gate: `cd shell/src-tauri && cargo test --lib the_backend_line_names_the_reason` → `1 passed`
+  - evidence: docs/evidence/2026-12-10/gpu-speech-backend/R4.md
 - [ ] R5 — The measurement shall be recorded in
   `docs/evidence/<date>/gpu-speech-backend/` with both backends, both
   workloads (a push-to-talk clip and ten consecutive meeting chunks), resident
@@ -144,3 +145,8 @@ shipped.
   recorded verdict and Low Power Mode, and both engine loaders set `use_gpu`
   from that answer instead of hardcoding `true`
   (`docs/evidence/2026-12-10/gpu-speech-backend/R3.md`).
+- 2026-12-10 — R4 landed: the resolver returns a `Decision` (`backend` plus the
+  sentence that decided it), the engine loader prints its line before the model
+  loads — so ggml's `no GPU found` enumeration always has the reason above it —
+  and the four ways `auto` lands on the CPU each log a different reason
+  (`docs/evidence/2026-12-10/gpu-speech-backend/R4.md`).
