@@ -33,19 +33,32 @@ default build does not enable.
 ```
 $ sed -n '13,25p' shell/src-tauri/src/stt_backend.rs
 pub enum SttBackend {
+    /// ggml-metal: the GPU path, only present in a `--features metal` build.
     Metal,
+    /// The CPU path through BLAS: what the app has always shipped.
     Blas,
 }
+
+impl SttBackend {
+    /// The name a report or a log line uses for this backend — the same
+    /// spelling the setting accepts, so `backend=blas` in a benchmark and
+    /// `stt_backend = "blas"` in a profile name one thing.
+    pub fn name(self) -> &'static str {
+        match self
 ```
 
 MLX is Apple's array framework for Apple Silicon, built around unified memory and
-Metal kernels, and `mlx-rs` 0.34.0 is the Rust wrapper for it. Nothing in this
-repository names it:
+Metal kernels, and `mlx-rs` 0.34.0 is the Rust wrapper for it. No source file in this
+repository names it, in any letter case:
 
 ```
-$ grep -rn 'mlx' shell/src-tauri/Cargo.toml shell/src-tauri/src/ | wc -l
+$ git grep -nwi mlx -- '*.rs' '*.ts' '*.tsx' '*.toml' '*.json' '*.py' '*.mjs' | wc -l
 0
 ```
+
+The search is word-bounded and source-only on purpose: the vendored ggml sources
+carry the substring inside identifiers (`sumlx` in `ggml-quants.c`), which is a
+float accumulator, not a mention of the framework.
 
 So the question "would MLX transcribe faster than ggml on this Mac, at the same
 transcript" cannot be answered from this tree at all. The only measured backend
@@ -80,11 +93,25 @@ number says otherwise.
 Every requirement below is blocked on the owner's word. The `(blocked: ...)` marker
 is what keeps the queue from picking this PRD up.
 
+`features.py` matches the literal substring `(blocked`, so the marker is load-bearing
+and the exit code is not the whole signal: a parked PRD and a malformed one both exit
+1, and they are told apart by the printed line. A misspelt marker is worse than either
+— it does not park silently, it unparks, and the PRD reads as queueable:
+
+```
+$ python3 ~/.orca/automations/nova-ai-loop/features.py prd-check docs/prd/mlx-speech-engine.md
+prd-check: every requirement is blocked; the PRD queues no work   # exit 1, parked
+$ python3 ~/.orca/automations/nova-ai-loop/features.py prd-check /tmp/typo.md
+prd-check: typo.md is queueable                                   # exit 0, marker misspelt
+```
+
+So the owner's start check is that line, and an untouched PRD keeps printing it.
+
 - [ ] R1 — A spike shall report whether `mlx-rs` builds and runs on the reference
   Mac, the toolchain and `mlx-c` steps it needs, and the license of each dependency
   it pulls in. (blocked: the owner has not started the MLX work)
   - Serves: a decision made before knowing whether the crate builds here.
-  - Gate: `test -s docs/evidence/<YYYY-MM-DD>/mlx-speech-engine/R1.md` → exit 0
+  - Gate: `grep -q 'mlx-rs' docs/evidence/*/mlx-speech-engine/R1.md && grep -q 'mlx-c' docs/evidence/*/mlx-speech-engine/R1.md && grep -qi 'license' docs/evidence/*/mlx-speech-engine/R1.md` → exit 0 (the report names the crate, the `mlx-c` step and the licenses; a date-free glob, so the run's own date applies)
 - [ ] R2 — `SttBackend` shall carry an `Mlx` variant behind one `mlx` cargo feature,
   and `cargo build` without that feature shall still build the shipping engine.
   (blocked: the owner has not started the MLX work)
@@ -92,19 +119,21 @@ is what keeps the queue from picking this PRD up.
   - Gate: `cd shell/src-tauri && cargo test --lib stt_backend_without_mlx_still_resolves_blas -- --exact` → `1 passed`
 - [ ] R3 — The benchmark shall run Whisper through BLAS, Metal and MLX on the same
   audio file and report real-time factor, p50/p95 and resident bytes for each, over
-  at least five runs. (blocked: the owner has not started the MLX work)
-  - Serves: "MLX is faster" as a belief rather than a number.
-  - Gate: `cd shell/src-tauri && cargo run --features mlx --example stt_bench -- --backend mlx --audio tests/fixtures/ptt-id.wav` → a report naming `backend=mlx` and its real-time factor
+  at least five runs, the transcript each produced, and whether that transcript is
+  byte-identical to the BLAS one. (blocked: the owner has not started the MLX work)
+  - Serves: "MLX is faster" as a belief rather than a number, and its second
+    half — "at the same transcript" — as a diff rather than a promise.
+  - Gate: `cd shell/src-tauri && for b in blas metal mlx; do cargo run --features metal,mlx --example stt_bench -- --backend "$b" --audio fixtures/stt/ptt.wav --model "$HOME/Library/Application Support/com.ruoxi.shell/models/ggml-parakeet-tdt-0.6b-v2-q5_0.bin" --runs 5 > "/tmp/stt-$b.txt"; done && diff <(grep '^stt_bench: transcript=' /tmp/stt-blas.txt) <(grep '^stt_bench: transcript=' /tmp/stt-mlx.txt)` → exit 0 (identical transcripts) or the diff that is R4's reason to refuse, with three reports naming `backend=…` and its real-time factor
 - [ ] R4 — `auto` shall choose `Mlx` only when the recorded verdict says MLX was
   faster and transcript-identical, and shall otherwise stay on BLAS.
   (blocked: the owner has not started the MLX work)
   - Serves: a backend chosen because it was measured, not because it was new.
-  - Gate: `cd shell/src-tauri && cargo test --lib mlx_needs_a_verdict_before_auto_can_choose_it -- --exact` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --features mlx --lib mlx_needs_a_verdict_before_auto_can_choose_it -- --exact` → `1 passed` (with the feature: without it the `Mlx` variant does not exist and the test asserts nothing)
 - [ ] R5 — The MLX feature shall not add a runtime dependency to the default DMG,
   and `cargo build --features mlx` shall link statically or fail loudly.
   (blocked: the owner has not started the MLX work)
   - Serves: a packaging surprise found at release time.
-  - Gate: `cd shell/src-tauri && cargo build --features mlx 2>&1 | tail -1` → `Finished`
+  - Gate: `cd shell/src-tauri && cargo build --features mlx && ! otool -L target/debug/nova-shell | grep -qi mlx` → exit 0 (the build's own status, not a piped one, and no dynamic MLX library in the link line)
 
 ### Baseline gate
 
@@ -125,3 +154,8 @@ of the proof already.
 ## 5. History
 
 - 2026-12-10 — PRD written and parked at the owner's request.
+- 2026-12-10 — first review answered on PR #83: R1's gate lost its date placeholder
+  and now demands the report's three facts, R3 reports the transcript diff R4's
+  verdict reads, R4's gate builds with the `mlx` feature, R5 measures the link
+  instead of the last build line, the `sed` and `grep` transcripts are verbatim, and
+  the `(blocked` marker's typo behaviour is recorded where the marker is explained.
