@@ -27,6 +27,7 @@ pub mod overlay;
 pub mod reflect;
 pub mod panel;
 pub mod permissions;
+pub mod power;
 pub mod settings;
 pub mod supervisor;
 pub mod timeline;

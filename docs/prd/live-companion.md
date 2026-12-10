@@ -77,8 +77,9 @@ the memory store gains meeting notes and sessions as first-class sources.
   · evidence: docs/evidence/2026-12-10/live-companion/R3.md
   - Serves: an always-on watcher that cannot be seen or scoped.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context_respects_pause_and_the_off_list` → `1 passed`
-- [ ] R4 — While the machine is on low power or the display is asleep, the buffer
+- [x] R4 — While the machine is on low power or the display is asleep, the buffer
   shall stop capturing and say so, resuming without losing what it held.
+  · evidence: docs/evidence/2026-12-10/live-companion/R4.md
   - Serves: a companion that costs battery to be present.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context_stops_under_low_power` → `1 passed`
 - [ ] R5 — While live context is on, nothing shall be written to memory or the
@@ -136,3 +137,8 @@ lands.
   what it held, an app named in `live_context.off_list` never enters it, and no frame enters
   while the switch is off. The tray grows its own record row (`LIVE_ITEM_ID`) with
   `LiveMark::label()`, so "is it watching me?" is answered in the menu bar.
+- 2026-12-10 — R4 landed: `LivePower { Normal, LowPower, Asleep }` is a fourth door into the
+  buffer, decided from the machine (`power::current()`: a sleeping display via
+  `CGDisplay::is_asleep`, otherwise Low Power Mode via `NSProcessInfo`) rather than from a
+  setting. A stopped buffer keeps its frames and its span, so plugging back in resumes where it
+  left off, and the tray row says which state stopped it.

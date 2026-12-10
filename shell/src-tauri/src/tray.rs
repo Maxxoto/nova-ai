@@ -10,7 +10,7 @@ use tauri::Emitter;
 
 use crate::capture_store::{self, ForgottenDay, LocalDay, Trimmed};
 use crate::live_context::{LiveContext, LiveMark};
-use crate::{hotkeys, settings};
+use crate::{hotkeys, power, settings};
 
 /// Binary units, the same ladder and labels the timeline's `formatBytes` uses
 /// (`shell/ui/src/components/timeline/format.ts:102`), so a size reads the same
@@ -250,6 +250,8 @@ fn live_label(mark: &LiveMark) -> String {
     match mark {
         LiveMark::Off => "Live Context: Off".to_string(),
         LiveMark::Paused => "Live Context: Paused".to_string(),
+        LiveMark::LowPower => "Live Context: Paused on Low Power".to_string(),
+        LiveMark::Asleep => "Live Context: Paused — Display Asleep".to_string(),
         LiveMark::Waiting => "Live Context: Waiting for a Frame".to_string(),
         LiveMark::Watch { .. } => format!("Live Context: {}", mark.label()),
     }
@@ -261,9 +263,14 @@ pub fn refresh_icon(app: &tauri::AppHandle) {
     let current = settings::load(app);
     apply_variant(app, state_variant(current.pause_captures));
     // The row follows the same settings the icon does: the switch and
-    // `pause_captures` decide what the tray says about live context. A caller
-    // holding a running buffer passes its own mark instead (`refresh_live_line`).
-    let mark = LiveContext::from_settings(&current).mark();
+    // `pause_captures` decide what the tray says about live context, and so
+    // does the machine's own state (R4) — a Mac in low power or with its
+    // display asleep is not watching, whatever the switch says. A caller
+    // holding a running buffer passes its own mark instead
+    // (`refresh_live_line`).
+    let mark = LiveContext::from_settings(&current)
+        .with_power(power::current())
+        .mark();
     refresh_live_line(app, &mark);
 }
 
@@ -409,8 +416,12 @@ pub fn install(
     // keeps it true as captures land.
     let today = today_captures(app);
     // R3: what the tray says about live context, read from the settings that
-    // just loaded — off on a fresh profile, paused under `pause_captures`.
-    let current_live = LiveContext::from_settings(&current).mark();
+    // just loaded — off on a fresh profile, paused under `pause_captures` —
+    // and from the machine (R4), which stops the feed on low power or a
+    // sleeping display.
+    let current_live = LiveContext::from_settings(&current)
+        .with_power(power::current())
+        .mark();
     let forget_today = MenuItem::with_id(
         app,
         FORGET_ITEM_ID,
@@ -570,6 +581,16 @@ mod tests {
         // instead of leaving it to an icon that means something else.
         assert_eq!(live_label(&LiveMark::Off), "Live Context: Off");
         assert_eq!(live_label(&LiveMark::Paused), "Live Context: Paused");
+        assert_eq!(
+            live_label(&LiveMark::LowPower),
+            "Live Context: Paused on Low Power",
+            "R4: the row says the Mac stopped it, not that the person did"
+        );
+        assert_eq!(
+            live_label(&LiveMark::Asleep),
+            "Live Context: Paused — Display Asleep",
+            "R4: a sleeping display has its own words"
+        );
         assert_eq!(
             live_label(&LiveMark::Waiting),
             "Live Context: Waiting for a Frame"
