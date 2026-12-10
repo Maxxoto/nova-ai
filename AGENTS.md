@@ -105,6 +105,36 @@ gh pr create --repo Maxxoto/nova-ai --base stage --head Maxxoto:<branch> \
   the request goes to the owner, and the PR says so.
 - **Merging:** the owner merges. An agent never merges its own PR, and the loop never merges
   at all.
+
+### The identities, and the tools that carry them
+
+This Mac has three GitHub accounts. Never switch the global `gh` account by hand and never
+switch it back — a switch is global state that another session moves underneath you. One
+command carries the identity it needs:
+
+| Command | Account | Use it for |
+| --- | --- | --- |
+| `gh` | whatever `gh auth switch` last selected (here: `dani-tyrads`, the work account) | nothing in this repository |
+| `gh-ruoxi …` | `nova-ruoxi` | the pull request, its body and its review request |
+| `gh-personal …` | `Maxxoto` | repo settings, and the reviewer request on your own PR |
+| `git-as <account> …` | that account, over HTTPS | `git-as nova-ruoxi push …` |
+
+The four are scripts in `~/.local/bin/` (`gh-as`, `gh-personal`, `gh-ruoxi`, `git-as`), on
+`PATH`, so they work in `bash -c` and in an automation's non-interactive shell as well as in an
+interactive zsh. A shell function in `~/.zshrc` does not reach those shells, which is why they
+are scripts.
+
+Two facts that make the scripts necessary on this machine:
+
+- A global `url.git@github.com:.insteadOf https://github.com/` rewrite turns an HTTPS URL into
+  SSH, so the SSH key picks the identity and no token is read. `git-as` pins the owner's HTTPS
+  prefix with an identity mapping, which wins over the rewrite by prefix length.
+- `git` **appends** credential helpers, so `osxkeychain` answers first with whichever account it
+  stored last. `git-as` clears the list (`-c credential.helper=`) before adding its own.
+
+The commit's author is not any of these: it is `git config user.name` (§2), which is
+`nova-ruoxi` in this checkout. `gh` and `git-as` decide who talks to GitHub; the commit decides
+who wrote the change.
 - **Review automation:** a separate Orca automation ("nova-ai PR review") reviews the open
   pull requests. Its front door is `~/.orca/automations/nova-ai-loop/pr-review.sh`, its
   contract is `REVIEW.md` next to it, and the work list and brief come from that script —
