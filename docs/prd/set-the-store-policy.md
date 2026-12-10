@@ -89,14 +89,33 @@ configurable") has no configuration surface.
 Put both controls on the `Local store` row where the size already is: the cap
 the store trims to, shown beside the bytes it holds, and a `Keep captures`
 window with `Forever`, `7 days`, `30 days` and `90 days`. Both write through the
-existing `set_settings` command as `quota_gb` and `retention_days` (with `null`
-for Forever), which is the shape RFC-0009 §5 already fixes. Nothing below the UI
-changes: the store re-reads `retention_policy()` before every capture
-(`lib.rs:423-427`), and the trim that honours it already shipped in #32. A cap
-that is not a positive finite number is refused in the row with a reason,
-because `normalize` silently replaces it with 5 GiB on the next load
-(`settings.rs:323-324`) and a person who typed `0.5` should be told, not quietly
-given 5.
+existing `set_settings` command as `quota_gb` and `retention_days` (`null` over
+IPC for Forever, stored as absent — `retention_days` skips serialising `None`,
+`settings.rs:268-269`), which is the shape RFC-0009 §5 already fixes. Nothing
+below the UI changes: the store re-reads `retention_policy()` before every
+capture (`lib.rs:423-427`), and the trim that honours it already shipped in #32.
+
+`set_settings` (`settings.rs:464-480`, in the command list at `lib.rs:83`) saves
+the object it receives verbatim; it does not merge. Preservation of fields the
+window does not render is therefore caller-side, and the window already does it
+twice: the load path spreads the raw record before overwriting the fields it
+knows (`SettingsWindow.tsx:355`, "keep fields this window doesn't know"), and
+`setField` sends `{ ...settingsRef.current, ...patch }` (`:968-969`). Both new
+controls persist through that same full-object path.
+
+A cap that `normalize` would rewrite is refused in the row with a reason instead
+of being saved and silently replaced on the next load:
+
+```
+$ sed -n '323,325p' shell/src-tauri/src/settings.rs
+        if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
+            self.quota_gb = default_quota_gb();
+        }
+```
+
+So `0`, a negative number, `NaN` and `Infinity` are the values `normalize` turns
+into 5 GiB, and those are the ones the row refuses; a positive finite number —
+`0.5` included — is kept as typed and is not refused.
 
 | Rejected | Reason |
 | --- | --- |
@@ -115,15 +134,22 @@ given 5.
   - Serves: the ceiling that deletes captures is invisible until it deletes one.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows the cap"` → `1 passed`
 - [ ] R2 — When the person changes the cap and commits the field, the row shall
-  persist the value as `quota_gb` through `set_settings`, and a value that is
-  zero, negative, or not a number shall be refused in the row with a reason
-  while the saved cap stays unchanged.
+  persist the value as `quota_gb` through `set_settings` (sending the full
+  settings object, as `setField` does), and a value that is not a positive
+  finite number — `0`, a negative, `NaN` or `Infinity`, exactly what
+  `settings.rs:322-324` rewrites — shall be refused in the row with a reason
+  while the saved cap stays unchanged. A positive finite value including `0.5`
+  is accepted, not rounded up or replaced.
   - Serves: the only way to set the cap today is a hand edit of `settings.json`, and `normalize` would silently replace a mistaken value with 5 GiB.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the cap"` → `1 passed`
 - [ ] R3 — When the person picks a `Keep captures` window, the row shall
-  persist it as `retention_days` through `set_settings` — `null` for `Forever`,
-  and the chosen day count otherwise — and shall show the picked window after
-  the save.
+  persist it as `retention_days` through `set_settings` — `null` over IPC for
+  `Forever` (stored as the key's absence, `settings.rs:268-269`), and the chosen
+  day count otherwise — and shall show the picked window after the save. A
+  stored window outside the four choices, such as a hand-edited `14`, shall
+  render as its own day count (`14 days`) and be offered as a choice, so the
+  row neither shows a window it did not pick nor snaps the value to a listed
+  one.
   - Serves: the opt-in auto-delete window RFC-0003 §4.7 describes has no way to be opted into.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the window"` → `1 passed`
 - [ ] R4 — The PRD shall show the Privacy section after this change.
@@ -142,7 +168,10 @@ produced by the capture tool, run against the dev server.
 
 ![The Privacy section of Settings with the local store's cap and Keep captures window beside the store size and the Delete all button](docs/evidence/2026-12-11/set-the-store-policy/ui-store-policy.png)
 
-The row is `#privacy` in the Settings window (`SettingsWindow.tsx:1086`). The
+The embed points at the image the run that implements R4 captures and commits:
+a proposal PRD merges without its evidence, and R4's `test -s` gate is what
+proves the image once the control exists. The row is `#privacy` in the Settings
+window (`SettingsWindow.tsx:1086`). The
 image shows the `Local store` row with a non-default state so both controls are
 legible — a cap other than the 5 GiB default, and a finite `Keep captures`
 window — beside the size line R1 extends and the `Delete all…` button that
@@ -184,3 +213,9 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   window: `retention_days` and `quota_gb` are stored, normalised, written back
   by the window, and consumed by the store's trim, while `git grep -i -E
   'quota|retention' shell/ui/src` exits 1 — neither key is named in the UI.
+- 2026-12-11 — Review round one (nova-ruoxi, PR #107): the `0.5` example named a
+  value `normalize` keeps, so §2 and R2 now refuse exactly the four values it
+  rewrites (`0`, negative, `NaN`, `Infinity`); R3 states what a stored window
+  outside its list renders as; `set_settings` and the caller-side preservation
+  are quoted with file:line; `Forever` is `null` over IPC and absent on disk; §4
+  records that the evidence image lands with the implementing run.
