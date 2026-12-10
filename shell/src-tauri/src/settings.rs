@@ -409,6 +409,12 @@ pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), Str
 
 /// The same apply against an explicit executable and agents directory, so a
 /// test of the failure path needs neither a login nor a home directory.
+///
+/// Test-only: the shipping path is [`login_item::sync`], which resolves the
+/// executable and the agents directory itself. Without this attribute every
+/// non-test build warns that the function is never used, and a build that warns
+/// on its own crate teaches its reader to skip warnings.
+#[cfg(test)]
 fn apply_login_item_at(settings: &Settings, exe: &Path, agents_dir: &Path) -> Result<(), String> {
     login_item::sync_at(settings.launch_at_login, exe, agents_dir).map(|_| ())
 }
