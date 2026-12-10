@@ -239,16 +239,16 @@ pub fn run() {
                                             samples.len() as f64 / voice::TARGET_RATE as f64
                                         );
                                         if !samples.is_empty() {
-                                            if let Ok(dir) = std::env::var("RUOXI_S5_RECORD") {
+                                            if let Some(dir) = voice::corpus_dir() {
                                                 match voice::write_corpus_wav(&dir, &samples) {
                                                     Ok(path) => {
                                                         eprintln!(
-                                                            "ruoxi: s5 corpus wrote {}",
+                                                            "ruoxi: corpus wrote {}",
                                                             path.display()
                                                         );
                                                     }
                                                     Err(e) => eprintln!(
-                                                        "ruoxi: s5 corpus write failed: {e}"
+                                                        "ruoxi: corpus write failed: {e}"
                                                     ),
                                                 }
                                             }
