@@ -335,7 +335,6 @@ pub fn meeting_indicator() -> MeetingState {
 /// R9 — the panel's stop control, the same stop the ⌥⇧D shortcut performs. It
 /// answers the state after the stop (an idle one when nothing was recording),
 /// so the panel redraws from the shell instead of guessing.
-#[tauri::command]
 pub fn meeting_stop(now_ms: Option<u64>) -> std::result::Result<MeetingState, String> {
     let ended_ms = now_ms.unwrap_or_else(epoch_ms);
     match stop_active(ended_ms) {

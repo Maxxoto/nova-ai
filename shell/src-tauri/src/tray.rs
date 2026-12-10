@@ -31,6 +31,8 @@ pub const TRIM_ITEM_ID: &str = "last_trim";
 /// record's: [`note_trim`] rewrites `last_trim` in place, and a shared id would
 /// let a trim overwrite a live control with a report.
 pub const FORGET_ITEM_ID: &str = "forget_today";
+/// The meeting control's id: the one line that starts and stops a call.
+pub const MEETING_ITEM_ID: &str = "meeting_toggle";
 
 /// The installed last-trim item, kept so [`note_trim`] can rewrite its words
 /// without rebuilding the menu. The item's own text is the record — there is no
@@ -40,6 +42,9 @@ static LAST_TRIM_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::On
 /// The installed forget-today item, kept so [`refresh_forget_line`] can rewrite
 /// its words and its enabled state as the day fills without rebuilding the menu.
 static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+/// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
+/// call records. Rewritten in place by [`refresh_meeting_line`].
+static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 
 /// The id of the live-context row (R3 of `docs/prd/live-companion.md`). Its own
 /// id like every other record line: the tray is the surface that says whether
@@ -351,6 +356,27 @@ pub fn refresh_forget_line(app: &tauri::AppHandle) {
     });
 }
 
+/// Rewrites the meeting line from the recorder's own state: idle is a start, a
+/// recording call is a stop. Called by both routes that change it — the tray and
+/// the panel's `meeting_stop` — so the line never disagrees with the banner.
+pub fn refresh_meeting_line(app: &tauri::AppHandle) {
+    let label = if crate::meeting_recorder::is_recording() {
+        "Stop Meeting"
+    } else {
+        "Start Meeting"
+    };
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = MEETING_ITEM.get() else {
+            eprintln!("ruoxi: meeting line skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: meeting line text failed: {e}");
+        }
+    });
+}
+
 fn send_intent(
     intents: &Option<std::sync::mpsc::Sender<hotkeys::CaptureIntent>>,
     intent: hotkeys::CaptureIntent,
@@ -388,6 +414,10 @@ pub fn install(
         MenuItem::with_id(app, "show_panel", "Show Result Panel", true, None::<&str>)?;
     let capture_region =
         MenuItem::with_id(app, "capture_region", "Capture Region", true, None::<&str>)?;
+    // A meeting is started and stopped from here (R8): the same line changes
+    // its word while a call records, so there is one control, not two.
+    let meeting = MenuItem::with_id(app, MEETING_ITEM_ID, "Start Meeting", true, None::<&str>)?;
+    let _ = MEETING_ITEM.set(meeting.clone());
     let capture_window =
         MenuItem::with_id(app, "capture_window", "Capture Window", true, None::<&str>)?;
     let capture_fullscreen = MenuItem::with_id(
@@ -459,6 +489,7 @@ pub fn install(
             &capture_window,
             &capture_fullscreen,
             &last_trim,
+            &meeting,
             &forget_today,
             &live,
             &sep1,
@@ -489,6 +520,16 @@ pub fn install(
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),
+            MEETING_ITEM_ID => {
+                if crate::meeting_recorder::is_recording() {
+                    if let Err(e) = crate::meeting_capture::meeting_stop(app.clone(), None) {
+                        eprintln!("ruoxi: meeting stop failed: {e}");
+                    }
+                } else if let Err(e) = crate::meeting_capture::meeting_start(app.clone(), None) {
+                    eprintln!("ruoxi: meeting start failed: {e}");
+                }
+                refresh_meeting_line(app);
+            }
             "show_settings" => crate::settings::show(app),
             "open_timeline" => crate::timeline::show(app),
             "pause_captures" => {
