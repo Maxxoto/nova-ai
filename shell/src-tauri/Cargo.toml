@@ -40,10 +40,19 @@ core-foundation = "0.10"
 foreign-types = "0.5"
 libc = "0.2"
 objc2-av-foundation = { version = "0.3", features = ["AVCaptureDevice", "AVMediaFormat", "block2"] }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSDictionary", "NSValue"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSDictionary", "NSValue", "NSProcessInfo"] }
 block2 = "0.6"
 objc2 = { version = "0.6", features = ["exception"] }
 objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSGraphics", "NSEvent", "NSPasteboard", "NSPasteboardItem"] }
 
 [patch.crates-io]
 whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
+
+[features]
+# Compile the speech engine (whisper.cpp + parakeet, via the vendored
+# whisper-rs-sys) against Metal instead of the CPU/BLAS path. Off by default:
+# the CPU path is the shipping one, and PRD gpu-speech-backend R5/R7 decide from
+# a measurement whether `auto` may choose this build at runtime (RFC-0012 §
+# 4.2, §4.5). One feature, and `cargo build` without it still compiles the
+# CPU/BLAS engine the app has always shipped.
+metal = ["whisper-rs/metal"]
