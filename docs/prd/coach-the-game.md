@@ -93,7 +93,14 @@ focused" serves both.
   written to the capture store unless the user saves it. · evidence: docs/evidence/2026-12-10/coach-the-game/R6.md
   - Serves: an invisible watcher is a spy.
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_the_watch_drops_the_buffer` → `1 passed`
-- [ ] R7 — The PRD shall show the HUD over a watched window.
+- [ ] R7 — The PRD shall show the HUD over a watched window. (blocked: nothing paints an
+  answer HUD, and the only desktop here is the owner's live session. `AnswerMode::Hud`
+  decides the delivery (`shell/src-tauri/src/watcher.rs:107`) but no page renders it —
+  `shell/ui/src/App.tsx:259-265` knows `panel`, `onboarding`, `overlay`, `annotation`,
+  `settings` and `timeline`, and `hud` appears nowhere under `shell/ui/`; `Delivery` is read
+  only inside `watcher.rs` and its tests; `docs/DESIGN.md` carries no HUD component. The
+  image also needs a real window under the HUD, which means a composited capture of the
+  owner's screen. See `~/.orca/automations/nova-ai-loop/NEEDS-INPUT.md`, 2026-12-10.)
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/coach-the-game/ui-hud.png` → exit 0
 
@@ -110,6 +117,11 @@ requirement here touches Rust and names its own `cargo test --lib` command.
 The HUD in its two lines: the answer, and the guide it can open — over a window
 that is not Ruoxi's, with the panel minimised. Captured from the shipping app once
 R4 lands.
+
+Not yet shown: R4 landed the mode, not the paint — nothing renders an answer HUD
+(`App.tsx:259-265` has no `hud` view, `Delivery` is read only inside `watcher.rs`),
+so this image has nothing to photograph. R7 is blocked with that reason and the
+capture decision in `~/.orca/automations/nova-ai-loop/NEEDS-INPUT.md` (2026-12-10).
 
 ## 5. Out of scope
 
@@ -146,3 +158,13 @@ R4 lands.
   `Watcher::stop` that releases the capture path and drops the buffer without a
   single write to the capture store. Evidence:
   `docs/evidence/2026-12-10/coach-the-game/R6.md`.
+- 2026-12-10 — R7 blocked: the picture has nothing to show and nowhere to be taken.
+  R1–R6 built the budget, the backoff, the buffered ask, the mode, the guide and the tray;
+  R4's `AnswerMode::Hud` decides *that* an answer is painted, and nothing paints it (no
+  `hud` view in `App.tsx:259-265`, `Delivery` read only inside `watcher.rs` and its tests,
+  no HUD component in `DESIGN.md`). R5's evidence already hands that line to R7 —
+  "The HUD line that shows the URL is R7's painting" — while R7's own text asks only for the
+  image, so whether the paint is R7's scope is the owner's call, not a run's. The second
+  half is the capture: a HUD over a real window needs a composited shot of this machine's
+  desktop, which is the owner's own session. Both decisions are in `NEEDS-INPUT.md`
+  (2026-12-10); nothing was ticked on a sentence.
