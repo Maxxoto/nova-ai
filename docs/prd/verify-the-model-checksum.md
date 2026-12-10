@@ -168,7 +168,7 @@ satisfied.
 
 ## 3. Requirements
 
-- [ ] R1 — Every downloadable row in `CATALOG` and `TTS_CATALOG` shall publish
+- [x] R1 — Every downloadable row in `CATALOG` and `TTS_CATALOG` shall publish
   the sha256 the upstream repository serves for the exact file it names, and
   name that file at a pinned upstream revision rather than a mutable branch, so
   the bytes and the digest describe one artifact.
@@ -179,7 +179,7 @@ satisfied.
     checksums file, release-asset digest, or the pinned revision's blob digest
     where upstream publishes none), because the gate can prove a digest is
     well formed but not that it is the right one.
-  · evidence: docs/evidence/<YYYY-MM-DD>/verify-the-model-checksum/R1.md
+  · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R1.md
 - [ ] R2 — When a download finishes, the app shall compare the bytes it wrote
   with the row's published digest before the file becomes the model, and a
   mismatch shall leave no model file behind, remove the part file and report on
@@ -251,3 +251,9 @@ that gate already.
   to record each digest's provenance, a mutable-branch row added to the rejected
   table with the no-network-at-load row beside it, and the sections renumbered
   after the omitted Visual section.
+- 2026-12-11 — R1 ticked: `SttModel` carries `sha256`, all six rows name a pinned
+  revision (a commit sha for the three repositories, GitHub's immutable
+  release-asset id for `voices-v1.0.bin`), each digest was recomputed from the
+  bytes its URL serves, and the gate is green. `fetch_to` sends
+  `Accept: application/octet-stream` so the asset-id URL answers with the file
+  rather than the asset's JSON.
