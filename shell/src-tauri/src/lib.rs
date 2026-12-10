@@ -38,6 +38,7 @@ pub mod stt_language;
 pub mod supervisor;
 pub mod timeline;
 pub mod tts;
+pub mod tts_voice;
 pub mod voice;
 
 #[cfg(target_os = "macos")]

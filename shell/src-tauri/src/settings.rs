@@ -296,6 +296,20 @@ impl Settings {
         if !self.tts.rate.is_finite() || !(0.5..=2.0).contains(&self.tts.rate) {
             self.tts.rate = default_tts_rate();
         }
+        // R2 (kokoro-one-voice): a profile that still carries a macOS voice
+        // name (`Tingting`) would reach Kokoro as `Voice not found` on every
+        // read-aloud. There is one voice vocabulary now, so anything that is
+        // not a Kokoro id becomes the default English voice, and one line says
+        // what was replaced (RFC-0014 §5). The `engine` key beside it is
+        // dropped at deserialization by R1, so it cannot select a second engine.
+        if !self.tts.voice.is_empty() && !crate::tts_voice::is_kokoro_id(&self.tts.voice) {
+            let replaced = std::mem::take(&mut self.tts.voice);
+            self.tts.voice = crate::tts_voice::DEFAULT_VOICE.to_string();
+            eprintln!(
+                "ruoxi: tts voice {replaced} -> {} (not a kokoro voice id)",
+                self.tts.voice
+            );
+        }
         if !matches!(self.stt.backend.as_str(), "auto" | "metal" | "blas") {
             self.stt.backend = default_stt_backend();
         }
@@ -1030,6 +1044,54 @@ mod tests {
             !written.contains("\"engine\""),
             "a stored engine key must not round-trip once there is one engine: {written}"
         );
+    }
+
+    /// R2 (kokoro-one-voice): a profile written with the old `engine` key and a
+    /// macOS voice name loads as a working Kokoro profile instead of failing
+    /// every read-aloud with `Voice not found: Tingting`. The engine key is
+    /// dropped and the voice becomes the default English voice.
+    ///
+    /// The module is named `normalize` so the PRD's gate filter
+    /// (`settings::tests::normalize`) runs it beside the other normalize tests.
+    mod normalize {
+        use super::*;
+
+        #[test]
+        fn a_system_engine_and_a_macos_voice_are_migrated() {
+            let legacy = r#"{"tts":{"engine":"system","voice":"Tingting","model":"kokoro-onnx-int8","rate":1.0}}"#;
+            let mut settings: Settings = serde_json::from_str(legacy).unwrap();
+            settings.normalize();
+
+            assert_eq!(
+                settings.tts.voice, "af_heart",
+                "a macOS voice name must become the default English voice"
+            );
+            assert_eq!(settings.tts.model, "kokoro-onnx-int8");
+            assert_eq!(settings.tts.rate, 1.0);
+
+            let written = serde_json::to_string(&settings).unwrap();
+            assert!(
+                !written.contains("\"engine\""),
+                "the dropped engine key must not round-trip: {written}"
+            );
+
+            // A Kokoro id survives normalize, even one the ten-voice catalogue
+            // (R7) does not offer yet — R2 rejects the *shape*, not the set.
+            let mut kokoro = Settings::default();
+            kokoro.tts.voice = "zf_xiaoni".to_string();
+            kokoro.normalize();
+            assert_eq!(
+                kokoro.tts.voice, "zf_xiaoni",
+                "a real Kokoro id is a choice, not a macOS name"
+            );
+
+            // An empty voice already means the default at speak time, so the
+            // migration leaves a fresh profile alone.
+            let mut fresh = Settings::default();
+            fresh.tts.voice = String::new();
+            fresh.normalize();
+            assert_eq!(fresh.tts.voice, "");
+        }
     }
 
     #[test]

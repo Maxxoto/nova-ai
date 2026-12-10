@@ -67,7 +67,7 @@ pub fn speak_text(app: &tauri::AppHandle, text: &str) {
             }
         };
         let voice = if voice.is_empty() {
-            "af_heart".to_string()
+            crate::tts_voice::DEFAULT_VOICE.to_string()
         } else {
             voice
         };

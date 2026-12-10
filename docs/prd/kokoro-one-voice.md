@@ -102,7 +102,7 @@ carries requirements with gates.
   - Serves: "There are two engines, and neither was chosen."
   - Gate: `! grep -rn 'Command::new("say")' shell/src-tauri/src shell/src-tauri/examples` → no output, exit 0; `cd shell/src-tauri && cargo test --lib tts` → all pass
   - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R1.md
-- [ ] R2 — When a profile carries `tts.engine = "system"`, or a `tts.voice` that is
+- [x] R2 — When a profile carries `tts.engine = "system"`, or a `tts.voice` that is
   not a Kokoro id (a macOS voice name such as `Tingting`), loading it shall migrate
   the value instead of failing: the engine key is dropped, the voice becomes the
   language default, and one log line names what was replaced.
@@ -195,3 +195,8 @@ shipping app once R7 lands.
   gone so a stored engine key is dropped on load, and the Settings picker holds
   Kokoro voice ids only. Evidence in R1.md; the migration of an existing
   `engine`/macOS-voice profile is R2's.
+- 2026-12-11 — R2 landed: `settings::normalize` rejects a `tts.voice` that is not a
+  Kokoro id (a macOS name such as `Tingting`) and replaces it with the default
+  English voice, with one log line naming the replacement; `tts_voice::is_kokoro_id`
+  is the one place that decides the shape, and a real-but-not-yet-offered id
+  (`zf_xiaoni`) survives for R7's catalogue to narrow. Evidence in R2.md.
