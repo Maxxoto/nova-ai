@@ -339,6 +339,7 @@ export default function ResultPanel({
           onPttStop={onPttStop}
           onPttCancel={onPttCancel}
           onRetry={onRetry}
+          onRestartBrain={onRestartBrain}
         />
       </div>
       {inFlight ? (
