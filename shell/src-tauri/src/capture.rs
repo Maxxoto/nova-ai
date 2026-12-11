@@ -13,6 +13,8 @@ pub enum CaptureError {
     Cancelled,
     NoTarget,
     Unsupported,
+    /// The capture switch is on, so no bitmap was taken (RFC-0017).
+    Paused,
 }
 
 impl std::fmt::Display for CaptureError {
@@ -24,6 +26,7 @@ impl std::fmt::Display for CaptureError {
             CaptureError::Cancelled => write!(f, "capture cancelled"),
             CaptureError::NoTarget => write!(f, "no capturable target"),
             CaptureError::Unsupported => write!(f, "unsupported on this platform"),
+            CaptureError::Paused => write!(f, "{PAUSED_WORDS}"),
         }
     }
 }
@@ -39,6 +42,63 @@ impl From<xcap::XCapError> for CaptureError {
 impl From<std::io::Error> for CaptureError {
     fn from(e: std::io::Error) -> Self {
         CaptureError::Io(e)
+    }
+}
+
+/// What the app says when the capture switch refuses a gesture (RFC-0017 §3):
+/// one spelling, so the tray, the note and the tests cannot drift into three
+/// different sentences for the same state.
+pub const PAUSED_WORDS: &str = "captures are paused";
+
+/// The one gate between a gesture and a bitmap (RFC-0017 §4.2).
+///
+/// The token is zero-sized with a private field, so [`admit`] is the only place
+/// it is built and a capture route cannot be written without asking the switch.
+/// It is created at the gesture that needs it and never stored: a token held
+/// across a flip would be a capture taken under a state the person has left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admitted(());
+
+/// Why a gesture was refused. There is one reason today, and it is the switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureRefusal {
+    Paused,
+}
+
+impl CaptureRefusal {
+    /// The words the person reads, identical wherever the refusal is shown.
+    pub fn words(self) -> &'static str {
+        match self {
+            CaptureRefusal::Paused => PAUSED_WORDS,
+        }
+    }
+}
+
+impl std::fmt::Display for CaptureRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.words())
+    }
+}
+
+impl std::error::Error for CaptureRefusal {}
+
+impl From<CaptureRefusal> for CaptureError {
+    fn from(refusal: CaptureRefusal) -> Self {
+        match refusal {
+            CaptureRefusal::Paused => CaptureError::Paused,
+        }
+    }
+}
+
+/// Reads the switch now, at the gesture, never at app start: a snapshot taken
+/// once would keep capturing after the person paused, which is the defect this
+/// gate removes.
+#[must_use = "a refused gesture must not fall through to a capture"]
+pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRefusal> {
+    if settings.pause_captures {
+        Err(CaptureRefusal::Paused)
+    } else {
+        Ok(Admitted(()))
     }
 }
 
@@ -155,7 +215,7 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Captured, CaptureError, WindowMeta};
+    use super::{Admitted, Captured, CaptureError, WindowMeta};
     use crate::capture_store::Scope;
     use xcap::{Monitor, Window};
 
@@ -216,6 +276,7 @@ mod mac {
     }
 
     pub fn capture_fullscreen(
+        _admitted: &Admitted,
         preferred_display_id: Option<u32>,
     ) -> Result<Captured, CaptureError> {
         let monitor = preferred_display_id
@@ -242,7 +303,7 @@ mod mac {
         Ok(captured)
     }
 
-    pub fn capture_window(own_pid: u32) -> Result<Captured, CaptureError> {
+    pub fn capture_window(_admitted: &Admitted, own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
         let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
@@ -271,7 +332,7 @@ mod mac {
         Ok(captured)
     }
 
-    pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
+    pub fn capture_region_interactive(_admitted: &Admitted) -> Result<Captured, CaptureError> {
         use std::process::Command;
         let path = std::env::temp_dir().join(format!(
             "ruoxi-region-{}.png",
@@ -337,18 +398,19 @@ pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_fullscreen(
+    _admitted: &Admitted,
     _preferred_display_id: Option<u32>,
 ) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn capture_window(_own_pid: u32) -> Result<Captured, CaptureError> {
+pub fn capture_window(_admitted: &Admitted, _own_pid: u32) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
+pub fn capture_region_interactive(_admitted: &Admitted) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
@@ -447,9 +509,163 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_switch_admits_no_capture() {
+        let unpaused = crate::settings::Settings::default();
+        assert!(admit(&unpaused).is_ok(), "an unpaused switch admits the gesture");
+        let paused = crate::settings::Settings {
+            pause_captures: true,
+            ..Default::default()
+        };
+        assert_eq!(admit(&paused), Err(CaptureRefusal::Paused));
+        assert_eq!(CaptureRefusal::Paused.words(), PAUSED_WORDS);
+    }
+
+    /// RFC-0017 §4.2: the token is worth only the guard that keeps the next
+    /// producer asking for it. Every function that can take a bitmap must carry
+    /// `&Admitted` in its signature, and every `capture_image()` call must sit
+    /// inside such a function, so a capture route added without the gate fails
+    /// here instead of shipping. This is the test that outlives this PRD's own
+    /// author.
+    #[test]
+    fn no_producer_takes_a_bitmap_without_the_gate() {
+        struct Function<'a> {
+            name: &'a str,
+            signature: &'a str,
+            body: &'a str,
+            start: usize,
+            end: usize,
+        }
+
+        /// The name a `fn` line declares, after the visibility and modifiers.
+        fn declaration(line: &str) -> Option<&str> {
+            let mut rest = line.trim_start();
+            for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe ", "const "] {
+                if let Some(r) = rest.strip_prefix(prefix) {
+                    rest = r;
+                }
+            }
+            let rest = rest.strip_prefix("fn ")?;
+            let name = &rest[..rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len())];
+            if name.is_empty() {
+                None
+            } else {
+                Some(name)
+            }
+        }
+
+        /// Every function in `source` with the byte span of its body. Depth is
+        /// counted from the brace that opens the body and never inferred from
+        /// indentation, so `pub(crate) fn`, `async fn` and a nested declaration
+        /// are all just functions here.
+        fn functions(source: &str) -> Vec<Function<'_>> {
+            let mut out = Vec::new();
+            let mut offset = 0;
+            while offset < source.len() {
+                let line_end = source[offset..]
+                    .find('\n')
+                    .map(|i| offset + i + 1)
+                    .unwrap_or(source.len());
+                if let Some(name) = declaration(&source[offset..line_end]) {
+                    let open = offset + source[offset..].find('{').unwrap_or(0);
+                    let signature = &source[offset..open];
+                    // A `;` before the brace is a declaration, not a body.
+                    if !signature.contains(';') {
+                        let mut depth = 0usize;
+                        let mut end = None;
+                        for (i, c) in source[open..].char_indices() {
+                            match c {
+                                '{' => depth += 1,
+                                '}' => {
+                                    depth -= 1;
+                                    if depth == 0 {
+                                        end = Some(open + i + 1);
+                                        break;
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(end) = end {
+                            out.push(Function {
+                                name,
+                                signature,
+                                body: &source[open..end],
+                                start: offset,
+                                end,
+                            });
+                            offset = end;
+                            continue;
+                        }
+                    }
+                }
+                offset = line_end;
+            }
+            out
+        }
+
+        let mut producers = 0;
+        let mut grabs = 0;
+        for (file, source) in [
+            ("capture.rs", include_str!("capture.rs")),
+            ("overlay.rs", include_str!("overlay.rs")),
+        ] {
+            let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+            let spans = functions(production);
+            for function in &spans {
+                // A producer either reaches for a bitmap or is one of the
+                // `capture_*` entry points that hands one back. The name alone
+                // is not enough (`capture_region_commit` returns `()`), and the
+                // return type alone is not either (`encode_monitor_image`
+                // encodes a bitmap it was handed).
+                let takes_bitmap = function.body.contains("capture_image()")
+                    || function.body.contains("/usr/sbin/screencapture")
+                    || (function.name.starts_with("capture_")
+                        && function.signature.contains("Result<Captured"));
+                if takes_bitmap {
+                    producers += 1;
+                    assert!(
+                        function.signature.contains("Admitted"),
+                        "{file}: {} takes a bitmap without the capture gate (RFC-0017 §4.2)",
+                        function.name
+                    );
+                }
+            }
+            for (at, _) in production.match_indices("capture_image()") {
+                let line_start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                if production[line_start..at].trim_start().starts_with("//") {
+                    continue; // prose that names the call, not a call
+                }
+                grabs += 1;
+                let owner = spans
+                    .iter()
+                    .find(|f| f.start <= at && at < f.end)
+                    .unwrap_or_else(|| {
+                        panic!("{file}: a capture_image() call outside any function at byte {at}")
+                    });
+                assert!(
+                    owner.signature.contains("Admitted"),
+                    "{file}: {} captures a bitmap without the capture gate (RFC-0017 §4.2)",
+                    owner.name
+                );
+            }
+        }
+        assert!(
+            producers >= 7,
+            "the guard found every producer, not only today's ({producers} found)"
+        );
+        assert!(
+            grabs >= 3,
+            "the guard found every bitmap grab, not only today's ({grabs} found)"
+        );
+    }
+
+    #[test]
     #[ignore = "needs a real display; run explicitly to exercise the live path"]
     fn fullscreen_capture_runs() {
-        match capture_fullscreen(None) {
+        let admitted = admit(&crate::settings::Settings::default()).expect("unpaused");
+        match capture_fullscreen(&admitted, None) {
             Ok(cap) => println!("captured {}x{} png {} bytes", cap.w_px, cap.h_px, cap.png.len()),
             Err(e) => println!("capture error (expected without Screen Recording grant): {e}"),
         }

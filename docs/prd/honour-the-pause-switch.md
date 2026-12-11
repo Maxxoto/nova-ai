@@ -189,14 +189,14 @@ producers, the worker seam, the note's window rules, and the one spelling of the
 
 ## 3. Requirements
 
-- [ ] R1 — The shell shall expose one gate that reads the capture switch and returns a value
+- [x] R1 — The shell shall expose one gate that reads the capture switch and returns a value
   only an unpaused switch can produce, shall require that value from every function that takes
   a bitmap — window, fullscreen, the system region picker, and the overlay's own commit — and
   shall require it from the overlay's open as well, so a paused drag never begins; the gate
   shall be read at the gesture, never at app start, and a source-level guard shall fail the
   build's tests when a later capture producer is written without it.
   - Serves: a switch no capture path consults.
-  - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::no_producer_takes_a_bitmap_without_the_gate` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::no_producer_takes_a_bitmap_without_the_gate` → `1 passed` · evidence: docs/evidence/2026-12-11/honour-the-pause-switch/R1.md
 - [ ] R2 — While the switch is on, each of the shell's capture gestures — the three capture
   hotkeys, the three tray capture items, and a region drag — shall write no capture row, no
   PNG and no index entry, shall send no `panel:capture` event, and shall raise exactly one
@@ -287,3 +287,6 @@ tray and no child process to refuse.
   `docs/prd/honour-the-default-scope.md:286-289`: `grep -rn pause_captures shell/src-tauri/src`
   reaches only the tray glyph, the tray item and the meeting prompt, while four bitmap
   producers and the meeting recorder never ask.
+- 2026-12-11 — R1 landed: `capture::admit` returns `Admitted`, every producer and
+  `overlay::start`/`commit` require it, and the source-level guard fails a new producer that
+  does not. A paused gesture now writes nothing; the note it raises is R2's.

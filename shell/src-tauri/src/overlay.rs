@@ -10,6 +10,8 @@
 
 use std::sync::Mutex;
 
+use crate::capture::Admitted;
+
 pub const OVERLAY_LABEL: &str = "overlay";
 
 /// A selection smaller than this (logical CSS px) is treated as a stray click,
@@ -202,7 +204,7 @@ fn dim_channel(value: u8, base: f64) -> u8 {
 /// an existing overlay window. The target is stored before the window is shown
 /// so a commit racing the drag already finds it.
 #[cfg(target_os = "macos")]
-pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
+pub fn start(app: &tauri::AppHandle, _admitted: &Admitted) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
@@ -272,7 +274,7 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn start(_app: &tauri::AppHandle) -> Result<(), String> {
+pub fn start(_app: &tauri::AppHandle, _admitted: &Admitted) -> Result<(), String> {
     Err("overlay: unsupported on this platform".to_string())
 }
 
@@ -287,7 +289,12 @@ pub fn overlay_cancel(app: tauri::AppHandle) {
 
 #[tauri::command]
 pub fn start_region_capture(app: tauri::AppHandle) -> Result<(), String> {
-    start(&app)
+    // The box is opened at the gesture, so the switch is read here rather than
+    // when the window was built: a paused drag never begins (RFC-0017 §4.2).
+    match crate::capture::admit(&crate::settings::load(&app)) {
+        Ok(admitted) => start(&app, &admitted),
+        Err(refusal) => Err(refusal.words().to_string()),
+    }
 }
 
 /// Commits a drag: the overlay is hidden first, then the display is captured at
@@ -304,10 +311,22 @@ pub async fn capture_region_commit(
 ) -> Result<(), String> {
     use tauri::Manager;
 
+    // The commit is the third gesture that takes a bitmap, and it is its own IPC
+    // rather than the worker's: a switch flipped mid-drag is read here, so the
+    // frame the person is drawing over is never grabbed (RFC-0017 §4.2).
+    let admitted = match crate::capture::admit(&crate::settings::load(&app)) {
+        Ok(admitted) => admitted,
+        Err(refusal) => {
+            dismiss(&app);
+            app.state::<OverlayState>().set(None);
+            return Err(refusal.words().to_string());
+        }
+    };
+
     dismiss(&app);
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
-    let result = commit(&app, x, y, w, h);
+    let result = commit(&app, &admitted, x, y, w, h);
     app.state::<OverlayState>().set(None);
     match result {
         Ok(()) => Ok(()),
@@ -331,7 +350,14 @@ pub async fn capture_region_commit(
 }
 
 #[cfg(target_os = "macos")]
-fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+fn commit(
+    app: &tauri::AppHandle,
+    _admitted: &Admitted,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Result<(), String> {
     use tauri::Manager;
 
     let target = app

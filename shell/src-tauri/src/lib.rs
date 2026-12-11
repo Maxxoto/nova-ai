@@ -438,16 +438,27 @@ fn capture_worker(
         // trims through the policy it holds.
         let current = settings::load(&handle);
         store.set_policy(current.retention_policy());
+        // RFC-0017: the switch is read here, at the gesture, and a refusal ends
+        // this intent before any bitmap exists — no row, no PNG, no index entry.
+        let admitted = match capture::admit(&current) {
+            Ok(admitted) => admitted,
+            Err(refusal) => {
+                eprintln!("ruoxi: capture refused — {}", refusal.words());
+                continue;
+            }
+        };
         let result = match intent {
             hotkeys::CaptureIntent::Fullscreen => {
-                capture::capture_fullscreen(current.fullscreen_display_id)
+                capture::capture_fullscreen(&admitted, current.fullscreen_display_id)
             }
-            hotkeys::CaptureIntent::Window => capture::capture_window(std::process::id()),
-            hotkeys::CaptureIntent::Region => match overlay::start(&handle) {
+            hotkeys::CaptureIntent::Window => {
+                capture::capture_window(&admitted, std::process::id())
+            }
+            hotkeys::CaptureIntent::Region => match overlay::start(&handle, &admitted) {
                 Ok(()) => continue,
                 Err(e) => {
                     eprintln!("ruoxi: overlay start failed, using system picker: {e}");
-                    capture::capture_region_interactive()
+                    capture::capture_region_interactive(&admitted)
                 }
             },
         };
@@ -574,21 +585,37 @@ fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::Capture
 fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedAsk {
     use tauri::Emitter;
     let current = settings::load(handle);
-    // The two capture hotkeys' own calls, chosen by the plan.
-    let source = |scope: capture_store::Scope| match scope {
-        capture_store::Scope::Fullscreen => {
-            capture::capture_fullscreen(current.fullscreen_display_id)
+    // RFC-0017: the switch gates the picture, not the question. A paused ask is
+    // still sent; it carries no capture because no store is offered to the plan,
+    // and the source below therefore never runs. The gate is read here, at the
+    // ask's own gesture, not at app start.
+    let admitted = match capture::admit(&current) {
+        Ok(admitted) => Some(admitted),
+        Err(refusal) => {
+            eprintln!("ruoxi: unboxed ask capture skipped — {}", refusal.words());
+            None
         }
-        // The planner names these two; anything else is the window grab the
-        // capture worker would make.
-        _ => capture::capture_window(std::process::id()),
     };
-    let asked = ask::voiced_ask(
-        &current,
-        transcript,
-        &source,
-        unboxed_ask_store(handle).as_ref(),
-    );
+    // The two capture hotkeys' own calls, chosen by the plan.
+    let source = |scope: capture_store::Scope| match &admitted {
+        Some(admitted) => match scope {
+            capture_store::Scope::Fullscreen => {
+                capture::capture_fullscreen(admitted, current.fullscreen_display_id)
+            }
+            // The planner names these two; anything else is the window grab the
+            // capture worker would make.
+            _ => capture::capture_window(admitted, std::process::id()),
+        },
+        // Unreachable while no store is passed below; a refusal rather than a
+        // grab anyway, so a later route cannot reach a bitmap through here.
+        None => Err(capture::CaptureError::Paused),
+    };
+    let store = if admitted.is_some() {
+        unboxed_ask_store(handle)
+    } else {
+        None
+    };
+    let asked = ask::voiced_ask(&current, transcript, &source, store.as_ref());
     if let Some(record) = &asked.capture {
         // `emit_capture` would re-open the mic (`begin_ask_auto`); this ask
         // already has its recording, so only the row.
