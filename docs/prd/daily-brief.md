@@ -12,7 +12,7 @@ depends: []
 # Say the day's brief on the first tray click
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2–R7 open
+- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2 implemented; R3–R7 open
 - **Refs:** `docs/ruoxi_prd.md:99` (F-12, "Daily brief on tray click — Ambient
   value, zero prompting") · `docs/ruoxi_prd.md:153-158` (J6: "a one-line summary
   when I click the tray … so that I re-orient instantly") · `docs/DESIGN.md:275`
@@ -117,12 +117,13 @@ key and the egress decision stay where every other call keeps them.
     shape, and a new user's first day is the thin case.
   - Gate: `cd shell/src-tauri && cargo test --lib card_keeps_the_designed_shape` → `1 passed`
 
-- [ ] R2 — When the brief is opened a second time on the same local day, the
+- [x] R2 — When the brief is opened a second time on the same local day, the
       card shall come from that day's cache with no `session.brief` request; on
       the first open of a new local day it shall be generated again.
   - Serves: `RFC-0006:143-145`'s "cached; generated at most once per day", so a
     gesture never costs a second model call.
   - Gate: `cd shell/src-tauri && cargo test --lib cache_is_per_local_day` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-11/daily-brief/R2.md`
 
 - [ ] R3 — While offline mode is on, or the brain is not online, opening the
       brief shall neither request a card nor cache the day: the tray item shall
@@ -214,3 +215,9 @@ corrects the comment in the same change.
   `DEFAULT_GREETING`/`QUIET_DAY` fallbacks are pinned by the test, and the
   quiet line reports on yesterday. Evidence: same file, review follow-up.
 - 2026-12-10 — status set to `In progress`: R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86), the rest open.
+- 2026-12-11 — R2 implemented: `brief::BriefCache` keys one card per local day
+  under `<memory root>/brief/`, `card_for_day` reads that day's card instead of
+  sending a second `session.brief`, and a failed generate caches nothing so the
+  day is not spent. The cache is not wired to a tray click yet — R6 adds the
+  item and R4 the sidecar method. Evidence:
+  `docs/evidence/2026-12-11/daily-brief/R2.md`.

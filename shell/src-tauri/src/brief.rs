@@ -10,6 +10,8 @@
 //! of the three fields is reduced to one line, and a highlight with nothing
 //! readable in it is not drawn at all.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
 
 /// The most memory highlights the design gives the card (`DESIGN.md:513`).
@@ -79,6 +81,91 @@ fn one_line(raw: &str) -> Option<String> {
         .map(str::to_string)
 }
 
+/// One day's card on disk, keyed by the local calendar day it belongs to.
+///
+/// `RFC-0006:143-145` caches the brief "generated at most once per day": a
+/// tray click is a gesture, not a billing event, so a second open on the same
+/// day must not reach the model again. The key is the day the person lives in,
+/// not the UTC date — the card is about "yesterday" as they count it, and a
+/// UTC key would hand them a new card at 07:00 in Jakarta.
+///
+/// The root is the memory directory (`app_data/memory`), so the card is kept
+/// with the material it was built from and a day's file is one `rm` away.
+pub struct BriefCache {
+    dir: PathBuf,
+}
+
+impl BriefCache {
+    /// A cache under `<memory root>/brief/`; an existing root is not required,
+    /// because the first day's write creates it.
+    pub fn at(memory_root: &Path) -> Self {
+        Self {
+            dir: memory_root.join("brief"),
+        }
+    }
+
+    /// The card stored for `day`, if that day has one that reads back as a
+    /// card. A missing or corrupt file is a miss, never an error: a cache that
+    /// cannot answer is the same as no cache, and the open should generate.
+    pub fn cached(&self, day: &str) -> Option<BriefCard> {
+        let raw = std::fs::read_to_string(self.day_path(day)?).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Stores `day`'s card, replacing the file an earlier pass left. The day
+    /// is validated before it becomes a path, so a caller cannot name a file
+    /// outside the cache directory.
+    pub fn remember(&self, day: &str, card: &BriefCard) -> Result<(), String> {
+        let path = self
+            .day_path(day)
+            .ok_or_else(|| format!("not a calendar day: {day}"))?;
+        std::fs::create_dir_all(&self.dir).map_err(|e| format!("brief cache dir: {e}"))?;
+        let body = serde_json::to_string(card).map_err(|e| format!("brief cache: {e}"))?;
+        std::fs::write(path, body).map_err(|e| format!("brief cache write: {e}"))
+    }
+
+    fn day_path(&self, day: &str) -> Option<PathBuf> {
+        let shaped = day.len() == 10
+            && day.bytes().enumerate().all(|(index, byte)| match index {
+                4 | 7 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            });
+        shaped.then(|| self.dir.join(format!("{day}.json")))
+    }
+}
+
+/// The card for `day`: the cached one when that day has it, otherwise the one
+/// `generate` makes — the `session.brief` request — stored for the rest of the
+/// day so no later open sends a second.
+///
+/// A failed `generate` propagates and caches nothing, so an attempt that could
+/// not run does not spend the day (R3). A cache write that fails is reported
+/// but does not deny the card that was just made: the user still gets what
+/// they clicked for, and the next open generates again rather than showing an
+/// error where a card belongs.
+pub fn card_for_day<F>(cache: &BriefCache, day: &str, generate: F) -> Result<BriefCard, String>
+where
+    F: FnOnce() -> Result<BriefCard, String>,
+{
+    if let Some(card) = cache.cached(day) {
+        return Ok(card);
+    }
+    let card = generate()?;
+    if let Err(error) = cache.remember(day, &card) {
+        eprintln!("ruoxi: brief not cached: {error}");
+    }
+    Ok(card)
+}
+
+/// The local calendar day one instant falls in, as `YYYY-MM-DD`.
+///
+/// The offset is an argument for the same reason `capture_store::local_day`
+/// takes one: a test and the caller cannot disagree about what "today" means.
+/// The shell reads it once from the clock (`local_utc_offset_secs`).
+pub fn local_day_name(ts_ms: u64, offset_secs: i64) -> String {
+    crate::capture_store::local_day(ts_ms, offset_secs).day
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,6 +175,26 @@ mod tests {
             id: id.to_string(),
             text: format!("memory {id}"),
         }
+    }
+
+    fn card(line: &str) -> BriefCard {
+        BriefCard::from_answer("Morning.", line, Vec::new())
+    }
+
+    /// Opens the brief at `ts_ms`: the day comes from the local clock, and
+    /// `generate` is the only place a card is made, so `calls` counts the
+    /// `session.brief` requests the open would have sent.
+    fn open(
+        cache: &BriefCache,
+        ts_ms: u64,
+        offset_secs: i64,
+        calls: &mut usize,
+    ) -> Result<BriefCard, String> {
+        let day = local_day_name(ts_ms, offset_secs);
+        card_for_day(cache, &day, || {
+            *calls += 1;
+            Ok(card(&format!("day {}", *calls)))
+        })
     }
 
     #[test]
@@ -152,5 +259,64 @@ mod tests {
             wrapped.highlights[0].text, "wrote brief.rs",
             "a highlight is one line: {wrapped:?}"
         );
+    }
+
+    #[test]
+    fn cache_is_per_local_day() {
+        // Seven hours east of UTC (Jakarta): the local day the user sees is
+        // not the UTC day a naive key would use, so the boundary is testable.
+        const OFFSET: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = BriefCache::at(dir.path());
+        let mut calls = 0usize;
+
+        // First open of 2026-12-11 local (23:30 in Jakarta).
+        let first = open(&cache, 1_797_006_600_000, OFFSET, &mut calls).expect("first open");
+        assert_eq!(calls, 1, "the first open of a day generates");
+        assert_eq!(first.line, "day 1");
+        assert!(
+            dir.path().join("brief/2026-12-11.json").is_file(),
+            "the day's card is stored under the local day"
+        );
+
+        // Second open, fifteen minutes later on the same local day.
+        let again = open(&cache, 1_797_007_500_000, OFFSET, &mut calls).expect("second open");
+        assert_eq!(calls, 1, "a second open of the same day sends no request");
+        assert_eq!(again, first, "the cached card is the one the user saw");
+
+        // 00:15 local on 2026-12-12 — a new local day inside the same UTC day.
+        let new_day = open(&cache, 1_797_009_300_000, OFFSET, &mut calls).expect("new day");
+        assert_eq!(calls, 2, "the first open of a new local day generates again");
+        assert_eq!(new_day.line, "day 2");
+
+        // 07:30 local on 2026-12-12 — the UTC day has rolled over, the local
+        // one has not, so this is still the cached card.
+        let after_utc_midnight =
+            open(&cache, 1_797_035_400_000, OFFSET, &mut calls).expect("same local day");
+        assert_eq!(calls, 2, "a UTC day change does not spend a new card");
+        assert_eq!(after_utc_midnight, new_day);
+
+        // 00:15 local on 2026-12-13 — the local day rolls into a third card.
+        let third = open(&cache, 1_797_095_700_000, OFFSET, &mut calls).expect("third day");
+        assert_eq!(calls, 3);
+        assert_eq!(third.line, "day 3");
+
+        // A request that fails caches nothing, so the day is not spent: the
+        // next open on that day generates instead of reading a hole.
+        let failed_day = local_day_name(1_796_904_000_000, OFFSET);
+        assert_eq!(
+            card_for_day(&cache, &failed_day, || Err("brain offline".to_string())),
+            Err("brain offline".to_string())
+        );
+        assert_eq!(cache.cached(&failed_day), None, "a failed open stores nothing");
+        let recovered = open(&cache, 1_796_904_000_000, OFFSET, &mut calls).expect("retry");
+        assert_eq!(calls, 4, "the next open on the same day tries again");
+        assert_eq!(recovered.line, "day 4");
+
+        // A cache file that is not a card is a miss, not a crash.
+        std::fs::create_dir_all(dir.path().join("brief")).expect("cache dir");
+        std::fs::write(dir.path().join("brief/2026-12-09.json"), "not a card")
+            .expect("corrupt cache");
+        assert_eq!(cache.cached("2026-12-09"), None);
     }
 }
