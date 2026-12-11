@@ -46,6 +46,11 @@
  *             (`docs/prd/honour-the-default-scope.md`, R6). The row is the
  *             shipping `ContextRow`; the scope comes from the panel's dev-QA
  *             `?scope=` query, because a browser has no screen to capture.
+ *   viewer → ui-viewer.png — the capture viewer open on a region capture at
+ *             fit, then at 4× (`docs/prd/zoom-a-capture.md`, R6). The browser
+ *             has no capture store, so the group seeds one row and its stored
+ *             frame through the same invoke boundary the viewer's test stubs;
+ *             the viewer and its zoom are the shipping `CaptureViewer`.
  *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
  *             `Keep captures` window both off their defaults, so the two
  *             controls are legible beside the store's size and the `Delete
@@ -401,6 +406,110 @@ async function openModels(browser, { baseUrl, language, selected, colorScheme, e
   } finally {
     await page.close();
   }
+}
+
+/* ── the capture viewer ──
+   In the app the shell answers `timeline_list` with the store's rows and
+   `capture_original` with the stored file's bytes; in the browser there is no
+   capture store, so this group seeds one frame through the same
+   `__TAURI_INTERNALS__.invoke` boundary the viewer's own test stubs
+   (`shell/ui/tests/zoom.spec.ts`). The frame is a whole 2560 × 1080 display
+   with one region marked — the way `region_marked_png` bakes the mark into the
+   stored bytes — and the viewer, its fit and its zoom are the shipping
+   `CaptureViewer` (`docs/prd/zoom-a-capture.md`, R6). */
+const VIEWER_SIZE = { width: 1180, height: 780 };
+/** Fixed clock, so the metadata line never depends on the day the capture runs. */
+const VIEWER_ANCHOR = Date.UTC(2026, 11, 7, 15, 30, 0);
+const VIEWER_ROW = {
+  capture_id: "cap-zoom-viewer",
+  ts_ms: VIEWER_ANCHOR,
+  scope: "region",
+  app: "Preview",
+  window_title: "Oxidative phosphorylation",
+  w_px: 2560,
+  h_px: 1080,
+  scale: 2,
+  bytes: 555_000,
+};
+/** The selection the store marked on this frame, in the frame's own pixels. */
+const VIEWER_SELECTION = { x: 943, y: 108, w: 1034, h: 672 };
+
+/** The stored frame: the whole display with one region marked, so the viewer
+ *  shows the mark that is in the pixels instead of drawing a second rectangle. */
+function viewerFrame() {
+  const { w, h } = VIEWER_ROW;
+  const mark = VIEWER_SELECTION;
+  /* Rows of a document, drawn as text lines: a 2560 × 1080 screen is mostly
+     prose, and the lines are what a reader zooms in to check. */
+  const body = Array.from({ length: 11 }, (_, index) => {
+    const y = 188 + index * 76;
+    const width = 560 + ((index * 137) % 720);
+    return `<rect x="460" y="${y}" width="${width}" height="20" rx="10" fill="#2b3038" opacity="0.8"/>`;
+  }).join("");
+  const gutter = Array.from({ length: 11 }, (_, index) => {
+    const y = 188 + index * 76;
+    return `<rect x="392" y="${y}" width="34" height="20" rx="10" fill="#8d9199"/>`;
+  }).join("");
+  const sidebar = Array.from({ length: 7 }, (_, index) => {
+    const y = 210 + index * 52;
+    const width = 160 + ((index * 71) % 150);
+    return `<rect x="56" y="${y}" width="${width}" height="16" rx="8" fill="#6f747d" opacity="0.7"/>`;
+  }).join("");
+  const crumbs = Array.from({ length: 4 }, (_, index) =>
+    `<rect x="${460 + index * 150}" y="96" width="${96 + ((index * 23) % 40)}" height="14" rx="7" fill="#9aa0a8"/>`,
+  ).join("");
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+    `<rect width="${w}" height="${h}" fill="#f5f3ee"/>` +
+    `<rect width="420" height="${h}" fill="#eae7e0"/>` +
+    `<rect width="${w}" height="64" fill="#fbfaf7"/>` +
+    `<rect x="0" y="63" width="${w}" height="2" fill="#dcd8cf"/>` +
+    `<rect x="40" y="24" width="120" height="18" rx="9" fill="#3c424c"/>` +
+    crumbs +
+    sidebar +
+    `<rect x="460" y="148" width="980" height="28" rx="14" fill="#1f242b"/>` +
+    gutter +
+    body +
+    `<rect x="460" y="952" width="1240" height="16" rx="8" fill="#8d9199"/>` +
+    `<rect x="460" y="988" width="860" height="16" rx="8" fill="#8d9199"/>` +
+    /* Outside the selection the stored mark dims the frame… */
+    `<rect width="${mark.x}" height="${h}" fill="#000" opacity="0.32"/>` +
+    `<rect x="${mark.x + mark.w}" width="${w - mark.x - mark.w}" height="${h}" fill="#000" opacity="0.32"/>` +
+    `<rect x="${mark.x}" width="${mark.w}" height="${mark.y}" fill="#000" opacity="0.32"/>` +
+    `<rect x="${mark.x}" y="${mark.y + mark.h}" width="${mark.w}" height="${h - mark.y - mark.h}" fill="#000" opacity="0.32"/>` +
+    /* …and outlines it, so the region is what the model was handed. */
+    `<rect x="${mark.x}" y="${mark.y}" width="${mark.w}" height="${mark.h}" fill="none" stroke="#3b82f6" stroke-width="6"/>` +
+    `</svg>`;
+  const png = new Resvg(svg, { fitTo: { mode: "original" } }).render().asPng();
+  return `data:image/png;base64,${base64(png)}`;
+}
+
+/** The Timeline with one stored row, and the viewer it opens. */
+async function openViewer(browser, { baseUrl, row, frame }) {
+  const page = await browser.newPage({
+    viewport: VIEWER_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ seededRow, seededFrame }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "timeline_list") return [seededRow];
+          if (cmd === "capture_original") return seededFrame;
+          return null;
+        },
+        transformCallback: () => 1,
+      };
+    },
+    { seededRow: row, seededFrame: frame },
+  );
+  const response = await page.goto(url(baseUrl, { view: "timeline" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  return page;
 }
 
 /** Settings → Voice and answers with the saved `answer_length`, in the theme the
@@ -782,6 +891,38 @@ const GROUPS = {
     });
 
     return [{ name: "ui-store-policy.png", png: compose({ top: [privacy] }) }];
+  },
+
+  /** The viewer open on a region capture, fitted to the window and then at 4×
+   *  (`docs/prd/zoom-a-capture.md`, R6). The frame is seeded through the invoke
+   *  boundary because a browser has no capture store; the viewer, its fit and
+   *  its zoom are the shipping `CaptureViewer`. */
+  async viewer(browser, baseUrl) {
+    const page = await openViewer(browser, { baseUrl, row: VIEWER_ROW, frame: viewerFrame() });
+    try {
+      const card = page.locator(`[data-capture-id="${VIEWER_ROW.capture_id}"]`).first();
+      await card.waitFor({ state: "visible", timeout: 15_000 });
+      await card.click();
+
+      const dialog = page.getByRole("dialog", { name: VIEWER_ROW.window_title });
+      await dialog.waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[aria-label="Zoom 1 of 8"]').waitFor({ state: "visible", timeout: 15_000 });
+      /* The frame is decoded and fitted a beat after the dialog paints. */
+      await page.waitForTimeout(400);
+      const fitted = await dialog.screenshot();
+
+      /* Fit (1×) → 2× → 4×, the scale the PRD's image names. */
+      const modifier = process.platform === "darwin" ? "Meta" : "Control";
+      await page.keyboard.press(`${modifier}+=`);
+      await page.keyboard.press(`${modifier}+=`);
+      await page.locator('[aria-label="Zoom 4 of 8"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+      const zoomed = await dialog.screenshot();
+
+      return [{ name: "ui-viewer.png", png: compose({ top: [fitted], bottom: zoomed }) }];
+    } finally {
+      await page.close();
+    }
   },
 };
 

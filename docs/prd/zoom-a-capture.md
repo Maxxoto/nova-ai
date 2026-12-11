@@ -12,7 +12,7 @@ depends: []
 # Zoom a capture
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2–R4 landed on `feat/zoom-a-capture`; R5–R6 open
+- **Status:** Complete — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2–R6 landed on `feat/zoom-a-capture`
 - **Refs:** `shell/ui/src/components/timeline/TimelineView.tsx:317` (`thumbTargets` —
   the newest 12 cards get a **480 px thumbnail**, and that is the largest image
   the window ever shows) · `:306-313` (a row is a card, not a control: the only
@@ -95,8 +95,8 @@ new command for the stored file unchanged, which is the same bytes on disk that
   - Serves: a destructive action reachable from a new surface without the guard
     the old one had.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "delete from the viewer runs the same confirm"` → `1 passed`
-- [ ] R6 — The PRD shall show the viewer open on a region capture, at fit and at
-  4×.
+- [x] R6 — The PRD shall show the viewer open on a region capture, at fit and at
+  4×. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R6.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/zoom-a-capture/ui-viewer.png` → exit 0
 
@@ -134,6 +134,9 @@ Captured from the shipping UI once R1 and R2 land.
 - 2026-12-10 — R1 landed: `capture_original` serves the stored file byte for
   byte and refuses a record whose path leaves the store.
 - 2026-12-10 — status set to `In progress`: R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72), the rest open.
+- 2026-12-11 — R6 landed: `capture-design-screens.mjs` gained a `viewer` group
+  and the PRD's image shows the viewer at fit and at 4× on a marked region
+  capture. Every requirement is checked.
 - 2026-12-11 — R5 landed: the Timeline's type-DELETE dialog became one shared component,
   the viewer deletes the frame it shows through it, and a new `capture_delete` removes one
   capture (image, sidecar, index row, cached thumbnails) and sweeps the memory refs that
