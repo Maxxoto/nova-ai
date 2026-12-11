@@ -1484,15 +1484,27 @@ mod tests {
         // The tests below write files of their own; only the module's own body
         // is the profile writer.
         let production = &source[..source.find("#[cfg(test)]").expect("a tests module")];
+
+        /// The offset of the one declaration of a top-level `fn`, found only
+        /// after refusing to guess between two matches: `find` answers with the
+        /// first occurrence, so a prose comment that spells the signature out
+        /// could otherwise stand in for the declaration (PR #126 review, finding 2).
+        fn declared_once(production: &str, decl: &str) -> usize {
+            assert_eq!(
+                production.matches(decl).count(),
+                1,
+                "{decl} is declared exactly once in the production region"
+            );
+            production.find(decl).expect("the declaration exists")
+        }
+
         assert_eq!(
             production.matches("fs::write(").count(),
             1,
             "one write path, under the profile lock"
         );
-        let write_path = source
-            .find("fn write_path(")
-            .expect("write_path is the write half of the seam");
-        let body = &source[write_path..];
+        let write_path = declared_once(production, "fn write_path(");
+        let body = &production[write_path..];
         let body = &body[..body.find("\n}\n").expect("write_path closes")];
         assert!(
             body.contains("fs::write("),
@@ -1510,7 +1522,7 @@ mod tests {
             "fn update_path<T>(",
             "fn write_path(",
         ] {
-            let at = production.find(helper).expect("the seam helper exists");
+            let at = declared_once(production, helper);
             let start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
             let end = production[at..]
                 .find('\n')
@@ -1522,10 +1534,43 @@ mod tests {
                 "{helper} stays module-private, so no other module holds the profile path"
             );
         }
-        assert!(
-            production.contains("pub fn update<T>("),
-            "update is the public write entry, and the only one"
-        );
+        declared_once(production, "pub fn update<T>(");
+        // PR #126 review, finding 1: privacy alone does not keep the lock on the
+        // write. Both halves of the seam are private, but a `pub fn` added to
+        // this same module could call `write_path` directly and skip the lock in
+        // `update_path`, and every assertion above would still pass. Pin the
+        // reach instead: each half is called from the function that takes the
+        // lock, and from nowhere else.
+        for (helper, owner) in [
+            ("write_path(", "fn update_path<T>("),
+            ("update_path(", "pub fn update<T>("),
+        ] {
+            declared_once(production, owner);
+            let mut calls = 0;
+            for (at, _) in production.match_indices(helper) {
+                if production[..at].trim_end().ends_with("fn") {
+                    continue; // the declaration, not a call
+                }
+                calls += 1;
+                let before = &production[..at];
+                let owner_at = before
+                    .rfind("\nfn ")
+                    .into_iter()
+                    .chain(before.rfind("\npub fn "))
+                    .max()
+                    .expect("the call sits inside a function");
+                let line = &production[owner_at + 1..];
+                let line = &line[..line.find('\n').unwrap_or(line.len())];
+                assert_eq!(
+                    line, owner,
+                    "{helper} is called only from {owner}, which holds the profile lock"
+                );
+            }
+            assert!(
+                calls > 0,
+                "{owner} still calls {helper}, so this pin can fail"
+            );
+        }
         for (module, text) in [
             ("tts.rs", include_str!("tts.rs")),
             ("llm.rs", include_str!("llm.rs")),
