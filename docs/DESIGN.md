@@ -71,7 +71,7 @@ colors:
 
 typography:
   font-ui: "Inter — UI chrome: answers, settings, timeline, buttons. 400/500/600."
-  font-companion: "Nunito — Ruoxi's voice: state labels, greetings, daily brief, onboarding why-lines. 600/700."
+  font-companion: "Nunito — Ruoxi's voice: state labels, greetings, onboarding why-lines. 600/700."
   font-mono: "JetBrains Mono — capture ids, citations, timestamps, hotkey kbd. 400/500."
   display:
     fontSize: 28px
@@ -92,7 +92,7 @@ typography:
     fontWeight: 600
     fontFamily: "{typography.font-companion}"
     lineHeight: 1.35
-    use: "Panel state labels, daily brief, greeting lines, why-lines"
+    use: "Panel state labels, greeting lines, why-lines"
   body:
     fontSize: 14px
     fontWeight: 400
@@ -128,7 +128,7 @@ rounded:
   sm: 6px      # inputs, chips, small buttons
   md: 10px     # default --radius: buttons, cards, menu items
   lg: 14px     # panel shell, modals
-  xl: 18px     # onboarding cards, settings windows, daily-brief card
+  xl: 18px     # onboarding cards, settings windows
   pill: 9999px # ptt-pill, waveform pill, cloud-indicator chip, orb
   sharp: 2px   # capture selection rectangle ONLY — precision against softness
 
@@ -146,7 +146,7 @@ motion:
   duration-instant: 80ms    # presses, toggles
   duration-fast: 120ms      # Esc dismiss, panel hide (AC-06 — must feel instant)
   duration-standard: 200ms  # panel show, state changes, save morph
-  duration-slow: 320ms      # overlay dim in, brief card entrance
+  duration-slow: 320ms      # overlay dim in, panel card entrance
   duration-deliberate: 480ms # onboarding transitions
   ease-standard: "cubic-bezier(0.4, 0, 0.2, 1)"
   ease-out: "cubic-bezier(0.2, 0.8, 0.3, 1)"
@@ -245,12 +245,6 @@ components:
       rounded: "{rounded.sm}"
       padding: "2px 6px"
       hover: "screenshot thumbnail popover 160px, rounded {rounded.md}, shadow e2"
-  daily-brief:
-    backgroundColor: "{colors.surface}"
-    rounded: "{rounded.xl}"
-    shadow: "e3 — same as panel: 0 8px 32px rgba(15, 23, 38, 0.18), 0 2px 8px rgba(15, 23, 38, 0.08)"
-    greeting: "{typography.companion} — may end with a kaomoji (see Do's)"
-    brief: "{typography.body} one line + up to 3 memory highlights"
   onboarding-card:
     backgroundColor: "{colors.surface}"
     rounded: "{rounded.xl}"
@@ -272,7 +266,6 @@ components:
   tray-menu:
     type: native OS menu
     items:
-      - "daily brief (F-12 — opens brief card)"
       - "pause captures — checkbox, pauses ALL capture; when ON the tray icon swaps to its paused variant (F-13 off-switch, RFC-0009 §4.5)"
       - "offline mode — checkbox, the kill-switch control; instant effect, no restart (F-09, RFC-0009 §4.1)"
       - "open settings · open timeline · check for updates (disabled while offline)"
@@ -379,7 +372,7 @@ pairs color with icon and label; if you can't name the icon, the color is wrong.
 |---|---|---|---|
 | `{typography.display}` | Inter | 28/700 | Onboarding headline only — one per flow |
 | `{typography.title}` | Inter | 17/600 | Section + modal titles |
-| `{typography.companion}` | Nunito | 15/600 (13px variant in panel header) | Her voice: state labels, brief, why-lines |
+| `{typography.companion}` | Nunito | 15/600 (13px variant in panel header) | Her voice: state labels, why-lines |
 | `{typography.body}` | Inter | 14/400 | Default — answers, settings, timeline |
 | `{typography.body-strong}` | Inter | 14/600 | Labels, buttons, emphasis |
 | `{typography.body-sm}` | Inter | 13/400 | Dense lists, transcript preview |
@@ -388,7 +381,7 @@ pairs color with icon and label; if you can't name the icon, the color is wrong.
 
 **The three-voice rule.** Inter is the *machine* voice (everything functional).
 Nunito is *her* voice (only where Ruoxi herself speaks: greetings, state labels,
-onboarding why-lines, daily brief). JetBrains Mono is the *archive* voice (anything
+onboarding why-lines). JetBrains Mono is the *archive* voice (anything
 that references stored captures or time). If a string could be spoken aloud *by her*,
 it's Nunito; otherwise it isn't. Never use Nunito for buttons, settings, or answers.
 
@@ -407,7 +400,7 @@ internal scroll below; positioned near the capture region or cursor, then clampe
 ≥ `{spacing.clamp}` from every screen edge (RFC-0002 §4.4). It may overlap the
 user's work; it must never cover the selection the user just made.
 
-**Floating-surface hierarchy:** ptt-pill < daily-brief < panel < capture-overlay.
+**Floating-surface hierarchy:** ptt-pill < panel < capture-overlay.
 Only one floating surface owns the screen at a time; a new capture dismisses the panel.
 
 **Settings & timeline windows:** centered, 720px max width, `{spacing.xxl}` padding,
@@ -419,8 +412,8 @@ light chrome — these are ordinary windows, not overlays; they may take focus.
 |---|---|---|
 | e1 | `0 1px 2px rgba(15,23,38,.06)` | Cards, rows at rest |
 | e2 | `0 4px 12px rgba(15,23,38,.10)` | Popovers, citation thumbnails, menus |
-| e3 | `0 8px 32px rgba(15,23,38,.18), 0 2px 8px rgba(15,23,38,.08)` | **The signature.** Panel, ptt-pill, daily-brief |
-| vibrancy | `backdrop-filter: blur(24px) saturate(140%)`, surface at 78% opacity | Panel + brief on macOS/WebView2; fallback = 97% opacity, no blur |
+| e3 | `0 8px 32px rgba(15,23,38,.18), 0 2px 8px rgba(15,23,38,.08)` | **The signature.** Panel, ptt-pill |
+| vibrancy | `backdrop-filter: blur(24px) saturate(140%)`, surface at 78% opacity | Panel on macOS/WebView2; fallback = 97% opacity, no blur |
 
 Depth is reserved for things that float over the user's work. In-window content is
 flat: cards separate with `{colors.border}` hairlines and surface tints, not shadows.
@@ -434,7 +427,7 @@ its depth. Cool-tinted shadow rgba only; never neutral black, never blue-tinted.
 | `{rounded.sm}` | 6px | Inputs, chips, citation chips, dimension chip |
 | `{rounded.md}` | 10px | Buttons, menu items, small cards (shadcn `--radius`) |
 | `{rounded.lg}` | 14px | **Panel shell**, modals |
-| `{rounded.xl}` | 18px | Onboarding + brief cards, settings window |
+| `{rounded.xl}` | 18px | Onboarding cards, settings window |
 | `{rounded.pill}` | 9999px | ptt-pill, cloud-indicator chip, orbs |
 | `{rounded.sharp}` | 2px | **Capture selection only** |
 
@@ -511,11 +504,9 @@ from its icon, its colour and its word.
 - **`cloud-indicator`** (F-09, AC-09) — the trust chip. Same component in panel header
   and tray menu; states per front matter; label always in words.
 - **`tool-step-indicator`** (AC-11) — 3 fixed segments; abort via `Esc` is always live.
-- **`daily-brief`** (F-12, J6) — one Nunito greeting line + one-line brief + ≤3 memory
-  highlights; kaomoji permitted here and in the onboarding finale, nowhere else.
 - **`onboarding-card`** (J8, AC-12) — the why-line ritual: permission name (Inter 600),
   why (Nunito 15), then the OS prompt. Ends with the guided first capture — the
-  "it works!" moment gets the only kaomoji besides the brief.
+  "it works!" moment gets the only kaomoji in the product.
 - **`timeline-view`** (F-08) — capture grid with mono timestamps, search, day groups;
   delete-all uses typed confirmation (RFC-0009 §4.7).
 - **Banners** — `banner-error` / `banner-degraded`: inline, tinted, always with an
@@ -531,7 +522,7 @@ from its icon, its colour and its word.
 - Keep `{rounded.sharp}` for the capture rectangle only — it's the precision accent.
 - Make `Esc` work in 120ms on every floating surface, with zero side effects.
 - Honor `prefers-reduced-motion`, `focus-visible` (2px `{colors.primary}` ring, offset 2), WCAG AA.
-- Use a kaomoji at most twice in the product: daily-brief greeting, onboarding finale.
+- Use a kaomoji once in the product: the onboarding finale.
 
 ### Don't
 - Don't use gradients, glows, neon, or purple-cyber treatments. Dawn is flat and cool.
@@ -712,3 +703,6 @@ Prompts:
    PRD/RFC trace, like everything in this file.
 5. Keep the file under ~400 lines of front matter + core sections; split deep-dive
    specs into `docs/design/` if it grows.
+6. Retired surfaces leave this file. F-12 (the daily brief) is retired: its tray line,
+   card, token block and z-order slot were removed on 2026-12-11, and
+   `docs/prd/daily-brief.md` stays as the record of what was built.

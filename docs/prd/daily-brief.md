@@ -268,3 +268,10 @@ corrects the comment in the same change.
   capture group and the sidecar method are gone; the PRD and its evidence stay
   as the record of what was built. R1–R7 are not withdrawn: they describe a
   feature the app no longer ships.
+- 2026-12-11 — The design record followed the surface out, on review: the
+  `daily-brief` token block, its tray-menu line, its z-order slot
+  (`ptt-pill < panel < capture-overlay`), its component entry and the
+  typography, elevation, radius and motion notes that named it left
+  `docs/DESIGN.md`, and the Iteration Guide now records F-12 as retired. No
+  requirement changed; `scripts/verify_design_md.py` still prints
+  `ALL CHECKS PASSED`.
