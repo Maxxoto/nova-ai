@@ -12,9 +12,10 @@ depends: []
 # The speech graph each engine gets
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1–R2 implemented
+- **Status:** Complete — R1–R3 implemented
   ([R1](../evidence/2026-12-11/stt-flash-attention/R1.md),
-  [R2](../evidence/2026-12-11/stt-flash-attention/R2.md)); R3 open
+  [R2](../evidence/2026-12-11/stt-flash-attention/R2.md),
+  [R3](../evidence/2026-12-11/stt-flash-attention/R4.md))
 - **Refs:** [RFC-0013](../rfc/RFC-0013-stt-flash-attention.md) §4.3.4, §4.3.5,
   §5, §7 q1, §9 R3/R4 · `shell/src-tauri/src/stt_backend.rs:198` (one global
   verdict) and `:214` (one global flash constant) ·
@@ -142,7 +143,7 @@ a case-or-punctuation condition.
     the count is auditable from the gate line rather than from a filter that
     happens to match two tests
   - evidence: docs/evidence/2026-12-11/stt-flash-attention/R2.md
-- [ ] R3 — The transcript condition **flash attention** must meet on the Whisper
+- [x] R3 — The transcript condition **flash attention** must meet on the Whisper
   family shall be written down before it is applied — "same words, same order,
   differences only in case or punctuation" — and flash attention shall be
   re-measured on the ten-chunk meeting fixture under that condition, with the
@@ -190,6 +191,10 @@ a case-or-punctuation condition.
   - Serves: a bar invented after the number is known, which is not a bar.
   - Gate: `test "$(grep -cxE 'verdict: (pass|fail)' docs/evidence/2026-12-11/stt-flash-attention/R4.md)" = 1 && grep -q 'same words, same order' docs/prd/stt-flash-attention.md && cd shell/src-tauri && cargo test --lib stt_backend::tests::the_flash_constant_matches_the_recorded_verdict`
     → `1 passed`
+  - Evidence: `docs/evidence/2026-12-11/stt-flash-attention/R4.md` —
+    `verdict: fail` on the ten-chunk fixture: nine chunks meet the bar, and
+    `chunk_03` joins `engine start` into `EngineStart`, a word-boundary
+    difference the bar does not permit. So `RECORDED_FLASH_ATTN` stays `false`.
 
 ### Baseline gate
 
@@ -280,3 +285,22 @@ says. `visual: false`.
   "an explicit metal still names family=whisper"). Green: the R2 gate → 2
   passed; `cargo test --lib` → 276 passed; `gate.sh` → `GATE: PASS`. Evidence:
   [R2.md](../evidence/2026-12-11/stt-flash-attention/R2.md).
+- 2026-12-11 — R3 implemented on `feat/stt-flash-attention`. The bar the PRD
+  wrote before the run ("same words, same order, differences only in case or
+  punctuation") was applied to the ten-chunk meeting fixture on the Whisper
+  model, `--backend metal --flash-attn off|on`, 5 passes per arm per chunk. It
+  reads `verdict: fail`: nine of ten chunks meet it, `chunk_03` does not, because
+  flash attention joins `engine start` into `EngineStart` — a word-boundary
+  difference, not a case or punctuation one, and carving out a camel-case rule
+  after seeing the number is the move R3 exists to prevent.
+  `RECORDED_FLASH_ATTN` therefore stays `false`, and the link between it and the
+  record is now a test rather than a comment:
+  `the_flash_constant_matches_the_recorded_verdict` reads
+  `docs/evidence/2026-12-11/stt-flash-attention/R4.md`, goes red on a missing or
+  unreadable file (never a skip), red on a second `verdict:` line, and red on a
+  constant that disagrees with the single line it found. Red: the new test
+  panicked "the R4 measurement record must be readable … No such file or
+  directory"; and with `RECORDED_FLASH_ATTN` flipped to `true` it failed on
+  "`RECORDED_FLASH_ATTN` is true, and … R4.md says verdict: fail". Green: the R3
+  gate → `1 passed`; `cargo test --lib` → 277 passed; `gate.sh` → `GATE: PASS`.
+  Evidence: [R4.md](../evidence/2026-12-11/stt-flash-attention/R4.md).

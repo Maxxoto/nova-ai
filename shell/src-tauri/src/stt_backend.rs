@@ -255,19 +255,24 @@ pub fn recorded_verdict(family: ModelFamily) -> Verdict {
 }
 
 /// The flash-attention graph this repository has recorded from the measurement
-/// (RFC-0013 §4.3.4, §9 R6).
+/// (RFC-0013 §4.3.4, §9 R6; PRD R3).
 ///
-/// It is `false`, decided by the matrix in
-/// `docs/evidence/2026-12-11/stt-flash-attention/matrix.md`: on Metal, flash
-/// attention is 1.19× faster and changes the transcript at one character
-/// (`First, the Capture system` → `First, the capture system`), which fails
-/// RFC-0013 §4.2's byte-identical condition. So the constant stays off, and a
-/// profile that wants the faster graph says `stt_flash_attn = "on"` — the
-/// setting is per profile, the constant is what a profile that says nothing
-/// gets.
+/// It is `false`, and the record it reads is
+/// `docs/evidence/2026-12-11/stt-flash-attention/R4.md`: RFC-0013 §4.3.4
+/// refused flash attention on the byte-identical condition by one capital
+/// letter, the PRD then wrote a word-level condition before the next run —
+/// "same words, same order, differences only in case or punctuation" — and the
+/// ten-chunk meeting fixture was re-measured under it. Nine chunks meet the
+/// condition; `chunk_03` does not, because the graph joins `engine start` into
+/// `EngineStart`, which is a word-boundary difference and not a case or
+/// punctuation one. So the constant stays off, and a profile that wants the
+/// faster graph says `stt_flash_attn = "on"` — the setting is per profile, the
+/// constant is what a profile that says nothing gets.
 ///
 /// Flipping this is one line here, not a rebuild of the product (RFC-0013
-/// §4.5), once a PRD has decided the transcript condition it ships under.
+/// §4.5), but it is not free: `the_flash_constant_matches_the_recorded_verdict`
+/// reads the record's single `verdict: pass|fail` line and goes red when this
+/// constant and that line disagree, so the number and the code move together.
 pub const RECORDED_FLASH_ATTN: bool = false;
 
 /// Whether this Mac is in Low Power Mode. The GPU path is the first thing the
@@ -692,14 +697,45 @@ mod tests {
             RECORDED_FLASH_ATTN,
             "an unreadable value takes the recorded graph; `normalize` rewrites it to auto"
         );
+    }
 
-        // The recorded answer, named so flipping it is a deliberate edit and
-        // not a test that follows the constant to wherever it went: the matrix
-        // failed RFC-0013 §4.2's byte-identical condition by one capital letter
-        // (`First, the Capture system` → `First, the capture system`).
-        assert!(
-            !RECORDED_FLASH_ATTN,
-            "flash attention ships off until a PRD decides the transcript bar it passes"
+    /// R3: the flash constant is a *reading* of the recorded verdict, not a
+    /// memory of it. The measurement record carries exactly one
+    /// `verdict: pass`/`verdict: fail` line, and the constant is `true` exactly
+    /// when that line reads `pass`.
+    ///
+    /// Both halves of that "exactly when" live here rather than in a reader's
+    /// memory: a missing or unreadable record is a red test and never a skip, a
+    /// second verdict line goes red instead of leaving the read ambiguous, and
+    /// a constant that drifted from the record goes red. The PRD's own gate
+    /// counts the same lines once; this is what keeps counting them after the
+    /// gate has run.
+    #[test]
+    fn the_flash_constant_matches_the_recorded_verdict() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/evidence/2026-12-11/stt-flash-attention/R4.md"
+        );
+        let record = std::fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!("the R4 measurement record must be readable at {path}: {error}")
+        });
+        let verdicts: Vec<&str> = record
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| matches!(*line, "verdict: pass" | "verdict: fail"))
+            .collect();
+        assert_eq!(
+            verdicts.len(),
+            1,
+            "the record carries exactly one `verdict: pass|fail` line, so a re-run \
+             replaces the verdict instead of appending a second and leaving `exactly when` \
+             ambiguous; found {verdicts:?}"
+        );
+        let recorded = verdicts[0] == "verdict: pass";
+        assert_eq!(
+            recorded, RECORDED_FLASH_ATTN,
+            "`RECORDED_FLASH_ATTN` is {}, and `{}` says {}",
+            RECORDED_FLASH_ATTN, path, verdicts[0]
         );
     }
 
