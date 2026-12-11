@@ -874,3 +874,55 @@ def test_a_blank_question_is_refused_and_leaves_the_sidecar_idle(
     assert server._busy is False, (
         "a refused job must not leave the sidecar busy for every later job"
     )
+
+
+def test_a_job_that_cannot_be_built_still_answers_and_goes_idle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R2: the job is built inside the answered window, not before it.
+
+    The envelope refuses a blank question before a job exists, so nothing at
+    this head reaches `ResearchJob.__post_init__` — which is exactly why the
+    try-move needs its own pin. Any other constructor failure must still answer
+    the request id and clear `_busy`, or the sidecar is wedged until restart.
+    The raise is injected, because no real question can cause one.
+    """
+    import io
+
+    import app.interfaces.sidecar.server as server_module
+    from app.interfaces.sidecar.envelopes import ErrorCode, RpcRequest
+    from app.interfaces.sidecar.server import SidecarServer
+
+    class RefusesItsQuestion:
+        def __init__(self, question: str) -> None:
+            raise ValueError("this job refuses its own question")
+
+    monkeypatch.setenv("RUOXI_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("RUOXI_OFFLINE", "1")
+    monkeypatch.setattr(server_module, "ResearchJob", RefusesItsQuestion)
+    out = io.StringIO()
+    server = SidecarServer(io.StringIO(), out)
+
+    async def scenario() -> None:
+        await server._dispatch(
+            RpcRequest(
+                jsonrpc="2.0",
+                id=9,
+                method="research.start",
+                params={"question": "what changed in the bond market this week?"},
+            )
+        )
+        if server._ask_task is not None:
+            await asyncio.gather(server._ask_task, return_exceptions=True)
+
+    asyncio.run(scenario())
+
+    replies = [json.loads(line) for line in out.getvalue().splitlines() if line]
+    assert replies, "a job that cannot be built still answers its request"
+    assert replies[-1]["id"] == 9, f"the reply names the request, saw {replies[-1]!r}"
+    assert replies[-1]["error"]["code"] == int(ErrorCode.INTERNAL), (
+        f"a constructor failure is an internal error, saw {replies[-1]!r}"
+    )
+    assert server._busy is False, (
+        "a job that never started must not leave the sidecar busy"
+    )
