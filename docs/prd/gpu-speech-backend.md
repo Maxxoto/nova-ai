@@ -173,3 +173,9 @@ shipped.
   usable for measurement. Flipping `auto` back is one line of source
   (`docs/evidence/2026-12-10/gpu-speech-backend/R7.md`).
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-11 — the crate's default feature set now includes `metal` (owner
+  decision): every build carries the GPU path and `--no-default-features` is the
+  CPU-only build. No verdict changes: `auto` still reads the recorded verdict for
+  the family that will run, so the default build now runs Whisper on Metal and
+  keeps Parakeet on the CPU. This supersedes R2's "without changing the default
+  build" clause; R3's resolution and R7's verdict are unchanged.
