@@ -123,12 +123,18 @@ pub struct Decision {
 
 impl Decision {
     /// The single line the engine logs when it initialises (PRD R4, RFC-0013
-    /// §9 R5). One `backend=` and one `flash=` for the machine, one `reason=`
-    /// for the person, so the device enumeration ggml prints on the next line
-    /// has an answer above it that names the whole graph.
+    /// §9 R5), naming the family whose verdict was read (PRD `stt-flash-attention`
+    /// R2, §4.3.5): one `family=` for the engine, one `backend=` and one
+    /// `flash=` for the machine, one `reason=` for the person, so the device
+    /// enumeration ggml prints on the next line has an answer above it that
+    /// names the whole graph and the engine it was decided for.
+    ///
+    /// The family is named on every path — an explicit `stt_backend` reads no
+    /// verdict, and still says which engine it overrode.
     pub fn line(self) -> String {
         format!(
-            "ruoxi: stt backend={} flash={} reason={}",
+            "ruoxi: stt family={} backend={} flash={} reason={}",
+            self.family.name(),
             self.backend.name(),
             if self.flash_attn { "on" } else { "off" },
             self.reason
@@ -249,19 +255,24 @@ pub fn recorded_verdict(family: ModelFamily) -> Verdict {
 }
 
 /// The flash-attention graph this repository has recorded from the measurement
-/// (RFC-0013 §4.3.4, §9 R6).
+/// (RFC-0013 §4.3.4, §9 R6; PRD R3).
 ///
-/// It is `false`, decided by the matrix in
-/// `docs/evidence/2026-12-11/stt-flash-attention/matrix.md`: on Metal, flash
-/// attention is 1.19× faster and changes the transcript at one character
-/// (`First, the Capture system` → `First, the capture system`), which fails
-/// RFC-0013 §4.2's byte-identical condition. So the constant stays off, and a
-/// profile that wants the faster graph says `stt_flash_attn = "on"` — the
-/// setting is per profile, the constant is what a profile that says nothing
-/// gets.
+/// It is `false`, and the record it reads is
+/// `docs/evidence/2026-12-11/stt-flash-attention/R4.md`: RFC-0013 §4.3.4
+/// refused flash attention on the byte-identical condition by one capital
+/// letter, the PRD then wrote a word-level condition before the next run —
+/// "same words, same order, differences only in case or punctuation" — and the
+/// ten-chunk meeting fixture was re-measured under it. Nine chunks meet the
+/// condition; `chunk_03` does not, because the graph joins `engine start` into
+/// `EngineStart`, which is a word-boundary difference and not a case or
+/// punctuation one. So the constant stays off, and a profile that wants the
+/// faster graph says `stt_flash_attn = "on"` — the setting is per profile, the
+/// constant is what a profile that says nothing gets.
 ///
 /// Flipping this is one line here, not a rebuild of the product (RFC-0013
-/// §4.5), once a PRD has decided the transcript condition it ships under.
+/// §4.5), but it is not free: `the_flash_constant_matches_the_recorded_verdict`
+/// reads the record's single `verdict: pass|fail` line and goes red when this
+/// constant and that line disagree, so the number and the code move together.
 pub const RECORDED_FLASH_ATTN: bool = false;
 
 /// Whether this Mac is in Low Power Mode. The GPU path is the first thing the
@@ -686,14 +697,45 @@ mod tests {
             RECORDED_FLASH_ATTN,
             "an unreadable value takes the recorded graph; `normalize` rewrites it to auto"
         );
+    }
 
-        // The recorded answer, named so flipping it is a deliberate edit and
-        // not a test that follows the constant to wherever it went: the matrix
-        // failed RFC-0013 §4.2's byte-identical condition by one capital letter
-        // (`First, the Capture system` → `First, the capture system`).
-        assert!(
-            !RECORDED_FLASH_ATTN,
-            "flash attention ships off until a PRD decides the transcript bar it passes"
+    /// R3: the flash constant is a *reading* of the recorded verdict, not a
+    /// memory of it. The measurement record carries exactly one
+    /// `verdict: pass`/`verdict: fail` line, and the constant is `true` exactly
+    /// when that line reads `pass`.
+    ///
+    /// Both halves of that "exactly when" live here rather than in a reader's
+    /// memory: a missing or unreadable record is a red test and never a skip, a
+    /// second verdict line goes red instead of leaving the read ambiguous, and
+    /// a constant that drifted from the record goes red. The PRD's own gate
+    /// counts the same lines once; this is what keeps counting them after the
+    /// gate has run.
+    #[test]
+    fn the_flash_constant_matches_the_recorded_verdict() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/evidence/2026-12-11/stt-flash-attention/R4.md"
+        );
+        let record = std::fs::read_to_string(path).unwrap_or_else(|error| {
+            panic!("the R4 measurement record must be readable at {path}: {error}")
+        });
+        let verdicts: Vec<&str> = record
+            .lines()
+            .map(str::trim_end)
+            .filter(|line| matches!(*line, "verdict: pass" | "verdict: fail"))
+            .collect();
+        assert_eq!(
+            verdicts.len(),
+            1,
+            "the record carries exactly one `verdict: pass|fail` line, so a re-run \
+             replaces the verdict instead of appending a second and leaving `exactly when` \
+             ambiguous; found {verdicts:?}"
+        );
+        let recorded = verdicts[0] == "verdict: pass";
+        assert_eq!(
+            recorded, RECORDED_FLASH_ATTN,
+            "`RECORDED_FLASH_ATTN` is {}, and `{}` says {}",
+            RECORDED_FLASH_ATTN, path, verdicts[0]
         );
     }
 
@@ -726,6 +768,85 @@ mod tests {
         );
         for line in [on.line(), off.line(), auto.line()] {
             assert_eq!(line.lines().count(), 1, "still one line, got {line:?}");
+        }
+    }
+
+    /// R2 of PRD `stt-flash-attention`: the init line names the family whose
+    /// verdict `auto` read, not only the backend that verdict bought. The two
+    /// families were measured apart and disagree (R1), so `backend=blas` alone
+    /// cannot tell a person reading their log whether they are looking at
+    /// Whisper's answer or Parakeet's. RFC-0013 §4.3.5 fixes the spelling and
+    /// the position: `ruoxi: stt family=… backend=… flash=… reason=…`.
+    #[test]
+    fn the_line_names_the_family_from_the_recorded_verdict() {
+        let whisper = decide(
+            "auto",
+            "auto",
+            ModelFamily::Whisper,
+            inputs(true, recorded_verdict(ModelFamily::Whisper), false),
+        );
+        let parakeet = decide(
+            "auto",
+            "auto",
+            ModelFamily::Parakeet,
+            inputs(true, recorded_verdict(ModelFamily::Parakeet), false),
+        );
+
+        for (decision, family) in [(whisper, "whisper"), (parakeet, "parakeet")] {
+            let line = decision.line();
+            let named = line
+                .find(&format!("family={family}"))
+                .unwrap_or_else(|| panic!("the auto path must name family={family}, got {line:?}"));
+            let backend = line
+                .find("backend=")
+                .unwrap_or_else(|| panic!("the line still names its backend, got {line:?}"));
+            assert!(
+                named < backend,
+                "the family is named before the backend it produced, got {line:?}"
+            );
+            assert!(
+                line.contains("reason=auto,"),
+                "the verdict path still names its reason, got {line:?}"
+            );
+            assert_eq!(line.lines().count(), 1, "still one line, got {line:?}");
+        }
+
+        // The whole reason the family had to be named: the same `auto` buys a
+        // different backend for each, and now the line says which.
+        assert_ne!(
+            whisper.backend, parakeet.backend,
+            "two families, two recorded verdicts"
+        );
+    }
+
+    /// R2 on the other path: an explicit `stt_backend` reads no verdict, and
+    /// the family is still named. An override that logged only
+    /// `reason=requested metal` would hide which engine was handed that line,
+    /// which is exactly what the per-family split made worth knowing.
+    #[test]
+    fn the_line_names_the_family_on_an_explicit_backend() {
+        for (family, name) in [
+            (ModelFamily::Whisper, "whisper"),
+            (ModelFamily::Parakeet, "parakeet"),
+        ] {
+            for requested in ["metal", "blas"] {
+                let decision = decide(
+                    requested,
+                    "off",
+                    family,
+                    inputs(true, recorded_verdict(family), false),
+                );
+                let line = decision.line();
+                assert!(
+                    line.contains(&format!("family={name}")),
+                    "an explicit {requested} still names family={name}, got {line:?}"
+                );
+                assert!(
+                    line.contains("reason=requested"),
+                    "the override still says the value was requested, got {line:?}"
+                );
+                assert_eq!(line.lines().count(), 1, "still one line, got {line:?}");
+            }
         }
     }
 }
