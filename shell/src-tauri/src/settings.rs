@@ -1488,14 +1488,26 @@ mod tests {
         /// The offset of the one declaration of a top-level `fn`, found only
         /// after refusing to guess between two matches: `find` answers with the
         /// first occurrence, so a prose comment that spells the signature out
-        /// could otherwise stand in for the declaration (PR #126 review, finding 2).
+        /// could otherwise stand in for the declaration.
         fn declared_once(production: &str, decl: &str) -> usize {
+            let found = production.matches(decl).count();
             assert_eq!(
-                production.matches(decl).count(),
-                1,
-                "{decl} is declared exactly once in the production region"
+                found, 1,
+                "{decl} is declared exactly once in the production region (found {found})"
             );
             production.find(decl).expect("the declaration exists")
+        }
+
+        /// The byte span of a top-level `fn`, from its declaration line to the
+        /// column-zero `}` that closes it — the same brace assumption the
+        /// `write_path` body slice above already makes.
+        fn function_span(production: &str, decl: &str) -> (usize, usize) {
+            let start = declared_once(production, decl);
+            let end = production[start..]
+                .find("\n}\n")
+                .map(|i| start + i + 1)
+                .expect("a top-level fn closes with a column-zero brace");
+            (start, end)
         }
 
         assert_eq!(
@@ -1535,40 +1547,55 @@ mod tests {
             );
         }
         declared_once(production, "pub fn update<T>(");
-        // PR #126 review, finding 1: privacy alone does not keep the lock on the
-        // write. Both halves of the seam are private, but a `pub fn` added to
-        // this same module could call `write_path` directly and skip the lock in
-        // `update_path`, and every assertion above would still pass. Pin the
-        // reach instead: each half is called from the function that takes the
-        // lock, and from nowhere else.
-        for (helper, owner) in [
-            ("write_path(", "fn update_path<T>("),
-            ("update_path(", "pub fn update<T>("),
+        // Privacy alone does not keep the lock on the write. Both halves of the
+        // seam are private, but a `pub fn` added to this same module could call
+        // `write_path` directly and skip the lock in `update_path`, and every
+        // assertion above would still pass. Pin the reach instead: each half is
+        // called from inside the body of the function that takes the lock, and
+        // from nowhere else.
+        //
+        // The body span is what makes "nowhere else" true. Attributing a call to
+        // the nearest preceding `fn ` line misses every other declaration form
+        // (`pub(crate) fn`, `async fn`, an indented `fn`), so a bypass declared
+        // below `update_path` would have been credited to it; requiring the call
+        // to fall inside `update_path`'s own body catches that. The lock is part
+        // of the pin, not of the message: `update_path` has to hold a write lock
+        // guard for its callers to be writing under one.
+        //
+        // The scan is literal, deliberately. A comment or string that spells a
+        // helper's name fails here rather than passing unnoticed, and a change of
+        // call form — `update_path::<T>(`, `let w = write_path;`, a new
+        // declaration form for the owner — trips the vacuity assert below with
+        // the count it saw instead of rotting into a green pass.
+        for (helper, owner, lock) in [
+            ("write_path(", "fn update_path<T>(", Some("write_lock()")),
+            // `update` holds no guard of its own: it is the public entry, and the
+            // lock it promises is the one `update_path` takes for it.
+            ("update_path(", "pub fn update<T>(", None),
         ] {
-            declared_once(production, owner);
+            let (owner_at, owner_end) = function_span(production, owner);
+            let body = &production[owner_at..owner_end];
+            if let Some(lock) = lock {
+                assert!(
+                    body.contains(lock),
+                    "{owner} takes the profile lock ({lock}) before it writes"
+                );
+            }
             let mut calls = 0;
             for (at, _) in production.match_indices(helper) {
                 if production[..at].trim_end().ends_with("fn") {
                     continue; // the declaration, not a call
                 }
                 calls += 1;
-                let before = &production[..at];
-                let owner_at = before
-                    .rfind("\nfn ")
-                    .into_iter()
-                    .chain(before.rfind("\npub fn "))
-                    .max()
-                    .expect("the call sits inside a function");
-                let line = &production[owner_at + 1..];
-                let line = &line[..line.find('\n').unwrap_or(line.len())];
-                assert_eq!(
-                    line, owner,
-                    "{helper} is called only from {owner}, which holds the profile lock"
+                assert!(
+                    owner_at < at && at < owner_end,
+                    "{helper} is called only from inside {owner}'s body, which holds the \
+                     profile lock (call at byte {at}, body {owner_at}..{owner_end})"
                 );
             }
             assert!(
                 calls > 0,
-                "{owner} still calls {helper}, so this pin can fail"
+                "{owner} still calls {helper}, so this pin can fail (found {calls} calls)"
             );
         }
         for (module, text) in [
