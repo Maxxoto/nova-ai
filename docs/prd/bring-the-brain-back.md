@@ -163,12 +163,12 @@ while a generation is alive.
 
 ## 3. Requirements
 
-- [ ] R1 — When a sidecar generation ends, the shell shall announce the brain link as `resting`
+- [x] R1 — When a sidecar generation ends, the shell shall announce the brain link as `resting`
   with its phase — `restarting` while another attempt is still scheduled, `stopped` once the
   restart budget is spent — and shall announce it as `ready` when a generation has spawned, so
   the link's state is something the window is told and not something it guesses from a failed
   ask; the phase shall be a function of the restart counter alone, so both phases are a unit
-  test and neither depends on timing.
+  test and neither depends on timing. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R1.md
   - Serves: a dead assistant core that no surface can name.
   - Gate: `cd shell/src-tauri && cargo test --lib supervisor::tests::the_panel_hears_the_brain_leave_and_return` → `1 passed`
 - [ ] R2 — While the link is resting, the panel shall show the design's resting banner above
@@ -252,3 +252,7 @@ image, with a `### History` line naming the date.
 ## 6. History
 
 - 2026-12-11 — PRD written, with RFC-0016 as its decision. No code.
+- 2026-12-11 — R1 ticked: the supervisor announces `panel:ready` and
+  `panel:resting {phase}` from `phase_for(restarts)`, a pure function of the
+  counter. Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R1.md`. The
+  give-up arm still returns; R3 keeps the supervisor listening.

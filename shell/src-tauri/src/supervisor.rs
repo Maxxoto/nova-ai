@@ -12,7 +12,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -27,6 +27,80 @@ const PING_TIMEOUT: Duration = Duration::from_secs(3);
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESTARTS: u32 = 5;
 
+/// Which half of the resting state the link is in (RFC-0016 §5): a retry is
+/// still scheduled, or the restart budget is spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestingPhase {
+    Restarting,
+    Stopped,
+}
+
+impl RestingPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RestingPhase::Restarting => "restarting",
+            RestingPhase::Stopped => "stopped",
+        }
+    }
+}
+
+/// The phase is a function of the restart counter alone, not of timing: no
+/// spent attempt yet means a generation is running, any attempt while the
+/// budget lasts still means a retry is coming, and past `MAX_RESTARTS` the
+/// budget is spent. RFC-0016 §5.
+pub fn phase_for(restarts: u32) -> Option<RestingPhase> {
+    if restarts == 0 {
+        None
+    } else if restarts > MAX_RESTARTS {
+        Some(RestingPhase::Stopped)
+    } else {
+        Some(RestingPhase::Restarting)
+    }
+}
+
+/// What the shell tells the window about the brain link (RFC-0016 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkAnnouncement {
+    /// A generation has spawned: the panel drops its resting banner.
+    Ready,
+    /// The link is down, and whether a retry is still coming.
+    Resting(RestingPhase),
+}
+
+/// The announcement `restarts` calls for. Split from the emit so the whole
+/// test surface is a counter and needs no window.
+pub fn announcement_for(restarts: u32) -> LinkAnnouncement {
+    match phase_for(restarts) {
+        Some(phase) => LinkAnnouncement::Resting(phase),
+        None => LinkAnnouncement::Ready,
+    }
+}
+
+/// Where an announcement goes. Implemented by `tauri::AppHandle` for the
+/// running app and by a collector in the tests.
+pub trait LinkAnnouncer {
+    fn announce(&self, announcement: LinkAnnouncement);
+}
+
+impl LinkAnnouncer for tauri::AppHandle {
+    fn announce(&self, announcement: LinkAnnouncement) {
+        match announcement {
+            LinkAnnouncement::Ready => {
+                let _ = self.emit("panel:ready", json!({}));
+            }
+            LinkAnnouncement::Resting(phase) => {
+                eprintln!("ruoxi: brain resting ({})", phase.as_str());
+                let _ = self.emit("panel:resting", json!({ "phase": phase.as_str() }));
+            }
+        }
+    }
+}
+
+/// Announced once per transition, never per ping. RFC-0016 §5.
+pub fn announce(announcer: &impl LinkAnnouncer, restarts: u32) {
+    announcer.announce(announcement_for(restarts));
+}
+
 pub async fn run(app: tauri::AppHandle, link: BrainLink) {
     let mut restarts: u32 = 0;
     // Taken once so queued requests survive sidecar respawns.
@@ -34,6 +108,7 @@ pub async fn run(app: tauri::AppHandle, link: BrainLink) {
     loop {
         supervise_once(&app, &link, &mut requests).await;
         restarts += 1;
+        announce(&app, restarts);
         if restarts > MAX_RESTARTS {
             set_tooltip(&app, "Ruoxi — resting (brain offline — restart app)");
             return;
@@ -102,6 +177,7 @@ async fn supervise_once(
     };
     link.set_online(true);
     set_tooltip(app, "Ruoxi — brain connected");
+    announce(app, 0);
 
     let mut ping = tokio::time::interval(interval);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -562,6 +638,54 @@ fn set_tooltip(app: &tauri::AppHandle, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Heard(std::cell::RefCell<Vec<LinkAnnouncement>>);
+
+    impl LinkAnnouncer for Heard {
+        fn announce(&self, announcement: LinkAnnouncement) {
+            self.0.borrow_mut().push(announcement);
+        }
+    }
+
+    /// R1: the link is announced on every transition — `ready` when a
+    /// generation spawns, `resting` with a phase that depends only on the
+    /// restart counter while the budget is being spent.
+    #[test]
+    fn the_panel_hears_the_brain_leave_and_return() {
+        let heard = Heard(std::cell::RefCell::new(Vec::new()));
+
+        // A generation spawned: the panel is told the brain is back.
+        announce(&heard, 0);
+
+        // Every spent attempt within the budget says a retry is still coming…
+        for restarts in 1..=MAX_RESTARTS {
+            announce(&heard, restarts);
+        }
+        // …and the attempt past the budget says it is not.
+        announce(&heard, MAX_RESTARTS + 1);
+
+        // A revive resets the counter, and the panel hears it return.
+        announce(&heard, 0);
+
+        let expected: Vec<LinkAnnouncement> = std::iter::once(LinkAnnouncement::Ready)
+            .chain((1..=MAX_RESTARTS).map(|_| {
+                LinkAnnouncement::Resting(RestingPhase::Restarting)
+            }))
+            .chain(std::iter::once(LinkAnnouncement::Resting(
+                RestingPhase::Stopped,
+            )))
+            .chain(std::iter::once(LinkAnnouncement::Ready))
+            .collect();
+        assert_eq!(*heard.0.borrow(), expected);
+
+        // The phase is the counter's function alone, and the words are the ones
+        // the panel renders (RFC-0016 §5).
+        assert_eq!(phase_for(0), None);
+        assert_eq!(phase_for(MAX_RESTARTS), Some(RestingPhase::Restarting));
+        assert_eq!(phase_for(MAX_RESTARTS + 1), Some(RestingPhase::Stopped));
+        assert_eq!(RestingPhase::Restarting.as_str(), "restarting");
+        assert_eq!(RestingPhase::Stopped.as_str(), "stopped");
+    }
 
     #[test]
     fn token_notification_is_extracted() {
