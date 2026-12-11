@@ -39,6 +39,7 @@ pub mod supervisor;
 pub mod timeline;
 pub mod tts;
 pub mod tts_backend;
+pub mod tts_flash;
 pub mod tts_voice;
 pub mod voice;
 
@@ -114,7 +115,10 @@ pub fn run() {
             models::stt_select,
             models::stt_delete,
             tts::tts_save_backend,
+            tts::tts_save_flash_attn,
             tts::tts_save_voice,
+            tts::tts_save_language,
+            tts::tts_flash,
             tts::tts_save_rate,
             tts::tts_kokoro_voices,
             tts::tts_download_kokoro,
@@ -132,11 +136,13 @@ pub fn run() {
             permissions::open_privacy_pane,
             capture_store::capture_store_stats,
             capture_store::capture_delete_all,
+            capture_store::capture_delete,
             capture_store::capture_set_pinned,
             timeline::show_timeline,
             timeline::timeline_list,
             timeline::capture_thumbnail,
             timeline::capture_original,
+            timeline::capture_reveal,
             displays::list_displays,
             overlay::overlay_cancel,
             overlay::start_region_capture,

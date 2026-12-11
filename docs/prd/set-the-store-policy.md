@@ -176,23 +176,25 @@ picked.
 
 ## 3. Requirements
 
-- [ ] R1 — When the Privacy section draws the `Local store` row, it shall state
+- [x] R1 — When the Privacy section draws the `Local store` row, it shall state
   the cap the store trims to beside the bytes it holds (`3.2 GB of 5.0 GB
   across 4,210 captures …`), and keep every other clause of the sentence —
   including `encrypted at rest` — as it is today.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R1.md
   - Serves: the ceiling that deletes captures is invisible until it deletes one.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows the cap"` → `1 passed`
-- [ ] R2 — When the person changes the cap and commits the field, the row shall
+- [x] R2 — When the person changes the cap and commits the field, the row shall
   persist the value as `quota_gb` through `set_settings` (sending the full
   settings object, as `setField` does), and a value that is not a positive
   finite number — `0`, a negative, `NaN` or `Infinity`, exactly what
   `settings.rs:323-325` rewrites — shall be refused in the row with a reason
   while the saved cap stays unchanged. A positive finite value including `0.5`
   is accepted, not rounded up or replaced.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R2.md
   - Serves: the only way to set the cap today is a hand edit of `settings.json`, and `normalize` would silently replace a mistaken value with 5 GiB.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the cap"` → `1 passed`
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "refuses the caps normalize rewrites"` → `1 passed`
-- [ ] R3 — When the person picks a `Keep captures` window, the row shall
+- [x] R3 — When the person picks a `Keep captures` window, the row shall
   persist it as `retention_days` through `set_settings` — `null` over IPC for
   `Forever` (stored as the key's absence, `settings.rs:268-269`), and the chosen
   day count otherwise — and shall show the picked window after the save. A
@@ -202,10 +204,12 @@ picked.
   one. A stored `0` shall render as `0 days` — it is what the trim reads, and
   the cutoff is `now` (`capture_store.rs:744-751`) — and shall not be offered
   as a choice, so that value can be seen and replaced but never newly picked.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R3.md
   - Serves: the opt-in auto-delete window RFC-0003 §4.7 describes has no way to be opted into.
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "persists the window"` → `1 passed`
   - Gate: `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g "shows a window outside the list"` → `1 passed`
-- [ ] R4 — The PRD shall show the Privacy section after this change.
+- [x] R4 — The PRD shall show the Privacy section after this change.
+  · evidence: docs/evidence/2026-12-11/set-the-store-policy/R4.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-11/set-the-store-policy/ui-store-policy.png` → exit 0
 
@@ -280,3 +284,27 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   `0 days` and is not offered, since nothing normalises the window and the trim
   already cuts at `now`; the `normalize` citation is `323-325` everywhere and
   §1's `335-339` block is printed in full.
+- 2026-12-11 — R2 landed: the `Local store` row carries a `Storage cap in GB`
+  field and `Save cap`, writing `quota_gb` with the full profile through
+  `set_settings`; the values `normalize` rewrites (`0`, a negative, `NaN`,
+  `Infinity`) are refused in the row with the reason and nothing is written,
+  while `0.5` is saved as typed. R1's sentence re-renders the new cap, and
+  `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts` is 5
+  passed. R3 and R4 stay open.
+- 2026-12-11 — R1 landed: the `Local store` row states the cap the store trims to
+  beside the bytes it holds (`2.0 GB of 5.0 GB across 2 captures · encrypted at
+  rest.`), read from the saved profile's `quota_gb` and falling back to the 5 GiB
+  default for a profile that carries none or a value `normalize` rewrites. The
+  controls R2 and R3 add are not built yet, so their boxes stay open.
+- 2026-12-11 — R3 landed: the `Local store` row gains a `Keep captures` select
+  (`Forever`, `7 days`, `30 days`, `90 days`) writing `retention_days` through
+  `set_settings`, with `Forever` as `null` over IPC. A stored window outside the
+  list renders as its own choice instead of snapping to one, and a stored `0`
+  renders as a disabled `0 days` that can be replaced but never newly picked.
+  `pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts` is 8
+  passed. R4 stays open.
+- 2026-12-11 — R4 landed: `capture-design-screens.mjs` gains a `store-policy`
+  group that seeds `get_settings` (`quota_gb: 12`, `retention_days: 30`) and
+  `capture_store_stats` through the invoke boundary and shoots `#privacy` in the
+  dawn theme, so the PRD's image shows the row with both controls off their
+  defaults beside the size line. Every requirement is ticked.

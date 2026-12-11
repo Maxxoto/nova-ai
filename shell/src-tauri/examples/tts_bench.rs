@@ -26,21 +26,25 @@ const RATE: f64 = 24_000.0;
 const USAGE: &str = "\
 tts_bench — measure the Kokoro voice engine on one device
 
-usage: tts_bench [--backend metal|cpu] [--runs <n>]
+usage: tts_bench [--backend metal|cpu] [--flash-attn on|off] [--runs <n>]
 
   --backend metal|cpu   the device to measure (default: metal, the app's default)
+  --flash-attn on|off   ONNX Runtime's fused-attention policy, set before the
+                        session is built (default: on, the app's default)
   --runs <n>            passes over each case (default: 1; RFC-0014 §4.3 wants
                         at least 5 before a verdict is recorded)
   -h, --help            print this and exit";
 
 struct Args {
     backend: String,
+    flash: tts_backend::FlashAttn,
     runs: usize,
 }
 
 fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut args = Args {
         backend: tts_backend::DEFAULT_TTS_BACKEND.name().to_string(),
+        flash: tts_backend::DEFAULT_FLASH_ATTN,
         runs: 1,
     };
     while let Some(flag) = argv.next() {
@@ -56,6 +60,13 @@ fn parse_args(mut argv: impl Iterator<Item = String>) -> Result<Args, String> {
                     return Err(format!("--backend {raw:?} is not metal or cpu"));
                 }
                 args.backend = raw;
+            }
+            "--flash-attn" => {
+                let raw = value()?;
+                if !matches!(raw.as_str(), "on" | "off") {
+                    return Err(format!("--flash-attn {raw:?} is not on or off"));
+                }
+                args.flash = tts_backend::resolve_flash_attn(&raw);
             }
             "--runs" => {
                 let raw = value()?;
@@ -95,7 +106,11 @@ fn main() {
         }
     }
 
-    let decision = tts_backend::resolve(&args.backend);
+    // R4: the policy is read by ONNX Runtime while the session is built, so it
+    // is set before the load — a measurement that set it afterwards would be
+    // reporting a graph it never asked for.
+    tts_backend::apply_flash_policy(args.flash);
+    let decision = tts_backend::resolve(&args.backend, args.flash.name());
     let t0 = Instant::now();
     let (engine, landed) = match tts_backend_blocking_load(&model, &voices, decision) {
         Ok(loaded) => loaded,
@@ -108,12 +123,24 @@ fn main() {
     // The arm that ran, in the same words the app logs it in: a measurement
     // that names a device it did not get would decide the default on nothing.
     println!(
-        "tts_bench: backend={} provider={} runs={} load_ms={}",
+        "tts_bench: backend={} provider={} flash={} runs={} load_ms={}",
         landed.backend.name(),
         engine.backend().provider,
+        landed.flash.name(),
         args.runs,
         load_ms
     );
+    // R4: whether the switch does anything is the model's answer, not the
+    // setting's. It is printed on every arm of the matrix, so a `flash=on` row
+    // cannot be read as a speedup the graph never had.
+    match nova_shell::tts_flash::fused_attention_nodes(&model) {
+        Ok(nodes) => {
+            if let Some(line) = nova_shell::tts_flash::not_used(nodes) {
+                println!("tts_bench: {line}");
+            }
+        }
+        Err(e) => eprintln!("tts_bench: model graph: {e}"),
+    }
 
     let cases: &[(&str, &str)] = &[
         ("short en", "Hello from Ruo."),

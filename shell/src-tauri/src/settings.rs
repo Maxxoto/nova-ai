@@ -115,7 +115,16 @@ fn default_tts() -> TtsSettings {
         model: String::new(),
         rate: default_tts_rate(),
         backend: default_tts_backend(),
+        flash_attn: default_tts_flash_attn(),
+        language: default_tts_language(),
     }
+}
+
+/// The language a fresh profile speaks (RFC-0014 §4.6): the only one whose
+/// voices are in the pack, taken from the enum so the store and the picker
+/// cannot name two different values.
+fn default_tts_language() -> String {
+    crate::tts_voice::TtsLanguage::En.name().to_string()
 }
 
 /// The device a fresh profile speaks on (RFC-0014 §4.2): the one
@@ -123,6 +132,13 @@ fn default_tts() -> TtsSettings {
 /// engine's default cannot drift apart.
 fn default_tts_backend() -> String {
     crate::tts_backend::DEFAULT_TTS_BACKEND.name().to_string()
+}
+
+/// The fused-attention policy a fresh profile runs under (RFC-0014 §4.2): the
+/// one `tts_backend::DEFAULT_FLASH_ATTN` names, so the settings default and the
+/// engine's default cannot drift apart.
+fn default_tts_flash_attn() -> String {
+    crate::tts_backend::DEFAULT_FLASH_ATTN.name().to_string()
 }
 
 /// Speaking rate multiplier (1.0× = the engine's normal pace).
@@ -201,6 +217,19 @@ pub struct TtsSettings {
     /// rather than a load that cannot deserialize.
     #[serde(default = "default_tts_backend")]
     pub backend: String,
+    /// `tts.flash_attn` (RFC-0014 §4.4, §5): `on` or `off`, resolved once at
+    /// engine load by `tts_backend::resolve_flash_attn` into ONNX Runtime's
+    /// process-wide fused-attention policy. Raw string for the same reason
+    /// `backend` is: a value this build does not name is a typo to repair, not
+    /// a profile that cannot be read.
+    #[serde(default = "default_tts_flash_attn")]
+    pub flash_attn: String,
+    /// `tts.language` (RFC-0014 §4.6, §5): the closed set of languages the app
+    /// can speak, `en` today. Raw string for the same reason `backend` is, and
+    /// the language the voice default is read from, so a profile cannot hold an
+    /// English voice under a language whose voices are not in the pack.
+    #[serde(default = "default_tts_language")]
+    pub language: String,
 }
 
 /// Non-secret LLM config; the API key lives in the macOS Keychain and is
@@ -316,17 +345,38 @@ impl Settings {
         if !matches!(self.tts.backend.as_str(), "metal" | "cpu") {
             self.tts.backend = default_tts_backend();
         }
+        // R6 (kokoro-one-voice): the flash-attention key is the other half of
+        // the rollback §4.5 promises, so it is repaired here for the same
+        // reason `backend` is — the profile keeps a value the engine can read,
+        // and `off` survives as a choice rather than being mistaken for the
+        // default. An unreadable value never reaches the engine.
+        if !matches!(self.tts.flash_attn.as_str(), "on" | "off") {
+            self.tts.flash_attn = default_tts_flash_attn();
+        }
+        // R7 (kokoro-one-voice): the language is the closed set RFC-0014 §4.6
+        // defines, and the voice default is read from it. Interpreting the
+        // string and writing its name back normalises the value in one place,
+        // the way `stt_language` already does, so a value from a newer build
+        // cannot select a language whose voices are not in the pack.
+        let language = crate::tts_voice::TtsLanguage::from_setting(&self.tts.language);
+        self.tts.language = language.name().to_string();
         // R2 (kokoro-one-voice): a profile that still carries a macOS voice
         // name (`Tingting`) would reach Kokoro as `Voice not found` on every
-        // read-aloud. There is one voice vocabulary now, so anything that is
-        // not a Kokoro id becomes the default English voice, and one line says
-        // what was replaced (RFC-0014 §5). The `engine` key beside it is
-        // dropped at deserialization by R1, so it cannot select a second engine.
-        if !self.tts.voice.is_empty() && !crate::tts_voice::is_kokoro_id(&self.tts.voice) {
+        // read-aloud. There is one voice vocabulary now, so a voice the
+        // catalogue does not name becomes the language default, and one line
+        // says what was replaced (RFC-0014 §4.6, §5). R7 narrowed this from
+        // "a Kokoro-shaped id" to "an id the catalogue offers": `af_sarah`
+        // is real and is not on the list, so it is replaced with a reason
+        // rather than a different voice appearing one day with no explanation.
+        // A `+`-joined mix is not a catalogue entry but is a voice the engine
+        // parses, so it stays a choice (R2's own test). The `engine` key beside
+        // it is dropped at deserialization by R1, so it cannot select a second
+        // engine.
+        if !self.tts.voice.is_empty() && !crate::tts_voice::is_offered(&self.tts.voice) {
             let replaced = std::mem::take(&mut self.tts.voice);
-            self.tts.voice = crate::tts_voice::DEFAULT_VOICE.to_string();
+            self.tts.voice = crate::tts_voice::default_voice(language).to_string();
             eprintln!(
-                "ruoxi: tts voice {replaced} -> {} (not a kokoro voice id)",
+                "ruoxi: tts voice {replaced} -> {} (not in the catalogue)",
                 self.tts.voice
             );
         }
@@ -805,6 +855,8 @@ mod tests {
                 model: "kokoro-onnx-int8".to_string(),
                 rate: 1.2,
                 backend: "cpu".to_string(),
+                flash_attn: "off".to_string(),
+                language: "en".to_string(),
             },
             llm: LlmSettings {
                 base_url: "https://api.example.com/v1".to_string(),
@@ -862,6 +914,43 @@ mod tests {
     }
 
     #[test]
+    fn set_settings_payload_carries_the_cap_and_a_null_window() {
+        // The Settings window writes the whole profile through `set_settings`
+        // (`SettingsWindow.tsx`, `setField`), and `Forever` goes over IPC as an
+        // explicit `null` rather than an omitted key. `set_settings`
+        // deserialises that payload into `Settings`, so this is the seam the
+        // two store controls depend on: a `null` window has to read as `None`,
+        // not fail the load, and a `0.5` cap has to reach `quota_bytes()`
+        // unrounded (review, PR #110 finding 1).
+        let mut payload: Settings = serde_json::from_str(
+            r#"{"theme":"night","quota_gb":0.5,"retention_days":null}"#,
+        )
+        .expect("the UI's null window deserialises as Option::None");
+        assert_eq!(payload.theme, "night");
+        assert_eq!(payload.retention_days, None);
+        assert_eq!(payload.quota_gb, 0.5);
+
+        // `normalize` is what `load` runs on the way back in; it must leave a
+        // valid cap and the absent window alone.
+        payload.normalize();
+        assert_eq!(payload.quota_gb, 0.5);
+        assert_eq!(payload.retention_days, None);
+        assert_eq!(payload.quota_bytes(), 536_870_912);
+        assert_eq!(payload.retention_policy(), crate::capture_store::RetentionPolicy {
+            window_days: None,
+            quota_bytes: 536_870_912,
+        });
+
+        // And a `None` window is saved as the key's absence, which is what the
+        // next `load` reads back as `Forever`.
+        let saved = serde_json::to_string(&payload).unwrap();
+        assert!(!saved.contains("retention_days"), "Forever stores no key: {saved}");
+        let reloaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert_eq!(reloaded.retention_days, None);
+        assert_eq!(reloaded.quota_gb, 0.5);
+    }
+
+    #[test]
     fn retention_defaults_keep_everything_under_a_five_gib_cap() {
         // A `settings.json` written before the retention keys existed has to
         // load with the RFC's defaults, not fail — an upgraded profile must
@@ -914,6 +1003,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 9.0,
                 backend: "gpu".to_string(),
+                flash_attn: "maybe".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -934,6 +1024,17 @@ mod tests {
             invalid.tts.backend, "metal",
             "an unreadable device falls back to the RFC's default, never to a third mode"
         );
+        assert_eq!(
+            invalid.tts.flash_attn, "on",
+            "an unreadable flash policy falls back to the RFC's default, so no third policy reaches the engine"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&invalid.tts.backend, &invalid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Metal, flash: crate::tts_backend::FlashAttn::On, .. }
+            ),
+            "normalize leaves the two keys in the state the engine resolves: metal + on"
+        );
 
         let mut valid = Settings {
             answer_length: "normal".to_string(),
@@ -948,6 +1049,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 1.4,
                 backend: "cpu".to_string(),
+                flash_attn: "off".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -966,6 +1068,17 @@ mod tests {
         assert_eq!(
             valid.tts.backend, "cpu",
             "the CPU escape hatch survives normalize — it is a choice, not a typo"
+        );
+        assert_eq!(
+            valid.tts.flash_attn, "off",
+            "the flash-attention rollback survives normalize — it is a choice, not a typo"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&valid.tts.backend, &valid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Cpu, flash: crate::tts_backend::FlashAttn::Off, .. }
+            ),
+            "a profile that chose cpu and off resolves to exactly that, with no rebuild"
         );
 
         // A dragged position is a first-class placement: normalize must keep
@@ -1110,14 +1223,20 @@ mod tests {
                 "the dropped engine key must not round-trip: {written}"
             );
 
-            // A Kokoro id survives normalize, even one the ten-voice catalogue
-            // (R7) does not offer yet — R2 rejects the *shape*, not the set.
-            let mut kokoro = Settings::default();
-            kokoro.tts.voice = "zf_xiaoni".to_string();
-            kokoro.normalize();
+            // A Kokoro id the catalogue does not offer is replaced on load
+            // (R7): `af_sarah` is real, is not one of the ten, and would
+            // otherwise sit in the file as a voice no picker can show.
+            let mut unlisted = Settings::default();
+            unlisted.tts.voice = "af_sarah".to_string();
+            unlisted.tts.language = "zh".to_string();
+            unlisted.normalize();
             assert_eq!(
-                kokoro.tts.voice, "zf_xiaoni",
-                "a real Kokoro id is a choice, not a macOS name"
+                unlisted.tts.voice, "af_heart",
+                "a voice outside the catalogue becomes the language default"
+            );
+            assert_eq!(
+                unlisted.tts.language, "en",
+                "a language this build does not serve reads as the only one it does"
             );
 
             // A mix the engine parses (`+` parts, `.` weights) is a voice the

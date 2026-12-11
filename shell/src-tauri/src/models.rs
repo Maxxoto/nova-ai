@@ -20,7 +20,7 @@ pub enum ModelKind {
     TtsVoices,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelFamily {
     Whisper,
@@ -29,6 +29,18 @@ pub enum ModelFamily {
 }
 
 impl ModelFamily {
+    /// The family's name as a log line spells it — the lowercase spelling the
+    /// catalog's `family` field and `surfaces` use, so a reader can match
+    /// `family=whisper` against the file they loaded (PRD `stt-flash-attention`
+    /// R2, RFC-0013 §4.3.5).
+    pub fn name(self) -> &'static str {
+        match self {
+            ModelFamily::Whisper => "whisper",
+            ModelFamily::Parakeet => "parakeet",
+            ModelFamily::Kokoro => "kokoro",
+        }
+    }
+
     /// The languages a family can transcribe, spelled the way `stt_language`
     /// spells them, and `auto` (let the model detect) only where detection is
     /// real. Parakeet is English only, so it cannot serve `id` at all — the

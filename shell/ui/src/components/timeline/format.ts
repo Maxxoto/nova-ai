@@ -134,6 +134,32 @@ export function groupByDay(rows: CaptureRow[]): DayGroup[] {
   return groups;
 }
 
+/**
+ * The captures sharing one local day with `row`, in the order the Timeline
+ * shows them (newest first). This is the ring the viewer steps through: ← and
+ * → never leave the calendar day the viewer was opened on.
+ */
+export function sameDayRows(rows: CaptureRow[], row: CaptureRow): CaptureRow[] {
+  const key = localDayKey(row.ts_ms);
+  return rows.filter((candidate) => localDayKey(candidate.ts_ms) === key);
+}
+
+/**
+ * One step around a ring, wrapping at both ends. `direction` +1 is one card
+ * further down the Timeline (older) and -1 is one card back up it (newer), so
+ * the keys walk the list in the order it is drawn rather than in clock order.
+ */
+export function stepWithin<T extends { capture_id: string }>(
+  ring: T[],
+  currentId: string,
+  direction: 1 | -1,
+): T | null {
+  if (ring.length < 2) return null;
+  const index = ring.findIndex((candidate) => candidate.capture_id === currentId);
+  if (index < 0) return null;
+  return ring[(index + direction + ring.length) % ring.length] ?? null;
+}
+
 const SAMPLE_ANCHOR = Date.now();
 
 function sampleTime(daysAgo: number, hour: number, minute: number): number {
