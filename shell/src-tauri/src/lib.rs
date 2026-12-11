@@ -8,7 +8,6 @@
 
 pub mod ask;
 pub mod brain;
-pub mod brief;
 pub mod capture;
 pub mod capture_store;
 pub mod memory;
@@ -96,8 +95,6 @@ pub fn run() {
             panel::hide_panel,
             panel::set_panel_mode,
             panel::begin_panel_drag,
-            brief::brief_state,
-            brief::hide_brief,
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
