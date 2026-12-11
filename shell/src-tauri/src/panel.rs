@@ -251,20 +251,6 @@ const ESC_KEYCODE: i64 = 53; // kVK_Escape
 /// level (3); pop-up-menu level is what keeps the panel drawn above it.
 const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
 
-/// The level a floating surface is drawn at, from `DESIGN.md:410`'s hierarchy:
-/// `ptt-pill < daily-brief < panel < capture-overlay`. The panel keeps the
-/// pop-up-menu level it has always had; the brief sits one step below it, so a
-/// card opened under the panel cannot be painted over the answer it arrived
-/// beside. Every other label keeps the panel's level, which is what every
-/// surface had before this function existed.
-pub fn window_level(label: &str) -> isize {
-    if label == crate::brief::BRIEF_LABEL {
-        NS_POPUP_MENU_WINDOW_LEVEL - 1
-    } else {
-        NS_POPUP_MENU_WINDOW_LEVEL
-    }
-}
-
 /// One-time macOS window tuning: non-activating, visible on every space
 /// incl. fullscreen, excluded from the window cycle.
 pub fn apply_macos_panel_style(app: &AppHandle) {
@@ -285,7 +271,7 @@ pub fn apply_macos_panel_style(app: &AppHandle) {
                 | NS_COLL_FULLSCREEN_AUXILIARY
         ];
         let (): () = objc2::msg_send![&*ns_win, setHidesOnDeactivate: false];
-        let (): () = objc2::msg_send![&*ns_win, setLevel: window_level(PANEL_LABEL)];
+        let (): () = objc2::msg_send![&*ns_win, setLevel: NS_POPUP_MENU_WINDOW_LEVEL];
     }
 }
 
@@ -450,7 +436,7 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
         let ns_ref = &*ns_win;
         let result = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
             let (): () = objc2::msg_send![ns_ref, setCollectionBehavior: PANEL_BEHAVIOR];
-            let (): () = objc2::msg_send![ns_ref, setLevel: window_level(label)];
+            let (): () = objc2::msg_send![ns_ref, setLevel: NS_POPUP_MENU_WINDOW_LEVEL];
             let (): () = objc2::msg_send![ns_ref, setAlphaValue: 1.0f64];
             let (): () = objc2::msg_send![ns_ref, setIgnoresMouseEvents: false];
             let (): () = objc2::msg_send![ns_ref, orderFrontRegardless];
@@ -841,19 +827,6 @@ fn esc_tap_event(
     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
     if keycode == ESC_KEYCODE {
         eprintln!("ruoxi: esc tap {ty:?} keycode={keycode} flags={flags:?}");
-    }
-    // The brief is the other surface that is read and then put away: Esc
-    // closes it in the same gesture it closes the panel with, and this tap is
-    // listen-only, so the app underneath still sees its own Esc.
-    if keycode == ESC_KEYCODE {
-        let brief_visible = app
-            .get_webview_window(crate::brief::BRIEF_LABEL)
-            .and_then(|win| win.is_visible().ok())
-            .unwrap_or(false);
-        if brief_visible {
-            eprintln!("ruoxi: esc -> brief hidden");
-            crate::brief::hide(app);
-        }
     }
     if keycode == ESC_KEYCODE && PANEL_VISIBLE.load(Ordering::Relaxed) {
         if crate::ask::is_active() {

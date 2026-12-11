@@ -44,39 +44,6 @@ static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceL
 /// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
 /// call records. Rewritten in place by [`refresh_meeting_line`].
 static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
-/// The brief's line, first in the menu (`DESIGN.md:275`). Kept so the open can
-/// rewrite its words with the reason it produced no card (R3), without
-/// rebuilding the menu.
-static BRIEF_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
-
-/// The menu's first two lines, in the order they are installed: the brief's
-/// door, then the panel's.
-///
-/// This is the order `install` builds from and the order R6 pins — the brief is
-/// the first thing a returning user sees (`DESIGN.md:275`), so it cannot be a
-/// line that happens to be built first; the menu is assembled from this value.
-pub fn menu_head() -> [(&'static str, &'static str); 2] {
-    [
-        (crate::brief::BRIEF_ITEM_ID, crate::brief::TRAY_ITEM),
-        ("show_panel", "Show Result Panel"),
-    ]
-}
-
-/// Rewrites the brief line's words — the label the brief's own open decided,
-/// written where the click came from (R3). Runs on the main thread like every
-/// other menu write, because an open that had to generate finishes off it.
-pub fn note_brief(app: &tauri::AppHandle, label: String) {
-    let runner = app.clone();
-    let _ = runner.run_on_main_thread(move || {
-        let Some(item) = BRIEF_ITEM.get() else {
-            eprintln!("ruoxi: brief line skipped: tray menu not installed");
-            return;
-        };
-        if let Err(e) = item.set_text(label) {
-            eprintln!("ruoxi: brief line text failed: {e}");
-        }
-    });
-}
 
 /// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
 /// Kept free of Tauri so the words are testable on their own.
@@ -414,20 +381,7 @@ pub fn install(
         current.offline,
         None::<&str>,
     )?;
-    let head = menu_head();
-    // The front door (`DESIGN.md:275`, `:410`): today's brief, above the
-    // panel's own line. Its words start as the reason an open would give
-    // before any click — offline mode is known at install time, so the first
-    // line is honest from the start instead of claiming a card it cannot get.
-    let brief = MenuItem::with_id(
-        app,
-        head[0].0,
-        crate::brief::tray_title(current.offline),
-        true,
-        None::<&str>,
-    )?;
-    let _ = BRIEF_ITEM.set(brief.clone());
-    let show_panel = MenuItem::with_id(app, head[1].0, head[1].1, true, None::<&str>)?;
+    let show_panel = MenuItem::with_id(app, "show_panel", "Show Result Panel", true, None::<&str>)?;
     let capture_region =
         MenuItem::with_id(app, "capture_region", "Capture Region", true, None::<&str>)?;
     // A meeting is started and stopped from here (R8): the same line changes
@@ -480,7 +434,6 @@ pub fn install(
     let menu = Menu::with_items(
         app,
         &[
-            &brief,
             &show_panel,
             &capture_region,
             &capture_window,
@@ -513,16 +466,6 @@ pub fn install(
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
             "show_panel" => crate::panel::show(app),
-            crate::brief::BRIEF_ITEM_ID => {
-                if let Err(e) = crate::brief::open(app) {
-                    eprintln!("ruoxi: brief open failed: {e}");
-                    note_brief(
-                        app,
-                        crate::brief::BriefOpen::Skipped(crate::brief::BriefSkip::BrainOffline)
-                            .tray_label(),
-                    );
-                }
-            }
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),

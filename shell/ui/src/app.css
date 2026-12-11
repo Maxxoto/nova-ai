@@ -1408,26 +1408,3 @@ html.meeting-indicator-view #root {
 .meeting-indicator-shell {
   padding: 4px;
 }
-
-/* The Tauri `brief` window loads ?view=brief: the day's card, opened from the
-   tray's first line. Same rules as the panel and the meeting prompt — the
-   window is transparent over a vibrancy card, and the document never scrolls,
-   so an entrance or a stray margin cannot put a scrollbar inside a card that
-   is read in one glance. */
-html.brief-view,
-html.brief-view body {
-  background: transparent;
-}
-
-html.brief-view,
-html.brief-view body,
-html.brief-view #root {
-  overflow: hidden;
-  overscroll-behavior: none;
-}
-
-/* The shadow has room around it: the window is transparent, so the padding is
-   what keeps `shadow-e3` from being clipped at the window's edge. */
-.brief-shell {
-  padding: 8px;
-}
