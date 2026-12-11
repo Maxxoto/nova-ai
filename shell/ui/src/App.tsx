@@ -18,8 +18,8 @@ import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
-import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView } from "./components/panel/types";
+import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -30,6 +30,24 @@ import { invokeTauri, invokeTauriAsync, listenTauri } from "./tauri";
 import type { TauriUnlisten } from "./tauri";
 
 const SHIPPED_IDLE = IDLE_CONCEPTS[1]; /* board record — the tray's resting mark is the v4 capture frame */
+
+/** The refusal `BrainLink::send` returns before it queues anything while the
+ *  link is down (`shell/src-tauri/src/brain.rs:52-58`). A rejection carrying it
+ *  is the app's own dead child process, not a model or a key: RFC-0016 §5 keeps
+ *  `is_online()` the send-time truth, so the panel reads it off the refusal. */
+const LINK_REFUSAL = "brain offline";
+
+function isLinkRefusal(reason: unknown): boolean {
+  const text =
+    typeof reason === "string"
+      ? reason
+      : reason instanceof Error
+        ? reason.message
+        : typeof reason === "object" && reason !== null && "message" in reason
+          ? String((reason as { message?: unknown }).message ?? "")
+          : "";
+  return text.toLowerCase().includes(LINK_REFUSAL);
+}
 
 type CapturePayload = {
   id: string;
@@ -293,6 +311,10 @@ export default function App() {
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
+  /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
+     (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
+     the banner shows over an answer instead of taking its place. */
+  const [liveResting, setLiveResting] = useState<RestingPhase | null>(null);
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
@@ -381,6 +403,10 @@ export default function App() {
     : panelViewResearch.brief
       ? "complete"
       : "streaming";
+  /* Dev QA (`?resting=restarting|stopped`): the browser harness has no child
+     process to kill, so the link state it cannot produce is seeded here. */
+  const rawResting = params.get("resting");
+  const panelViewResting: RestingPhase | null = isRestingPhase(rawResting) ? rawResting : null;
   const panelViewNet: NetState = isNetState(rawNet) ? rawNet : "local_only";
   const panelViewCapture: CaptureInfo = (() => {
     const rawScope = params.get("scope");
@@ -567,6 +593,15 @@ export default function App() {
         }),
       );
       track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
+      /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
+         renders what the shell said rather than guessing from a failed ask. */
+      track(
+        await listenTauri<{ phase?: string }>("panel:resting", (p) => {
+          const phase = p?.phase ?? null;
+          if (isRestingPhase(phase)) setLiveResting(phase);
+        }),
+      );
+      track(await listenTauri("panel:ready", () => setLiveResting(null)));
       const pendingSettings = invokeTauriAsync("get_settings");
       pendingSettings?.then(
         (raw) => {
@@ -623,6 +658,36 @@ export default function App() {
   const pttCancel = () => {
     pttHeldRef.current = false;
     invokeTauriAsync("voice_ask_cancel");
+  };
+
+  /* R4 of `bring-the-brain-back`: Retry is the panel's one way to ask again, so
+     it is where a dead link is met. With the resting banner up it asks the
+     shell for a fresh budget instead — an ask into a dead link can only be
+     refused again — and a refusal that does arrive ends the orbit in that
+     banner: the link's own refusal is not a model failure, so it must not
+     paint the error banner that sends a person auditing a key or a quota. */
+  const retryAsk = () => {
+    if (liveResting) {
+      invokeTauri("brain_restart");
+      return;
+    }
+    setLiveState("thinking");
+    const pending = invokeTauriAsync("session_ask", {
+      transcript: lastSpokenQuestionRef.current || "what is this?",
+      captureIds: liveCapture ? [liveCapture.id] : [],
+    });
+    pending?.catch((reason) => {
+      if (!isLinkRefusal(reason)) return;
+      /* No phase heard yet means this panel mounted after the budget was spent;
+         `stopped` is the phase whose action is live, and a revive asked for
+         while a retry is still scheduled is refused by the shell
+         (`brain_restart` answers `brain is running`) rather than spawning a
+         second sidecar, so the guess cannot cost a process. */
+      setLiveResting((prev) => prev ?? "stopped");
+      /* What the person was reading stays: the answer if there is one, and
+         otherwise the capture with the prompt to ask about it. */
+      setLiveState(liveAnswer.trim() ? "complete" : "ask");
+    });
   };
 
   /* R9: the panel's stop control, the same stop ⌥⇧D performs. The answer is the
@@ -720,6 +785,11 @@ export default function App() {
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
+          resting={isTauri ? liveResting : panelViewResting}
+          /* R2: the click asks the shell for a fresh budget. `invokeTauri` is
+             the shell boundary itself, so the dev harness records the same
+             command the app sends instead of a stand-in. */
+          onRestartBrain={() => invokeTauri("brain_restart")}
           research={isTauri ? liveResearch : panelViewResearch.view}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
@@ -737,17 +807,7 @@ export default function App() {
                 }
               : undefined
           }
-          onRetry={
-            isTauri
-              ? () => {
-                  setLiveState("thinking");
-                  invokeTauriAsync("session_ask", {
-                    transcript: lastSpokenQuestionRef.current || "what is this?",
-                    captureIds: liveCapture ? [liveCapture.id] : [],
-                  })?.catch(() => undefined);
-                }
-              : undefined
-          }
+          onRetry={isTauri ? retryAsk : undefined}
           onInsert={
             isTauri
               ? (text) => {

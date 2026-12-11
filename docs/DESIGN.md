@@ -268,7 +268,7 @@ components:
     extends: "{components.banner-error}"
     textColor: "{colors.warning}"          # dark: {colors.dark-warning}
     border: "1px solid {colors.warning}"   # dark: {colors.dark-warning}
-    content: "Ruoxi is resting — the assistant core is restarting"
+    content: 'restarting — "Ruoxi is resting — the assistant core is coming back."; stopped — "Ruoxi is resting — the assistant core is not running.", with the Restart action present in both phases and live only in the second'
   tray-menu:
     type: native OS menu
     items:
@@ -461,7 +461,7 @@ state semantics); anything that gates a feature waits for a real event:
 | **complete** | final token | back to breathe | Save-to-memory button becomes visible (F-10) |
 | **aborted** | `session.abort` answered `-32000` mid-job | back to breathe | the findings already streamed stay on screen under "Research stopped — showing what it found so far." (`docs/prd/research-assistant.md` R6) |
 | **error** | agent/LLM/network error | destructive ring | `{components.banner-error}` inline, retry affordance |
-| **degraded** | sidecar restart exceeded max (RFC-0002 §4.7) | moon-zzz | `{components.banner-degraded}` (tray glyph unchanged — words carry it) |
+| **degraded** | sidecar restart exceeded max (RFC-0002 §4.7) | moon-zzz | `{components.banner-degraded}` above the answer, never in its place (tray glyph unchanged — words carry it) |
 
 **Privacy is a first-class state machine.** The `{components.cloud-indicator}` chip
 lives in the panel header *and* the tray menu simultaneously, driven by `net.state`

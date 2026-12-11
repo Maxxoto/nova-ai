@@ -9,11 +9,11 @@
 use std::collections::VecDeque;
 use std::io;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -30,6 +30,145 @@ const ASK_TIMEOUT: Duration = Duration::from_secs(30);
 /// for a minute or two, not the fraction of a second an ask takes.
 const RESEARCH_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RESTARTS: u32 = 5;
+
+/// Which half of the resting state the link is in (RFC-0016 §5): a retry is
+/// still scheduled, or the restart budget is spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestingPhase {
+    Restarting,
+    Stopped,
+}
+
+impl RestingPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RestingPhase::Restarting => "restarting",
+            RestingPhase::Stopped => "stopped",
+        }
+    }
+}
+
+/// The phase is a function of the restart counter alone, not of timing: no
+/// spent attempt yet means a generation is running, any attempt while the
+/// budget lasts still means a retry is coming, and past `MAX_RESTARTS` the
+/// budget is spent. RFC-0016 §5.
+pub fn phase_for(restarts: u32) -> Option<RestingPhase> {
+    if restarts == 0 {
+        None
+    } else if restarts > MAX_RESTARTS {
+        Some(RestingPhase::Stopped)
+    } else {
+        Some(RestingPhase::Restarting)
+    }
+}
+
+/// What the shell tells the window about the brain link (RFC-0016 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkAnnouncement {
+    /// A generation has spawned: the panel drops its resting banner.
+    Ready,
+    /// The link is down, and whether a retry is still coming.
+    Resting(RestingPhase),
+}
+
+/// The announcement `restarts` calls for. Split from the emit so the whole
+/// test surface is a counter and needs no window.
+pub fn announcement_for(restarts: u32) -> LinkAnnouncement {
+    match phase_for(restarts) {
+        Some(phase) => LinkAnnouncement::Resting(phase),
+        None => LinkAnnouncement::Ready,
+    }
+}
+
+/// Where an announcement goes. Implemented by `tauri::AppHandle` for the
+/// running app and by a collector in the tests.
+pub trait LinkAnnouncer {
+    fn announce(&self, announcement: LinkAnnouncement);
+}
+
+impl LinkAnnouncer for tauri::AppHandle {
+    fn announce(&self, announcement: LinkAnnouncement) {
+        match announcement {
+            LinkAnnouncement::Ready => {
+                let _ = self.emit("panel:ready", json!({}));
+            }
+            LinkAnnouncement::Resting(phase) => {
+                eprintln!("ruoxi: brain resting ({})", phase.as_str());
+                let _ = self.emit("panel:resting", json!({ "phase": phase.as_str() }));
+            }
+        }
+    }
+}
+
+/// Announced once per transition, never per ping. RFC-0016 §5.
+pub fn announce(announcer: &impl LinkAnnouncer, restarts: u32) {
+    announcer.announce(announcement_for(restarts));
+}
+
+/// The restart counter and the signal a person's click sends (RFC-0016 §5).
+/// The counter lives here, not in `run`'s stack, so `brain_restart` can refuse
+/// a stray click without asking the pump anything, and the permit outlives a
+/// click that lands before the pump is waiting on it.
+pub struct Revive {
+    restarts: AtomicU32,
+    signal: tokio::sync::Notify,
+}
+
+impl Revive {
+    pub fn new() -> Self {
+        Self {
+            restarts: AtomicU32::new(0),
+            signal: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// How many generations have ended since the last revive.
+    pub fn restarts(&self) -> u32 {
+        self.restarts.load(Ordering::SeqCst)
+    }
+
+    /// The phase the counter is in: `None` while a generation is alive.
+    pub fn phase(&self) -> Option<RestingPhase> {
+        phase_for(self.restarts())
+    }
+
+    /// One generation ended: count it and hand back the number to announce.
+    pub fn spent_attempt(&self) -> u32 {
+        self.restarts.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// The `brain_restart` half: start a fresh budget and wake the pump.
+    /// Refused — never queued, never acted on — while the budget is not spent,
+    /// so a stray click cannot spawn a second sidecar beside a live one.
+    pub fn revive(&self) -> Result<(), String> {
+        if self.phase() != Some(RestingPhase::Stopped) {
+            return Err("brain is running".to_string());
+        }
+        self.restarts.store(0, Ordering::SeqCst);
+        self.signal.notify_one();
+        Ok(())
+    }
+
+    /// The pump half: wait for a click. The permit is stored, so a click that
+    /// lands before this is awaited is not lost.
+    pub async fn wait_for_revive(&self) {
+        self.signal.notified().await;
+    }
+}
+
+impl Default for Revive {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Restarts supervision with a fresh budget (RFC-0016 §5). `Err("brain is
+/// running")` while a sidecar is alive: the panel's Restart is the recovery,
+/// not a second process.
+#[tauri::command]
+pub fn brain_restart(revive: tauri::State<'_, Arc<Revive>>) -> Result<(), String> {
+    revive.revive()
+}
 
 /// `true` while one research job's stream is being pumped. Esc reads it to
 /// decide between stopping the job and stopping the read-aloud.
@@ -53,16 +192,20 @@ pub fn abort_research(app: &tauri::AppHandle) -> bool {
         .is_ok()
 }
 
-pub async fn run(app: tauri::AppHandle, link: BrainLink) {
-    let mut restarts: u32 = 0;
+pub async fn run(app: tauri::AppHandle, link: BrainLink, revive: Arc<Revive>) {
     // Taken once so queued requests survive sidecar respawns.
     let mut requests = link.take_receiver();
     loop {
         supervise_once(&app, &link, &mut requests).await;
-        restarts += 1;
-        if restarts > MAX_RESTARTS {
-            set_tooltip(&app, "Ruoxi — resting (brain offline — restart app)");
-            return;
+        let restarts = revive.spent_attempt();
+        announce(&app, restarts);
+        if phase_for(restarts) == Some(RestingPhase::Stopped) {
+            // The budget is spent: nothing is scheduled, so this waits for a
+            // person's click instead of returning and leaving the app with no
+            // way back (RFC-0016 §4.2).
+            set_tooltip(&app, "Ruoxi — resting (brain offline — Restart in the panel)");
+            revive.wait_for_revive().await;
+            continue;
         }
         let backoff_secs = 1u64 << (restarts - 1).min(5);
         sleep(Duration::from_secs(backoff_secs)).await;
@@ -128,6 +271,7 @@ async fn supervise_once(
     };
     link.set_online(true);
     set_tooltip(app, "Ruoxi — brain connected");
+    announce(app, 0);
 
     let mut ping = tokio::time::interval(interval);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -782,6 +926,102 @@ fn set_tooltip(app: &tauri::AppHandle, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Heard(std::cell::RefCell<Vec<LinkAnnouncement>>);
+
+    impl LinkAnnouncer for Heard {
+        fn announce(&self, announcement: LinkAnnouncement) {
+            self.0.borrow_mut().push(announcement);
+        }
+    }
+
+    /// R1: the link is announced on every transition — `ready` when a
+    /// generation spawns, `resting` with a phase that depends only on the
+    /// restart counter while the budget is being spent.
+    #[test]
+    fn the_panel_hears_the_brain_leave_and_return() {
+        let heard = Heard(std::cell::RefCell::new(Vec::new()));
+
+        // A generation spawned: the panel is told the brain is back.
+        announce(&heard, 0);
+
+        // Every spent attempt within the budget says a retry is still coming…
+        for restarts in 1..=MAX_RESTARTS {
+            announce(&heard, restarts);
+        }
+        // …and the attempt past the budget says it is not.
+        announce(&heard, MAX_RESTARTS + 1);
+
+        // A revive resets the counter, and the panel hears it return.
+        announce(&heard, 0);
+
+        let expected: Vec<LinkAnnouncement> = std::iter::once(LinkAnnouncement::Ready)
+            .chain((1..=MAX_RESTARTS).map(|_| {
+                LinkAnnouncement::Resting(RestingPhase::Restarting)
+            }))
+            .chain(std::iter::once(LinkAnnouncement::Resting(
+                RestingPhase::Stopped,
+            )))
+            .chain(std::iter::once(LinkAnnouncement::Ready))
+            .collect();
+        assert_eq!(*heard.0.borrow(), expected);
+
+        // The phase is the counter's function alone, and the words are the ones
+        // the panel renders (RFC-0016 §5).
+        assert_eq!(phase_for(0), None);
+        assert_eq!(phase_for(MAX_RESTARTS), Some(RestingPhase::Restarting));
+        assert_eq!(phase_for(MAX_RESTARTS + 1), Some(RestingPhase::Stopped));
+        assert_eq!(RestingPhase::Restarting.as_str(), "restarting");
+        assert_eq!(RestingPhase::Stopped.as_str(), "stopped");
+    }
+
+    /// R3: a restart asked for after the budget is spent supervises again
+    /// with a fresh budget and announces `ready` on the next spawn; a request
+    /// while a generation is alive is refused with a reason, not queued.
+    #[test]
+    fn a_restart_after_giving_up_supervises_again() {
+        let revive = Revive::new();
+        let heard = Heard(std::cell::RefCell::new(Vec::new()));
+
+        // A generation is alive: nothing is spent, and a stray click is
+        // refused with a reason the caller can read.
+        assert_eq!(revive.restarts(), 0);
+        assert_eq!(revive.phase(), None);
+        assert_eq!(revive.revive(), Err("brain is running".to_string()));
+
+        // The budget is still being spent: a retry is coming, so the ask is
+        // refused too — it is neither queued nor acted on.
+        for _ in 0..MAX_RESTARTS {
+            revive.spent_attempt();
+        }
+        assert_eq!(revive.phase(), Some(RestingPhase::Restarting));
+        assert_eq!(revive.revive(), Err("brain is running".to_string()));
+
+        // The attempt past the budget gives up and says so.
+        let spent = revive.spent_attempt();
+        announce(&heard, spent);
+        assert_eq!(revive.phase(), Some(RestingPhase::Stopped));
+
+        // The panel's ask: accepted, and it resets the counter a person's
+        // click pays for — the app is not relaunched to get here.
+        assert_eq!(revive.revive(), Ok(()));
+        assert_eq!(revive.restarts(), 0);
+        assert_eq!(revive.phase(), None);
+
+        // A second click while the revived generation is alive is refused, so
+        // no second sidecar can be spawned beside it.
+        assert_eq!(revive.revive(), Err("brain is running".to_string()));
+
+        // The spawn announces `ready`, and that is what the panel hears.
+        announce(&heard, revive.restarts());
+        assert_eq!(
+            *heard.0.borrow(),
+            vec![
+                LinkAnnouncement::Resting(RestingPhase::Stopped),
+                LinkAnnouncement::Ready,
+            ]
+        );
+    }
 
     #[test]
     fn token_notification_is_extracted() {
