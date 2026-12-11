@@ -459,6 +459,7 @@ state semantics); anything that gates a feature waits for a real event:
 | **speaking** | TTS start (RFC-0005) | `motion.wave` reactive bounce | header label "speaking"; `Esc` stops audio (AC-06) |
 | **streaming** | `agent.token` notifications | blue, still | tokens reveal with caret in `{components.answer-stream}` |
 | **complete** | final token | back to breathe | Save-to-memory button becomes visible (F-10) |
+| **aborted** | `session.abort` answered `-32000` mid-job | back to breathe | the findings already streamed stay on screen under "Research stopped — showing what it found so far." (`docs/prd/research-assistant.md` R6) |
 | **error** | agent/LLM/network error | destructive ring | `{components.banner-error}` inline, retry affordance |
 | **degraded** | sidecar restart exceeded max (RFC-0002 §4.7) | moon-zzz | `{components.banner-degraded}` (tray glyph unchanged — words carry it) |
 

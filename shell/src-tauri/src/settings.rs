@@ -312,6 +312,11 @@ pub struct Settings {
     /// validated — never re-derived from a relative string at write time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_path: Option<PathBuf>,
+    /// research-assistant R1: a Brave Search key is on file in the Keychain. The
+    /// key itself is never in this file — only the fact that the Settings row
+    /// should read "stored in Keychain" on the next launch.
+    #[serde(default)]
+    pub search_key_set: bool,
 }
 
 impl Settings {
@@ -452,6 +457,7 @@ impl Default for Settings {
             retention_days: None,
             quota_gb: default_quota_gb(),
             vault_path: None,
+            search_key_set: false,
         }
     }
 }
@@ -867,6 +873,7 @@ mod tests {
             retention_days: Some(14),
             quota_gb: 2.5,
             vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
+            search_key_set: true,
         };
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();

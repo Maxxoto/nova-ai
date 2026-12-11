@@ -1,0 +1,238 @@
+//! Web-search credential (research-assistant R1): the Brave Search key lives in
+//! the macOS Keychain beside the model key and is injected into the brain at
+//! spawn, so `web_search` works with no environment variable set by anyone.
+//!
+//! `WebSearchTool` already reads `BRAVE_API_KEY` from the sidecar's environment
+//! (`src/app/infrastructure/tools/web.py:79`) and the ask path registers it from
+//! that variable (`src/app/interfaces/sidecar/server.py:396`). The shell is the
+//! only place the key can come from without a hand-exported variable, so this
+//! module is the whole of the shell-side change: a second Keychain entry, read
+//! at spawn, never written to `settings.json`.
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use keyring::Entry;
+
+/// The service is the app's, not this module's: the search key is a second
+/// account in the same Keychain service as the model key (`llm.rs`), declared
+/// once so the two entries cannot drift into different services.
+use crate::llm::KEYCHAIN_SERVICE;
+
+/// The account name of the search entry. A second entry beside the model key's
+/// (`llm::keychain_user()`): clearing one must never clear the other, and a
+/// search key typed by mistake must not replace the key that answers questions.
+pub const KEYCHAIN_USER_SEARCH: &str = "search-api-key";
+
+/// The variable the brain's `WebSearchTool` reads, spelled exactly as the tool
+/// spells it — see `src/app/infrastructure/tools/web.py:79`.
+pub const ENV_SEARCH_KEY: &str = "BRAVE_API_KEY";
+
+/// How long the spawn path waits for the Keychain before giving up on the key
+/// this round. An unanswered access prompt must never starve the supervisor —
+/// while it blocked, the brain never spawned and logged nothing at all.
+const KEYCHAIN_READ_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// The one operation this module needs from a credential store. The real
+/// implementation is the login Keychain; a test drives the same code through an
+/// in-memory store, because an unsigned test binary cannot write the user's
+/// Keychain without a prompt.
+pub trait SecretStore {
+    fn get(&self) -> Result<Option<String>, String>;
+    fn set(&self, value: &str) -> Result<(), String>;
+    fn delete(&self) -> Result<(), String>;
+}
+
+pub struct KeychainStore {
+    entry: Entry,
+}
+
+impl KeychainStore {
+    pub fn new() -> Result<Self, String> {
+        let entry = Entry::new(KEYCHAIN_SERVICE, KEYCHAIN_USER_SEARCH)
+            .map_err(|e| format!("keychain unavailable: {e}"))?;
+        Ok(Self { entry })
+    }
+}
+
+impl SecretStore for KeychainStore {
+    fn get(&self) -> Result<Option<String>, String> {
+        match self.entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("keychain read failed: {e}")),
+        }
+    }
+
+    fn set(&self, value: &str) -> Result<(), String> {
+        self.entry
+            .set_password(value)
+            .map_err(|e| format!("keychain write failed: {e}"))
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        match self.entry.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("keychain delete failed: {e}")),
+        }
+    }
+}
+
+/// The stored key, trimmed, or `None`. An empty entry reads as "no key" so a
+/// whitespace paste cannot look configured to the row that shows it.
+pub fn read_key(store: &dyn SecretStore) -> Option<String> {
+    store
+        .get()
+        .ok()
+        .flatten()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+}
+
+/// Stores `raw` trimmed. An empty value clears the entry instead of writing an
+/// empty credential, and the return value is what the Settings row shows.
+pub fn write_key(store: &dyn SecretStore, raw: &str) -> Result<bool, String> {
+    let key = raw.trim();
+    if key.is_empty() {
+        store.delete()?;
+        return Ok(false);
+    }
+    store.set(key)?;
+    Ok(true)
+}
+
+pub fn delete_key(store: &dyn SecretStore) -> Result<(), String> {
+    store.delete()
+}
+
+/// Env pairs that carry the key into the brain. Empty when there is no key, so
+/// an unconfigured shell injects nothing and `web_search` keeps answering that
+/// it is unconfigured.
+pub fn env_for_key(key: Option<String>) -> Vec<(String, String)> {
+    match key {
+        Some(key) => vec![(ENV_SEARCH_KEY.to_string(), key)],
+        None => Vec::new(),
+    }
+}
+
+/// The search key for this spawn: bounded, because an unanswered Keychain
+/// prompt once starved the brain entirely.
+pub fn stored_search_key_bounded() -> Option<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let key = stored_search_key();
+        if tx.send(key.clone()).is_err() {
+            // The spawn already gave up waiting: the prompt was answered
+            // afterwards, so take the key into a fresh brain generation.
+            if key.is_some() {
+                eprintln!("ruoxi: keychain answered late — recycling the brain with the search key");
+                crate::supervisor::request_brain_restart();
+            }
+        }
+    });
+    match rx.recv_timeout(KEYCHAIN_READ_TIMEOUT) {
+        Ok(key) => key,
+        Err(_) => {
+            eprintln!(
+                "ruoxi: keychain read still waiting (access prompt?) — spawning the brain without the search key"
+            );
+            None
+        }
+    }
+}
+
+pub fn stored_search_key() -> Option<String> {
+    read_key(&KeychainStore::new().ok()?)
+}
+
+/// Saves the key the user typed and records that one is set, so the row reads
+/// "stored in Keychain" on the next launch without touching the secret.
+#[tauri::command]
+pub fn search_save_key(app: tauri::AppHandle, key: String) -> Result<bool, String> {
+    let store = KeychainStore::new()?;
+    let set = write_key(&store, &key)?;
+    let mut current = crate::settings::load(&app);
+    current.search_key_set = set;
+    crate::settings::save(&app, &current)?;
+    Ok(set)
+}
+
+#[tauri::command]
+pub fn search_clear_key(app: tauri::AppHandle) -> Result<bool, String> {
+    let store = KeychainStore::new()?;
+    delete_key(&store)?;
+    let mut current = crate::settings::load(&app);
+    current.search_key_set = false;
+    crate::settings::save(&app, &current)?;
+    Ok(false)
+}
+
+/// Whether a search key is on file. Reads the Keychain, not the settings flag,
+/// so a key deleted outside the app is reported honestly.
+#[tauri::command]
+pub fn search_key_set() -> bool {
+    stored_search_key().is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The Keychain's real entry cannot be written by a test — on macOS it is
+    /// the user's login keychain and an unsigned test binary can prompt for it.
+    /// The round trip is proven through the store interface the Keychain entry
+    /// implements, and the entry itself is proven distinct from the model key.
+    #[derive(Default)]
+    struct MemoryStore {
+        value: std::cell::RefCell<Option<String>>,
+    }
+
+    impl SecretStore for MemoryStore {
+        fn get(&self) -> Result<Option<String>, String> {
+            Ok(self.value.borrow().clone())
+        }
+
+        fn set(&self, value: &str) -> Result<(), String> {
+            *self.value.borrow_mut() = Some(value.to_string());
+            Ok(())
+        }
+
+        fn delete(&self) -> Result<(), String> {
+            *self.value.borrow_mut() = None;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn search_key_round_trips_through_the_keychain() {
+        let store = MemoryStore::default();
+
+        // Nothing saved yet: the brain is spawned with no search credential.
+        assert_eq!(read_key(&store), None);
+        assert!(env_for_key(read_key(&store)).is_empty());
+
+        // A saved key is trimmed and read straight back out of the store.
+        assert!(write_key(&store, "  BSA-test-key \n").unwrap());
+        assert_eq!(read_key(&store).as_deref(), Some("BSA-test-key"));
+
+        // And it reaches the brain as BRAVE_API_KEY — the name
+        // `WebSearchTool` already reads, so no sidecar change is needed.
+        assert_eq!(
+            env_for_key(read_key(&store)),
+            vec![(ENV_SEARCH_KEY.to_string(), "BSA-test-key".to_string())]
+        );
+
+        // Saving an empty field clears the entry instead of storing "".
+        assert!(!write_key(&store, "   ").unwrap());
+        assert_eq!(read_key(&store), None);
+
+        // Clear is idempotent: a second clear is not an error.
+        delete_key(&store).unwrap();
+        delete_key(&store).unwrap();
+        assert_eq!(read_key(&store), None);
+
+        // The search key is a second Keychain entry, never the model key's.
+        assert_ne!(KEYCHAIN_USER_SEARCH, crate::llm::keychain_user());
+    }
+}

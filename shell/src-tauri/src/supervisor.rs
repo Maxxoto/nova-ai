@@ -9,6 +9,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -25,7 +26,32 @@ use crate::RequestRouter;
 
 const PING_TIMEOUT: Duration = Duration::from_secs(3);
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+/// A research job plans, searches and reads pages: the panel is showing progress
+/// for a minute or two, not the fraction of a second an ask takes.
+const RESEARCH_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RESTARTS: u32 = 5;
+
+/// `true` while one research job's stream is being pumped. Esc reads it to
+/// decide between stopping the job and stopping the read-aloud.
+static RESEARCH_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a research job is running in the shell right now.
+pub fn research_is_active() -> bool {
+    RESEARCH_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Asks the sidecar to stop the running job. The job keeps what it already
+/// streamed — the abort is a stop, not a discard (`docs/prd/research-assistant.md`
+/// R6) — so the panel's findings stay on screen.
+pub fn abort_research(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    if !research_is_active() {
+        return false;
+    }
+    app.state::<BrainLink>()
+        .send("session.abort", serde_json::json!({}))
+        .is_ok()
+}
 
 pub async fn run(app: tauri::AppHandle, link: BrainLink) {
     let mut restarts: u32 = 0;
@@ -183,6 +209,8 @@ async fn handle_request(
         true
     } else if request.method == "session.ask" {
         stream_ask(app, sidecar, requests, deferred, &request.params).await
+    } else if request.method == "research.start" {
+        stream_research(app, sidecar, requests, deferred, &request.params).await
     } else {
         let _ = sidecar
             .request(&request.method, &request.params.to_string())
@@ -244,13 +272,130 @@ async fn stream_ask(
                     log_episodic(app, params, &answer);
                     return true;
                 }
+                AskSignal::Aborted => {
+                    // An ask has no findings to keep: the panel shows the
+                    // interrupted answer as its error, as it always has.
+                    emit(app, "panel:error", serde_json::json!({ "message": "aborted by user" }));
+                    return true;
+                }
                 AskSignal::Failed(message) => {
                     eprintln!("ruoxi: ask failed: {message}");
                     emit(app, "panel:error", serde_json::json!({ "message": message }));
                     return true;
                 }
-                AskSignal::Ignored => {}
+                AskSignal::ResearchPlan(_) | AskSignal::Ignored => {}
             },
+            AskEvent::Abort(request) => {
+                let _ = sidecar
+                    .request(&request.method, &request.params.to_string())
+                    .await;
+            }
+            AskEvent::Defer(request) => deferred.push_back(request),
+            AskEvent::Closed => return true,
+        }
+    }
+}
+
+/// Writes `research.start` then pumps its stream: `research.plan` and every
+/// `agent.tool_step` reach the panel as they happen, tokens as they stream, and
+/// the final brief replaces them. Esc aborts the job through `session.abort`,
+/// and an aborted job ends with `panel:aborted` carrying what it already found
+/// — never `panel:error`, which would throw the findings away.
+async fn stream_research(
+    app: &tauri::AppHandle,
+    sidecar: &mut SidecarProcess,
+    requests: &mut Option<UnboundedReceiver<BrainRequest>>,
+    deferred: &mut VecDeque<BrainRequest>,
+    params: &Value,
+) -> bool {
+    let research_id = sidecar.request("research.start", &params.to_string()).await;
+    RESEARCH_ACTIVE.store(true, Ordering::SeqCst);
+    let alive = pump_research(app, sidecar, requests, deferred, research_id).await;
+    RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
+    alive
+}
+
+async fn pump_research(
+    app: &tauri::AppHandle,
+    sidecar: &mut SidecarProcess,
+    requests: &mut Option<UnboundedReceiver<BrainRequest>>,
+    deferred: &mut VecDeque<BrainRequest>,
+    research_id: u64,
+) -> bool {
+    let deadline = Instant::now() + RESEARCH_TIMEOUT;
+    let mut progress = ResearchProgress::default();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            emit(app, "panel:error", serde_json::json!({ "message": "research timed out" }));
+            return true;
+        }
+        let event = tokio::select! {
+            state = sidecar.next_message(remaining) => AskEvent::Line(state),
+            maybe = recv(requests) => match maybe {
+                Some(request) if request.method == "session.abort" => AskEvent::Abort(request),
+                Some(request) => AskEvent::Defer(request),
+                None => AskEvent::Closed,
+            },
+        };
+        match event {
+            AskEvent::Line(LineState::Gone) => {
+                emit(app, "panel:error", serde_json::json!({ "message": "brain restarted" }));
+                return false;
+            }
+            AskEvent::Line(LineState::Idle) => {
+                emit(app, "panel:error", serde_json::json!({ "message": "research timed out" }));
+                return true;
+            }
+            AskEvent::Line(LineState::Received(line)) => {
+                let signal = classify_ask_line(&line, research_id);
+                match &signal {
+                    AskSignal::Token(delta) => {
+                        emit(app, "panel:token", serde_json::json!({ "delta": delta }))
+                    }
+                    AskSignal::ToolStep(step, of, tool) => emit(
+                        app,
+                        "panel:tool_step",
+                        serde_json::json!({ "step": step, "of": of, "tool": tool }),
+                    ),
+                    AskSignal::ResearchPlan(questions) => emit(
+                        app,
+                        "panel:research_plan",
+                        serde_json::json!({ "questions": questions }),
+                    ),
+                    _ => {}
+                }
+                progress.apply(signal);
+                match progress.ended.clone() {
+                    Some(ResearchEnd::Complete) => {
+                        emit(
+                            app,
+                            "panel:complete",
+                            serde_json::json!({ "answer": progress.text }),
+                        );
+                        crate::tts::speak_answer(app, &progress.text);
+                        return true;
+                    }
+                    Some(ResearchEnd::Aborted) => {
+                        emit(
+                            app,
+                            "panel:aborted",
+                            serde_json::json!({
+                                "answer": progress.text,
+                                "steps": progress.steps.len(),
+                                "plan": progress.plan,
+                            }),
+                        );
+                        return true;
+                    }
+                    Some(ResearchEnd::Failed(message)) => {
+                        eprintln!("ruoxi: research failed: {message}");
+                        emit(app, "panel:error", serde_json::json!({ "message": message }));
+                        return true;
+                    }
+                    None => {}
+                }
+            }
             AskEvent::Abort(request) => {
                 let _ = sidecar
                     .request(&request.method, &request.params.to_string())
@@ -273,7 +418,13 @@ enum AskEvent {
 enum AskSignal {
     Token(String),
     ToolStep(u32, u32, String),
+    /// The sub-questions a research job means to answer, announced before its
+    /// first search (`research.plan`).
+    ResearchPlan(Vec<String>),
     Complete(String),
+    /// The job stopped because the user asked it to — `ErrorCode::ABORTED`,
+    /// `-32000` — which is not a failure: what it already found is kept.
+    Aborted,
     Failed(String),
     Ignored,
 }
@@ -291,6 +442,9 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                 .unwrap_or_default();
             return AskSignal::Complete(answer.to_string());
         }
+        if value.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) {
+            return AskSignal::Aborted;
+        }
         let message = value
             .pointer("/error/message")
             .and_then(Value::as_str)
@@ -303,6 +457,19 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
             return AskSignal::Token(delta.to_string());
         }
     }
+    if method == Some("research.plan") {
+        let questions = value
+            .pointer("/params/sub_questions")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return AskSignal::ResearchPlan(questions);
+    }
     if method == Some("agent.tool_step") {
         let step = value.pointer("/params/step").and_then(Value::as_u64).unwrap_or(0) as u32;
         let of = value.pointer("/params/of").and_then(Value::as_u64).unwrap_or(3) as u32;
@@ -314,6 +481,59 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
         return AskSignal::ToolStep(step, of, tool);
     }
     AskSignal::Ignored
+}
+
+/// One executed research step, as the panel is told about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResearchStepLine {
+    pub step: u32,
+    pub of: u32,
+    pub tool: String,
+}
+
+/// How a research job ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResearchEnd {
+    Complete,
+    /// Stopped by the user: the findings already streamed are kept, not erased.
+    Aborted,
+    Failed(String),
+}
+
+/// The panel's view of one research job, built from the sidecar's stream.
+///
+/// `text` is what the panel has been shown. It accumulates tokens and is kept
+/// when the job is aborted — Esc stops the job, it does not throw away the part
+/// of the brief that had already arrived (`docs/prd/research-assistant.md` R6).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ResearchProgress {
+    pub plan: Vec<String>,
+    pub steps: Vec<ResearchStepLine>,
+    pub text: String,
+    pub ended: Option<ResearchEnd>,
+}
+
+impl ResearchProgress {
+    fn apply(&mut self, signal: AskSignal) {
+        match signal {
+            AskSignal::Token(delta) => self.text.push_str(&delta),
+            AskSignal::ToolStep(step, of, tool) => self.steps.push(ResearchStepLine {
+                step,
+                of,
+                tool,
+            }),
+            AskSignal::ResearchPlan(questions) => self.plan = questions,
+            AskSignal::Complete(answer) => {
+                self.text = answer;
+                self.ended = Some(ResearchEnd::Complete);
+            }
+            // The abort keeps `text` exactly as it is: that is the finding the
+            // panel already has, and the reason the user can stop a long job.
+            AskSignal::Aborted => self.ended = Some(ResearchEnd::Aborted),
+            AskSignal::Failed(message) => self.ended = Some(ResearchEnd::Failed(message)),
+            AskSignal::Ignored => {}
+        }
+    }
 }
 
 /// Awaits the next queued request, or stays pending forever when the supervisor
@@ -579,10 +799,14 @@ mod tests {
             classify_ask_line(done, 7),
             AskSignal::Complete("done".to_string())
         );
+        // An abort is its own outcome, not a failure: the research pump keeps
+        // what the job already found instead of erasing it (R6).
         let aborted = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
+        assert_eq!(classify_ask_line(aborted, 7), AskSignal::Aborted);
+        let broken = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"boom"}}"#;
         assert_eq!(
-            classify_ask_line(aborted, 7),
-            AskSignal::Failed("aborted by user".to_string())
+            classify_ask_line(broken, 7),
+            AskSignal::Failed("boom".to_string())
         );
     }
 
@@ -596,5 +820,51 @@ mod tests {
             classify_ask_line(other_notification, 7),
             AskSignal::Ignored
         );
+    }
+
+    /// R6 of `docs/prd/research-assistant.md`: the panel is told every step of a
+    /// running job — its number out of the job's own budget, and the tool it ran
+    /// — and Esc stops the job without throwing away the findings already shown.
+    #[test]
+    fn research_steps_reach_the_panel_and_abort_keeps_findings() {
+        let mut run = ResearchProgress::default();
+
+        // The plan leaves the sidecar before the first search.
+        run.apply(classify_ask_line(
+            r#"{"jsonrpc":"2.0","method":"research.plan","params":{"answer_id":"res_1","sub_questions":["who won","when"]}}"#,
+            9,
+        ));
+        assert_eq!(run.plan, vec!["who won".to_string(), "when".to_string()]);
+
+        // A step reaches the panel with the number and the budget the job was
+        // given — 12, not the ask's 3 — and the tool that ran.
+        run.apply(classify_ask_line(
+            r#"{"jsonrpc":"2.0","method":"agent.tool_step","params":{"answer_id":"res_1","step":5,"of":12,"tool":"web_fetch"}}"#,
+            9,
+        ));
+        assert_eq!(
+            run.steps,
+            vec![ResearchStepLine {
+                step: 5,
+                of: 12,
+                tool: "web_fetch".to_string(),
+            }]
+        );
+
+        // What has streamed so far is what the panel is showing.
+        run.apply(classify_ask_line(
+            r##"{"jsonrpc":"2.0","method":"agent.token","params":{"answer_id":"res_1","delta":"Findings\n- Adoption grew 40% — https://example.org/report\n"}}"##,
+            9,
+        ));
+        let findings = run.text.clone();
+        assert!(findings.contains("Adoption grew 40%"));
+
+        // Esc: the job is aborted, and the finding it already had is still here.
+        run.apply(classify_ask_line(
+            r#"{"jsonrpc":"2.0","id":9,"error":{"code":-32000,"message":"aborted by user"}}"#,
+            9,
+        ));
+        assert_eq!(run.ended, Some(ResearchEnd::Aborted));
+        assert_eq!(run.text, findings);
     }
 }
