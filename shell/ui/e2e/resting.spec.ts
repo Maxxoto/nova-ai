@@ -76,3 +76,31 @@ test("the stopped phase says so and its action asks the shell for a restart", as
   const calls = await page.evaluate(() => (window as unknown as Record<string, unknown>).__calls as Call[]);
   expect(calls.map((call) => call.cmd)).toContain("brain_restart");
 });
+
+test("the spent-budget panel's own banner asks the shell for a restart", async ({ page }) => {
+  await page.goto("/?view=panel&state=degraded");
+
+  /* The design's `degraded` chip is the spent budget, and the banner it paints
+     must be the one that can act: without a handler the control renders live
+     and does nothing, which is a click a person would read as broken. */
+  const banner = page.locator('.panel-surface [data-resting-phase="stopped"]');
+  await expect(banner).toBeVisible();
+  const restart = banner.getByRole("button", { name: "Restart" });
+  await expect(restart).toBeEnabled();
+
+  type Call = { cmd: string; args?: Record<string, unknown> };
+  await page.evaluate(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    scope.__calls = [] as Call[];
+    scope.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        (scope.__calls as Call[]).push({ cmd, args });
+        return null;
+      },
+    };
+  });
+  await restart.click();
+
+  const calls = await page.evaluate(() => (window as unknown as Record<string, unknown>).__calls as Call[]);
+  expect(calls.map((call) => call.cmd)).toContain("brain_restart");
+});

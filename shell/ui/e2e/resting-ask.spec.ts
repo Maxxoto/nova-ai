@@ -30,7 +30,7 @@ async function openPanelAsShell(page: Page): Promise<void> {
     const calls: StubCall[] = [];
     const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
-    const flags = { linkDown: false };
+    const flags = { linkDown: false, refusalText: "brain offline" };
     let nextCallback = 1;
 
     scope.__CALLS__ = calls;
@@ -57,8 +57,10 @@ async function openPanelAsShell(page: Page): Promise<void> {
         }
         if (cmd === "session_ask" && flags.linkDown) {
           /* Tauri rejects with the string the command returned, and the
-             command returns `Err("brain offline")` while the link is down. */
-          throw "brain offline";
+             command returns `Err("brain offline")` while the link is down.
+             `refusalText` lets a test send prose that only contains those
+             words, which is a model error and not the link's refusal. */
+          throw flags.refusalText;
         }
         return null;
       },
@@ -141,4 +143,59 @@ test("a refused ask rests the panel, and Retry asks for a restart", async ({ pag
   await expect(page.locator(".panel-error-banner")).toHaveCount(0);
   await expect(surface).toContainText(ANSWER);
   expect((await shellCalls(page)).filter((cmd) => cmd === "session_ask")).toHaveLength(1);
+});
+
+test("a Retry while a restart is already scheduled sends nothing", async ({ page }) => {
+  await openPanelAsShell(page);
+  const surface = page.locator(".panel-surface");
+  await expect(surface).toBeVisible();
+  await waitForListeners(page);
+
+  /* A model failure and a core that is already coming back: both banners are
+     up, and the error's Retry is in reach. */
+  await emit(page, "panel:complete", { answer: ANSWER });
+  await emit(page, "panel:error", { message: "brain timed out" });
+  await emit(page, "panel:resting", { phase: "restarting" });
+  await expect(page.locator('[data-resting-phase="restarting"]')).toBeVisible();
+
+  await page.getByRole("button", { name: "Retry" }).click();
+
+  /* A restart is already scheduled, and the shell refuses a second ask
+     (`brain_restart` answers `brain is running`), so the click must not be
+     sent at all: a refused invoke is a silent no-op a person cannot see, and
+     the banner above already says the retry is coming. */
+  await expect(page.locator('[data-resting-phase="restarting"]')).toBeVisible();
+  expect(await shellCalls(page)).not.toContain("brain_restart");
+  expect(await shellCalls(page)).not.toContain("session_ask");
+});
+
+test("an error that only contains the refusal keeps the model's banner", async ({ page }) => {
+  await openPanelAsShell(page);
+  const surface = page.locator(".panel-surface");
+  await expect(surface).toBeVisible();
+  await waitForListeners(page);
+
+  await emit(page, "panel:complete", { answer: ANSWER });
+  await emit(page, "panel:error", { message: "brain timed out" });
+  await expect(page.locator(".panel-error-banner")).toBeVisible();
+
+  /* Only the exact string `BrainLink::send` returns means a dead child
+     process (`shell/src-tauri/src/brain.rs:53`). Prose that merely contains
+     the words is some other failure, and it must not put the link's banner up
+     or a future message would hide a real one. */
+  await page.evaluate(() => {
+    const flags = (window as unknown as Record<string, unknown>).__FLAGS__ as {
+      linkDown: boolean;
+      refusalText: string;
+    };
+    flags.linkDown = true;
+    flags.refusalText = "brain offline, but the request was never queued";
+  });
+  await page.getByRole("button", { name: "Retry" }).click();
+
+  /* The ask was refused with something that is not the link's refusal, so the
+     panel leaves the error banner for the orbit it asked for and no resting
+     banner is invented. */
+  await expect(surface).toHaveAttribute("data-phase", "thinking");
+  await expect(page.locator("[data-resting-phase]")).toHaveCount(0);
 });

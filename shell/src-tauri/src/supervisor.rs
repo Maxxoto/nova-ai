@@ -88,15 +88,23 @@ pub trait LinkAnnouncer {
 
 impl LinkAnnouncer for tauri::AppHandle {
     fn announce(&self, announcement: LinkAnnouncement) {
-        match announcement {
-            LinkAnnouncement::Ready => {
-                let _ = self.emit("panel:ready", json!({}));
-            }
-            LinkAnnouncement::Resting(phase) => {
-                eprintln!("ruoxi: brain resting ({})", phase.as_str());
-                let _ = self.emit("panel:resting", json!({ "phase": phase.as_str() }));
-            }
+        if let LinkAnnouncement::Resting(phase) = announcement {
+            eprintln!("ruoxi: brain resting ({})", phase.as_str());
         }
+        let (event, payload) = announcement_event(announcement);
+        let _ = self.emit(event, payload);
+    }
+}
+
+/// The event name and payload a window hears for an announcement (RFC-0016
+/// §5). Split from the emit so a test can pin the strings the panel actually
+/// listens for — `panel:ready`, `panel:resting` and its `phase` key — instead
+/// of only the enum a test collector sees: a typo on this side of the boundary
+/// would otherwise pass every gate and ship a banner nobody shows.
+pub fn announcement_event(announcement: LinkAnnouncement) -> (&'static str, Value) {
+    match announcement {
+        LinkAnnouncement::Ready => ("panel:ready", json!({})),
+        LinkAnnouncement::Resting(phase) => ("panel:resting", json!({ "phase": phase.as_str() })),
     }
 }
 
@@ -973,6 +981,27 @@ mod tests {
         assert_eq!(phase_for(MAX_RESTARTS + 1), Some(RestingPhase::Stopped));
         assert_eq!(RestingPhase::Restarting.as_str(), "restarting");
         assert_eq!(RestingPhase::Stopped.as_str(), "stopped");
+    }
+
+    /// R1: the names and payload on the wire are the ones the panel listens
+    /// for. `App.tsx` subscribes to `panel:resting` / `panel:ready` and reads
+    /// `phase`, and the e2e specs stand in for the shell at exactly those
+    /// strings, so a rename in the emit used to pass every gate and ship a
+    /// banner nobody shows. This is the pure half of the emit.
+    #[test]
+    fn the_announcement_names_the_events_the_panel_listens_for() {
+        assert_eq!(
+            announcement_event(LinkAnnouncement::Ready),
+            ("panel:ready", json!({}))
+        );
+        assert_eq!(
+            announcement_event(LinkAnnouncement::Resting(RestingPhase::Restarting)),
+            ("panel:resting", json!({ "phase": "restarting" }))
+        );
+        assert_eq!(
+            announcement_event(LinkAnnouncement::Resting(RestingPhase::Stopped)),
+            ("panel:resting", json!({ "phase": "stopped" }))
+        );
     }
 
     /// R3: a restart asked for after the budget is spent supervises again

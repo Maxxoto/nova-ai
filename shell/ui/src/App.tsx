@@ -44,7 +44,10 @@ function isLinkRefusal(reason: unknown): boolean {
         : typeof reason === "object" && reason !== null && "message" in reason
           ? String((reason as { message?: unknown }).message ?? "")
           : "";
-  return text.toLowerCase().includes(LINK_REFUSAL);
+  /* An exact match, not a substring: only this string is the link's own
+     refusal, and a model or key failure whose prose happens to contain the
+     words must keep the error banner that sends a person to look at it. */
+  return text.trim().toLowerCase() === LINK_REFUSAL;
 }
 
 type CapturePayload = {
@@ -647,7 +650,11 @@ export default function App() {
      paint the error banner that sends a person auditing a key or a quota. */
   const retryAsk = () => {
     if (liveResting) {
-      invokeTauri("brain_restart");
+      /* Only the phase whose action is live: while a retry is still scheduled
+         the shell refuses the ask (`brain_restart` answers `brain is
+         running`), so the click is not sent to be dropped — the banner above
+         already says the core is coming back. */
+      if (liveResting === "stopped") invokeTauri("brain_restart");
       return;
     }
     setLiveState("thinking");
