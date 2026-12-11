@@ -16,6 +16,7 @@ const WORD: Record<PanelState, string> = {
   speaking: "speaking",
   streaming: "writing",
   complete: "complete",
+  aborted: "stopped",
   error: "error",
   degraded: "resting",
 };

@@ -833,6 +833,11 @@ fn esc_tap_event(
             // Accepted with the ⌥⇧V chord still held — chord + Esc is the
             // design's cancel gesture.
             crate::ask::cancel_ask(app);
+        } else if crate::supervisor::research_is_active() {
+            // Esc stops the job, not the panel: what it has already found stays
+            // on screen (`docs/prd/research-assistant.md` R6). Hiding here
+            // would throw the findings away with the window.
+            crate::supervisor::abort_research(app);
         } else {
             let modifier_mask = F::CGEventFlagCommand
                 | F::CGEventFlagShift

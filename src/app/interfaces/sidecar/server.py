@@ -33,10 +33,20 @@ from app.interfaces.sidecar.envelopes import (
     PROTO_VER,
     AskParams,
     ErrorCode,
+    ResearchParams,
     RpcError,
     RpcNotification,
     RpcRequest,
     RpcResponse,
+)
+from app.interfaces.sidecar.research import (
+    RESEARCH_STEP_BUDGET,
+    VAULT_ENV,
+    ResearchJob,
+    ResearchPlan,
+    ResearchStep,
+    run_research_job,
+    save_brief,
 )
 
 _STARTED_AT = time.monotonic()
@@ -240,15 +250,20 @@ class SidecarServer:
             await asyncio.sleep(_TOKEN_PAUSE_S)
 
     _MAX_TOOL_STEPS = 3
+    # A research job's own ceiling, declared in `sidecar/research.py`. Exposed
+    # here so a caller reads one number per path, never one shared budget.
+    _RESEARCH_STEP_BUDGET = RESEARCH_STEP_BUDGET
 
-    async def _notify_tool_step(self, answer_id: str, step: int, tool: str) -> None:
+    async def _notify_tool_step(
+        self, answer_id: str, step: int, tool: str, of: int
+    ) -> None:
         await self._send(
             RpcNotification(
                 method="agent.tool_step",
                 params={
                     "answer_id": answer_id,
                     "step": step,
-                    "of": self._MAX_TOOL_STEPS,
+                    "of": of,
                     "tool": tool,
                 },
             )
@@ -423,12 +438,12 @@ class SidecarServer:
             build_byok_clients(model, vision_model, api_key, base_url)
         )
 
-    def _progress_callback(self, answer_id: str) -> Any:
+    def _progress_callback(self, answer_id: str, of: int) -> Any:
         state = {"step": 0}
 
         async def progress(tool_name: str) -> None:
             state["step"] += 1
-            await self._notify_tool_step(answer_id, state["step"], tool_name)
+            await self._notify_tool_step(answer_id, state["step"], tool_name, of)
 
         return progress
 
@@ -454,6 +469,36 @@ class SidecarServer:
             ",".join(str(h.get("id", "?")) for h in hits[:3]),
         )
         return hits
+
+    async def _memory_save(self, entry: dict[str, object]) -> dict[str, object]:
+        """Ask the shell's memory store to keep a note, and return what it wrote.
+
+        `memory.save` is RFC-0008:65's `local-write` tool, routed in Rust beside
+        `memory.search`/`memory.digest`; the sidecar never touches the store's
+        files, so a save and a search cannot disagree about what is stored.
+        """
+        response = await self._request_upstream("memory.save", dict(entry))
+        result = response.get("result") if isinstance(response, dict) else None
+        return result if isinstance(result, dict) else {}
+
+    async def _keep_brief(self, question: str, brief: str) -> dict[str, object]:
+        """Save a finished brief: memory with its sources, and the vault note.
+
+        A brief that cannot be kept is still an answer the user waited for, so a
+        failed save is reported and never costs the turn; the vault path is the
+        one the shell resolved from Settings when it spawned this brain.
+        """
+        try:
+            record = await save_brief(
+                question=question,
+                brief=brief,
+                memory=self._memory_save,
+                vault=os.environ.get(VAULT_ENV) or None,
+            )
+            return record.as_params()
+        except Exception as exc:  # noqa: BLE001 — the answer outranks the save
+            LOG.warning("research brief | not saved: %s", exc)
+            return {}
 
     async def _reflect(self, params: dict[str, object]) -> dict[str, object]:
         """RFC-0011 D7: distil episodic entries into durable facts.
@@ -795,7 +840,7 @@ class SidecarServer:
             tool_registry=registry,
             messages=list(messages),
             max_iterations=self._MAX_TOOL_STEPS,
-            on_progress=self._progress_callback(answer_id),
+            on_progress=self._progress_callback(answer_id, self._MAX_TOOL_STEPS),
             on_tool_result=_record_tool_result,
             wrap_up_on_exhaustion=True,
             should_stop=self._abort.is_set,
@@ -884,6 +929,8 @@ class SidecarServer:
             )
         elif method == "session.ask":
             await self._start_ask(request)
+        elif method == "research.start":
+            await self._start_research(request)
         elif method == "session.reflect":
             params = request.params if isinstance(request.params, dict) else {}
             result = await self._reflect(params)
@@ -976,6 +1023,128 @@ class SidecarServer:
             self._busy = False
             self._ask_task = None
 
+    async def _notify_research_plan(
+        self, answer_id: str, plan: ResearchPlan
+    ) -> None:
+        await self._send(
+            RpcNotification(
+                method="research.plan",
+                params={"answer_id": answer_id, **plan.as_params()},
+            )
+        )
+
+    async def _start_research(self, request: RpcRequest) -> None:
+        try:
+            params = ResearchParams.model_validate(request.params)
+        except Exception as exc:
+            await self._send(
+                RpcResponse(
+                    id=request.id,
+                    error=_err(ErrorCode.INVALID_PARAMS, f"bad params: {exc}"),
+                )
+            )
+            return
+        if self._busy:
+            await self._send(
+                RpcResponse(
+                    id=request.id, error=_err(ErrorCode.BUSY, "ask in flight")
+                )
+            )
+            return
+        self._abort.clear()
+        self._busy = True
+        answer_id = f"res_{uuid.uuid4().hex[:12]}"
+        self._ask_task = asyncio.create_task(
+            self._run_research(request.id, answer_id, params)
+        )
+
+    async def _run_research(
+        self, request_id: int, answer_id: str, params: ResearchParams
+    ) -> None:
+        """One research job: its own budget, every step reported, its own brief.
+
+        The job is told its budget by `ResearchJob`, and each executed tool is
+        announced with the step number and that budget, so the panel shows
+        "Step 5 of 12" from the sidecar and never from a number of its own. The
+        plan goes out first: `research.plan` carries the sub-questions before the
+        first `agent.tool_step`, so the panel can show what the job means to
+        settle while it is settling it.
+        """
+        reported: list[dict[str, object]] = []
+        plan_questions: list[str] = []
+
+        async def on_plan(plan: ResearchPlan) -> None:
+            plan_questions.extend(plan.sub_questions)
+            await self._notify_research_plan(answer_id, plan)
+
+        async def on_step(step: ResearchStep) -> None:
+            reported.append(step.as_params())
+            await self._notify_tool_step(answer_id, step.step, step.tool, step.of)
+
+        try:
+            # Built inside the try, not before it: a job that refuses its own
+            # question must still answer the request id and clear `_busy`, or
+            # the sidecar is wedged until restart.
+            job = ResearchJob(question=params.question)
+            messages = [
+                {"role": "system", "content": _RESEARCH_INSTRUCTION},
+                {"role": "user", "content": job.question},
+            ]
+            LOG.info(
+                "research %s | budget=%d question=%r",
+                answer_id, job.budget, job.question[:80],
+            )
+            if self._abort.is_set():
+                await self._send_aborted(request_id)
+                return
+            brief, tools_used = await run_research_job(
+                job=job,
+                llm_client=self._llm_client(),
+                tool_registry=self._build_registry(self._timing),
+                messages=messages,
+                on_step=on_step,
+                on_plan=on_plan,
+                should_stop=self._abort.is_set,
+            )
+            if brief is None or self._abort.is_set():
+                await self._send_aborted(request_id)
+                return
+            saved = await self._keep_brief(job.question, brief)
+            await self._stream_text(answer_id, brief)
+            LOG.info(
+                "research %s | %d/%d step(s), %d tool(s), %d chars",
+                answer_id, len(reported), job.budget, len(tools_used), len(brief),
+            )
+            await self._send(
+                RpcResponse(
+                    id=request_id,
+                    result={
+                        "answer_id": answer_id,
+                        "answer": brief,
+                        "budget": job.budget,
+                        "plan": plan_questions,
+                        "steps": reported,
+                        "tools_used": tools_used,
+                        "aborted": False,
+                        "saved": saved,
+                    },
+                )
+            )
+        except asyncio.CancelledError:
+            await asyncio.shield(self._send_aborted(request_id))
+            raise
+        except Exception as exc:  # noqa: BLE001 — the shell is owed an answer
+            LOG.exception("research %s | failed", answer_id)
+            await self._send(
+                RpcResponse(
+                    id=request_id,
+                    error=_err(ErrorCode.INTERNAL, f"research: {exc}"),
+                )
+            )
+        finally:
+            self._busy = False
+            self._ask_task = None
+
     def _cancel_ask(self) -> None:
         """Drop the in-flight turn at its await point instead of its next check.
 
@@ -1023,6 +1192,26 @@ def llm_config_test(params: dict | None = None) -> dict[str, object]:
 
 def _err(code: ErrorCode, message: str) -> RpcError:
     return RpcError(code=int(code), message=message)
+
+
+# The job's brief: what it is for, what shape it must have, and what it must
+# not do with its budget. The shape is not decoration: `research.enforce_citations`
+# reads the Findings bullets and drops the ones that do not cite a page this job
+# actually fetched, so a brief written as prose has no provenance to check.
+_RESEARCH_INSTRUCTION = (
+    "You are Ruoxi running a research job. Answer the user's question from "
+    "sources you actually looked up, not from memory: use web_search to find "
+    "them and web_fetch to read them. Spend your tool steps on a plan — decide "
+    "what to look up before you look it up — and prefer a source you read over "
+    "one you only saw in a result list. The job has a fixed step budget: when it "
+    "is spent you must answer from what you already gathered. Write the brief as "
+    "markdown with exactly these sections: `## Summary` (two or three sentences), "
+    "`## Findings` (one bullet per fact, each ending with a markdown link to the "
+    "page you read it on), and `## Sources` (one bullet per URL you fetched). "
+    "Every finding must cite a page you fetched with web_fetch: a fact you "
+    "cannot cite must be left out, not printed without a source. Answer in the "
+    "user's language."
+)
 
 
 LOG = logging.getLogger("ruoxi.py")

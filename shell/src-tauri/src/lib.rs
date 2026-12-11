@@ -29,6 +29,7 @@ mod system_audio;
 pub mod models;
 pub mod overlay;
 pub mod reflect;
+pub mod search;
 pub mod panel;
 pub mod permissions;
 pub mod settings;
@@ -108,6 +109,7 @@ pub fn run() {
             memory::memory_archived_list,
             memory::memory_restore,
             brain::session_ask,
+            brain::research_start,
             brain::session_abort,
             models::stt_catalog,
             models::stt_download,
@@ -129,6 +131,9 @@ pub fn run() {
             models::tts_model_catalog,
             models::tts_model_select,
             llm::llm_save_config,
+            search::search_save_key,
+            search::search_clear_key,
+            search::search_key_set,
             llm::llm_clear_api_key,
             llm::llm_test,
             permissions::permissions_status,
