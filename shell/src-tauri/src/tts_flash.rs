@@ -71,7 +71,7 @@ pub fn not_used(nodes: usize) -> Option<String> {
 ///
 /// The skip-past advances by the whole needle, which is only honest while no
 /// needle can start inside another needle's match — [`can_start_inside`] is
-/// what says so, and the debug assertion below makes a third op type answer the
+/// what says so, and the assertion below makes a third op type answer the
 /// question instead of quietly losing a count (PR #118 review, finding 4).
 fn count_occurrences(model: &Path, needles: &[&[u8]]) -> io::Result<usize> {
     let longest = needles.iter().map(|needle| needle.len()).max().unwrap_or(0);
@@ -80,8 +80,13 @@ fn count_occurrences(model: &Path, needles: &[&[u8]]) -> io::Result<usize> {
         needles.iter().all(|needle| !needle.is_empty()),
         "an empty needle matches everywhere"
     );
-    #[cfg(debug_assertions)]
-    debug_assert!(
+    // The overlap guard belongs to a compile-time constant list, so it runs in
+    // every build: a release binary holding a third op type that could start
+    // inside another would under-count the census silently, and a count that
+    // can lie is the one thing this module exists not to be. Four short byte
+    // comparisons are nothing beside the 325 MB read that follows
+    // (PR #118 review, finding 4).
+    assert!(
         needles.iter().enumerate().all(|(i, outer)| needles
             .iter()
             .enumerate()
@@ -132,9 +137,15 @@ fn count_occurrences(model: &Path, needles: &[&[u8]]) -> io::Result<usize> {
 /// one whose prefix overlaps another's suffix. Neither happens for the two op
 /// types this census counts, which is why the single pass may skip a whole match
 /// at a time (PR #118 review, finding 4).
-#[cfg(debug_assertions)]
+///
+/// Offset 0 is checked as well as the offsets strictly inside, because a needle
+/// that is a strict prefix of another matches at the *same* start and is the
+/// same hazard: the loop takes the first needle in the list that matches and
+/// steps past that one's length, so the shorter name is counted in place of the
+/// longer one that contains it — a lost count, not a double one. Starting at 1
+/// was exactly that blind spot (PR #118 review, finding 2).
 fn can_start_inside(inside: &[u8], outer: &[u8]) -> bool {
-    (1..outer.len()).any(|at| {
+    (0..outer.len()).any(|at| {
         let shared = (outer.len() - at).min(inside.len());
         outer[at..at + shared] == inside[..shared]
     })
@@ -237,6 +248,14 @@ mod tests {
     /// branch exists for (PR #118 review, finding 2).
     #[test]
     fn a_node_name_that_ends_on_a_read_boundary_is_counted_once() {
+        assert!(
+            FUSED_ATTENTION_OPS
+                .iter()
+                .any(|op| op.len() > b"MultiHeadAttention".len()),
+            "the name only lands whole inside the carry while some shipped op type is longer \
+             than MultiHeadAttention; with none, this test would pass while exercising nothing \
+             (PR #118 review, finding 5)"
+        );
         let mut bytes = vec![b'x'; CHUNK - b"MultiHeadAttention".len()];
         bytes.extend_from_slice(b"MultiHeadAttention");
         bytes.extend_from_slice(&vec![b'y'; CHUNK]);
@@ -270,6 +289,11 @@ mod tests {
         assert!(
             can_start_inside(b"AttentionQuery", b"GroupQueryAttention"),
             "a needle whose head overlaps another's tail would be missed too"
+        );
+        assert!(
+            can_start_inside(b"MultiHead", b"MultiHeadAttention"),
+            "a needle that is a strict prefix of another matches at the same start, which the \
+             skip-past steps over just the same (PR #118 review, finding 2)"
         );
     }
 

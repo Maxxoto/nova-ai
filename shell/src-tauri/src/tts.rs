@@ -224,7 +224,15 @@ pub fn tts_stop() {
 
 /// Loads (and caches) the Kokoro engine from the app-data models. Present
 /// files mean its own downloader never runs — ours owns the artifacts.
+///
+/// The whole body runs under [`crate::tts_backend::rebuild_gate`], the queue the
+/// two switch commands take: the first load is a session built under the same
+/// process-global policy, so it is the third rebuild and not a path beside them.
+/// The gate is taken before the profile is read, not after, so a switch that
+/// landed while this call was queued is what this session is built under
+/// (PR #118 review, finding 1).
 async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::TtsEngine, String> {
+    let _rebuilding = crate::tts_backend::rebuild_gate().await;
     let settings = crate::settings::load(app);
     let dir = crate::models::models_dir(app)?;
     let model_id = if settings.tts.model.is_empty() {
@@ -512,6 +520,60 @@ fn speak_kokoro_chunked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The queue both write findings on `a9b48cd` rest on is one line per call
+    /// site, and deleting it leaves every runtime test green: the two commands
+    /// need a live Tauri app and a loaded engine, and the load path needs a
+    /// 325 MB model, so nothing in this suite would notice the gate had stopped
+    /// being taken. It is pinned where it lives instead — the same way
+    /// `the_changed_vendor_file_carries_the_changed_file_notice` pins the
+    /// vendored notice — so a refactor that drops it fails here rather than in
+    /// a reviewer's head (PR #118 review, findings 1 and 3).
+    #[test]
+    fn every_session_load_and_rebuild_takes_the_gate_before_it_reads_the_profile() {
+        let source = include_str!("tts.rs");
+        let gate = "crate::tts_backend::rebuild_gate().await";
+        for (who, opens_at, closes_at, first_read) in [
+            (
+                "tts_save_backend",
+                "pub async fn tts_save_backend",
+                "pub async fn tts_save_flash_attn",
+                "crate::settings::load(&app)",
+            ),
+            (
+                "tts_save_flash_attn",
+                "pub async fn tts_save_flash_attn",
+                "pub fn tts_save_voice",
+                "crate::settings::load(&app)",
+            ),
+            (
+                "kokoro_engine",
+                "async fn kokoro_engine",
+                "fn report_backend",
+                "crate::settings::load(app)",
+            ),
+        ] {
+            let start = source
+                .find(opens_at)
+                .unwrap_or_else(|| panic!("{who} is not in this file any more"));
+            let body = &source[start..];
+            let end = body
+                .find(closes_at)
+                .unwrap_or_else(|| panic!("the body of {who} has no end marker"));
+            let body = &body[..end];
+            let gate_at = body
+                .find(gate)
+                .unwrap_or_else(|| panic!("{who} does not take the rebuild gate"));
+            let read_at = body
+                .find(first_read)
+                .unwrap_or_else(|| panic!("{who} no longer reads the profile"));
+            assert!(
+                gate_at < read_at,
+                "{who} reads the profile before it takes the gate, so a switch that landed \
+                 while it was queued would be resolved against a stale policy"
+            );
+        }
+    }
 
     #[test]
     fn sentences_split_on_latin_and_cjk_terminators() {

@@ -291,17 +291,18 @@ pub fn resolve_flash_attn(requested: &str) -> FlashAttn {
 /// environment can see.
 ///
 /// Process-global by ONNX Runtime's own design (RFC-0014 §6), which is why this
-/// is called under the engine lock and there is one engine, and the load path
-/// and the two commands that rebuild the session are serialised by
-/// [`rebuild_gate`].
+/// is called under the engine lock and there is one engine, and the three places
+/// that build or rebuild a session are serialised by [`rebuild_gate`]: the first
+/// load ([`crate::tts::kokoro_engine`], which takes the queue before it reads the
+/// profile) and the two commands that switch the device or the policy.
 ///
 /// `std::env::set_var`/`remove_var` are safe in this crate's edition (2021) and
 /// become `unsafe` in edition 2024, where a concurrent reader of the environment
 /// is a data race the compiler can no longer ignore. There is one writer at a
 /// time — the load path, which runs once per process, and the two commands that
-/// rebuild the session, which wait on [`rebuild_gate`] — but the marker is here
-/// so the edition bump is a decision about this function rather than a surprise
-/// in a dependency upgrade (PR #118 review, findings 1 and 7).
+/// rebuild the session, all three of them through [`rebuild_gate`] — but the
+/// marker is here so the edition bump is a decision about this function rather
+/// than a surprise in a dependency upgrade (PR #118 review, findings 1 and 7).
 pub fn apply_flash_policy(flash: FlashAttn) {
     if flash.disabled() {
         std::env::set_var(ORT_FLASH_ATTENTION_ENV, "1");
