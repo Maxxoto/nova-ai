@@ -117,6 +117,8 @@ pub fn run() {
             tts::tts_save_backend,
             tts::tts_save_flash_attn,
             tts::tts_save_voice,
+            tts::tts_save_language,
+            tts::tts_flash,
             tts::tts_save_rate,
             tts::tts_kokoro_voices,
             tts::tts_download_kokoro,

@@ -141,7 +141,7 @@ carries requirements with gates.
   - Serves: a GPU default that cannot be backed out of on a machine where it misbehaves.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::normalize_resets_invalid_enums` → passes with the new backend/flash arms; `grep -n 'tts.backend\|tts.flash_attn' shell/src-tauri/src/settings.rs` → both keys present
   - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R6.md
-- [ ] R7 — The voice picker shall offer exactly ten English voices — five female
+- [x] R7 — The voice picker shall offer exactly ten English voices — five female
   (`af_heart`, `af_bella`, `af_nova`, `af_sky`, `bf_emma`) and five male (`am_adam`,
   `am_michael`, `am_onyx`, `am_puck`, `bm_fable`) — from one constant in the shell,
   each with its own one-line description, grouped by gender; `tts.language` shall be
@@ -225,3 +225,11 @@ shipping app once R7 lands.
   raises `TypeError` in `fuse_simplified_layer_norm` on the shipped graph and fuses no
   attention node on it, and the Python ONNX/torch toolchain it needs is an owner
   dependency decision — the question is in `NEEDS-INPUT.md`, 2026-12-11.
+- 2026-12-11 — R7 landed: `tts_voice::VOICES` is the only source of a picker entry — ten
+  English voices in two groups (`Female English · 5`, `Male English · 5`), each with one
+  line the app owns — `tts_kokoro_voices` returns the catalogue intersected with the
+  pack, `tts.language` is a closed set (`en` only) that resets the voice to its language
+  default, and Settings shows the voice row beside the *Voice language*, *Voice device*
+  and *Flash attention* rows, the last one reporting the loaded graph's own fused-node
+  count. Evidence in R7.md, with the dawn and night capture
+  `ui-voice-row.png` the `## Visual` section names. R5 stays `(blocked: …)`.
