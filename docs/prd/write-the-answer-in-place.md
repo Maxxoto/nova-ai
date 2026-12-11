@@ -236,3 +236,8 @@ runs `cd shell/ui && pnpm build`.
   refusal for text that landed. A session that cannot report its focus restores
   nothing on a guess.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-11 — the `<kbd>⌘⏎</kbd>` chord was withdrawn from the panel. The window is
+  ordered front without becoming key and never takes keyboard focus (`README.md:45-48`), so
+  the webview's `keydown` listener never ran in the app; the chord only existed in the
+  browser harness. The primary-action button keeps R2/R7's write-or-copy path, and the hint
+  and the dead listener are gone. R2's trigger is now the button, not the chord.
