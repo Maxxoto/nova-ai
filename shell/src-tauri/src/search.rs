@@ -153,9 +153,8 @@ pub fn search_save_key(app: tauri::AppHandle, key: String) -> Result<bool, Strin
     let store = KeychainStore::new()?;
     let set = write_key(&store, &key)?;
     // The flag is written inside the profile write lock (`settings::update`), so
-    // a voice (tts.rs) or device (models.rs) save that lands while the key is
-    // being stored is kept, not overwritten by a snapshot read before it
-    // (PR #124).
+    // any other settings write that lands while the key is being stored is
+    // kept, not overwritten by a snapshot read before it (PR #124).
     crate::settings::update(&app, |current| current.search_key_set = set)?;
     Ok(set)
 }
