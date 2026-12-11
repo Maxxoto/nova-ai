@@ -12,6 +12,7 @@ import {
   localDayKey,
   normalizeCaptureRows,
   normalizeCaptureStats,
+  sameDayRows,
   sampleStats,
 } from "./format";
 import type { CaptureRow, CaptureStats } from "./format";
@@ -352,6 +353,9 @@ export default function TimelineView({
 
   const visible = useMemo(() => filtered.slice(0, shown), [filtered, shown]);
   const groups = useMemo(() => groupByDay(visible), [visible]);
+  /* The day the open viewer walks. Taken from every matching row, not the
+     rendered slice: the viewer may step past the cards mounted so far. */
+  const viewingDay = useMemo(() => (viewing ? sameDayRows(filtered, viewing) : []), [filtered, viewing]);
 
   /* Thumbnails: only the newest THUMB_LIMIT matching cards ever fetch pixels;
      the rest keep the placeholder, and the line below says so plainly. */
@@ -595,7 +599,9 @@ export default function TimelineView({
         />
       ) : null}
 
-      {viewing ? <CaptureViewer row={viewing} onClose={() => setViewing(null)} /> : null}
+      {viewing ? (
+        <CaptureViewer row={viewing} day={viewingDay} onShow={setViewing} onClose={() => setViewing(null)} />
+      ) : null}
     </div>
   );
 }

@@ -33,9 +33,9 @@ const ROWS = [
 /** The modifier the PRD spells ⌘, which is Control off macOS. */
 const ZOOM_MODIFIER = process.platform === "darwin" ? "Meta" : "Control";
 
-async function openTheViewer(page: Page) {
+async function openTheViewer(page: Page, rows: typeof ROWS = ROWS, captureId = rows[0].capture_id) {
   await page.addInitScript(
-    ({ rows, frame }) => {
+    ({ wireRows, frame }) => {
       const host = window as unknown as {
         __TAURI_INTERNALS__?: {
           invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -44,18 +44,18 @@ async function openTheViewer(page: Page) {
       };
       host.__TAURI_INTERNALS__ = {
         invoke: (cmd) => {
-          if (cmd === "timeline_list") return Promise.resolve(rows);
+          if (cmd === "timeline_list") return Promise.resolve(wireRows);
           if (cmd === "capture_original") return Promise.resolve(frame);
           return Promise.resolve(null);
         },
         transformCallback: () => 1,
       };
     },
-    { rows: ROWS, frame: STORED_FRAME },
+    { wireRows: rows, frame: STORED_FRAME },
   );
 
   await page.goto("/?view=timeline");
-  const card = page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`).first();
+  const card = page.locator(`[data-capture-id="${captureId}"]`).first();
   await expect(card).toBeVisible();
   await card.click();
 
@@ -64,6 +64,17 @@ async function openTheViewer(page: Page) {
   await expect(dialog.getByRole("img")).toBeVisible();
   return dialog;
 }
+
+/** Twelve captures on one local day, newest first — enough cards for the
+ *  Timeline to scroll, which is what the Esc assertion needs. */
+const DAY_ANCHOR_MS = 1_767_000_000_000;
+const DAY_ROWS = Array.from({ length: 12 }, (_, index) => ({
+  ...ROWS[0],
+  capture_id: `cap_zoom_day_${index + 1}`,
+  ts_ms: DAY_ANCHOR_MS - index * 600_000,
+}));
+/** The same clock time one day earlier: a different card, a different day. */
+const OTHER_DAY_ROW = { ...ROWS[0], capture_id: "cap_zoom_other_day", ts_ms: DAY_ANCHOR_MS - 86_400_000 };
 
 test("zoom steps and resets", async ({ page }) => {
   const dialog = await openTheViewer(page);
@@ -106,4 +117,37 @@ test("zoom steps and resets", async ({ page }) => {
   await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
   const reset = await image.boundingBox();
   expect(Math.round(reset?.width ?? 0)).toBe(64);
+});
+
+test("arrow keys move within the day", async ({ page }) => {
+  const wireRows = [...DAY_ROWS, OTHER_DAY_ROW];
+  const ids = DAY_ROWS.map((row) => row.capture_id);
+  const dialog = await openTheViewer(page, wireRows, ids[0]);
+  const image = dialog.getByRole("img");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[0]));
+
+  /* → walks one card down the Timeline at a time — the day as it is drawn. */
+  for (let index = 1; index < ids.length; index += 1) {
+    await page.keyboard.press("ArrowRight");
+    await expect(image).toHaveAttribute("alt", new RegExp(ids[index]));
+  }
+
+  /* The oldest capture wraps forward to the newest, and the newest wraps back
+     to the oldest: the ring is the day, and the card from yesterday is not in
+     it — a full lap of twelve lands back where it started. */
+  await page.keyboard.press("ArrowRight");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[0]));
+  await page.keyboard.press("ArrowLeft");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[ids.length - 1]));
+  await page.keyboard.press("ArrowLeft");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[ids.length - 2]));
+  await expect(image).not.toHaveAttribute("alt", new RegExp(OTHER_DAY_ROW.capture_id));
+
+  /* Esc closes it and the Timeline underneath stays where it was. */
+  await page.evaluate(() => window.scrollTo(0, 320));
+  const scrolledTo = await page.evaluate(() => window.scrollY);
+  expect(scrolledTo).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolledTo);
 });

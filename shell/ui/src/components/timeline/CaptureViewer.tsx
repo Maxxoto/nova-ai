@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import { GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
+import { stepWithin } from "./format";
 import type { CaptureRow } from "./format";
 
 /**
@@ -11,6 +12,10 @@ import type { CaptureRow } from "./format";
  * bytes, un-cropped and un-re-encoded, so what is on screen is what
  * `capture_image.for_model` handed the model. 1× is *fit*: scaled down to the
  * window when the frame is bigger, never blown up past its own pixels.
+ *
+ * `day` is the calendar day the viewer was opened on, so ← and → walk that
+ * day's captures and stop there — the Timeline's day groups are where a person
+ * remembers a capture from, and stepping into yesterday was never asked for.
  */
 
 /** The zoom range the PRD states: fit at 1×, and no closer than 8×. */
@@ -42,7 +47,17 @@ export function fitWithin(
   return { w: Math.max(1, Math.round(natural.w * scale)), h: Math.max(1, Math.round(natural.h * scale)) };
 }
 
-export default function CaptureViewer({ row, onClose }: { row: CaptureRow; onClose: () => void }) {
+export default function CaptureViewer({
+  row,
+  day,
+  onShow,
+  onClose,
+}: {
+  row: CaptureRow;
+  day: CaptureRow[];
+  onShow: (row: CaptureRow) => void;
+  onClose: () => void;
+}) {
   const titleId = useId();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const wheelRef = useRef(0);
@@ -79,12 +94,23 @@ export default function CaptureViewer({ row, onClose }: { row: CaptureRow; onClo
     };
   }, [row.capture_id]);
 
-  /* Esc leaves; ⌘+ / ⌘− step the zoom. */
+  /* The Timeline keeps its position while the overlay is open: it is a fixed
+     layer over the list, so nothing behind it is re-laid-out and closing hands
+     the reader back the card they opened instead of the top of the list. */
+
+  /* Esc leaves, ← / → walk the day, ⌘+ / ⌘− step the zoom. */
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
+        return;
+      }
+      if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+        const next = stepWithin(day, row.capture_id, event.key === "ArrowRight" ? 1 : -1);
+        if (!next) return;
+        event.preventDefault();
+        onShow(next);
         return;
       }
       if (!(event.metaKey || event.ctrlKey)) return;
@@ -98,7 +124,7 @@ export default function CaptureViewer({ row, onClose }: { row: CaptureRow; onClo
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  }, [day, onClose, onShow, row.capture_id]);
 
   /* Wheel and trackpad pinch step the same zoom. A native listener, because
      React's root `wheel` handler is passive and cannot stop the page scroll. */

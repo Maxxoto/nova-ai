@@ -80,9 +80,9 @@ new command for the stored file unchanged, which is the same bytes on disk that
   double-click shall reset to fit. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R2.md
   - Serves: no way to look closely at what was captured.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "zoom steps and resets"` → `1 passed`
-- [ ] R3 — While the viewer is open, ← and → shall move to the previous and next
+- [x] R3 — While the viewer is open, ← and → shall move to the previous and next
   capture **of the same day**, wrapping at the ends, and Esc shall close it
-  without changing the Timeline's scroll position.
+  without changing the Timeline's scroll position. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R3.md
   - Serves: checking what was captured around the one you opened.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "arrow keys move within the day"` → `1 passed`
 - [ ] R4 — While the viewer is open, it shall show the row's metadata — app,
@@ -134,5 +134,8 @@ Captured from the shipping UI once R1 and R2 land.
 - 2026-12-10 — R1 landed: `capture_original` serves the stored file byte for
   byte and refuses a record whose path leaves the store.
 - 2026-12-10 — status set to `In progress`: R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72), the rest open.
+- 2026-12-11 — R2 landed: a card opens the stored bytes at fit and steps 1×–8×.
+- 2026-12-11 — R3 landed: ← and → walk the captures of the day the viewer was
+  opened on, wrapping at both ends, and Esc closes it over an unmoved Timeline.
 - 2026-12-11 — R2 landed: a card opens the viewer, the frame fits the window, ⌘+ / ⌘− / scroll /
   pinch step 1×–8× and a double-click resets to fit.
