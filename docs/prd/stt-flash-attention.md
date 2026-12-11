@@ -12,7 +12,8 @@ depends: []
 # The speech graph each engine gets
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** In progress — R1 implemented
+  ([evidence](../evidence/2026-12-11/stt-flash-attention/R1.md)); R2–R3 open
 - **Refs:** [RFC-0013](../rfc/RFC-0013-stt-flash-attention.md) §4.3.4, §4.3.5,
   §5, §7 q1, §9 R3/R4 · `shell/src-tauri/src/stt_backend.rs:198` (one global
   verdict) and `:214` (one global flash constant) ·
@@ -107,7 +108,7 @@ a case-or-punctuation condition.
 
 ## 3. Requirements
 
-- [ ] R1 — When `auto` resolves on a build that compiled the Metal feature, the
+- [x] R1 — When `auto` resolves on a build that compiled the Metal feature, the
   engine shall choose the backend from the verdict recorded for the family the
   model belongs to: the Whisper family resolves to Metal, and the Parakeet
   family keeps the verdict recorded for the Parakeet artifact. An explicit
@@ -221,6 +222,16 @@ says. `visual: false`.
 
 ## 6. History
 
+- 2026-12-11 — R1 implemented on `feat/stt-flash-attention`.
+  `RECORDED_VERDICT` split into `RECORDED_VERDICT_WHISPER = MetalFaster` and
+  `RECORDED_VERDICT_PARAKEET = CpuFaster`, read through `recorded_verdict(family)`;
+  the family is resolved from the catalog before the decision and travels on
+  `Decision`, so the loader and the verdict describe the same engine. Red: the
+  new test could not compile against the old tree (E0061, E0425 ×3, E0609).
+  Green: `cargo test --lib stt_backend` → 11 passed including
+  `auto_resolves_each_family_from_its_own_verdict`; `cargo test --lib` → 273
+  passed; `gate.sh` → `GATE: PASS`. Evidence:
+  [R1.md](../evidence/2026-12-11/stt-flash-attention/R1.md).
 - 2026-12-11 — PRD written from RFC-0013 §9, carrying the two rows §9 left open
   (R3, R4 there) and the per-family split neither RFC-0012 nor RFC-0013 records.
 - 2026-12-11 — review asked what the R3 bar actually decides. It now names its
