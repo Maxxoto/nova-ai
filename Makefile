@@ -8,7 +8,7 @@ help:
 	@echo "  test       - Run Python test suite"
 	@echo "  shell      - ONE COMMAND: install+build UI, then run the tray shell (static, no hot reload)"
 	@echo "  shell-dev  - Run tray shell in dev mode (Vite hot-reload + tauri dev)"
-	@echo "  ...add features=metal to either to run the GPU build (RFC-0012 §4.2)"
+	@echo "  ...both build the GPU path by default; ./shell/dev.sh --no-default-features is CPU-only"
 	@echo "  shell-ui   - Typecheck + build the panel UI only"
 	@echo "  shell-test - Run the Rust shell test suite"
 	@echo "  shell-package - Bundle an unsigned .dmg (needs a staged brain: scripts/build-brain.sh)"

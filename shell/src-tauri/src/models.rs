@@ -29,6 +29,18 @@ pub enum ModelFamily {
 }
 
 impl ModelFamily {
+    /// The family's name as a log line spells it — the lowercase spelling the
+    /// catalog's `family` field and `surfaces` use, so a reader can match
+    /// `family=whisper` against the file they loaded (PRD `stt-flash-attention`
+    /// R2, RFC-0013 §4.3.5).
+    pub fn name(self) -> &'static str {
+        match self {
+            ModelFamily::Whisper => "whisper",
+            ModelFamily::Parakeet => "parakeet",
+            ModelFamily::Kokoro => "kokoro",
+        }
+    }
+
     /// The languages a family can transcribe, spelled the way `stt_language`
     /// spells them, and `auto` (let the model detect) only where detection is
     /// real. Parakeet is English only, so it cannot serve `id` at all — the
@@ -474,9 +486,7 @@ pub fn stt_select(app: tauri::AppHandle, id: String) -> Result<(), String> {
     if catalog_entry(&id).is_none() {
         return Err(format!("unknown model: {id}"));
     }
-    let mut current = settings::load(&app);
-    current.stt.model = id;
-    settings::save(&app, &current)
+    settings::update(&app, |settings| settings.stt.model = id)
 }
 
 #[tauri::command]
@@ -488,20 +498,14 @@ pub fn stt_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
         std::fs::remove_file(&path).map_err(|e| format!("delete model: {e}"))?;
         let _ = std::fs::remove_file(path.with_extension("sha256"));
     }
-    let mut current = settings::load(&app);
-    let mut changed = false;
-    if current.stt.model == id {
-        current.stt.model = String::new();
-        changed = true;
-    }
-    if current.tts.model == id {
-        current.tts.model = String::new();
-        changed = true;
-    }
-    if changed {
-        settings::save(&app, &current)?;
-    }
-    Ok(())
+    settings::update(&app, |settings| {
+        if settings.stt.model == id {
+            settings.stt.model = String::new();
+        }
+        if settings.tts.model == id {
+            settings.tts.model = String::new();
+        }
+    })
 }
 
 #[tauri::command]
@@ -509,9 +513,7 @@ pub fn tts_model_select(app: tauri::AppHandle, id: String) -> Result<(), String>
     if !TTS_CATALOG.iter().any(|m| m.id == id) {
         return Err(format!("unknown tts model: {id}"));
     }
-    let mut current = settings::load(&app);
-    current.tts.model = id;
-    settings::save(&app, &current)
+    settings::update(&app, |settings| settings.tts.model = id)
 }
 
 #[cfg(test)]

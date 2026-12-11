@@ -4,7 +4,7 @@ import ContextRow, { SCOPE_LABELS } from "./ContextRow";
 import PanelBanner from "./PanelBanner";
 import PttPill from "./PttPill";
 import ToolStepIndicator from "./ToolStepIndicator";
-import type { CaptureInfo, NetState, PanelState } from "./types";
+import type { CaptureInfo, NetState, PanelState, ResearchView } from "./types";
 
 /** Renders the answer's inline markdown (**bold**) as real <strong> runs. */
 function renderInline(text: string): ReactNode[] {
@@ -43,6 +43,41 @@ function AnswerText({ text, caret = false }: { text: string; caret?: boolean }) 
 
 const CAPTION = "flex flex-wrap items-center gap-2 font-ui text-[11px] font-medium leading-[1.4] text-muted-foreground";
 
+/** The job's current step and the tool it ran, in the shell's own numbers —
+    never a count of the panel's own (`docs/prd/research-assistant.md` R6). */
+function ResearchStepCaption({ research, label }: { research: ResearchView; label?: string }) {
+  const step = research.step;
+  if (!step) return null;
+  return (
+    <span className={`${CAPTION} mb-2.5`}>
+      <ToolStepIndicator active={Math.max(0, step.step - 1)} total={Math.max(step.step, step.of)} />
+      <span>
+        Step {step.step} of {step.of}
+        {step.tool ? ` — ${step.tool}` : ""}
+        {label ? ` · ${label}` : ""}
+      </span>
+    </span>
+  );
+}
+
+/** The sub-questions the job set out to answer, before it searched. */
+function ResearchPlan({ questions }: { questions: string[] }) {
+  if (questions.length === 0) return null;
+  return (
+    <ol className="mb-2.5 flex list-none flex-col gap-1.5 pl-0">
+      {questions.map((question, index) => (
+        <li
+          key={index}
+          className="flex gap-1.5 font-ui text-[12px] leading-[1.4] text-muted-foreground"
+        >
+          <span className="flex-none font-mono text-[11px] text-primary">{index + 1}.</span>
+          <span>{question}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
+
 function CiteChip({ capture }: { capture: { id: string; time: string } }) {
   return (
     <span className="group relative inline-flex">
@@ -75,6 +110,7 @@ export default function AnswerStream({
   transcript,
   capture,
   net,
+  research,
   hotkeyLabel = "⌥⇧V",
   onPttStart,
   onPttStop,
@@ -86,6 +122,7 @@ export default function AnswerStream({
   transcript?: string;
   capture?: CaptureInfo;
   net: NetState;
+  research?: ResearchView | null;
   hotkeyLabel?: string;
   onPttStart?: () => void;
   onPttStop?: () => void;
@@ -149,6 +186,15 @@ export default function AnswerStream({
 
   if (state === "thinking") {
     const scopeWord = capture ? SCOPE_LABELS[capture.scope].toLowerCase() : "capture";
+    if (research) {
+      return (
+        <>
+          {context}
+          <ResearchPlan questions={research.plan} />
+          <ResearchStepCaption research={research} />
+        </>
+      );
+    }
     return (
       <>
         {context}
@@ -180,9 +226,33 @@ export default function AnswerStream({
             <span className="panel-caret" aria-hidden="true" />
           </p>
         )}
+        {research ? (
+          <span className="mt-2.5">
+            <ResearchStepCaption research={research} label="writing the brief" />
+          </span>
+        ) : (
+          <span className={`${CAPTION} mt-2.5`}>
+            <ToolStepIndicator active={2} />
+            <span>writing the answer</span>
+          </span>
+        )}
+      </>
+    );
+  }
+
+  /* Esc stopped the job. What it had already found is still on screen — that is
+     the point of stopping it (`docs/prd/research-assistant.md` R6). */
+  if (state === "aborted") {
+    return (
+      <>
+        {context}
+        {answer ? <AnswerText text={answer} /> : null}
         <span className={`${CAPTION} mt-2.5`}>
-          <ToolStepIndicator active={2} />
-          <span>writing the answer</span>
+          <span>
+            {answer
+              ? "Research stopped — showing what it found so far."
+              : "Research stopped before it found anything."}
+          </span>
         </span>
       </>
     );
@@ -196,7 +266,10 @@ export default function AnswerStream({
       <AnswerText text={answer} />
       <span className="mt-3 flex flex-wrap items-center gap-2">
         {capture ? <CiteChip capture={capture} /> : null}
-        <ToolStepIndicator active={3} />
+        <ToolStepIndicator
+          active={research?.step ? Math.max(0, research.step.step - 1) : 3}
+          total={research?.step ? Math.max(research.step.step, research.step.of) : 3}
+        />
       </span>
     </>
   );

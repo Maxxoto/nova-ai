@@ -226,9 +226,33 @@ pub fn take_unboxed_capture(
     }
 }
 
+/// R1 on every route: the ask a voiced utterance sends, whichever PTT path
+/// recorded it. The panel-hidden tray recording and the panel-visible one both
+/// end here, so the default scope is applied to every ask instead of only to
+/// the route that happens to have no panel on screen. At launch the mini panel
+/// is already visible, so the panel route is the normal one — and it used to
+/// build its payload straight from [`ask_params`], answering blind while the
+/// switch said otherwise.
+///
+/// The rule is [`unboxed_capture`]'s: take the scope the settings name unless a
+/// capture is already held, in which case that capture is this ask's context
+/// and is not retaken. This is the only public way in: `unboxed_ask` below is
+/// private, so a caller cannot shape an ask around the deployed policy
+/// (PR #122 review, finding 6).
+pub fn voiced_ask(
+    settings: &crate::settings::Settings,
+    transcript: &str,
+    source: &dyn Fn(
+        crate::capture_store::Scope,
+    ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
+    store: Option<&crate::capture_store::CaptureStore>,
+) -> UnboxedAsk {
+    unboxed_ask(settings, transcript, source, store)
+}
+
 /// R3: one unboxed ask, assembled from the settings it began with.
 ///
-/// [`unboxed_ask`] hands it back so the caller can emit the record's
+/// `unboxed_ask` hands it back so the caller can emit the record's
 /// `panel:capture` and send `params` without rebuilding either.
 pub struct UnboxedAsk {
     /// The `session.ask` params: transcript, this ask's `capture_ids`, the
@@ -255,7 +279,10 @@ pub struct UnboxedAsk {
 /// payload still names the held capture. The store is `Option` because it is
 /// only where a *taken* capture goes: a store that cannot open removes the
 /// capture, never the answer, and never a capture the ask already holds.
-pub fn unboxed_ask(
+///
+/// Private on purpose: [`voiced_ask`] is the entry point every route shares,
+/// and two public names for one ask would let a caller reach past it.
+fn unboxed_ask(
     settings: &crate::settings::Settings,
     transcript: &str,
     source: &dyn Fn(
@@ -529,8 +556,13 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
             eprintln!("ruoxi: ask transcript: {}", utterance.text);
             emit(app, "panel:transcript", json!({ "text": utterance.text }));
             let brain = app.state::<crate::brain::BrainLink>();
-            let length = crate::settings::load(app).answer_length;
-            if let Err(e) = brain.send("session.ask", with_answer_length(ask_params(&utterance.text), &length)) {
+            // The capture plan is not the panel-hidden route's alone: at launch
+            // the mini panel is already on screen, so this is the route most
+            // push-to-talk presses take. `unboxed_ask_for` reads the settings
+            // now, takes the planned capture when none is held, and emits the
+            // row — the same call the hidden route makes.
+            let asked = crate::unboxed_ask_for(app, &utterance.text);
+            if let Err(e) = brain.send("session.ask", asked.params) {
                 eprintln!("ruoxi: ask send failed: {e}");
             }
         }
@@ -737,6 +769,121 @@ mod tests {
         );
 
         clear_current_capture();
+    }
+
+    /// R1 on the route the user actually presses: at launch the mini panel is
+    /// already on screen, so a push-to-talk ask is the panel-visible one — and
+    /// it used to skip the capture plan entirely, answering blind. With no
+    /// capture held, that route must take the scope the switch names just as
+    /// the panel-hidden one does.
+    #[test]
+    fn the_panel_route_takes_the_capture_when_none_is_held() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "fullscreen".to_string();
+        let source = |scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            assert_eq!(scope, crate::capture_store::Scope::Fullscreen);
+            Ok(captured_with(scope, 0x33))
+        };
+        let asked = voiced_ask(&settings, "what does this error mean?", &source, Some(&store));
+
+        let record = asked
+            .capture
+            .expect("the panel-visible route takes its own capture");
+        assert_eq!(record.scope, "fullscreen");
+        assert!(
+            store
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .is_some(),
+            "the capture is stored, so the panel's context row and the timeline can read it"
+        );
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!([record.capture_id.clone()]),
+            "session.ask names exactly the capture this ask took"
+        );
+
+        clear_current_capture();
+    }
+
+    /// PR #122 review, finding 1: an item's outer attributes belong to the item
+    /// below them, so inserting a function between `unboxed_ask_store`'s doc and
+    /// its `#[cfg(target_os = "macos")]` moved both onto the new function — the
+    /// store lost its platform gate and its doc, and the entry point became
+    /// macOS-only while `finish_ask` (no `cfg` anywhere in ask.rs) calls it on
+    /// every platform. Nothing on this host can see that: the misplacement
+    /// compiles on macOS, and only the other three builds break. So it is pinned
+    /// where it lives, the way `tts.rs` pins its call sites.
+    #[test]
+    fn the_shared_capture_entry_point_keeps_its_own_doc_and_gate() {
+        let source = include_str!("lib.rs");
+        let head = |item: &str| -> &str {
+            let at = source
+                .find(item)
+                .unwrap_or_else(|| panic!("{item} is not in lib.rs any more"));
+            // An item's head runs from the line after the previous item closes.
+            let from = source[..at].rfind("\n}\n").map(|i| i + 3).unwrap_or(0);
+            &source[from..at]
+        };
+
+        // Only an attribute line counts: the docs themselves name the cfg to
+        // say why it is gone.
+        let gated = |head: &str| {
+            head.lines()
+                .any(|line| line.trim_start().starts_with("#[cfg(target_os"))
+        };
+
+        let store = head("fn unboxed_ask_store");
+        assert!(
+            store.contains("disables the capture and never the ask"),
+            "the store keeps its own doc instead of lending it to the function above"
+        );
+        assert!(
+            !gated(store),
+            "nothing re-gates the store: ask::finish_ask reaches it on every platform"
+        );
+
+        let entry = head("fn unboxed_ask_for");
+        assert!(
+            entry.contains("entry point both PTT routes use"),
+            "the entry point carries its own doc"
+        );
+        assert!(
+            !gated(entry),
+            "the entry point is not macOS-only: ask::finish_ask has no cfg to match it"
+        );
+    }
+
+    /// PR #122 review, finding 4: `the_panel_route_takes_the_capture_when_none_is_held`
+    /// drives `voiced_ask`, so reverting `finish_ask` to building its payload from
+    /// `ask_params` would leave that test green while the regression it guards
+    /// came back. `finish_ask` needs a live `AppHandle`, which no unit test here
+    /// has, so the call site is pinned instead:
+    #[test]
+    fn the_panel_route_asks_through_the_shared_capture_entry_point() {
+        let source = include_str!("ask.rs");
+        let start = source
+            .find("pub fn finish_ask")
+            .expect("finish_ask is not in this file any more");
+        let rest = &source[start..];
+        let end = rest
+            .find("pub fn cancel_ask")
+            .expect("cancel_ask no longer closes finish_ask");
+        let finish = &rest[..end];
+        assert!(
+            finish.contains("crate::unboxed_ask_for(app"),
+            "the panel-visible route sends its ask through the shared entry point"
+        );
+        assert!(
+            !finish.contains("ask_params("),
+            "the panel-visible route never builds session.ask from ask_params alone"
+        );
     }
 
     /// R3: the settings an ask begins with decide that ask. Two settings read

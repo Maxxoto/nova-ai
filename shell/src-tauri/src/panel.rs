@@ -787,11 +787,11 @@ fn arm_drag_persist(app: AppHandle) {
 /// is already exactly where the user put it, and re-placing it would fight
 /// the drag that just ended.
 fn persist_custom_origin(app: &AppHandle, origin: (f64, f64)) {
-    let mut settings = crate::settings::load(app);
-    settings.panel_placement = "custom".to_string();
-    settings.panel_custom_x = Some(origin.0);
-    settings.panel_custom_y = Some(origin.1);
-    match crate::settings::save(app, &settings) {
+    match crate::settings::update(app, |settings| {
+        settings.panel_placement = "custom".to_string();
+        settings.panel_custom_x = Some(origin.0);
+        settings.panel_custom_y = Some(origin.1);
+    }) {
         Ok(()) => eprintln!(
             "ruoxi: panel drag persisted custom ({:.0},{:.0})",
             origin.0, origin.1
@@ -833,6 +833,11 @@ fn esc_tap_event(
             // Accepted with the ⌥⇧V chord still held — chord + Esc is the
             // design's cancel gesture.
             crate::ask::cancel_ask(app);
+        } else if crate::supervisor::research_is_active() {
+            // Esc stops the job, not the panel: what it has already found stays
+            // on screen (`docs/prd/research-assistant.md` R6). Hiding here
+            // would throw the findings away with the window.
+            crate::supervisor::abort_research(app);
         } else {
             let modifier_mask = F::CGEventFlagCommand
                 | F::CGEventFlagShift

@@ -40,10 +40,19 @@ Checkbox lines drive state:
 | `- [ ] R1 — ... (blocked: why)` | Waits for a human; never picked up |
 
 A feature with open boxes and no pull request is **work**. A feature with every box
-checked and no pull request is **publish** — the loop opens the PR. A feature with an open
-or merged PR is skipped, and the next feature is worked: **the loop never waits for a pull
-request to merge.** When no box is left to work, the job is **propose** — the run
-researches one gap and writes a new PRD for review.
+checked and no pull request is **publish** — the loop opens the PR. A feature with an
+*open* PR is skipped, and the next feature is worked: **the loop never waits for a pull
+request to review.**
+
+A merged pull request normally *is* the publication, because the PR only goes up when every
+box is checked. When one merged early and left boxes open, those boxes are work again: the
+run finishes them on `feat/<slug>` and publishes a second pull request, because a PRD that
+gained ticks after its PR landed is a change no review has seen. The harness config's
+`FINISH_MERGED_PRD=off` restores the older behaviour that a merge freezes its feature.
+
+When no box is left to work, the job is **propose** — the run researches one gap and writes
+a new PRD for review. The harness config's `PROPOSE_PRD=off` turns that off instead: a lane
+with nothing to build idles, and the existing backlog is finished first.
 
 The `- **Status:**` line at the top of each PRD says where the file is, so a reader does not
 have to count boxes to find out. The loop ignores it: it reads the checkboxes.

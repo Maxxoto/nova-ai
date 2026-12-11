@@ -9,7 +9,7 @@ import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
-import type { CaptureInfo, NetState, PanelState, RestingPhase } from "./types";
+import type { CaptureInfo, NetState, PanelState, ResearchView, RestingPhase } from "./types";
 
 /** What the shell may offer for a finished answer — `insert::WriteAffordance`
     (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
@@ -69,6 +69,9 @@ export type ResultPanelProps = {
   reducedMotion?: boolean;
   /** R9: the meeting recording now, or nothing. The band hides when idle. */
   meeting?: MeetingState;
+  /** R6: the running research job, or nothing. The shell reports it; the panel
+      only renders the step and the tool it names. */
+  research?: ResearchView | null;
   meetingNow?: number;
   /** R2 of `bring-the-brain-back`: the brain link is down and which half of
    *  the state it is in, or `null` while the core answers. */
@@ -97,6 +100,7 @@ export default function ResultPanel({
   hotkeyLabel,
   reducedMotion,
   meeting,
+  research,
   meetingNow,
   resting,
   onRestartBrain,
@@ -295,9 +299,13 @@ export default function ResultPanel({
     invokeTauriAsync("begin_panel_drag")?.catch(() => undefined);
   };
 
+  /* A research job runs its own, larger budget (R2 of
+     `docs/prd/research-assistant.md`), so the footer names the job's number
+     while it runs instead of promising three steps to a twelve-step job. */
   const caption = (
     <span className="font-ui text-[11px] font-medium leading-[1.4] text-muted-foreground">
-      Three steps maximum · <span className="font-mono">Esc</span> aborts
+      {research?.step ? `${research.step.of} steps maximum` : "Three steps maximum"} ·{" "}
+      <span className="font-mono">Esc</span> aborts
     </span>
   );
   const inFlight =
@@ -336,6 +344,7 @@ export default function ResultPanel({
           transcript={transcript}
           capture={capture}
           net={net}
+          research={research}
           hotkeyLabel={hotkeyLabel}
           onPttStart={onPttStart}
           onPttStop={onPttStop}

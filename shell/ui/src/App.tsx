@@ -17,7 +17,7 @@ import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
 import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState, RestingPhase } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -41,6 +41,9 @@ type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
 type CompletePayload = { answer: string };
 type ErrorPayload = { message: string };
+type ResearchPlanPayload = { questions?: string[] };
+type ToolStepPayload = { step?: number; of?: number; tool?: string };
+type AbortedPayload = { answer?: string };
 
 function formatHHMM(atMs: number): string {
   const d = new Date(atMs);
@@ -148,6 +151,37 @@ const DEMO_TRANSCRIPT = "explain this simply";
  *  one moment instead of racing the wall clock. */
 const DEMO_MEETING_STARTED_MS = 1_700_000_000_000;
 
+/** The sub-questions a research job writes before its first search. In the app
+ *  the plan arrives on `panel:research_plan`; here it is the harness's stand-in. */
+const DEMO_RESEARCH_PLAN = [
+  "What did RFC-0009 change about web tools while offline?",
+  "Which release notes name the fetch byte cap?",
+  "What did the sidecar's step budget look like before this job?",
+];
+
+/** The finished brief. Its Sources list is the provenance the citation guard
+ *  demands — each finding names the page it came from (`docs/prd/research-assistant.md`
+ *  R5), so the deep link and the finding stay in the same paragraph. */
+const DEMO_RESEARCH_BRIEF =
+  "**Summary.** RFC-0009 made the kill switch cover tools, not just the model: with offline mode on, the sidecar never registers **web_search** or **web_fetch**, so a job started offline has nothing to search with.\n" +
+  "**Fetch limits.** One source is read up to 2 MB, and every hop of a redirect has to resolve to a public http(s) address.\n" +
+  "**Step budget.** A research job runs 12 steps of its own; a panel ask still stops at 3.\n" +
+  "Sources: rfc/0009-offline-mode.md · github.com/Maxxoto/nova-ai/pull/78 · src/app/interfaces/sidecar/research.py";
+
+/** Dev QA (`?research=plan|brief`): a research job in the panel. The shell owns
+ *  the job and reports each step; the query only supplies what it would report. */
+function readResearchView(params: URLSearchParams): { view: ResearchView | null; brief: boolean } {
+  const kind = params.get("research");
+  if (kind !== "plan" && kind !== "brief") return { view: null, brief: false };
+  const step = parseDimension(params.get("research_step"), 5);
+  const of = parseDimension(params.get("research_of"), 12);
+  const tool = params.get("research_tool") ?? "web_fetch";
+  if (kind === "brief") {
+    return { view: { plan: DEMO_RESEARCH_PLAN, step: { step: of, of, tool }, aborted: false }, brief: true };
+  }
+  return { view: { plan: DEMO_RESEARCH_PLAN, step: { step, of, tool }, aborted: false }, brief: false };
+}
+
 const GALLERY: { state: PanelState; net: NetState }[] = [
   { state: "thinking", net: "local_only" },
   { state: "streaming", net: "online" },
@@ -253,6 +287,7 @@ export default function App() {
   const [liveAnswer, setLiveAnswer] = useState("");
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
+  const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
@@ -324,7 +359,12 @@ export default function App() {
   const onboardingStep: RitualStep = parseRitualStep(rawStep);
   const rawState = params.get("state");
   const rawNet = params.get("net");
-  const panelViewState: PanelState = isPanelState(rawState) ? rawState : "streaming";
+  const panelViewResearch = readResearchView(params);
+  const panelViewState: PanelState = isPanelState(rawState)
+    ? rawState
+    : panelViewResearch.brief
+      ? "complete"
+      : "streaming";
   /* Dev QA (`?resting=restarting|stopped`): the browser harness has no child
      process to kill, so the link state it cannot produce is seeded here. */
   const rawResting = params.get("resting");
@@ -427,6 +467,7 @@ export default function App() {
       track(
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
+          setLiveResearch(null);
           setLiveState("transcribing");
         }),
       );
@@ -450,6 +491,7 @@ export default function App() {
       track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
+          setLiveResearch(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("listening");
@@ -478,6 +520,37 @@ export default function App() {
         await listenTauri<CompletePayload>("panel:complete", (p) => {
           setLiveAnswer(p.answer);
           setLiveState("complete");
+        }),
+      );
+      /* R6: a research job reports its plan before the first search, every step
+         with its tool, and — when Esc stops it — ends aborted with the findings
+         it already had, which stay on screen. */
+      track(
+        await listenTauri<ResearchPlanPayload>("panel:research_plan", (p) => {
+          setLiveResearch({
+            plan: Array.isArray(p?.questions) ? p.questions : [],
+            step: null,
+            aborted: false,
+          });
+          setLiveState("thinking");
+        }),
+      );
+      track(
+        await listenTauri<ToolStepPayload>("panel:tool_step", (p) => {
+          if (typeof p?.step !== "number" || typeof p?.of !== "number") return;
+          const step: ResearchStep = { step: p.step, of: p.of, tool: p.tool ?? "" };
+          setLiveResearch((prev) => ({ plan: prev?.plan ?? [], step, aborted: false }));
+        }),
+      );
+      track(
+        await listenTauri<AbortedPayload>("panel:aborted", (p) => {
+          if (typeof p?.answer === "string" && p.answer.trim()) setLiveAnswer(p.answer);
+          setLiveResearch((prev) => ({
+            plan: prev?.plan ?? [],
+            step: prev?.step ?? null,
+            aborted: true,
+          }));
+          setLiveState("aborted");
         }),
       );
       track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
@@ -632,7 +705,7 @@ export default function App() {
           state={isTauri ? liveState : panelViewState}
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
-          answer={isTauri ? liveAnswer : DEMO_ANSWER}
+          answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
@@ -644,6 +717,7 @@ export default function App() {
              the shell boundary itself, so the dev harness records the same
              command the app sends instead of a stand-in. */
           onRestartBrain={() => invokeTauri("brain_restart")}
+          research={isTauri ? liveResearch : panelViewResearch.view}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}
