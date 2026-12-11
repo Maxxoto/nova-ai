@@ -15,6 +15,8 @@ import {
   sampleStats,
 } from "./format";
 import type { CaptureRow, CaptureStats } from "./format";
+import CaptureViewer from "./CaptureViewer";
+import { CARD_BUTTON, DANGER_BUTTON, FOCUS_RING, GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
 
 /* ── wire commands (backend contract; every call is guarded by tauri.ts) ── */
 const LOAD_LIMIT = 1000;
@@ -25,15 +27,6 @@ const THUMB_MAX_PX = 480;
 /* Cards mounted at once. A thousand captures in the DOM took seconds to lay
    out; the rest arrive on request. */
 const RENDER_STEP = 60;
-
-/** Focus-visible ring per DESIGN.md — 2px primary, offset 2. */
-const FOCUS_RING =
-  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
-
-const SECONDARY_BUTTON = `inline-flex h-8 items-center justify-center whitespace-nowrap rounded border border-border bg-card px-3 font-ui text-[13px] font-semibold text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-muted ${FOCUS_RING}`;
-const GHOST_BUTTON_SM = `inline-flex h-8 items-center justify-center rounded px-3 font-ui text-[13px] font-semibold text-muted-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-muted hover:text-foreground ${FOCUS_RING}`;
-const DANGER_BUTTON = `inline-flex h-8 items-center justify-center rounded border border-destructive bg-card px-3 font-ui text-[13px] font-semibold text-destructive transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-destructive/10 disabled:cursor-default disabled:border-border disabled:text-muted-foreground disabled:opacity-70 ${FOCUS_RING}`;
-const CARD_BUTTON = `${SECONDARY_BUTTON} hover:border-primary`;
 
 type Mode = "loading" | "ready" | "demo" | "fallback" | "error";
 
@@ -137,40 +130,59 @@ function StatsRow({
   );
 }
 
-function CaptureCard({ row, thumb, sample }: { row: CaptureRow; thumb?: string; sample: boolean }) {
+function CaptureCard({
+  row,
+  thumb,
+  sample,
+  onOpen,
+}: {
+  row: CaptureRow;
+  thumb?: string;
+  sample: boolean;
+  onOpen: (row: CaptureRow) => void;
+}) {
   const title = row.window_title?.trim() || row.app?.trim() || "Untitled capture";
   const scopeLine = `${formatScope(row.scope)}${row.app ? ` · ${row.app}` : ""}`;
   return (
     <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-primary">
-      <div className="relative grid h-[112px] place-items-center border-b border-border bg-muted">
-        {thumb ? (
-          <img
-            src={thumb}
-            alt={`Thumbnail of capture ${row.capture_id}`}
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <span className="px-3 text-center font-mono text-[11px] leading-[1.5] text-muted-foreground">
-            {sample ? "sample · no pixels" : "no preview"}
+      <button
+        type="button"
+        data-capture-id={row.capture_id}
+        onClick={() => onOpen(row)}
+        title="Open at full size"
+        aria-label={`Open capture ${row.capture_id} at full size`}
+        className={`flex flex-1 flex-col text-left ${FOCUS_RING}`}
+      >
+        <div className="relative grid h-[112px] place-items-center border-b border-border bg-muted">
+          {thumb ? (
+            <img
+              src={thumb}
+              alt={`Thumbnail of capture ${row.capture_id}`}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <span className="px-3 text-center font-mono text-[11px] leading-[1.5] text-muted-foreground">
+              {sample ? "sample · no pixels" : "no preview"}
+            </span>
+          )}
+          {sample ? (
+            <span className="absolute left-2 top-2 rounded-pill border border-border bg-card px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-muted-foreground">
+              sample
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-2 p-3">
+          <span className="font-ui text-[13px] font-semibold leading-[1.4] text-foreground">{title}</span>
+          <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
+            <span className="truncate">{row.capture_id}</span>
+            <span className="flex-none tabular-nums">{formatClock(row.ts_ms)}</span>
           </span>
-        )}
-        {sample ? (
-          <span className="absolute left-2 top-2 rounded-pill border border-border bg-card px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-muted-foreground">
-            sample
+          <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
+            <span className="truncate">{scopeLine}</span>
+            <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
           </span>
-        ) : null}
-      </div>
-      <div className="flex flex-col gap-2 p-3">
-        <span className="font-ui text-[13px] font-semibold leading-[1.4] text-foreground">{title}</span>
-        <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
-          <span className="truncate">{row.capture_id}</span>
-          <span className="flex-none tabular-nums">{formatClock(row.ts_ms)}</span>
-        </span>
-        <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
-          <span className="truncate">{scopeLine}</span>
-          <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
-        </span>
-      </div>
+        </div>
+      </button>
     </article>
   );
 }
@@ -266,6 +278,7 @@ export default function TimelineView({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [viewing, setViewing] = useState<CaptureRow | null>(null);
   const [shown, setShown] = useState(RENDER_STEP);
   /* Paging: the store answers pages, and a page shorter than it asked for is
      the store saying there is nothing older left. */
@@ -515,7 +528,13 @@ export default function TimelineView({
                 </h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
                   {group.rows.map((row) => (
-                    <CaptureCard key={row.capture_id} row={row} thumb={thumbs[row.capture_id]} sample={demo} />
+                    <CaptureCard
+                      key={row.capture_id}
+                      row={row}
+                      thumb={thumbs[row.capture_id]}
+                      sample={demo}
+                      onOpen={setViewing}
+                    />
                   ))}
                 </div>
               </section>
@@ -575,6 +594,8 @@ export default function TimelineView({
           onConfirm={handleConfirmDelete}
         />
       ) : null}
+
+      {viewing ? <CaptureViewer row={viewing} onClose={() => setViewing(null)} /> : null}
     </div>
   );
 }

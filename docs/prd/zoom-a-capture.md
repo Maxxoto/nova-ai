@@ -12,7 +12,7 @@ depends: []
 # Zoom a capture
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2–R6 open
+- **Status:** In progress — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2 in review, R3–R6 open
 - **Refs:** `shell/ui/src/components/timeline/TimelineView.tsx:317` (`thumbTargets` —
   the newest 12 cards get a **480 px thumbnail**, and that is the largest image
   the window ever shows) · `:306-313` (a row is a card, not a control: the only
@@ -75,9 +75,9 @@ new command for the stored file unchanged, which is the same bytes on disk that
   docs/evidence/2026-12-10/zoom-a-capture/R1.md
   - Serves: a 5.3× downscale being the only view the app offers.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_original_serves_the_stored_bytes_and_refuses_escape` → `1 passed`
-- [ ] R2 — When the viewer opens, the image shall fit the window; ⌘+ / ⌘− /
+- [x] R2 — When the viewer opens, the image shall fit the window; ⌘+ / ⌘− /
   scroll / pinch shall step the zoom, the range shall be 1×–8×, and a
-  double-click shall reset to fit.
+  double-click shall reset to fit. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R2.md
   - Serves: no way to look closely at what was captured.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "zoom steps and resets"` → `1 passed`
 - [ ] R3 — While the viewer is open, ← and → shall move to the previous and next
@@ -134,3 +134,5 @@ Captured from the shipping UI once R1 and R2 land.
 - 2026-12-10 — R1 landed: `capture_original` serves the stored file byte for
   byte and refuses a record whose path leaves the store.
 - 2026-12-10 — status set to `In progress`: R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72), the rest open.
+- 2026-12-11 — R2 landed: a card opens the viewer, the frame fits the window, ⌘+ / ⌘− / scroll /
+  pinch step 1×–8× and a double-click resets to fit.
