@@ -16,8 +16,8 @@ import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
-import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState } from "./components/panel/types";
+import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, NetState, PanelState, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -256,6 +256,10 @@ export default function App() {
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
+  /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
+     (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
+     the banner shows over an answer instead of taking its place. */
+  const [liveResting, setLiveResting] = useState<RestingPhase | null>(null);
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
@@ -321,6 +325,10 @@ export default function App() {
   const rawState = params.get("state");
   const rawNet = params.get("net");
   const panelViewState: PanelState = isPanelState(rawState) ? rawState : "streaming";
+  /* Dev QA (`?resting=restarting|stopped`): the browser harness has no child
+     process to kill, so the link state it cannot produce is seeded here. */
+  const rawResting = params.get("resting");
+  const panelViewResting: RestingPhase | null = isRestingPhase(rawResting) ? rawResting : null;
   const panelViewNet: NetState = isNetState(rawNet) ? rawNet : "local_only";
   const panelViewCapture: CaptureInfo = (() => {
     const rawScope = params.get("scope");
@@ -473,6 +481,15 @@ export default function App() {
         }),
       );
       track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
+      /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
+         renders what the shell said rather than guessing from a failed ask. */
+      track(
+        await listenTauri<{ phase?: string }>("panel:resting", (p) => {
+          const phase = p?.phase ?? null;
+          if (isRestingPhase(phase)) setLiveResting(phase);
+        }),
+      );
+      track(await listenTauri("panel:ready", () => setLiveResting(null)));
       const pendingSettings = invokeTauriAsync("get_settings");
       pendingSettings?.then(
         (raw) => {
@@ -622,6 +639,11 @@ export default function App() {
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
+          resting={isTauri ? liveResting : panelViewResting}
+          /* R2: the click asks the shell for a fresh budget. `invokeTauri` is
+             the shell boundary itself, so the dev harness records the same
+             command the app sends instead of a stand-in. */
+          onRestartBrain={() => invokeTauri("brain_restart")}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}

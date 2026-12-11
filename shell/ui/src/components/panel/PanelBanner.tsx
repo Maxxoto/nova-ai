@@ -1,5 +1,7 @@
 import type { ReactElement } from "react";
 
+import type { RestingPhase } from "./types";
+
 const FOCUS_RING =
   "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
 
@@ -41,7 +43,14 @@ function RestGlyph({ className }: GlyphProps): ReactElement {
 
 type PanelBannerProps =
   | { kind: "error"; capture?: { id: string; time: string }; offline: boolean; onAction?: () => void }
-  | { kind: "degraded"; onAction?: () => void };
+  | { kind: "degraded"; phase: RestingPhase; onAction?: () => void };
+
+/** RFC-0016 §5: each phase in its own words — a retry is still scheduled, or
+ *  the budget is spent and only a person's click brings the core back. */
+const RESTING_WORDS: Record<RestingPhase, string> = {
+  restarting: "Ruoxi is resting — the assistant core is coming back.",
+  stopped: "Ruoxi is resting — the assistant core is not running.",
+};
 
 export default function PanelBanner(props: PanelBannerProps) {
   if (props.kind === "error") {
@@ -73,19 +82,23 @@ export default function PanelBanner(props: PanelBannerProps) {
     );
   }
 
+  /* The action is present in both phases and live only where a click can act:
+     a restart that is already scheduled has nothing to ask for, so the second
+     phase is the one with the enabled control (RFC-0016 §5). */
+  const live = props.phase === "stopped";
   return (
     <div
       role="status"
+      data-resting-phase={props.phase}
       className="flex items-center gap-3 rounded-[10px] border border-warning bg-primary-soft px-3.5 py-2.5"
     >
       <RestGlyph className="h-4 w-4 flex-none text-warning" />
-      <span className="flex-1 font-ui text-[13px] leading-[1.4] text-warning">
-        Ruoxi is resting — the assistant core is restarting.
-      </span>
+      <span className="flex-1 font-ui text-[13px] leading-[1.4] text-warning">{RESTING_WORDS[props.phase]}</span>
       <button
         type="button"
-        onClick={props.onAction}
-        className={`shrink-0 px-1 font-ui text-[11px] font-semibold text-warning underline underline-offset-2 ${FOCUS_RING}`}
+        onClick={live ? props.onAction : undefined}
+        disabled={!live}
+        className={`shrink-0 px-1 font-ui text-[11px] font-semibold text-warning underline underline-offset-2 disabled:cursor-default disabled:no-underline disabled:opacity-50 ${FOCUS_RING}`}
       >
         Restart
       </button>

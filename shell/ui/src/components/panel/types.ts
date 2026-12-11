@@ -56,6 +56,13 @@ export type CaptureInfo = {
   height: number;
 };
 
+/** Which half of the resting state the brain link is in (RFC-0016 §5): a
+ *  retry is still scheduled, or the restart budget is spent. It is the link's
+ *  property, not a `PanelState`, so an answer on screen stays readable. */
+export type RestingPhase = "restarting" | "stopped";
+
+export const RESTING_PHASES: RestingPhase[] = ["restarting", "stopped"];
+
 export const NET_STATES: NetState[] = ["online", "local_only", "offline"];
 
 export function isPanelState(v: string | null): v is PanelState {
@@ -64,4 +71,8 @@ export function isPanelState(v: string | null): v is PanelState {
 
 export function isNetState(v: string | null): v is NetState {
   return v !== null && (NET_STATES as string[]).includes(v);
+}
+
+export function isRestingPhase(v: string | null): v is RestingPhase {
+  return v !== null && (RESTING_PHASES as string[]).includes(v);
 }

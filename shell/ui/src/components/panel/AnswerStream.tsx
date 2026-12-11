@@ -99,7 +99,9 @@ export default function AnswerStream({
   if (state === "error") {
     return <PanelBanner kind="error" capture={capture} offline={net === "offline"} onAction={onRetry} />;
   }
-  if (state === "degraded") return <PanelBanner kind="degraded" />;
+  /* The design's `degraded` chip is the spent budget — the state `?state=`
+     paints in the gallery. The live link's phase arrives as `resting` below. */
+  if (state === "degraded") return <PanelBanner kind="degraded" phase="stopped" />;
 
   const context = capture ? (
     <ContextRow scope={capture.scope} width={capture.width} height={capture.height} />

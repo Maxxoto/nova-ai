@@ -171,12 +171,12 @@ while a generation is alive.
   test and neither depends on timing. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R1.md
   - Serves: a dead assistant core that no surface can name.
   - Gate: `cd shell/src-tauri && cargo test --lib supervisor::tests::the_panel_hears_the_brain_leave_and_return` → `1 passed`
-- [ ] R2 — While the link is resting, the panel shall show the design's resting banner above
+- [x] R2 — While the link is resting, the panel shall show the design's resting banner above
   whatever answer is on screen — never in place of it — with each phase in its own words:
   "Ruoxi is resting — the assistant core is coming back." while it is restarting, and "Ruoxi is
   resting — the assistant core is not running." once it has stopped; the banner's action shall
   be present in both phases, disabled while restarting and live while stopped, and a click in
-  the stopped phase shall ask the shell to restart the brain.
+  the stopped phase shall ask the shell to restart the brain. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R2.md
   - Serves: a resting banner whose words are untrue and whose `Restart` button runs nothing.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/resting.spec.ts` → `2 passed`
 - [ ] R3 — When the panel asks for a restart after the budget is spent, the shell shall supervise
@@ -256,3 +256,8 @@ image, with a `### History` line naming the date.
   `panel:resting {phase}` from `phase_for(restarts)`, a pure function of the
   counter. Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R1.md`. The
   give-up arm still returns; R3 keeps the supervisor listening.
+- 2026-12-11 — R2 ticked: the panel listens to those two events, renders the
+  banner above the answer in each phase's own words, and the action asks the
+  shell for `brain_restart` — the command R3 registers. The dev-QA harness seeds
+  the phase with `?resting=` because a browser has no child process to kill.
+  Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R2.md`.

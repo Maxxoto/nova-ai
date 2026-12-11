@@ -3,12 +3,13 @@ import { invokeTauriAsync } from "../../tauri";
 import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
 import MeetingBanner from "./MeetingBanner";
+import PanelBanner from "./PanelBanner";
 import type { MeetingState } from "./meeting";
 import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
-import type { CaptureInfo, NetState, PanelState } from "./types";
+import type { CaptureInfo, NetState, PanelState, RestingPhase } from "./types";
 
 /** What the shell may offer for a finished answer — `insert::WriteAffordance`
     (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
@@ -69,6 +70,10 @@ export type ResultPanelProps = {
   /** R9: the meeting recording now, or nothing. The band hides when idle. */
   meeting?: MeetingState;
   meetingNow?: number;
+  /** R2 of `bring-the-brain-back`: the brain link is down and which half of
+   *  the state it is in, or `null` while the core answers. */
+  resting?: RestingPhase | null;
+  onRestartBrain?: () => void;
   onStopMeeting?: () => void;
   onDismiss?: () => void;
   onEscape?: () => boolean;
@@ -93,6 +98,8 @@ export default function ResultPanel({
   reducedMotion,
   meeting,
   meetingNow,
+  resting,
+  onRestartBrain,
   onStopMeeting,
   onDismiss,
   onEscape,
@@ -316,6 +323,13 @@ export default function ResultPanel({
         onMouseDown={beginDragIfNotControl}
         className="panel-body panel-scroll max-h-[60vh] overflow-y-auto px-4 py-3.5"
       >
+        {/* R2: the link's banner sits above the answer and never replaces it,
+            so a resting core is visible over an answer already on screen. */}
+        {resting ? (
+          <div className="mb-3">
+            <PanelBanner kind="degraded" phase={resting} onAction={onRestartBrain} />
+          </div>
+        ) : null}
         <AnswerStream
           state={state}
           answer={answer}
