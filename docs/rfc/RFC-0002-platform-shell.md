@@ -154,6 +154,10 @@ req  memory.search/save {...}             → RFC-0006/0008
   shutdown on app quit.
 - Cold-start budget: brain must answer first `ping` within ~2s of spawn
   (target, validate in M0).
+- The degraded state's panel words, its action, and the restart budget a person may spend
+  again after giving up are decided in [RFC-0016](RFC-0016-bring-the-brain-back.md).
+  This section keeps the spawn, ping, backoff and give-up contract; §5's `PanelState` stays
+  the panel's own four values, because the link's resting state is a second axis.
 
 ### 4.8 RAM budget strategy (risk #4)
 
