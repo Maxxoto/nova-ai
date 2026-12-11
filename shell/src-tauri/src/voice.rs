@@ -1173,12 +1173,14 @@ mod tests {
         out
     }
 
-    /// R2: the Metal engine is reachable through exactly one feature and the
-    /// default build does not turn it on. A build with the GPU in it is a
-    /// decision (`--features metal`), never something a plain `cargo build`
-    /// acquires by accident.
+    /// R2: the Metal engine is reachable through exactly one feature, and that
+    /// feature is on by default (owner decision, 2026-12-11): every build
+    /// carries the GPU path, so `stt_backend = "metal"` needs no second build.
+    /// `--no-default-features` still produces the CPU-only engine the app
+    /// shipped before, and `auto` still reads the recorded verdict rather than
+    /// the build.
     #[test]
-    fn the_metal_engine_is_one_feature_and_off_by_default() {
+    fn the_metal_engine_is_one_feature_and_on_by_default() {
         let entries = feature_entries(include_str!("../Cargo.toml"));
 
         let metal: Vec<_> = entries
@@ -1196,13 +1198,14 @@ mod tests {
             "`metal` must reach the speech engine it enables, got `{value}`"
         );
 
-        let default = entries.iter().find(|(key, _)| key == "default");
-        if let Some((_, value)) = default {
-            assert!(
-                !value.contains("metal"),
-                "the default build must stay the CPU/BLAS one, got `default = {value}`"
-            );
-        }
+        let (_, default_value) = entries
+            .iter()
+            .find(|(key, _)| key == "default")
+            .expect("the crate declares a default feature set");
+        assert!(
+            default_value.contains("metal"),
+            "the default build carries the GPU path, got `default = {default_value}`"
+        );
     }
 
     /// R2: the Metal build links `ggml-metal` statically with its kernels
