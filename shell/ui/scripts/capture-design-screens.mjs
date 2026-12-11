@@ -66,6 +66,14 @@
  *             shell owns the job, so the group supplies what it would report
  *             through the panel's dev-QA query parameters; the view, the step
  *             caption and the brief are the shipping `ResultPanel`.
+ *   resting → ui-resting-banner.png — the panel with the brain link down, in
+ *             both phases and both themes: the coming-back phase with its
+ *             action disabled, and the stopped phase with the live `Restart`,
+ *             each above the answer it must not take away
+ *             (`docs/prd/bring-the-brain-back.md`, R5). A browser has no child
+ *             process to kill, so the link is seeded through the panel's
+ *             dev-QA `?resting=` query; the banner and the panel are the
+ *             shipping components.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -943,6 +951,37 @@ const GROUPS = {
       {
         name: "ui-research-brief.png",
         png: composeRows([[runningDawn, runningNight], [briefDawn, briefNight]]),
+      },
+    ];
+  },
+
+  /** The brain link's resting banner (R5 of `docs/prd/bring-the-brain-back.md`):
+   *  `panel:resting` says the core is down, and the panel carries it in both
+   *  phases — `restarting` while a retry is scheduled, `stopped` once the
+   *  budget is spent — above the answer that stays readable. The browser has
+   *  no child process to kill, so the dev-QA `?resting=` query seeds the link;
+   *  the banner, its words and its action are the shipping `PanelBanner`. */
+  async resting(browser, baseUrl) {
+    const panel = ({ colorScheme, phase }) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", resting: phase },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [comingDawn, stoppedDawn, comingNight, stoppedNight] = await Promise.all([
+      panel({ phase: "restarting", colorScheme: "light" }),
+      panel({ phase: "stopped", colorScheme: "light" }),
+      panel({ phase: "restarting", colorScheme: "dark" }),
+      panel({ phase: "stopped", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-resting-banner.png",
+        png: composeRows([[comingDawn, stoppedDawn], [comingNight, stoppedNight]]),
       },
     ];
   },

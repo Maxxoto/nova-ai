@@ -193,8 +193,9 @@ while a generation is alive.
   · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R4.md
   - Serves: a Retry that hangs the panel, and a dead process reported as a broken model.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/resting-ask.spec.ts` → `1 passed`
-- [ ] R5 — The PRD shall show the resting banner as it ships, in both phases, with the action
+- [x] R5 — The PRD shall show the resting banner as it ships, in both phases, with the action
   that is live in the second.
+  · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R5.md
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-11/bring-the-brain-back/ui-resting-banner.png` → exit 0
 
@@ -273,3 +274,8 @@ image, with a `### History` line naming the date.
   refused (`"brain offline"`, `brain.rs:52-58`) ends the orbit in that banner —
   keeping the answer on screen and never painting the model-error banner.
   Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R4.md`.
+- 2026-12-11 — R5 ticked: the `resting` capture group shoots the shipping panel
+  in both phases and both themes, and the image is committed at the path §4
+  embeds — `restarting` with the action disabled, `stopped` with `Restart` live,
+  each above the answer it keeps. Evidence:
+  `docs/evidence/2026-12-11/bring-the-brain-back/R5.md`.
