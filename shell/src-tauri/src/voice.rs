@@ -490,6 +490,14 @@ pub fn rms(samples: &[f32]) -> f32 {
 /// load is where ggml enumerates its devices and prints `no GPU found` (PRD
 /// R4): the enumeration is never on the log without the line that explains
 /// the backend that produced it.
+///
+/// **The caller owes this function a `decision` built from
+/// [`family_for_path`] of the same `path`**, the same precondition
+/// [`transcribe_with_flash_attn`] states: `decision.family` is trusted for the
+/// language refusal and for the loader, so a decision taken for another
+/// family silently runs that family's language check and loader against this
+/// file (review, PR #113 finding 4 of the second round). The app's callers
+/// reach it through [`transcribe_with_settings`] → `decision_for_path`.
 pub fn transcribe_with_backend(
     path: &std::path::Path,
     samples: &[f32],

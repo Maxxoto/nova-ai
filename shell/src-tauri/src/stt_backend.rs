@@ -555,6 +555,24 @@ mod tests {
             "the engine's inputs are the family's verdict, not a shared constant"
         );
 
+        // Kokoro is a TTS family that never reaches the engine, and nobody
+        // measured a backend for it, so its recorded verdict is `Unmeasured`
+        // rather than a claim about a measurement that never happened. `auto`
+        // resolves that value to the CPU all the same — the arm a file the
+        // catalog cannot classify never takes, because it falls back to
+        // Whisper — so the match stays total and the honest value is pinned
+        // (review, PR #113 finding 2 of the second round).
+        assert_eq!(
+            recorded_verdict(ModelFamily::Kokoro),
+            Verdict::Unmeasured,
+            "no stt_backend measurement was ever taken on a TTS family"
+        );
+        assert_eq!(
+            resolve("auto", inputs(true, Verdict::Unmeasured, false)),
+            SttBackend::Blas,
+            "an unmeasured family resolves to the CPU on a metal build"
+        );
+
         // An explicit value still wins for both families: it is the escape
         // hatch and the measurement path, and the split must not touch it.
         for family in [ModelFamily::Whisper, ModelFamily::Parakeet] {
