@@ -51,6 +51,46 @@ impl TtsBackend {
 /// someone says otherwise.
 pub const DEFAULT_TTS_BACKEND: TtsBackend = TtsBackend::Metal;
 
+/// ONNX Runtime's fused-attention policy (RFC-0014 §4.4, §5).
+///
+/// One process-wide switch, read by the CPU `MultiHeadAttention` kernel while a
+/// session is built: `off` asks for the unfused graph, `on` asks for the fused
+/// one. It is a policy, not a promise — whether the loaded graph carries a
+/// fused attention node at all is a property of the model, which
+/// [`crate::tts_flash`] counts and the load line reports beside this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashAttn {
+    On,
+    Off,
+}
+
+impl FlashAttn {
+    /// The name the setting, the log line and the benchmark all use, so one
+    /// word cannot mean two policies in two places.
+    pub fn name(self) -> &'static str {
+        match self {
+            FlashAttn::On => "on",
+            FlashAttn::Off => "off",
+        }
+    }
+
+    /// Whether this policy turns ONNX Runtime's fused attention off, which is
+    /// the one thing the environment variable can say.
+    pub fn disabled(self) -> bool {
+        matches!(self, FlashAttn::Off)
+    }
+}
+
+/// The default policy, and the owner's product decision (RFC-0014 §4.2): ask
+/// for the fused graph unless someone says otherwise. A model without a fused
+/// node does not answer the switch — [`crate::tts_flash`] is what says so.
+pub const DEFAULT_FLASH_ATTN: FlashAttn = FlashAttn::On;
+
+/// The lever ONNX Runtime's CPU `MultiHeadAttention` kernel reads in its own
+/// constructor, so it has to be set before the session that kernel belongs to
+/// is created (RFC-0014 §4.4, §6).
+pub const ORT_FLASH_ATTENTION_ENV: &str = "ORT_DISABLE_FLASH_ATTENTION";
+
 /// The reason a load landed where it did, in words a person reading the log
 /// should not have to work out — the same shape `stt_backend::Decision` uses.
 const REASON_REQUESTED_METAL: &str = "requested metal";
@@ -64,6 +104,9 @@ const REASON_METAL_UNAVAILABLE: &str = "requested metal, but the provider would 
 pub struct Decision {
     /// The device the engine will run on.
     pub backend: TtsBackend,
+    /// The fused-attention policy the process is set to when the session is
+    /// created.
+    pub flash: FlashAttn,
     /// Which input decided it: a fixed sentence with no newline in it, so the
     /// log line stays one line a reader can compare across machines.
     pub reason: &'static str,
@@ -76,14 +119,15 @@ impl Decision {
 
     /// The single line the engine logs when it loads (RFC-0014 §5): the
     /// backend the profile asked for, the provider the session actually got,
-    /// and the reason it got it. `provider=` is read back from the engine, not
-    /// repeated from the request, so the line cannot claim a device the
-    /// session is not on.
+    /// the fused-attention policy it was built under, and the reason it got
+    /// that device. `provider=` is read back from the engine, not repeated from
+    /// the request, so the line cannot claim a device the session is not on.
     pub fn line(self, provider: &str) -> String {
         format!(
-            "ruoxi: tts backend={} provider={} reason={}",
+            "ruoxi: tts backend={} provider={} flash={} reason={}",
             self.backend.name(),
             provider,
+            self.flash.name(),
             self.reason
         )
     }
@@ -100,6 +144,7 @@ impl Decision {
             None => self,
             Some(_) => Decision {
                 backend: TtsBackend::Cpu,
+                flash: self.flash,
                 reason: REASON_METAL_UNAVAILABLE,
             },
         }
@@ -143,7 +188,8 @@ pub fn settle_after_move(
     }
 }
 
-/// Resolves the `tts.backend` setting to the device the engine is asked for.
+/// Resolves the `tts.backend` setting to the device the engine is asked for and
+/// `tts.flash_attn` to the fused-attention policy it is built under.
 ///
 /// - `metal` asks for the CoreML provider (the default).
 /// - `cpu` is the escape hatch, and is honourable whatever the build has.
@@ -151,20 +197,46 @@ pub fn settle_after_move(
 ///   newer build wrote — reads as [`DEFAULT_TTS_BACKEND`]. `settings::normalize`
 ///   rewrites it on the next load, so a typo cannot pin a device, and the
 ///   `reason=` half of the line names the substitution instead of hiding it.
-pub fn resolve(requested: &str) -> Decision {
+pub fn resolve(backend: &str, flash: &str) -> Decision {
+    let (backend, reason) = match backend {
+        "metal" => (TtsBackend::Metal, REASON_REQUESTED_METAL),
+        "cpu" => (TtsBackend::Cpu, REASON_REQUESTED_CPU),
+        _ => (DEFAULT_TTS_BACKEND, REASON_UNREADABLE),
+    };
+    Decision {
+        backend,
+        flash: resolve_flash_attn(flash),
+        reason,
+    }
+}
+
+/// Resolves `tts.flash_attn` to the policy the session is built under.
+///
+/// `off` asks ONNX Runtime for the unfused graph; `on` (the default) leaves the
+/// variable alone, which is the state every profile ran in before the key
+/// existed. An unreadable value reads as the default, the way an unreadable
+/// `tts.backend` does.
+pub fn resolve_flash_attn(requested: &str) -> FlashAttn {
     match requested {
-        "metal" => Decision {
-            backend: TtsBackend::Metal,
-            reason: REASON_REQUESTED_METAL,
-        },
-        "cpu" => Decision {
-            backend: TtsBackend::Cpu,
-            reason: REASON_REQUESTED_CPU,
-        },
-        _ => Decision {
-            backend: DEFAULT_TTS_BACKEND,
-            reason: REASON_UNREADABLE,
-        },
+        "off" => FlashAttn::Off,
+        "on" => FlashAttn::On,
+        _ => DEFAULT_FLASH_ATTN,
+    }
+}
+
+/// Sets ONNX Runtime's fused-attention policy where the session reads it: the
+/// process environment, before the session is created. `on` removes the
+/// variable rather than writing `"0"`, because an unset variable is the state
+/// the engine already treats as `on` and the one a person inheriting the app's
+/// environment can see.
+///
+/// Process-global by ONNX Runtime's own design (RFC-0014 §6), which is why this
+/// is called under the engine lock and there is one engine.
+pub fn apply_flash_policy(flash: FlashAttn) {
+    if flash.disabled() {
+        std::env::set_var(ORT_FLASH_ATTENTION_ENV, "1");
+    } else {
+        std::env::remove_var(ORT_FLASH_ATTENTION_ENV);
     }
 }
 
@@ -191,7 +263,7 @@ mod tests {
 
     #[test]
     fn the_setting_resolves_to_the_device_it_names() {
-        let metal = resolve("metal");
+        let metal = resolve("metal", "on");
         assert_eq!(metal.backend, TtsBackend::Metal);
         assert_eq!(metal.reason, "requested metal");
         assert_eq!(
@@ -200,36 +272,76 @@ mod tests {
             "`metal` asks for the graph on the CoreML execution provider, not for whatever `auto` picks"
         );
 
-        let cpu = resolve("cpu");
+        let cpu = resolve("cpu", "on");
         assert_eq!(cpu.backend, TtsBackend::Cpu);
         assert_eq!(cpu.device(), kokoro_micro::Device::Cpu);
 
         assert_eq!(
-            resolve("gpu").backend,
+            resolve("gpu", "on").backend,
             DEFAULT_TTS_BACKEND,
             "an unreadable value never reaches the engine as a third mode"
         );
-        assert_eq!(resolve("").backend, DEFAULT_TTS_BACKEND);
+        assert_eq!(resolve("", "").backend, DEFAULT_TTS_BACKEND);
         assert_eq!(DEFAULT_TTS_BACKEND, TtsBackend::Metal);
     }
 
     #[test]
     fn the_load_line_names_the_backend_and_the_provider_it_got() {
-        let line = resolve("metal").line("CoreMLExecutionProvider");
+        let line = resolve("metal", "on").line("CoreMLExecutionProvider");
         assert_eq!(
             line,
-            "ruoxi: tts backend=metal provider=CoreMLExecutionProvider reason=requested metal"
+            "ruoxi: tts backend=metal provider=CoreMLExecutionProvider flash=on \
+             reason=requested metal"
         );
-        let line = resolve("cpu").line("CPU");
+        let line = resolve("cpu", "off").line("CPU");
         assert_eq!(
             line,
-            "ruoxi: tts backend=cpu provider=CPU reason=requested cpu"
+            "ruoxi: tts backend=cpu provider=CPU flash=off reason=requested cpu"
+        );
+    }
+
+    /// R4: the policy is resolved once, from two names, and a profile that says
+    /// neither — an older file, a typo, a value a newer build wrote — runs the
+    /// default policy instead of a third state.
+    #[test]
+    fn the_flash_setting_resolves_to_the_policy_it_names() {
+        assert_eq!(resolve_flash_attn("off"), FlashAttn::Off);
+        assert_eq!(resolve_flash_attn("on"), FlashAttn::On);
+        assert_eq!(resolve_flash_attn(""), DEFAULT_FLASH_ATTN);
+        assert_eq!(resolve_flash_attn("yes"), DEFAULT_FLASH_ATTN);
+        assert_eq!(
+            DEFAULT_FLASH_ATTN,
+            FlashAttn::On,
+            "RFC-0014 §4.2 asks for the fused graph unless someone says otherwise"
+        );
+        assert!(
+            resolve("metal", "off").flash.disabled(),
+            "the policy travels with the device in one decision"
+        );
+    }
+
+    /// R4: `off` is the variable ONNX Runtime's CPU `MultiHeadAttention` kernel
+    /// reads while it builds a session, and `on` is the state a profile that
+    /// never heard of the key already runs in — not a second value written into
+    /// the same variable.
+    #[test]
+    fn the_policy_is_the_variable_onnxruntime_reads_before_a_session() {
+        apply_flash_policy(FlashAttn::Off);
+        assert_eq!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).as_deref(),
+            Ok("1"),
+            "`off` has to reach ONNX Runtime through the variable, not through a session option"
+        );
+        apply_flash_policy(FlashAttn::On);
+        assert!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).is_err(),
+            "`on` leaves the variable unset, the state every earlier profile ran in"
         );
     }
 
     #[test]
     fn a_metal_load_that_fails_falls_back_to_the_cpu_and_says_so() {
-        let landed = resolve("metal").landed(Some(
+        let landed = resolve("metal", "on").landed(Some(
             "register CoreMLExecutionProvider: no such provider".to_string(),
         ));
         assert_eq!(landed.backend, TtsBackend::Cpu);
@@ -240,7 +352,7 @@ mod tests {
         assert_eq!(landed.device(), kokoro_micro::Device::Cpu);
         assert_eq!(
             landed.line("CPU"),
-            "ruoxi: tts backend=cpu provider=CPU \
+            "ruoxi: tts backend=cpu provider=CPU flash=on \
              reason=requested metal, but the provider would not load"
         );
     }
@@ -283,7 +395,7 @@ mod tests {
     #[test]
     fn a_metal_move_that_fails_lands_on_the_cpu_and_is_what_gets_saved() {
         let mut asked = Vec::new();
-        let landed = settle_after_move(resolve("metal"), |device| {
+        let landed = settle_after_move(resolve("metal", "on"), |device| {
             asked.push(device);
             if device == kokoro_micro::Device::Gpu {
                 return Err("register CoreMLExecutionProvider: no such provider".to_string());
@@ -309,7 +421,7 @@ mod tests {
     #[test]
     fn a_move_that_nowhere_lands_answers_the_error_and_nothing_is_saved() {
         let mut asked = Vec::new();
-        let both_failed = settle_after_move(resolve("metal"), |device| {
+        let both_failed = settle_after_move(resolve("metal", "on"), |device| {
             asked.push(device);
             Err(format!("cannot move to {device:?}"))
         });
@@ -321,7 +433,7 @@ mod tests {
         assert_eq!(asked.len(), 2, "both attempts were made");
 
         let mut asked = Vec::new();
-        let cpu_failed = settle_after_move(resolve("cpu"), |device| {
+        let cpu_failed = settle_after_move(resolve("cpu", "on"), |device| {
             asked.push(device);
             Err("cpu session would not build".to_string())
         });
@@ -335,8 +447,8 @@ mod tests {
 
     #[test]
     fn a_move_that_works_saves_the_backend_that_was_asked_for() {
-        let landed = settle_after_move(resolve("metal"), |_| Ok(())).expect("metal answered");
-        assert_eq!(landed, resolve("metal"));
+        let landed = settle_after_move(resolve("metal", "on"), |_| Ok(())).expect("metal answered");
+        assert_eq!(landed, resolve("metal", "on"));
     }
 
     #[test]

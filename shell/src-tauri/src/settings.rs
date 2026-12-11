@@ -115,6 +115,7 @@ fn default_tts() -> TtsSettings {
         model: String::new(),
         rate: default_tts_rate(),
         backend: default_tts_backend(),
+        flash_attn: default_tts_flash_attn(),
     }
 }
 
@@ -123,6 +124,13 @@ fn default_tts() -> TtsSettings {
 /// engine's default cannot drift apart.
 fn default_tts_backend() -> String {
     crate::tts_backend::DEFAULT_TTS_BACKEND.name().to_string()
+}
+
+/// The fused-attention policy a fresh profile runs under (RFC-0014 §4.2): the
+/// one `tts_backend::DEFAULT_FLASH_ATTN` names, so the settings default and the
+/// engine's default cannot drift apart.
+fn default_tts_flash_attn() -> String {
+    crate::tts_backend::DEFAULT_FLASH_ATTN.name().to_string()
 }
 
 /// Speaking rate multiplier (1.0× = the engine's normal pace).
@@ -201,6 +209,13 @@ pub struct TtsSettings {
     /// rather than a load that cannot deserialize.
     #[serde(default = "default_tts_backend")]
     pub backend: String,
+    /// `tts.flash_attn` (RFC-0014 §4.4, §5): `on` or `off`, resolved once at
+    /// engine load by `tts_backend::resolve_flash_attn` into ONNX Runtime's
+    /// process-wide fused-attention policy. Raw string for the same reason
+    /// `backend` is: a value this build does not name is a typo to repair, not
+    /// a profile that cannot be read.
+    #[serde(default = "default_tts_flash_attn")]
+    pub flash_attn: String,
 }
 
 /// Non-secret LLM config; the API key lives in the macOS Keychain and is
@@ -805,6 +820,7 @@ mod tests {
                 model: "kokoro-onnx-int8".to_string(),
                 rate: 1.2,
                 backend: "cpu".to_string(),
+                flash_attn: "off".to_string(),
             },
             llm: LlmSettings {
                 base_url: "https://api.example.com/v1".to_string(),
