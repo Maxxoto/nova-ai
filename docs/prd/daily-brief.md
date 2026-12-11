@@ -143,12 +143,13 @@ key and the egress decision stay where every other call keeps them.
   - Gate: `uv run pytest -q tests/unit/test_sidecar.py -k brief` → `2 passed`
   - Evidence: `docs/evidence/2026-12-11/daily-brief/R4.md`
 
-- [ ] R5 — When a highlight carries an id that neither the digest nor the search
+- [x] R5 — When a highlight carries an id that neither the digest nor the search
       returned, it shall be dropped before the card is built.
   - Serves: the false-grounding guard (`RFC-0006:130-135`) — a brief that shows
     memory the store does not hold is the same lie an answer's citation is
     stripped for.
   - Gate: `cd shell/src-tauri && cargo test --lib unknown_memory_ids_are_dropped` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-11/daily-brief/R5.md`
 
 - [ ] R6 — The tray menu shall carry the brief as its first item, above "Show
       Result Panel", and a click shall open the card in a window whose size,
@@ -233,3 +234,9 @@ corrects the comment in the same change.
   reaching the model; an unconfigured or failing provider is the same silent
   skip shape, and an unreadable reply is the empty card R1 fills. Evidence:
   `docs/evidence/2026-12-11/daily-brief/R4.md`.
+- 2026-12-11 — R5 implemented: `brief::BriefMaterial` is the digest and the
+  hits the brief was built from, and `BriefCard::from_material` drops a
+  highlight whose id that material never returned before the card is built —
+  the false-grounding guard, applied before the cap so an invented row cannot
+  cost the card one it could have shown. Evidence:
+  `docs/evidence/2026-12-11/daily-brief/R5.md`.

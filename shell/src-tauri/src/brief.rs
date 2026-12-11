@@ -71,6 +71,69 @@ impl BriefCard {
                 .collect(),
         }
     }
+
+    /// Shapes the brain's answer into the designed card, keeping only the
+    /// highlights `material` can ground.
+    ///
+    /// A highlight whose id the material never returned is dropped *before*
+    /// the card is built, so the cap counts rows the store can vouch for and
+    /// an invented id never costs the card one it could have shown. What is
+    /// left is shaped by [`BriefCard::from_answer`], which keeps the designed
+    /// one-greeting/one-line/three-highlight form and still builds the card on
+    /// a day with nothing to show.
+    pub fn from_material(
+        material: &BriefMaterial,
+        greeting: &str,
+        line: &str,
+        highlights: Vec<BriefHighlight>,
+    ) -> Self {
+        let known = material.known_ids();
+        Self::from_answer(
+            greeting,
+            line,
+            highlights
+                .into_iter()
+                .filter(|highlight| known.iter().any(|id| *id == highlight.id))
+                .collect(),
+        )
+    }
+}
+
+/// What the brief was built from: the material the brain was given — the
+/// digest and the memory hits sent with the request.
+///
+/// The false-grounding guard (`RFC-0006:130-135`) is the one an answer's
+/// citations get: a highlight is only shown when its id came from the material
+/// the model was handed. A model that returns an id it was never given has
+/// invented a memory, and the card would be showing something the store does
+/// not hold.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BriefMaterial {
+    /// Yesterday's digest, as `memory.digest` writes it.
+    pub digest: String,
+    /// The search hits sent with the request — the rows the model may cite.
+    pub hits: Vec<BriefHighlight>,
+}
+
+impl BriefMaterial {
+    pub fn new(digest: impl Into<String>, hits: Vec<BriefHighlight>) -> Self {
+        Self {
+            digest: digest.into(),
+            hits,
+        }
+    }
+
+    /// Every memory id this material can ground a highlight with: the ids of
+    /// the hits that were sent.
+    ///
+    /// The digest grounds none of them. It is prose — its lines are note
+    /// titles and tags, never ids (`memory.rs`, `refresh_digest`) — which is
+    /// why the brain is told to carry a *hit's* id verbatim. An id that is in
+    /// neither the digest nor the hits was invented, and a row that names it
+    /// is dropped before the card is built.
+    pub fn known_ids(&self) -> Vec<String> {
+        self.hits.iter().map(|hit| hit.id.clone()).collect()
+    }
 }
 
 /// The first non-empty line of `raw`, trimmed — or nothing when it has none.
@@ -345,6 +408,74 @@ mod tests {
             wrapped.highlights[0].text, "wrote brief.rs",
             "a highlight is one line: {wrapped:?}"
         );
+    }
+
+    #[test]
+    fn unknown_memory_ids_are_dropped() {
+        // The material the brain was given: yesterday's digest and four hits.
+        let material = BriefMaterial::new(
+            "# Memory digest\n\n## semantic\n\n- shipped the tray brief\n",
+            vec![
+                highlight("mem_01"),
+                highlight("mem_02"),
+                highlight("mem_03"),
+                highlight("mem_04"),
+            ],
+        );
+
+        // One highlight per hit, plus an id the material never returned: the
+        // invented row is dropped before the card is built, and the cap then
+        // counts the rows that were actually grounded rather than the ones the
+        // model made up.
+        let card = BriefCard::from_material(
+            &material,
+            "Morning, Maxxoto.",
+            "Yesterday you shipped the tray brief.",
+            vec![
+                highlight("mem_01"),
+                highlight("mem_77"),
+                highlight("mem_02"),
+                highlight("mem_03"),
+                highlight("mem_04"),
+            ],
+        );
+        assert_eq!(card.greeting, "Morning, Maxxoto.");
+        assert_eq!(card.line, "Yesterday you shipped the tray brief.");
+        assert_eq!(
+            card.highlights
+                .iter()
+                .map(|highlight| highlight.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["mem_01", "mem_02", "mem_03"],
+            "only an id the material returned is drawn, and the cap then applies: {card:?}"
+        );
+
+        // A day whose search returned nothing grounds no highlight at all, so
+        // a row the model invented is not drawn — the digest is prose and
+        // names no id to trace a highlight back to. The card is still a card.
+        let no_hits = BriefCard::from_material(
+            &BriefMaterial::new("# Memory digest\n\n- a quiet day\n", Vec::new()),
+            "",
+            "",
+            vec![highlight("mem_01")],
+        );
+        assert!(
+            no_hits.highlights.is_empty(),
+            "nothing in the material grounds a row: {no_hits:?}"
+        );
+        assert_eq!(no_hits.greeting, DEFAULT_GREETING);
+        assert_eq!(no_hits.line, QUIET_DAY);
+
+        // An answer made entirely of inventions is the same card as an empty
+        // one: the day is still shown, with no memory it cannot vouch for.
+        let invented = BriefCard::from_material(
+            &material,
+            "Morning.",
+            "A full day.",
+            vec![highlight("mem_a"), highlight("mem_b")],
+        );
+        assert!(invented.highlights.is_empty(), "{invented:?}");
+        assert_eq!(invented.line, "A full day.", "the day is still said");
     }
 
     #[test]
