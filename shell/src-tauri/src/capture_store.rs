@@ -476,6 +476,38 @@ impl CaptureStore {
         self.delete_where(Some(day))
     }
 
+    /// Forgets one capture by id — image, sidecar, index row and cached
+    /// thumbnails — and leaves every other capture exactly where it is,
+    /// pinned or not.
+    ///
+    /// The capture viewer deletes the frame it is showing, which is one row and
+    /// not a day: keying it on `delete_day` would take every capture of that
+    /// calendar day. An id the store does not hold removes nothing and returns
+    /// an empty result, so a second click cannot report a capture that was not
+    /// there.
+    pub fn delete_one(&self, capture_id: &str) -> Result<DeletedCaptures> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, String)> = conn
+            .query_row(
+                "SELECT capture_id, path FROM captures WHERE capture_id = ?1",
+                params![capture_id],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        let Some(row) = row else {
+            return Ok(DeletedCaptures::default());
+        };
+        self.remove_files(std::slice::from_ref(&row));
+        // The mutex is held across the select and the delete, so the id the
+        // caller saw is the row that goes, and a re-capture cannot land under
+        // the same id in between.
+        let removed = conn.execute(
+            "DELETE FROM captures WHERE capture_id = ?1",
+            params![capture_id],
+        )?;
+        Ok(self.finish_delete(vec![row], removed))
+    }
+
     /// Forgets every capture whose `ts` falls inside `day`'s half-open range —
     /// image, sidecar, index row and cached thumbnails — and leaves every
     /// capture outside the range exactly where it is, pinned or not.
@@ -1193,6 +1225,23 @@ pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<(), Stri
     clear_local_store(&data_dir).map(|_| ())
 }
 
+/// Deletes the one capture the viewer is showing. The guard is the viewer's
+/// type-DELETE confirmation; this command is the single-row half of the delete
+/// `capture_delete_all` performs, so both surfaces sweep memory refs the same
+/// way.
+#[tauri::command]
+pub fn capture_delete(
+    app: tauri::AppHandle,
+    capture_id: String,
+) -> std::result::Result<(), String> {
+    use tauri::Manager;
+    let data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("app data dir unavailable: {e}"))?;
+    forget_capture(&data_dir, &capture_id).map(|_| ())
+}
+
 /// What clearing the local store did: the captures that went, plus how many
 /// memory entries had a ref swept to `[deleted-capture]`.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1218,6 +1267,29 @@ pub fn clear_local_store(root: &Path) -> std::result::Result<ClearedStore, Strin
         captures: deleted,
         marked_memory,
     })
+}
+
+/// Forgets one capture and marks the memory refs that named it, the same pair
+/// `forget_local_day` does for a day: the viewer's delete has to leave the
+/// citations honest too, or a note would keep pointing at pixels that are gone.
+///
+/// An id the store does not hold is an error rather than a silent success: the
+/// viewer must be able to say nothing was removed instead of claiming a delete
+/// that never happened.
+pub fn forget_capture(
+    root: &Path,
+    capture_id: &str,
+) -> std::result::Result<DeletedCaptures, String> {
+    let captures = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let deleted = captures
+        .delete_one(capture_id)
+        .map_err(|e| e.to_string())?;
+    if deleted.capture_ids.is_empty() {
+        return Err(format!("capture not found: {capture_id}"));
+    }
+    let memory = crate::memory::MemoryStore::open(root)?;
+    memory.mark_deleted_captures(&deleted.capture_ids)?;
+    Ok(deleted)
 }
 
 /// What forgetting one local day did: the captures that went, plus how many
@@ -1295,6 +1367,53 @@ mod tests {
             .expect("lookup")
             .expect("record");
         assert_eq!(again.selection, Some(Selection { x: 5, y: 5, w: 10, h: 8 }));
+    }
+
+    #[test]
+    fn delete_one_forgets_only_the_named_capture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let make = |image: &[u8], ts_ms: u64| NewCapture {
+            scope: Scope::Region,
+            ts_ms,
+            display_id: "1".to_string(),
+            app: Some("Preview".to_string()),
+            window_title: None,
+            w_px: 40,
+            h_px: 30,
+            scale: 2.0,
+            image: image.to_vec(),
+            ext: "png".to_string(),
+            auto: false,
+            selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
+            target_pid: None,
+        };
+        let first = store
+            .insert(&make(b"first frame", 1_758_211_353_000))
+            .expect("insert")
+            .record;
+        let second = store
+            .insert(&make(b"second frame", 1_758_211_354_000))
+            .expect("insert")
+            .record;
+
+        // The viewer deletes the frame it is showing: one row, one file, one
+        // sidecar — never the day the two captures share.
+        let deleted = store.delete_one(&first.capture_id).expect("delete");
+        assert_eq!(deleted.capture_ids, vec![first.capture_id.clone()]);
+        assert_eq!(deleted.removed, 1);
+        assert!(store.lookup(&first.capture_id).expect("lookup").is_none());
+        assert!(!dir.path().join(&first.path).exists());
+        assert!(!dir.path().join(&first.path).with_extension("json").exists());
+
+        assert!(store.lookup(&second.capture_id).expect("lookup").is_some());
+        assert!(dir.path().join(&second.path).exists());
+
+        // An id the store does not hold removes nothing, so a second click
+        // cannot report a capture that was never there.
+        let again = store.delete_one("cap_missing").expect("delete");
+        assert!(again.capture_ids.is_empty());
+        assert_eq!(again.removed, 0);
     }
 
     #[test]

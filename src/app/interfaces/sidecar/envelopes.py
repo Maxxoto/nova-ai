@@ -72,6 +72,15 @@ class AskParams(BaseModel):
     capture_ids: list[str] = Field(default_factory=list)
     mode: Literal["ask", "save"] = "ask"
     selection: str | None = None
+    # The Settings switch, sent by the shell (R1 of
+    # ``docs/prd/make-the-answer-length-count.md``). ``length`` below is the
+    # only reader: an unrecognised value must not reach the prompt as itself.
+    answer_length: str = "short"
+
+    @property
+    def length(self) -> str:
+        """``"normal"`` or ``"short"``; anything else is ``"short"``."""
+        return "normal" if self.answer_length.strip().lower() == "normal" else "short"
 
 
 class ResearchParams(BaseModel):

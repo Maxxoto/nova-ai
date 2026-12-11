@@ -79,14 +79,19 @@ impl BrainLink {
 
 #[tauri::command]
 pub fn session_ask(
+    app: tauri::AppHandle,
     brain: tauri::State<BrainLink>,
     transcript: String,
     capture_ids: Vec<String>,
 ) -> Result<(), String> {
-    brain.send(
-        "session.ask",
+    // R1: the typed ask carries the same length the voice ask does. The app
+    // handle is injected by Tauri, so the WebView's `invoke` args are unchanged.
+    let length = crate::settings::load(&app).answer_length;
+    let params = crate::ask::with_answer_length(
         json!({ "transcript": transcript, "capture_ids": capture_ids }),
-    )
+        &length,
+    );
+    brain.send("session.ask", params)
 }
 
 /// Starts a research job: the sidecar plans, searches and reads pages, and the

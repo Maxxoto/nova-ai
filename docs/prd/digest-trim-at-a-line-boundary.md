@@ -2,6 +2,7 @@
 feature: digest-trim-at-a-line-boundary
 branch: feat/digest-trim-at-a-line-boundary
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: sidecar
 order: 25
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Trim the memory digest at a fact boundary
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 3/3 requirements ticked, merged in [#16](https://github.com/Maxxoto/nova-ai/pull/16); evidence in [`docs/evidence/2026-12-08/digest-trim-at-a-line-boundary/`](../evidence/2026-12-08/digest-trim-at-a-line-boundary/)
 - **Refs:** `src/app/interfaces/sidecar/server.py:266-272` (the cut), `:491-493` (the
   injection) · RFC-0007 §4.2 (context layers, "Procedural digest … ~400" soft cap,
   "overflow triggers layer-specific trimming")
@@ -118,3 +119,4 @@ prints `GATE: PASS`.
 - 2026-12-08 — R3 done: `test_digest_under_cap_unchanged` pins a short digest and one at
   exactly 1600 characters as byte-identical, and fails against a trimmer that marks a digest
   it did not have to touch. No production code changed; the pin is the deliverable.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

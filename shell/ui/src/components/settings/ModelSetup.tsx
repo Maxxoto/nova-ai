@@ -5,6 +5,7 @@ import {
   LlmRow,
   SearchRow,
   SttRow,
+  TtsEngineRows,
   TtsRow,
   useModelSetup,
 } from "../models/ModelRows";
@@ -22,16 +23,14 @@ export function ModelsSection({
   onTurnOffOffline: () => void;
 }) {
   const setup = useModelSetup();
-  const ttsHelp =
-    setup.engine === "kokoro"
-      ? "Kokoro, running on this Mac."
-      : "macOS system voice — always available.";
+  const ttsHelp = "Kokoro, running on this Mac.";
 
   return (
     <Section id="models" title="Models">
       <div className="flex flex-col">
         <SttRow setup={setup} />
         <TtsRow setup={setup} help={ttsHelp} />
+        <TtsEngineRows setup={setup} />
         {setup.testError ? (
           <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="status">
             {setup.testError}

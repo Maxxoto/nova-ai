@@ -1,0 +1,233 @@
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+
+/**
+ * R2 of `docs/prd/zoom-a-capture.md`: the viewer's zoom.
+ *
+ * The page is the production build, and the only thing stubbed is the wire the
+ * shell provides: `timeline_list` hands back one stored row and
+ * `capture_original` hands back the stored frame's bytes, so the viewer runs
+ * its real fit/step/reset path against a known 64 × 64 image instead of a
+ * mocked component.
+ */
+
+/** A 64 × 64 PNG — the "stored file" the shell would hand the viewer. */
+const STORED_FRAME =
+  "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsOtjLcvaygi+hcEKLNXzWgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQELgu1vIE8fBGekwAAAABJRU5ErkJggg==";
+
+/** One region capture, taken at a fixed instant so the day group never moves. */
+const ROWS = [
+  {
+    capture_id: "cap_zoom_01",
+    ts_ms: 1_767_000_000_000,
+    scope: "region",
+    app: "Preview",
+    window_title: "Oxidative phosphorylation",
+    w_px: 1034,
+    h_px: 672,
+    scale: 2,
+    bytes: 555_000,
+  },
+];
+
+/** The modifier the PRD spells ⌘, which is Control off macOS. */
+const ZOOM_MODIFIER = process.platform === "darwin" ? "Meta" : "Control";
+
+/** The heading the viewer takes: the row's window title, then its app. */
+function viewerTitle(rows: typeof ROWS, captureId: string): string {
+  const row = rows.find((candidate) => candidate.capture_id === captureId) ?? rows[0];
+  return row.window_title?.trim() || row.app?.trim() || "Capture";
+}
+
+async function openTheViewer(page: Page, rows: typeof ROWS = ROWS, captureId = rows[0].capture_id) {
+  await page.addInitScript(
+    ({ wireRows, frame }) => {
+      const host = window as unknown as {
+        __TAURI_INTERNALS__?: {
+          invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+          transformCallback?: () => number;
+        };
+        __INVOKED__?: string[];
+        __INVOKED_CALLS__?: { cmd: string; args?: Record<string, unknown> }[];
+      };
+      /* Every command the UI sends, so a test can prove an affordance reached
+         the shell without mocking the component that draws it. */
+      const invoked: string[] = [];
+      const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+      host.__INVOKED__ = invoked;
+      host.__INVOKED_CALLS__ = calls;
+      host.__TAURI_INTERNALS__ = {
+        invoke: (cmd, args) => {
+          invoked.push(cmd);
+          calls.push({ cmd, args });
+          if (cmd === "timeline_list") return Promise.resolve(wireRows);
+          if (cmd === "capture_original") return Promise.resolve(frame);
+          return Promise.resolve(null);
+        },
+        transformCallback: () => 1,
+      };
+    },
+    { wireRows: rows, frame: STORED_FRAME },
+  );
+
+  await page.goto("/?view=timeline");
+  const card = page.locator(`[data-capture-id="${captureId}"]`).first();
+  await expect(card).toBeVisible();
+  await card.click();
+
+  /* Named, not just `getByRole("dialog")`: the delete confirmation is a second
+     dialog on the same page, and the viewer is the one headed by the capture's
+     window title. */
+  const dialog = page.getByRole("dialog", { name: viewerTitle(rows, captureId) });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("img")).toBeVisible();
+  return dialog;
+}
+
+/** Twelve captures on one local day, newest first — enough cards for the
+ *  Timeline to scroll, which is what the Esc assertion needs. */
+const DAY_ANCHOR_MS = 1_767_000_000_000;
+const DAY_ROWS = Array.from({ length: 12 }, (_, index) => ({
+  ...ROWS[0],
+  capture_id: `cap_zoom_day_${index + 1}`,
+  ts_ms: DAY_ANCHOR_MS - index * 600_000,
+}));
+/** The same clock time one day earlier: a different card, a different day. */
+const OTHER_DAY_ROW = { ...ROWS[0], capture_id: "cap_zoom_other_day", ts_ms: DAY_ANCHOR_MS - 86_400_000 };
+
+test("zoom steps and resets", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+  const image = dialog.getByRole("img");
+  const stage = dialog.locator(".overflow-auto").first();
+
+  /* Fit on open: a 64 px frame in a much larger window is shown at its own
+     size — fit scales down, never up. */
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+  const fitted = await image.boundingBox();
+  expect(fitted).not.toBeNull();
+  expect(Math.round(fitted?.width ?? 0)).toBe(64);
+
+  /* ⌘+ doubles, ⌘− halves, and each stop is visible as a bigger frame. */
+  await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
+  await expect(dialog.getByLabel("Zoom 2 of 8")).toBeVisible();
+  const doubled = await image.boundingBox();
+  expect(Math.round(doubled?.width ?? 0)).toBe(128);
+
+  await page.keyboard.press(`${ZOOM_MODIFIER}+-`);
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+
+  /* The low end clamps at fit rather than shrinking past it. */
+  await page.keyboard.press(`${ZOOM_MODIFIER}+-`);
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+
+  /* The high end clamps at 8×, however many steps arrive. */
+  for (let step = 0; step < 5; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
+  await expect(dialog.getByLabel("Zoom 8 of 8")).toBeVisible();
+
+  /* Scroll (and trackpad pinch, which arrives as a modified wheel) steps too. */
+  const box = await stage.boundingBox();
+  expect(box).not.toBeNull();
+  if (box) await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, 120);
+  await expect(dialog.getByLabel("Zoom 4 of 8")).toBeVisible();
+
+  /* Double-click resets to fit — the frame is its original size again. */
+  await image.dblclick();
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+  const reset = await image.boundingBox();
+  expect(Math.round(reset?.width ?? 0)).toBe(64);
+});
+
+test("shows the row metadata and offers reveal", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+
+  /* The window title is the heading; the rest of the row is the line under it. */
+  await expect(dialog.getByRole("heading", { name: ROWS[0].window_title })).toBeVisible();
+  const metadata = dialog.locator("[data-capture-metadata]");
+  await expect(metadata).toBeVisible();
+  await expect(metadata).toContainText(ROWS[0].app);
+  await expect(metadata).toContainText("Region");
+  await expect(metadata).toContainText("1034 × 672");
+  /* 555 000 bytes on disk is what the row carried — the viewer prints it, not a guess. */
+  await expect(metadata).toContainText("542.0 KB");
+  /* Local time, so it moves with the test machine's clock and never with UTC. */
+  await expect(metadata).toContainText(/:\d{2}/);
+
+  /* Reveal in Finder is the stored file, asked for through the shell. */
+  await dialog.getByRole("button", { name: "Reveal in Finder" }).click();
+  await expect(dialog.getByRole("status")).toContainText("Finder");
+  const invoked = await page.evaluate(
+    () => (window as unknown as { __INVOKED__?: string[] }).__INVOKED__ ?? [],
+  );
+  expect(invoked).toContain("capture_reveal");
+});
+
+test("arrow keys move within the day", async ({ page }) => {
+  const wireRows = [...DAY_ROWS, OTHER_DAY_ROW];
+  const ids = DAY_ROWS.map((row) => row.capture_id);
+  const dialog = await openTheViewer(page, wireRows, ids[0]);
+  const image = dialog.getByRole("img");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[0]));
+
+  /* → walks one card down the Timeline at a time — the day as it is drawn. */
+  for (let index = 1; index < ids.length; index += 1) {
+    await page.keyboard.press("ArrowRight");
+    await expect(image).toHaveAttribute("alt", new RegExp(ids[index]));
+  }
+
+  /* The oldest capture wraps forward to the newest, and the newest wraps back
+     to the oldest: the ring is the day, and the card from yesterday is not in
+     it — a full lap of twelve lands back where it started. */
+  await page.keyboard.press("ArrowRight");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[0]));
+  await page.keyboard.press("ArrowLeft");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[ids.length - 1]));
+  await page.keyboard.press("ArrowLeft");
+  await expect(image).toHaveAttribute("alt", new RegExp(ids[ids.length - 2]));
+  await expect(image).not.toHaveAttribute("alt", new RegExp(OTHER_DAY_ROW.capture_id));
+
+  /* Esc closes it and the Timeline underneath stays where it was. */
+  await page.evaluate(() => window.scrollTo(0, 320));
+  const scrolledTo = await page.evaluate(() => window.scrollY);
+  expect(scrolledTo).toBeGreaterThan(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolledTo);
+});
+
+test("delete from the viewer runs the same confirm", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+
+  /* The viewer offers the destructive action, but it does not perform it:
+     clicking it opens the guard. */
+  await dialog.getByRole("button", { name: "Delete capture" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this capture?" });
+  await expect(confirm).toBeVisible();
+
+  /* The same type-DELETE confirmation as the Timeline: the button refuses a
+     click until the word is typed exactly. */
+  const confirmButton = confirm.getByRole("button", { name: "Delete capture" });
+  await expect(confirmButton).toBeDisabled();
+  await confirm.getByLabel("Confirmation").fill("delete");
+  await expect(confirmButton).toBeDisabled();
+  await confirm.getByLabel("Confirmation").fill("DELETE");
+  await expect(confirmButton).toBeEnabled();
+  await confirmButton.click();
+
+  /* Exactly one capture is asked for — the one on screen, by id — and the
+     viewer closes itself afterwards. */
+  await expect(dialog).toBeHidden();
+  await expect(confirm).toBeHidden();
+  const calls = await page.evaluate(
+    () =>
+      (window as unknown as { __INVOKED_CALLS__?: { cmd: string; args?: { captureId?: string } }[] })
+        .__INVOKED_CALLS__ ?? [],
+  );
+  const deletes = calls.filter((call) => call.cmd === "capture_delete");
+  expect(deletes).toHaveLength(1);
+  expect(deletes[0].args?.captureId).toBe(ROWS[0].capture_id);
+
+  /* The card that was deleted is gone from the Timeline: the list matches the
+     store instead of leaving a hole that opens a missing file. */
+  await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toHaveCount(0);
+});

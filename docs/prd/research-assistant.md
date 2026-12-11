@@ -2,6 +2,7 @@
 feature: research-assistant
 branch: feat/research-assistant
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: sidecar
 visual: true
 order: 140
@@ -184,3 +185,4 @@ and their output are in `docs/evidence/2026-12-10/research-assistant/R8.md`.
   The shot found a lie the feature had introduced: a running job counted `Step 5 of 12` above
   a footer reading *Three steps maximum*, the ask's budget hardcoded into `ResultPanel`. The
   footer now names the job's own `of` while one runs, and still says three steps for an ask.
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
