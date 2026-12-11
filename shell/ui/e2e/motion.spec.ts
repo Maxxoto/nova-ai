@@ -331,7 +331,7 @@ test.describe("tokens-settings — settings / models / timeline / shell interact
     expect(segmented.transitionDuration).toBe("0.08s");
 
     // theme swatch (aria-pressed) → 80ms
-    const swatch = await animationOf(page, 'button[aria-pressed]:has-text("Dawn sky")');
+    const swatch = await animationOf(page, 'button[aria-pressed]:has-text("Light Mode")');
     expect(swatch.transitionDuration).toBe("0.08s");
 
     // anchor picker (an aria-pressed press) → 80ms; reveal it via fixed placement
