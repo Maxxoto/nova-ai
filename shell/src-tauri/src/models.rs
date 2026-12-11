@@ -262,9 +262,21 @@ pub fn any_entry(id: &str) -> Option<&'static SttModel> {
         .find(|m| m.id == id)
 }
 
+/// The digest of a file on disk, read in chunks so verifying a 574 MB model does
+/// not cost a 574 MB allocation: the load paths hash what is already there, and
+/// the RAM envelope RFC-0004 §4.7 keeps is not something a check may spend.
 pub fn file_sha256(path: &std::path::Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("read model: {e}"))?;
-    let digest = Sha256::new().chain_update(&bytes).finalize();
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open model: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buffer).map_err(|e| format!("read model: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buffer[..n]);
+    }
+    let digest = hasher.finalize();
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 

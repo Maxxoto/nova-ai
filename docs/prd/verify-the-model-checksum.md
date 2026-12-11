@@ -187,7 +187,7 @@ satisfied.
   - Serves: a download that is served to the engine without ever being checked.
   - Gate: `cd shell/src-tauri && cargo test --lib models::tests::a_download_that_mismatches_its_digest_is_discarded -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R2.md
-- [ ] R3 — When a speech file exists but its bytes do not match its row's
+- [x] R3 — When a speech file exists but its bytes do not match its row's
   published digest, resolving the model for a recording shall refuse — the
   engine is not opened, the refusal logs the row's expected digest beside the
   file's actual digest (the module already `eprintln!`s), and the person sees
@@ -197,7 +197,7 @@ satisfied.
     only symptom is a failed or wrong transcript with no way to tell why, and
     the log gives the diagnosis the sentence cannot.
   - Gate: `cd shell/src-tauri && cargo test --lib voice::model_tests::a_corrupted_model_refuses_before_the_engine_opens -- --exact` → `1 passed`
-  · evidence: docs/evidence/<YYYY-MM-DD>/verify-the-model-checksum/R3.md
+  · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R3.md
 - [ ] R4 — When a Kokoro model or voicepack file exists but its bytes do not
   match its row's published digest, loading the synthesis engine shall refuse —
   the engine is not opened, the refusal names the damaged row and logs the
@@ -263,3 +263,10 @@ that gate already.
   already emits on `model:error`, so neither the final file nor the `.sha256`
   sidecar nor `model:done` exists for bytes that were refused. The accepting half
   is pinned beside the refusing one.
+- 2026-12-11 — R3 ticked: `voice::resolve_model_path_in` now resolves through
+  `resolve_verified_model_path`, which compares the file's digest with the row's
+  before returning a path, logs expected beside actual, and refuses with the
+  sentence Settings already prints; a file it cannot read is refused the same
+  way. `models::file_sha256` streams instead of reading the whole file, so
+  verifying a 574 MB row costs no 574 MB allocation. How often the bytes are
+  re-hashed stays RFC-0004's open decision; this run verifies on every resolve.
