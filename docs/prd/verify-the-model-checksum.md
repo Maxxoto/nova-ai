@@ -198,7 +198,7 @@ satisfied.
     the log gives the diagnosis the sentence cannot.
   - Gate: `cd shell/src-tauri && cargo test --lib voice::model_tests::a_corrupted_model_refuses_before_the_engine_opens -- --exact` → `1 passed`
   · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R3.md
-- [ ] R4 — When a Kokoro model or voicepack file exists but its bytes do not
+- [x] R4 — When a Kokoro model or voicepack file exists but its bytes do not
   match its row's published digest, loading the synthesis engine shall refuse —
   the engine is not opened, the refusal names the damaged row and logs the
   expected digest beside the actual one, and the person sees Settings' existing
@@ -209,7 +209,7 @@ satisfied.
     both files before handing their paths to
     `kokoro_micro::TtsEngine::with_paths`.
   - Gate: `cd shell/src-tauri && cargo test --lib tts::tests::a_corrupted_voice_model_refuses_before_the_engine_opens -- --exact` → `1 passed`
-  · evidence: docs/evidence/<YYYY-MM-DD>/verify-the-model-checksum/R4.md
+  · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R4.md
 
 ### Baseline gate
 
@@ -270,3 +270,13 @@ that gate already.
   way. `models::file_sha256` streams instead of reading the whole file, so
   verifying a 574 MB row costs no 574 MB allocation. How often the bytes are
   re-hashed stays RFC-0004's open decision; this run verifies on every resolve.
+- 2026-12-11 — R4 ticked: `tts::resolve_kokoro_paths_in` resolves the Kokoro
+  model and voicepack from the profile and the catalogue, then compares each
+  file's digest with the one its row publishes before `kokoro_engine` can hand a
+  path to the engine; a mismatch logs the row id, its file and the expected
+  digest beside the actual one, and refuses with the sentence Settings already
+  prints. The two duplicated `is_file()` guards (`kokoro_engine`, `tts_flash`)
+  moved into that rule, so the census and the session describe the same
+  artifact. `voice::model_digest_refusal` now labels the artifact it refuses, so
+  the sentence is one implementation on both load paths. Every box is ticked;
+  this feature is published for review.

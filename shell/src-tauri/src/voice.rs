@@ -686,9 +686,13 @@ const NO_VOICE_MODEL: &str = "no voice model downloaded — Settings → Voice i
 /// digest the file on disk actually has. Only the pair tells a file that arrived
 /// wrong from one a person never downloaded, which is the difference between
 /// re-downloading and looking for a bug in whisper.
-pub(crate) fn model_digest_refusal(file: &str, expected: &str, actual: &str) -> String {
+///
+/// `label` names the artifact the caller refused — the file for a speech row,
+/// the row and its file for a voice asset — because both load paths
+/// (`voice.rs` R3, `tts.rs` R4) refuse with this one sentence.
+pub(crate) fn model_digest_refusal(label: &str, expected: &str, actual: &str) -> String {
     format!(
-        "{file} is not the bytes its row publishes: expected sha256 {expected}, on disk {actual} — the engine stays closed"
+        "{label} is not the bytes its row publishes: expected sha256 {expected}, on disk {actual} — the engine stays closed"
     )
 }
 
