@@ -629,6 +629,123 @@ async function openPrivacy(browser, { baseUrl, quotaGb, retentionDays, stats, co
   }
 }
 
+
+/** Settings → Models with the voice catalogue the app now offers
+ *  (`docs/prd/kokoro-one-voice.md`, R7): the *Text to speech* row whose picker
+ *  holds the ten voices under `Female English · 5` / `Male English · 5` with a
+ *  line each, then the *Voice language*, *Voice device* and *Flash attention*
+ *  rows the same PRD's decisions are undone from (RFC-0014 §4.4–§4.6).
+ *
+ *  In the app the shell answers `tts_kokoro_voices`, `tts_model_catalog`,
+ *  `tts_flash` and `get_settings`; in the browser there is no shell, so the
+ *  group seeds those four through the same `__TAURI_INTERNALS__.invoke`
+ *  boundary the e2e harness stubs. The catalogue rows, the group headings and
+ *  the words are the shipping `TtsRow`/`TtsEngineRows`; the picker is expanded
+ *  the way a person opening it would see it, because a collapsed `<select>`
+ *  shows one voice and this image has to show ten described ones.
+ */
+async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    const voices = [
+      ["af_heart", "Heart", "Female English", "Warm and natural — the default narration voice."],
+      ["af_bella", "Bella", "Female English", "Energetic and expressive delivery."],
+      ["af_nova", "Nova", "Female English", "Crisp and clear, for product voiceovers."],
+      ["af_sky", "Sky", "Female English", "Bright and conversational."],
+      ["bf_emma", "Emma", "Female English", "Polished British narration."],
+      ["am_adam", "Adam", "Male English", "Steady, general-purpose narration."],
+      ["am_michael", "Michael", "Male English", "Clear and restrained delivery."],
+      ["am_onyx", "Onyx", "Male English", "Deep vocal timbre."],
+      ["am_puck", "Puck", "Male English", "Casual and lighter — vlog style."],
+      ["bm_fable", "Fable", "Male English", "Storytelling and audiobook narration."],
+    ].map(([id, label, group, description]) => ({ id, label, group, description }));
+    const model = (id, kind, name, file, size, note) => ({
+      id,
+      kind,
+      family: "kokoro",
+      name,
+      file,
+      size_bytes: size,
+      zh: "",
+      note,
+      languages: [],
+      downloaded: true,
+      selected: true,
+    });
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd) => {
+        if (cmd === "get_settings") {
+          return {
+            offline: true,
+            read_aloud: true,
+            answer_length: "normal",
+            stt: { language: "auto", model: "" },
+            tts: {
+              voice: "af_heart",
+              rate: 1,
+              model: "",
+              language: "en",
+              backend: "metal",
+              flash_attn: "on",
+            },
+            llm: null,
+          };
+        }
+        if (cmd === "tts_kokoro_voices") return voices;
+        if (cmd === "tts_flash") {
+          return {
+            nodes: 0,
+            not_used: "flash attention is not used by this model (0 fused attention nodes)",
+          };
+        }
+        if (cmd === "tts_model_catalog") {
+          return [
+            model("kokoro-onnx-fp32", "tts_model", "Kokoro 82M", "kokoro-tiny.onnx", 325_532_387, "neural TTS"),
+            model("kokoro-voices", "tts_voices", "Kokoro voices v1.0", "voices-v1.0.bin", 28_200_000, "54 voices"),
+          ];
+        }
+        if (cmd === "stt_catalog") return [];
+        if (cmd === "tts_bundle_bytes") return 353_732_387;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#models");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  const picker = page.locator('select[aria-label="Text to speech voice"]');
+  await picker.waitFor({ state: "visible", timeout: 15_000 });
+  await picker.evaluate((select) => {
+    const inGroups = select.querySelectorAll("optgroup").length;
+    // Every option plus the two headings, so both groups and all ten
+    // descriptions are in the image instead of scrolled out of the control.
+    select.size = select.options.length + inGroups;
+    select.style.maxWidth = "none";
+    select.style.width = "auto";
+    select.style.height = "auto";
+    select.style.padding = "4px 8px";
+  });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -881,6 +998,17 @@ const GROUPS = {
    *  that is not the 5 GiB default and a finite `Keep captures` window — beside
    *  the size line R1 extends and the `Delete all…` button that stays
    *  (`docs/prd/set-the-store-policy.md`, R4), in the dawn theme. */
+  /** Settings → Models with the ten described English voices under their two
+   *  headings, the *Voice language* row, the *Voice device* picker and the
+   *  flash-attention row reporting the loaded graph
+   *  (`docs/prd/kokoro-one-voice.md`, R7), in the dawn theme and in the night
+   *  theme — the surface has both. */
+  async "voice-row"(browser, baseUrl) {
+    const dawn = await openVoiceCatalogue(browser, { baseUrl, colorScheme: "light" });
+    const night = await openVoiceCatalogue(browser, { baseUrl, colorScheme: "dark" });
+    return [{ name: "ui-voice-row.png", png: compose({ top: [dawn], bottom: night }) }];
+  },
+
   async "store-policy"(browser, baseUrl) {
     const privacy = await openPrivacy(browser, {
       baseUrl,

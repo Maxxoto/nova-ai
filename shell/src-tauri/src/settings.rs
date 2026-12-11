@@ -116,7 +116,15 @@ fn default_tts() -> TtsSettings {
         rate: default_tts_rate(),
         backend: default_tts_backend(),
         flash_attn: default_tts_flash_attn(),
+        language: default_tts_language(),
     }
+}
+
+/// The language a fresh profile speaks (RFC-0014 §4.6): the only one whose
+/// voices are in the pack, taken from the enum so the store and the picker
+/// cannot name two different values.
+fn default_tts_language() -> String {
+    crate::tts_voice::TtsLanguage::En.name().to_string()
 }
 
 /// The device a fresh profile speaks on (RFC-0014 §4.2): the one
@@ -216,6 +224,12 @@ pub struct TtsSettings {
     /// a profile that cannot be read.
     #[serde(default = "default_tts_flash_attn")]
     pub flash_attn: String,
+    /// `tts.language` (RFC-0014 §4.6, §5): the closed set of languages the app
+    /// can speak, `en` today. Raw string for the same reason `backend` is, and
+    /// the language the voice default is read from, so a profile cannot hold an
+    /// English voice under a language whose voices are not in the pack.
+    #[serde(default = "default_tts_language")]
+    pub language: String,
 }
 
 /// Non-secret LLM config; the API key lives in the macOS Keychain and is
@@ -331,17 +345,38 @@ impl Settings {
         if !matches!(self.tts.backend.as_str(), "metal" | "cpu") {
             self.tts.backend = default_tts_backend();
         }
+        // R6 (kokoro-one-voice): the flash-attention key is the other half of
+        // the rollback §4.5 promises, so it is repaired here for the same
+        // reason `backend` is — the profile keeps a value the engine can read,
+        // and `off` survives as a choice rather than being mistaken for the
+        // default. An unreadable value never reaches the engine.
+        if !matches!(self.tts.flash_attn.as_str(), "on" | "off") {
+            self.tts.flash_attn = default_tts_flash_attn();
+        }
+        // R7 (kokoro-one-voice): the language is the closed set RFC-0014 §4.6
+        // defines, and the voice default is read from it. Interpreting the
+        // string and writing its name back normalises the value in one place,
+        // the way `stt_language` already does, so a value from a newer build
+        // cannot select a language whose voices are not in the pack.
+        let language = crate::tts_voice::TtsLanguage::from_setting(&self.tts.language);
+        self.tts.language = language.name().to_string();
         // R2 (kokoro-one-voice): a profile that still carries a macOS voice
         // name (`Tingting`) would reach Kokoro as `Voice not found` on every
-        // read-aloud. There is one voice vocabulary now, so anything that is
-        // not a Kokoro id becomes the default English voice, and one line says
-        // what was replaced (RFC-0014 §5). The `engine` key beside it is
-        // dropped at deserialization by R1, so it cannot select a second engine.
-        if !self.tts.voice.is_empty() && !crate::tts_voice::is_kokoro_id(&self.tts.voice) {
+        // read-aloud. There is one voice vocabulary now, so a voice the
+        // catalogue does not name becomes the language default, and one line
+        // says what was replaced (RFC-0014 §4.6, §5). R7 narrowed this from
+        // "a Kokoro-shaped id" to "an id the catalogue offers": `af_sarah`
+        // is real and is not on the list, so it is replaced with a reason
+        // rather than a different voice appearing one day with no explanation.
+        // A `+`-joined mix is not a catalogue entry but is a voice the engine
+        // parses, so it stays a choice (R2's own test). The `engine` key beside
+        // it is dropped at deserialization by R1, so it cannot select a second
+        // engine.
+        if !self.tts.voice.is_empty() && !crate::tts_voice::is_offered(&self.tts.voice) {
             let replaced = std::mem::take(&mut self.tts.voice);
-            self.tts.voice = crate::tts_voice::DEFAULT_VOICE.to_string();
+            self.tts.voice = crate::tts_voice::default_voice(language).to_string();
             eprintln!(
-                "ruoxi: tts voice {replaced} -> {} (not a kokoro voice id)",
+                "ruoxi: tts voice {replaced} -> {} (not in the catalogue)",
                 self.tts.voice
             );
         }
@@ -821,6 +856,7 @@ mod tests {
                 rate: 1.2,
                 backend: "cpu".to_string(),
                 flash_attn: "off".to_string(),
+                language: "en".to_string(),
             },
             llm: LlmSettings {
                 base_url: "https://api.example.com/v1".to_string(),
@@ -967,6 +1003,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 9.0,
                 backend: "gpu".to_string(),
+                flash_attn: "maybe".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -987,6 +1024,17 @@ mod tests {
             invalid.tts.backend, "metal",
             "an unreadable device falls back to the RFC's default, never to a third mode"
         );
+        assert_eq!(
+            invalid.tts.flash_attn, "on",
+            "an unreadable flash policy falls back to the RFC's default, so no third policy reaches the engine"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&invalid.tts.backend, &invalid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Metal, flash: crate::tts_backend::FlashAttn::On, .. }
+            ),
+            "normalize leaves the two keys in the state the engine resolves: metal + on"
+        );
 
         let mut valid = Settings {
             answer_length: "normal".to_string(),
@@ -1001,6 +1049,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 1.4,
                 backend: "cpu".to_string(),
+                flash_attn: "off".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -1019,6 +1068,17 @@ mod tests {
         assert_eq!(
             valid.tts.backend, "cpu",
             "the CPU escape hatch survives normalize — it is a choice, not a typo"
+        );
+        assert_eq!(
+            valid.tts.flash_attn, "off",
+            "the flash-attention rollback survives normalize — it is a choice, not a typo"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&valid.tts.backend, &valid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Cpu, flash: crate::tts_backend::FlashAttn::Off, .. }
+            ),
+            "a profile that chose cpu and off resolves to exactly that, with no rebuild"
         );
 
         // A dragged position is a first-class placement: normalize must keep
@@ -1163,14 +1223,20 @@ mod tests {
                 "the dropped engine key must not round-trip: {written}"
             );
 
-            // A Kokoro id survives normalize, even one the ten-voice catalogue
-            // (R7) does not offer yet — R2 rejects the *shape*, not the set.
-            let mut kokoro = Settings::default();
-            kokoro.tts.voice = "zf_xiaoni".to_string();
-            kokoro.normalize();
+            // A Kokoro id the catalogue does not offer is replaced on load
+            // (R7): `af_sarah` is real, is not one of the ten, and would
+            // otherwise sit in the file as a voice no picker can show.
+            let mut unlisted = Settings::default();
+            unlisted.tts.voice = "af_sarah".to_string();
+            unlisted.tts.language = "zh".to_string();
+            unlisted.normalize();
             assert_eq!(
-                kokoro.tts.voice, "zf_xiaoni",
-                "a real Kokoro id is a choice, not a macOS name"
+                unlisted.tts.voice, "af_heart",
+                "a voice outside the catalogue becomes the language default"
+            );
+            assert_eq!(
+                unlisted.tts.language, "en",
+                "a language this build does not serve reads as the only one it does"
             );
 
             // A mix the engine parses (`+` parts, `.` weights) is a voice the

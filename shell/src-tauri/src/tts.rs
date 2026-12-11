@@ -141,6 +141,30 @@ pub fn tts_save_voice(app: tauri::AppHandle, voice: String) -> Result<(), String
     crate::settings::save(&app, &current)
 }
 
+/// Writes `tts.language` and resets the voice to that language's default
+/// (RFC-0014 §5, §4.6). A language row that left the old voice selected would
+/// keep a voice the new group does not offer, so the two move together.
+#[tauri::command]
+pub fn tts_save_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
+    let language = crate::tts_voice::TtsLanguage::from_setting(&language);
+    let mut current = crate::settings::load(&app);
+    current.tts.language = language.name().to_string();
+    current.tts.voice = crate::tts_voice::default_voice(language).to_string();
+    crate::settings::save(&app, &current)
+}
+
+/// Whether `text` carries a CJK character — Han, Hiragana, Katakana, Hangul or
+/// the CJK compatibility block — which an English voice phonemizes as English.
+fn has_cjk(text: &str) -> bool {
+    text.chars().any(|c| {
+        matches!(
+            c as u32,
+            0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+                | 0xF900..=0xFAFF | 0x20000..=0x2FA1F
+        )
+    })
+}
+
 static KOKORO: tokio::sync::OnceCell<kokoro_micro::TtsEngine> = tokio::sync::OnceCell::const_new();
 
 /// The provider the load line named (RFC-0014 §5). Read back before/after each
@@ -177,6 +201,14 @@ pub fn speak_text(app: &tauri::AppHandle, text: &str) {
     let settings = crate::settings::load(app);
     let voice = settings.tts.voice.clone();
     let rate = settings.tts.rate;
+    let language = crate::tts_voice::TtsLanguage::from_setting(&settings.tts.language);
+    // R7 (RFC-0014 §4.6): with only English voices enabled, Chinese text is
+    // phonemized as English — the engine takes the phoneme language from the
+    // voice. Say it once per answer instead of leaving a mangled read-aloud to
+    // be reported as a bug in the engine.
+    if language == crate::tts_voice::TtsLanguage::En && has_cjk(text) {
+        eprintln!("ruoxi: tts reading CJK text with an English voice (no zh voice is enabled)");
+    }
     let app = app.clone();
     let phrase = text.to_string();
     stop_speaking();
@@ -192,7 +224,7 @@ pub fn speak_text(app: &tauri::AppHandle, text: &str) {
             }
         };
         let voice = if voice.is_empty() {
-            crate::tts_voice::DEFAULT_VOICE.to_string()
+            crate::tts_voice::default_voice(language).to_string()
         } else {
             voice
         };
@@ -222,17 +254,10 @@ pub fn tts_stop() {
     stop_speaking();
 }
 
-/// Loads (and caches) the Kokoro engine from the app-data models. Present
-/// files mean its own downloader never runs — ours owns the artifacts.
-///
-/// The whole body runs under [`crate::tts_backend::rebuild_gate`], the queue the
-/// two switch commands take: the first load is a session built under the same
-/// process-global policy, so it is the third rebuild and not a path beside them.
-/// The gate is taken before the profile is read, not after, so a switch that
-/// landed while this call was queued is what this session is built under
-/// (PR #118 review, finding 1).
-async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::TtsEngine, String> {
-    let _rebuilding = crate::tts_backend::rebuild_gate().await;
+/// The model and voicepack files this profile speaks from, or why it cannot.
+/// Shared by the engine load and the graph census, so the settings row and the
+/// session describe the same artifact.
+fn kokoro_paths(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
     let settings = crate::settings::load(app);
     let dir = crate::models::models_dir(app)?;
     let model_id = if settings.tts.model.is_empty() {
@@ -247,8 +272,22 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
     let voices_file = crate::models::any_entry(crate::models::KOKORO_VOICES_ID)
         .ok_or("kokoro voicepacks missing from catalog")?
         .file;
-    let model_path = dir.join(model_file);
-    let voices_path = dir.join(voices_file);
+    Ok((dir.join(model_file), dir.join(voices_file)))
+}
+
+/// Loads (and caches) the Kokoro engine from the app-data models. Present
+/// files mean its own downloader never runs — ours owns the artifacts.
+///
+/// The whole body runs under [`crate::tts_backend::rebuild_gate`], the queue the
+/// two switch commands take: the first load is a session built under the same
+/// process-global policy, so it is the third rebuild and not a path beside them.
+/// The gate is taken before the profile is read, not after, so a switch that
+/// landed while this call was queued is what this session is built under
+/// (PR #118 review, finding 1).
+async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::TtsEngine, String> {
+    let _rebuilding = crate::tts_backend::rebuild_gate().await;
+    let settings = crate::settings::load(app);
+    let (model_path, voices_path) = kokoro_paths(app)?;
     if !model_path.is_file() || !voices_path.is_file() {
         return Err("Kokoro not downloaded — Settings → Voice output".to_string());
     }
@@ -307,6 +346,7 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
                     if let Some(line) = crate::tts_flash::not_used(nodes) {
                         eprintln!("ruoxi: tts {line}");
                     }
+                    remember_fused(&model_path, nodes);
                 }
                 Ok(Err(e)) => eprintln!("ruoxi: tts model graph: {e}"),
                 Err(e) => eprintln!("ruoxi: tts model graph: census task failed: {e}"),
@@ -345,51 +385,90 @@ fn report_backend(engine: &kokoro_micro::TtsEngine) {
     *slot = Some(now);
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct KokoroVoice {
-    pub id: String,
-    pub label: String,
-}
+/// The fused-attention census of the model that is loaded (R7's Settings row
+/// reads it). The count is a property of the artifact, so it is remembered
+/// beside the provider line instead of streaming 325 MB every time the row
+/// mounts; the model file it was counted from is half the key, so selecting a
+/// different model cannot read a stale number.
+static LOADED_FUSED: std::sync::Mutex<Option<(String, usize)>> = std::sync::Mutex::new(None);
 
-/// Kokoro voice ids encode `<language><gender>_<name>` (e.g. `af_heart`,
-/// `zf_xiaoni`); the label is derived here so every surface words it the same.
-fn voice_label(id: &str) -> String {
-    let Some((prefix, name)) = id.split_once('_') else {
-        return id.to_string();
-    };
-    let region = match prefix.chars().next() {
-        Some('a') => "US",
-        Some('b') => "UK",
-        Some('e') => "ES",
-        Some('f') => "FR",
-        Some('h') => "HI",
-        Some('i') => "IT",
-        Some('j') => "JA",
-        Some('p') => "PT",
-        Some('z') => "ZH",
-        _ => "",
-    };
-    let mut chars = name.chars();
-    let capitalized = match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => return id.to_string(),
-    };
-    if region.is_empty() {
-        capitalized
-    } else {
-        format!("{capitalized} ({region})")
+fn remember_fused(path: &std::path::Path, nodes: usize) {
+    let key = path.to_string_lossy().to_string();
+    match LOADED_FUSED.lock() {
+        Ok(mut slot) => *slot = Some((key, nodes)),
+        Err(poisoned) => *poisoned.into_inner() = Some((key, nodes)),
     }
 }
 
+fn cached_fused(path: &std::path::Path) -> Option<usize> {
+    let key = path.to_string_lossy();
+    let read = |slot: &Option<(String, usize)>| {
+        slot.as_ref()
+            .filter(|(counted, _)| counted == &key)
+            .map(|(_, nodes)| *nodes)
+    };
+    match LOADED_FUSED.lock() {
+        Ok(slot) => read(&slot),
+        Err(poisoned) => read(&poisoned.into_inner()),
+    }
+}
+
+/// What `tts.flash_attn` can act on in the loaded model (R4's requirement, the
+/// row R7 shows): the fused-node count and, when it is zero, the sentence that
+/// says the switch is not used by this model instead of selling a speedup.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TtsFlash {
+    pub nodes: usize,
+    pub not_used: Option<String>,
+}
+
+#[tauri::command]
+pub async fn tts_flash(app: tauri::AppHandle) -> Result<TtsFlash, String> {
+    let (model_path, voices_path) = kokoro_paths(&app)?;
+    if !model_path.is_file() || !voices_path.is_file() {
+        return Err("Kokoro not downloaded — Settings → Voice output".to_string());
+    }
+    let nodes = match cached_fused(&model_path) {
+        Some(nodes) => nodes,
+        None => {
+            let census_path = model_path.clone();
+            let nodes = tauri::async_runtime::spawn_blocking(move || {
+                crate::tts_flash::fused_attention_nodes(&census_path)
+            })
+            .await
+            .map_err(|e| format!("tts graph task: {e}"))?
+            .map_err(|e| format!("tts model graph: {e}"))?;
+            remember_fused(&model_path, nodes);
+            nodes
+        }
+    };
+    Ok(TtsFlash {
+        nodes,
+        not_used: crate::tts_flash::not_used(nodes),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KokoroVoice {    pub id: String,
+    pub label: String,
+    pub description: String,
+    pub group: String,
+}
+
+/// The voice list the picker draws (R7, RFC-0014 §4.6): the ten-voice
+/// catalogue intersected with the pack's own ids, so an entry the download lost
+/// cannot become a dead option and a pack voice the catalogue does not name
+/// cannot appear.
 #[tauri::command]
 pub async fn tts_kokoro_voices(app: tauri::AppHandle) -> Result<Vec<KokoroVoice>, String> {
-    Ok(kokoro_engine(&app)
-        .await?
-        .voices()
+    let engine_voices = kokoro_engine(&app).await?.voices();
+    Ok(crate::tts_voice::catalogue(&engine_voices)
         .into_iter()
-        .map(|id| KokoroVoice {
-            label: voice_label(&id),
-            id,
+        .map(|voice| KokoroVoice {
+            id: voice.id.to_string(),
+            label: voice.name.to_string(),
+            description: voice.description.to_string(),
+            group: voice.group.label().to_string(),
         })
         .collect())
 }
@@ -596,12 +675,21 @@ mod tests {
         assert_eq!(parts, vec!["你好。", "我是若曦！", "很好；"]);
     }
 
+    /// R7: the sentence the log carries when an English voice reads CJK text.
+    /// It has to fire for the scripts the app can answer in and not for an
+    /// English answer with an em dash in it.
     #[test]
-    fn voice_labels_map_language_prefixes() {
-        assert_eq!(voice_label("af_heart"), "Heart (US)");
-        assert_eq!(voice_label("bf_emma"), "Emma (UK)");
-        assert_eq!(voice_label("zf_xiaoni"), "Xiaoni (ZH)");
-        assert_eq!(voice_label("jm_kumo"), "Kumo (JA)");
-        assert_eq!(voice_label("fallback"), "fallback");
+    fn cjk_text_is_named_and_english_text_is_not() {
+        for text in ["你好。", "我是若曦！", "こんにちは", "안녕하세요", "你好，hello"] {
+            assert!(has_cjk(text), "{text:?} is CJK");
+        }
+        for text in [
+            "Hello — this is a normal answer.",
+            "naïve café résumé",
+            "",
+            "1234 ± 5",
+        ] {
+            assert!(!has_cjk(text), "{text:?} is not CJK");
+        }
     }
 }
