@@ -41,9 +41,15 @@ async function openTheViewer(page: Page, rows: typeof ROWS = ROWS, captureId = r
           invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
           transformCallback?: () => number;
         };
+        __INVOKED__?: string[];
       };
+      /* Every command the UI sends, so a test can prove an affordance reached
+         the shell without mocking the component that draws it. */
+      const invoked: string[] = [];
+      host.__INVOKED__ = invoked;
       host.__TAURI_INTERNALS__ = {
         invoke: (cmd) => {
+          invoked.push(cmd);
           if (cmd === "timeline_list") return Promise.resolve(wireRows);
           if (cmd === "capture_original") return Promise.resolve(frame);
           return Promise.resolve(null);
@@ -117,6 +123,30 @@ test("zoom steps and resets", async ({ page }) => {
   await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
   const reset = await image.boundingBox();
   expect(Math.round(reset?.width ?? 0)).toBe(64);
+});
+
+test("shows the row metadata and offers reveal", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+
+  /* The window title is the heading; the rest of the row is the line under it. */
+  await expect(dialog.getByRole("heading", { name: ROWS[0].window_title })).toBeVisible();
+  const metadata = dialog.locator("[data-capture-metadata]");
+  await expect(metadata).toBeVisible();
+  await expect(metadata).toContainText(ROWS[0].app);
+  await expect(metadata).toContainText("Region");
+  await expect(metadata).toContainText("1034 × 672");
+  /* 555 000 bytes on disk is what the row carried — the viewer prints it, not a guess. */
+  await expect(metadata).toContainText("542.0 KB");
+  /* Local time, so it moves with the test machine's clock and never with UTC. */
+  await expect(metadata).toContainText(/:\d{2}/);
+
+  /* Reveal in Finder is the stored file, asked for through the shell. */
+  await dialog.getByRole("button", { name: "Reveal in Finder" }).click();
+  await expect(dialog.getByRole("status")).toContainText("Finder");
+  const invoked = await page.evaluate(
+    () => (window as unknown as { __INVOKED__?: string[] }).__INVOKED__ ?? [],
+  );
+  expect(invoked).toContain("capture_reveal");
 });
 
 test("arrow keys move within the day", async ({ page }) => {

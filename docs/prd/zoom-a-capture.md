@@ -12,7 +12,7 @@ depends: []
 # Zoom a capture
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2 in review, R3–R6 open
+- **Status:** In progress — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2–R4 landed on `feat/zoom-a-capture`; R5–R6 open
 - **Refs:** `shell/ui/src/components/timeline/TimelineView.tsx:317` (`thumbTargets` —
   the newest 12 cards get a **480 px thumbnail**, and that is the largest image
   the window ever shows) · `:306-313` (a row is a card, not a control: the only
@@ -85,9 +85,9 @@ new command for the stored file unchanged, which is the same bytes on disk that
   without changing the Timeline's scroll position. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R3.md
   - Serves: checking what was captured around the one you opened.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "arrow keys move within the day"` → `1 passed`
-- [ ] R4 — While the viewer is open, it shall show the row's metadata — app,
+- [x] R4 — While the viewer is open, it shall show the row's metadata — app,
   window title, scope, local time, pixel size and bytes — and shall offer Reveal
-  in Finder for the stored file.
+  in Finder for the stored file. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R4.md
   - Serves: a picture with no provenance.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline_row_carries_what_the_viewer_shows` → `1 passed`
 - [ ] R5 — The viewer shall delete the capture it is showing through the same
@@ -139,3 +139,6 @@ Captured from the shipping UI once R1 and R2 land.
   opened on, wrapping at both ends, and Esc closes it over an unmoved Timeline.
 - 2026-12-11 — R2 landed: a card opens the viewer, the frame fits the window, ⌘+ / ⌘− / scroll /
   pinch step 1×–8× and a double-click resets to fit.
+- 2026-12-11 — R4 landed: the viewer prints the row's app, window title, scope, local
+  day and time, pixel size and bytes, and offers Reveal in Finder for the stored file
+  through `capture_reveal` — the same confined path the viewer reads.

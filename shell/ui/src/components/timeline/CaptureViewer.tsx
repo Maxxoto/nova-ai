@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import { GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
-import { stepWithin } from "./format";
+import { formatBytes, formatClock, formatDayLabel, formatDimensions, formatScope, stepWithin } from "./format";
 import type { CaptureRow } from "./format";
 
 /**
@@ -63,6 +63,7 @@ export default function CaptureViewer({
   const wheelRef = useRef(0);
   const [source, setSource] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
+  const [revealNote, setRevealNote] = useState<string | null>(null);
   const [zoom, setZoom] = useState(ZOOM_MIN);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [stage, setStage] = useState({ w: 0, h: 0 });
@@ -161,6 +162,31 @@ export default function CaptureViewer({
   const zoomBy = (direction: 1 | -1) => setZoom((current) => stepZoom(current, direction));
   const resetZoom = () => setZoom(ZOOM_MIN);
 
+  /* Reveal in Finder shows the stored file itself: the same confined path the
+     viewer read, so what opens in Finder is what is on screen. */
+  const reveal = () => {
+    setRevealNote(null);
+    const pending = invokeTauriAsync("capture_reveal", { captureId: row.capture_id });
+    if (!pending) {
+      setRevealNote("Reveal in Finder needs the app — this browser view has no file to open.");
+      return;
+    }
+    pending.then(
+      () => setRevealNote("Shown in Finder."),
+      () => setRevealNote("That capture's file is not on disk right now. Nothing was changed."),
+    );
+  };
+
+  /* Every field the row carries, printed beside the pixels: the viewer exists to
+     check what was captured, and a frame with no provenance is hard to trust. */
+  const metadata = [
+    row.app?.trim() || "Unknown app",
+    formatScope(row.scope),
+    `${formatDayLabel(row.ts_ms)} ${formatClock(row.ts_ms)}`,
+    formatDimensions(row),
+    formatBytes(row.bytes),
+  ].join(" · ");
+
   const sized: CSSProperties | undefined = fit
     ? { width: Math.round(fit.w * zoom), height: Math.round(fit.h * zoom) }
     : undefined;
@@ -181,8 +207,11 @@ export default function CaptureViewer({
             <h2 id={titleId} className="truncate font-ui text-[15px] font-semibold leading-[1.35] text-foreground">
               {title}
             </h2>
-            <span className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground">
-              Stored capture · the file as it was saved
+            <span
+              data-capture-metadata="true"
+              className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground"
+            >
+              {metadata}
             </span>
           </div>
           <div className="flex flex-none items-center gap-1.5">
@@ -214,11 +243,26 @@ export default function CaptureViewer({
             <button type="button" onClick={resetZoom} aria-label="Reset zoom to fit" className={SECONDARY_BUTTON}>
               Fit
             </button>
+            <button
+              type="button"
+              onClick={reveal}
+              aria-label="Reveal in Finder"
+              title="Show the stored file in Finder"
+              className={GHOST_BUTTON_SM}
+            >
+              Reveal in Finder
+            </button>
             <button type="button" onClick={onClose} aria-label="Close viewer" className={GHOST_BUTTON_SM}>
               Close
             </button>
           </div>
         </header>
+
+        {revealNote ? (
+          <p role="status" className="border-b border-border px-4 py-1.5 font-ui text-[11px] leading-[1.4] text-muted-foreground">
+            {revealNote}
+          </p>
+        ) : null}
 
         <div ref={stageRef} className="min-h-0 flex-1 overflow-auto bg-muted">
           <div className="grid min-h-full min-w-full place-items-center p-4">

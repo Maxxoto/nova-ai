@@ -386,6 +386,20 @@ fn image_mime(path: &Path) -> &'static str {
     }
 }
 
+/// The stored file behind one capture, resolved and confined to the store.
+///
+/// The viewer's read and its Reveal in Finder both go through this, so a record
+/// whose path leaves the store is refused before any file is opened and neither
+/// surface can point at a different file than the other.
+fn stored_capture_path(root: &Path, capture_id: &str) -> Result<PathBuf, String> {
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let record = store
+        .lookup(capture_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "capture not found".to_string())?;
+    stored_image_path(root, &record.path)
+}
+
 /// One capture's stored bytes as a data URL, unchanged.
 ///
 /// The thumbnail beside this is a render — decoded, cropped back to a region's
@@ -394,18 +408,40 @@ fn image_mime(path: &Path) -> &'static str {
 /// and hands it over byte for byte: what the viewer displays is what
 /// `capture_image.for_model` handed the model.
 fn original_data_url(root: &Path, capture_id: &str) -> Result<String, String> {
-    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
-    let record = store
-        .lookup(capture_id)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| "capture not found".to_string())?;
-    let path = stored_image_path(root, &record.path)?;
+    let path = stored_capture_path(root, capture_id)?;
     let bytes = fs::read(&path).map_err(|e| format!("read capture: {e}"))?;
     Ok(format!(
         "data:{};base64,{}",
         image_mime(&path),
         base64_encode(&bytes)
     ))
+}
+
+/// Hands one stored file to Finder, selected in its own folder.
+///
+/// The viewer's metadata row exists because a picture with no provenance is
+/// hard to trust; Reveal in Finder is the same claim taken one step further —
+/// the file the app shows is a file on disk, reachable without the app. The
+/// path handed over is the confined one the viewer reads (`stored_capture_path`),
+/// never one rebuilt from UI state.
+pub fn reveal_path_in_finder(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = std::process::Command::new("open")
+            .arg("-R")
+            .arg(path)
+            .status()
+            .map_err(|e| format!("reveal in finder: {e}"))?;
+        if !status.success() {
+            return Err(format!("reveal in finder: open exited {status}"));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = path;
+        Err("reveal in finder is macOS only".to_string())
+    }
 }
 
 /// The full-resolution read the viewer opens a card with. Async and off the IPC
@@ -420,6 +456,19 @@ pub async fn capture_original(
     tauri::async_runtime::spawn_blocking(move || original_data_url(&root, &capture_id))
         .await
         .map_err(|e| format!("capture task failed: {e}"))?
+}
+
+/// Reveals the stored file for one capture in Finder.
+///
+/// R4 of `docs/prd/zoom-a-capture.md`: the viewer says what it is showing and
+/// offers the file itself. Resolving the path here — under the app's data root,
+/// through the store's own record — keeps a hostile or stale record from aiming
+/// Finder at anything the store does not hold.
+#[tauri::command]
+pub fn capture_reveal(app: tauri::AppHandle, capture_id: String) -> Result<(), String> {
+    let root = data_dir(&app)?;
+    let path = stored_capture_path(&root, &capture_id)?;
+    reveal_path_in_finder(&path)
 }
 
 #[cfg(test)]
@@ -706,6 +755,62 @@ mod tests {
         assert!(
             refused.contains("leaves the capture store"),
             "the refusal must name the confinement, got: {refused}"
+        );
+    }
+
+    /// R4 of `docs/prd/zoom-a-capture.md`: the row the Timeline already holds is
+    /// what the viewer prints beside the pixels — app, window title, scope, the
+    /// capture's own instant, its pixel size, and the stored file's size in
+    /// bytes. The reveal target is the same confined file the read serves.
+    #[test]
+    fn timeline_row_carries_what_the_viewer_shows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let store = CaptureStore::open(root).expect("store");
+        let outcome = store
+            .insert(&crate::capture_store::NewCapture {
+                scope: Scope::Region,
+                ts_ms: 1_767_000_000_000,
+                display_id: "1".to_string(),
+                app: Some("Preview".to_string()),
+                window_title: Some("Oxidative phosphorylation".to_string()),
+                w_px: 1034,
+                h_px: 672,
+                scale: 2.0,
+                image: marked_frame_png(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
+                target_pid: None,
+            })
+            .expect("insert");
+
+        let records = store.timeline(&to_filter(None)).expect("timeline");
+        let row = rows_from(&records, root).into_iter().next().expect("one row");
+
+        assert_eq!(row.capture_id, outcome.record.capture_id);
+        assert_eq!(
+            row.ts_ms, 1_767_000_000_000,
+            "the instant the viewer prints as local time"
+        );
+        assert_eq!(row.scope, "region", "the scope the viewer prints");
+        assert_eq!(row.app.as_deref(), Some("Preview"));
+        assert_eq!(row.window_title.as_deref(), Some("Oxidative phosphorylation"));
+        assert_eq!((row.w_px, row.h_px), (1034, 672), "the pixel size the viewer prints");
+
+        let stored_len = fs::metadata(root.join(&outcome.record.path))
+            .expect("stored file")
+            .len();
+        assert!(stored_len > 0, "a stored capture always has bytes to show");
+        assert_eq!(
+            row.bytes, stored_len,
+            "bytes is the size of the file on disk, not a number the viewer guesses"
+        );
+
+        assert_eq!(
+            stored_capture_path(root, &row.capture_id).expect("reveal target"),
+            fs::canonicalize(root.join(&outcome.record.path)).expect("canonical path"),
+            "Reveal in Finder targets the same file the viewer reads"
         );
     }
 
