@@ -304,3 +304,16 @@ says. `visual: false`.
   "`RECORDED_FLASH_ATTN` is true, and … R4.md says verdict: fail". Green: the R3
   gate → `1 passed`; `cargo test --lib` → 277 passed; `gate.sh` → `GATE: PASS`.
   Evidence: [R4.md](../evidence/2026-12-11/stt-flash-attention/R4.md).
+- 2026-12-11 — review (PR #119 finding 1) asked for the comparator behind the
+  verdict to live in the tree, since `verdict: fail` was recorded as prose and a
+  `/tmp` script. `shell/src-tauri/fixtures/stt/compare-transcripts.py` now
+  carries the same rule next to the fixture generator, the twenty transcripts it
+  read are committed beside the record (`transcripts/off|on`, 5.4 KB per arm,
+  synthetic `say` speech), and `tests/unit/test_stt_transcript_bar.py` pins both
+  the rule (case and edge punctuation pass, `engine start` against `EngineStart`
+  fails) and the outcome (exactly `chunk_03` fails, exit 1), so the verdict is
+  re-derivable offline instead of re-implemented from the description. R4.md
+  names the committed path and now states what the family verdict extrapolates:
+  the catalog carries three Whisper artifacts and one was measured. Red: the
+  test's import fails without the script (`FileNotFoundError`); green: `6
+  passed`; `gate.sh` → `GATE: PASS`.
