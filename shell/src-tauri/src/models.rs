@@ -20,7 +20,7 @@ pub enum ModelKind {
     TtsVoices,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ModelFamily {
     Whisper,
@@ -49,10 +49,27 @@ pub struct SttModel {
     pub family: ModelFamily,
     pub name: &'static str,
     pub file: &'static str,
+    /// The file's upstream, pinned to an immutable revision: a commit sha for a
+    /// repository that serves it, or GitHub's release-asset id for a release
+    /// upload. The digest beside it identifies those bytes and nothing else, so
+    /// it may never sit under a branch (`resolve/main`, `raw/main`) or a tag
+    /// whose asset a maintainer can re-upload: upstream would then serve
+    /// different bytes under a URL whose digest stayed the same (R1).
     pub url: &'static str,
+    /// The sha256 the upstream publishes for exactly the bytes `url` serves —
+    /// RFC-0004 §5's registry field, which the catalogue did not carry, so
+    /// nothing could be compared with what arrived. Where it was read from is
+    /// recorded per row in
+    /// `docs/evidence/2026-12-11/verify-the-model-checksum/R1.md`.
+    pub sha256: &'static str,
     pub size_bytes: u64,
     pub zh: &'static str,
     pub note: &'static str,
+    /// The resident MiB this row was measured to hold with the model loaded,
+    /// as `examples/stt_bench.rs` reports it (RSS at the end of a pass). It is
+    /// `None` where nobody measured it: a row states the cost it has evidence
+    /// for, never an estimate (PRD `offer-whisper-large-v3-turbo` R2/R5).
+    pub resident_mb: Option<f64>,
 }
 
 impl SttModel {
@@ -75,6 +92,7 @@ impl SttModel {
             name: self.name.to_string(),
             file: self.file.to_string(),
             size_bytes: self.size_bytes,
+            resident_mb: self.resident_mb,
             zh: self.zh.to_string(),
             note: self.note.to_string(),
             languages: self
@@ -95,10 +113,12 @@ pub const CATALOG: &[SttModel] = &[
         family: ModelFamily::Whisper,
         name: "Whisper Base",
         file: "ggml-base-q5_1.bin",
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base-q5_1.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base-q5_1.bin",
+        sha256: "422f1ae452ade6f30a004d7e5c6a43195e4433bc370bf23fac9cc591f01a8898",
         size_bytes: 59_707_625,
         zh: "marginal",
         note: "RFC-0004 default for M1 bring-up",
+        resident_mb: None,
     },
     SttModel {
         id: "whisper-small-q5",
@@ -106,10 +126,32 @@ pub const CATALOG: &[SttModel] = &[
         family: ModelFamily::Whisper,
         name: "Whisper Small",
         file: "ggml-small-q5_1.bin",
-        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
+        sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
         size_bytes: 190_085_487,
         zh: "decent",
         note: "quality option; larger RAM envelope",
+        resident_mb: None,
+    },
+    SttModel {
+        id: "whisper-large-v3-turbo-q5",
+        kind: ModelKind::Stt,
+        family: ModelFamily::Whisper,
+        name: "Whisper Large v3 Turbo",
+        file: "ggml-large-v3-turbo-q5_0.bin",
+        url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-large-v3-turbo-q5_0.bin",
+        sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+        size_bytes: 574_041_195,
+        zh: "good",
+        note: "largest multilingual model here; 574 MB download",
+        // Measured on the reference Mac by `examples/stt_bench.rs --runs 5`:
+        // RSS at the end of the pass, 101.5 MB — inside the RFC-0004 §4.7
+        // 150 MB envelope. It is the only row whose cost is stated because it
+        // is the only row that asks for a 574 MB download and the only one
+        // measured to miss §4.6's latency (7031 ms p50 for a 3.219 s clip), so
+        // it is the row a person must be warned about
+        // (`docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md`).
+        resident_mb: Some(101.5),
     },
     SttModel {
         id: "parakeet-tdt-0.6b",
@@ -117,10 +159,12 @@ pub const CATALOG: &[SttModel] = &[
         family: ModelFamily::Parakeet,
         name: "Parakeet 0.6B",
         file: "ggml-parakeet-tdt-0.6b-v2-q5_0.bin",
-        url: "https://huggingface.co/JoaoZaokk/parakeet-tdt-0.6b-v2-ggml/resolve/main/ggml-parakeet-tdt-0.6b-v2-q5_0.bin",
+        url: "https://huggingface.co/JoaoZaokk/parakeet-tdt-0.6b-v2-ggml/resolve/873e1ee9a7e4871e407c77b2f413d8a5e8c0af17/ggml-parakeet-tdt-0.6b-v2-q5_0.bin",
+        sha256: "f2d2b6eabaf77c8c67109e365db72fc4e20d69b52d1af184f3211ec7c530ae04",
         size_bytes: 427_494_308,
         zh: "none",
         note: "fast English STT (whisper.cpp libparakeet); no Chinese",
+        resident_mb: None,
     },
 ];
 
@@ -134,10 +178,12 @@ pub const TTS_CATALOG: &[SttModel] = &[
         family: ModelFamily::Kokoro,
         name: "Kokoro 82M",
         file: "kokoro-tiny.onnx",
-        url: "https://github.com/8b-is/kokoro-tiny/raw/main/models/0.onnx",
+        url: "https://github.com/8b-is/kokoro-tiny/raw/c3cd6b5649c6125a6c37bebf3131bb5f35c983b3/models/0.onnx",
+        sha256: "7d5df8ecf7d4b1878015a32686053fd0eebe2bc377234608764cc0ef3636a6c5",
         size_bytes: 325_532_387,
         zh: "8 zh voices (v1.0)",
         note: "neural TTS, RFC-0005 primary engine; engine-compatible export (tokens input)",
+        resident_mb: None,
     },
     SttModel {
         id: "kokoro-voices",
@@ -145,10 +191,19 @@ pub const TTS_CATALOG: &[SttModel] = &[
         family: ModelFamily::Kokoro,
         name: "Kokoro voicepacks",
         file: "voices-v1.0.bin",
-        url: "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin",
+        // GitHub's release-asset endpoint, by the asset's immutable id, which
+        // was read from the release API's JSON (`releases/tags/model-files-v1.1`
+        // → the `voices-v1.0.bin` asset): the tag it was uploaded under can be
+        // re-pointed at a re-upload, and the digest would then refuse every
+        // download. `fetch_to` sends `Accept: application/octet-stream` because
+        // without it this URL answers with the asset's JSON, not the bytes. The
+        // endpoint is metered — 60 requests an hour unauthenticated.
+        url: "https://api.github.com/repos/thewh1teagle/kokoro-onnx/releases/assets/520134664",
+        sha256: "bca610b8308e8d99f32e6fe4197e7ec01679264efed0cac9140fe9c29f1fbf7d",
         size_bytes: 28_214_398,
         zh: "54 voices",
         note: "required by the Kokoro model",
+        resident_mb: None,
     },
 ];
 
@@ -160,6 +215,10 @@ pub struct SttModelInfo {
     pub name: String,
     pub file: String,
     pub size_bytes: u64,
+    /// The measured resident MiB with the model loaded (`SttModel::resident_mb`),
+    /// so the list can state what a row costs before its download starts.
+    #[serde(default)]
+    pub resident_mb: Option<f64>,
     pub zh: String,
     pub note: String,
     /// The `stt_language` names this model serves (`auto`, `en`, `id`). A row
@@ -276,13 +335,35 @@ fn download(app: tauri::AppHandle, id: String) {
     }
 }
 
+/// The shell's own `User-Agent` on every model download. GitHub's release-asset
+/// API rejects a request that carries none, and `ureq`'s default (`ureq/3.x`) is
+/// a library detail a version bump can change: the row that downloads through
+/// `api.github.com` must not depend on it. Naming the app here also makes the
+/// request in `docs/evidence/2026-12-11/verify-the-model-checksum/R1.md`
+/// reproducible from outside the shell.
+const DOWNLOAD_USER_AGENT: &str = concat!("ruoxi-shell/", env!("CARGO_PKG_VERSION"));
+
+/// One model download request, built the same way for `fetch_to` and for the
+/// live test that proves the release-asset URL answers.
+///
+/// `Accept: application/octet-stream` is what makes a release-asset URL
+/// (`api.github.com/.../releases/assets/<id>`) answer with the file: without it
+/// the API returns the asset's JSON metadata. Every other row serves bytes
+/// whatever the header says, and GitHub's 302 to its storage host is followed by
+/// ureq.
+fn download_request(url: &str) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
+    ureq::get(url)
+        .header("Accept", "application/octet-stream")
+        .header("User-Agent", DOWNLOAD_USER_AGENT)
+}
+
 fn fetch_to(
     app: &tauri::AppHandle,
     id: &str,
     model: &SttModel,
     part_path: &std::path::Path,
 ) -> Result<String, String> {
-    let response = ureq::get(model.url)
+    let response = download_request(model.url)
         .call()
         .map_err(|e| format!("download request failed: {e}"))?;
     let total: u64 = response
@@ -352,6 +433,16 @@ pub fn tts_model_catalog(app: tauri::AppHandle) -> Result<Vec<SttModelInfo>, Str
     catalog_list(&app, TTS_CATALOG, &settings::load(&app).tts.model)
 }
 
+/// Whether a catalog row is the selected one, given the saved setting.
+///
+/// An empty setting selects nothing: the default (`whisper-base-q5`) is applied
+/// when a recording resolves its file (`voice::resolve_model_path`), not by
+/// ticking a row. So adding a row cannot make it look chosen before anyone
+/// chose it (PRD `offer-whisper-large-v3-turbo` R2).
+pub fn row_selected(setting: &str, id: &str) -> bool {
+    !setting.is_empty() && setting == id
+}
+
 fn catalog_list(
     app: &tauri::AppHandle,
     catalog: &'static [SttModel],
@@ -360,7 +451,7 @@ fn catalog_list(
     let dir = models_dir(app)?;
     Ok(catalog
         .iter()
-        .map(|m| m.info(dir.join(m.file).is_file(), selected == m.id))
+        .map(|m| m.info(dir.join(m.file).is_file(), row_selected(selected, m.id)))
         .collect())
 }
 
@@ -460,6 +551,33 @@ mod tests {
             .any(|m| m.id == KOKORO_VOICES_ID && m.kind == ModelKind::TtsVoices));
     }
 
+    /// Settings phrases a refusal as "it serves <names> only" (`ModelRows.tsx`
+    /// `languageRefusal`), and it skips a model that lists no language at all,
+    /// so the empty `<names>` that read "it serves  only" is reachable only
+    /// through a family that serves `auto` and nothing else. `auto` is a request
+    /// to detect, never a language a model *only* speaks, so no family may serve
+    /// it alone: the row keeps its sentence, and the shell keeps its own
+    /// "serves no language a transcript can be taken in" (review, PR #80
+    /// finding 2).
+    #[test]
+    fn a_family_that_serves_a_language_serves_one_a_sentence_can_name() {
+        for family in [
+            ModelFamily::Whisper,
+            ModelFamily::Parakeet,
+            ModelFamily::Kokoro,
+        ] {
+            let served = family.stt_languages();
+            let pinned = served
+                .iter()
+                .any(|name| *name != crate::stt_language::SttLanguage::Auto.name());
+            assert!(
+                served.is_empty() || pinned,
+                "{family:?} serves {served:?}: `auto` alone cannot be phrased as \"serves … \
+                 only\", and the Settings row would render the double space"
+            );
+        }
+    }
+
     #[test]
     fn catalog_ids_are_unique_and_files_map_back() {
         let mut ids: Vec<&str> = CATALOG.iter().map(|m| m.id).collect();
@@ -528,6 +646,221 @@ mod tests {
         assert_eq!(
             file_sha256(&path).expect("hash"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    /// R1 (`offer-whisper-large-v3-turbo`): the catalogue carries a fourth
+    /// speech-to-text row — the largest multilingual one — so an Indonesian or
+    /// mixed meeting is not transcribed by Small for want of anything better to
+    /// pick. The row names the published ggml file and its real byte count, and it
+    /// serves what a Whisper model serves: detection, English, Indonesian.
+    ///
+    /// It lives in `models::tests` beside the catalogue it pins: the PRD's gate
+    /// names the full `models::tests::...` path, so `-- --exact` selects it here.
+    #[test]
+    fn catalog_carries_the_large_turbo_row() {
+        use crate::models::{catalog_entry, ModelFamily, ModelKind};
+        let row = catalog_entry("whisper-large-v3-turbo-q5")
+            .expect("the large-v3-turbo row is in the catalogue");
+        assert_eq!(row.kind, ModelKind::Stt);
+        assert_eq!(row.family, ModelFamily::Whisper);
+        assert_eq!(row.file, "ggml-large-v3-turbo-q5_0.bin");
+        assert_eq!(row.size_bytes, 574_041_195);
+        assert_eq!(row.info(false, false).languages, vec!["auto", "en", "id"]);
+    }
+
+    /// R2 (`offer-whisper-large-v3-turbo`): the row adds a 574 MB download to a
+    /// list whose other rows are 60–190 MB, and on this engine it costs ~102 MB of
+    /// RAM and ~7 s per 3.2 s clip. A row that does not say that is a trap: the
+    /// price is discovered after the download, in a slow transcript. The row
+    /// therefore carries the download size and the resident bytes R5 measured,
+    /// and an empty `stt.model` still marks nothing as selected — the base model
+    /// is applied when a recording resolves a file, not by ticking a row.
+    ///
+    /// Read through the serialized row because that is what the screen receives:
+    /// a value the JSON does not carry is a value the screen cannot state.
+    #[test]
+    fn large_turbo_row_states_its_cost() {
+        use crate::models::{catalog_entry, row_selected};
+        let entry = catalog_entry("whisper-large-v3-turbo-q5")
+            .expect("the large-v3-turbo row is in the catalogue");
+        let json = serde_json::to_value(entry.info(false, row_selected("", entry.id)))
+            .expect("a catalog row serialises for the screen");
+        assert_eq!(json["size_bytes"], 574_041_195, "the row states its download");
+        assert_eq!(
+            json["resident_mb"], 101.5,
+            "the row states the resident cost R5 measured"
+        );
+        assert_eq!(
+            json["selected"], false,
+            "an empty setting marks no row selected"
+        );
+    }
+
+    fn is_sha256_hex(value: &str) -> bool {
+        value.len() == 64
+            && value
+                .chars()
+                .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+    }
+
+    /// A URL names an immutable revision when one of its path segments is a
+    /// 40-character commit sha, or when it is GitHub's release-asset endpoint,
+    /// whose numeric id is immutable even though the tag it was uploaded under
+    /// is not. A branch name (`main`, `master`) is not a revision: upstream can
+    /// serve different bytes under it tomorrow, and a digest pinned to it would
+    /// refuse every download with no recovery short of an app update.
+    fn names_a_pinned_revision(url: &str) -> bool {
+        url.split('/').any(|segment| {
+            segment.len() == 40
+                && segment
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c))
+        }) || url
+            .strip_prefix("https://api.github.com/repos/")
+            .is_some_and(|rest| rest.contains("/releases/assets/"))
+    }
+
+    /// R1 (`verify-the-model-checksum`): RFC-0004 §5 names the model registry
+    /// entry `{id, file, sha256, size_bytes, source_url}`, and §4.3 promises the
+    /// file is "checksum-verified on load". The catalogue carried four of those
+    /// five fields, so nothing could ever be compared: the `.sha256` sidecar the
+    /// downloader writes records the hash of whatever arrived, and the loaders
+    /// check `is_file()`. This pins the fifth field on every downloadable row,
+    /// together with the half that makes a digest mean something — a URL at an
+    /// immutable revision, so the bytes and the digest describe one artifact.
+    ///
+    /// It lives in `models::tests` beside the catalogue it pins: the PRD's gate
+    /// names the full `models::tests::...` path, so `-- --exact` selects it here.
+    #[test]
+    fn every_downloadable_row_publishes_its_digest() {
+        let mut digests: Vec<(&str, &str)> = Vec::new();
+        let mut urls: Vec<(&str, &str)> = Vec::new();
+        for row in CATALOG.iter().chain(TTS_CATALOG.iter()) {
+            assert!(
+                is_sha256_hex(row.sha256),
+                "{} publishes {:?} as the sha256 of {}, which is not 64 lowercase hex \
+                 characters — the bytes it downloads could not be compared with it",
+                row.id,
+                row.sha256,
+                row.file
+            );
+            assert!(
+                row.url.starts_with("https://"),
+                "{} downloads {} over {:?}, and a model is not fetched in the clear",
+                row.id,
+                row.file,
+                row.url
+            );
+            for mutable in [
+                "/resolve/main/",
+                "/resolve/master/",
+                "/raw/main/",
+                "/raw/master/",
+                "/blob/main/",
+            ] {
+                assert!(
+                    !row.url.contains(mutable),
+                    "{} names {mutable}, a mutable branch: upstream may serve different bytes \
+                     under it, and the digest would then refuse every download",
+                    row.id
+                );
+            }
+            assert!(
+                names_a_pinned_revision(row.url),
+                "{} names no pinned revision: {:?} carries neither a 40-character commit sha \
+                 nor a GitHub release-asset id",
+                row.id,
+                row.url
+            );
+            if !row.url.contains("/releases/assets/") {
+                // The URL has to name one artifact — a file name, not a
+                // directory or a page. It need not match `file`: that is the
+                // local name a row is stored under, and the kokoro row renames
+                // upstream's `0.onnx` to `kokoro-tiny.onnx` rather than
+                // migrating every install that already holds it.
+                let served = row.url.rsplit('/').next().unwrap_or_default();
+                assert!(
+                    served.contains('.'),
+                    "{}'s URL ends in {served:?}, which is not a file name: {}",
+                    row.id,
+                    row.url
+                );
+            }
+            digests.push((row.id, row.sha256));
+            urls.push((row.id, row.url));
+        }
+        // A copy-paste that leaves two rows on one digest, or on one artifact,
+        // would make a row describe bytes nobody ships.
+        for (index, (id, digest)) in digests.iter().enumerate() {
+            for (other, other_digest) in &digests[index + 1..] {
+                assert_ne!(
+                    digest, other_digest,
+                    "{id} and {other} publish the same digest; one of them is copied"
+                );
+            }
+        }
+        for (index, (id, url)) in urls.iter().enumerate() {
+            for (other, other_url) in &urls[index + 1..] {
+                assert_ne!(
+                    url, other_url,
+                    "{id} and {other} download the same artifact under two rows"
+                );
+            }
+        }
+    }
+
+    /// The voices row is the one download that goes through GitHub's API instead
+    /// of a plain file URL, and that endpoint is stricter than the storage host:
+    /// it rejects a request with no `User-Agent`, and every request is charged to
+    /// the unauthenticated 60-per-hour bucket. A curl transcript proves the URL
+    /// serves the file; this proves the client the app uses gets it, through the
+    /// same `download_request` `fetch_to` calls, and that the bytes are the ones
+    /// the row publishes.
+    ///
+    /// Ignored in the gate on purpose: it needs the network and downloads 28 MB.
+    /// The run that answered R1's review executed it and the output is in
+    /// `docs/evidence/2026-12-11/verify-the-model-checksum/R1.md`.
+    #[test]
+    #[ignore = "downloads 28 MB from api.github.com; run explicitly for R1's evidence"]
+    fn voices_asset_url_answers_with_the_file_through_the_app_client() {
+        let row = any_entry("kokoro-voices").expect("the voices row is in the catalogue");
+        let response = download_request(row.url)
+            .call()
+            .expect("the release-asset URL answers a request that names a User-Agent");
+        assert_eq!(response.status(), 200, "the asset endpoint serves the file");
+        let served_length: u64 = response
+            .headers()
+            .get("Content-Length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok())
+            .expect("the storage host states the file's length");
+        let mut reader = response.into_body().into_reader();
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut read: u64 = 0;
+        let mut hasher = Sha256::new();
+        loop {
+            let n = reader.read(&mut buffer).expect("the body reads");
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buffer[..n]);
+            read += n as u64;
+        }
+        let digest: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        println!("kokoro-voices: {read} bytes, sha256 {digest}");
+        assert_eq!(
+            served_length, row.size_bytes,
+            "the served length and the row's size_bytes disagree"
+        );
+        assert_eq!(read, row.size_bytes, "the whole file arrived");
+        assert_eq!(
+            digest, row.sha256,
+            "the bytes the asset id serves are not the ones the row publishes"
         );
     }
 }

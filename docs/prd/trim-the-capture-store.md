@@ -2,6 +2,7 @@
 feature: trim-the-capture-store
 branch: feat/trim-the-capture-store
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: shell
 order: 60
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Trim the capture store to a quota
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 5/5 requirements ticked, merged in [#32](https://github.com/Maxxoto/nova-ai/pull/32); evidence in [`docs/evidence/2026-12-09/trim-the-capture-store/`](../evidence/2026-12-09/trim-the-capture-store/)
 - **Refs:** `shell/src-tauri/src/capture_store.rs:194` (`insert`), `:302-308`
   (the only deletes), `:310-335` (`delete_where`), `:444` (the `retention`
   column), `:539` (`stats_from`) · `shell/src-tauri/src/settings.rs:143-193`
@@ -206,3 +207,4 @@ above is a narrower run of the same suite.
 - 2026-12-09 — PRD written: the 5 GB soft cap in RFC-0003 §4.7 has no code,
   measured against a live store that already holds 39.1 MB across 11 captures
   and reaches back to 2026-09-30.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

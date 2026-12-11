@@ -2,6 +2,7 @@
 feature: pin-a-capture-against-the-trim
 branch: feat/pin-a-capture-against-the-trim
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 65
 depends: [trim-the-capture-store]
@@ -10,7 +11,7 @@ depends: [trim-the-capture-store]
 # Pin a capture against the trim
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-09) — 5/5 requirements ticked, merged in [#34](https://github.com/Maxxoto/nova-ai/pull/34); evidence in [`docs/evidence/2026-12-09/pin-a-capture-against-the-trim/`](../evidence/2026-12-09/pin-a-capture-against-the-trim/)
 - **Refs:** `shell/src-tauri/src/capture_store.rs:239` (every capture is born
   `default`), `:277-280` (`insert` trims before it returns), `:462` (`const
   PINNED`), `:498`/`:515` (the only two readers), `:169-205` (`rebuild_index`
@@ -204,3 +205,4 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   production line changed — `plan_trim` already skips `pinned` — so the test was
   proved non-vacuous by removing those two filters and watching it fail. Every
   box is ticked; the feature is finished and goes to review.
+- 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.

@@ -1,6 +1,6 @@
 # RFC-0012 — Speech on the GPU: a Metal backend for Whisper and Parakeet
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-12-10) — the backend decision shipped as [#74](https://github.com/Maxxoto/nova-ai/pull/74) with `gpu-speech-backend` fully ticked; §4.2's verdict is re-opened by [RFC-0013](RFC-0013-stt-flash-attention.md), and `mlx-speech-engine` is blocked
 - **Author:** Maxxoto
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Relates to:** [RFC-0004](RFC-0004-voice-input-stt.md) (local STT — this RFC
@@ -217,5 +217,13 @@ an accident.
 
 ## 11. Changelog
 
+- 2026-12-10 — status set to `Implemented` by the merge of #74; the §4.2 backend
+  verdict is re-opened in RFC-0013.
 - 2026-12-10 — written from the observed backend enumeration on an M4 Pro and
   the build flags in `vendor/whisper-rs-sys/build.rs`.
+- 2026-12-11 — the `metal` feature became a default feature (owner decision):
+  every build carries the GPU path, so `stt_backend = "metal"` needs no second
+  build. §4.2's switch and §4.5's rollback are unchanged — `default = []` in
+  `Cargo.toml` returns the CPU-only build — and no verdict changed: `auto` reads
+  one per engine family, so the build change makes Whisper run Metal where its
+  recorded verdict already said so, and leaves Parakeet on the CPU.

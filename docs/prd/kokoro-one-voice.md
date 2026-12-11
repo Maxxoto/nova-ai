@@ -1,0 +1,207 @@
+---
+feature: kokoro-one-voice
+branch: feat/kokoro-one-voice
+base: stage
+rfc: docs/rfc/RFC-0014-one-voice-on-a-chosen-device.md
+surface: shell
+visual: true
+order: 115
+depends: [gpu-speech-backend]
+---
+
+# One voice on a chosen device
+
+- **Owner:** Maxxoto
+- **Status:** Ready — 7 requirements, none started; evidence in
+  [`docs/evidence/2026-12-11/kokoro-one-voice/`](../evidence/2026-12-11/kokoro-one-voice/)
+- **Refs:** [RFC-0014](../rfc/RFC-0014-one-voice-on-a-chosen-device.md) (the design
+  this PRD implements) · `shell/src-tauri/src/tts.rs:1-2` (the module's own first
+  line: *system voices as the always-available fallback engine*) · `:166`, `:186-193`
+  (the engine match and its `say` wildcard arm) · `:110-118` (`tts_save_engine`
+  accepts `system`/`kokoro`) · `:305-315` (`tts_kokoro_voices` returns every
+  engine voice) · `:274-303` (`voice_label`, `Name (region)` only) ·
+  `shell/src-tauri/src/settings.rs:183-197` (`TtsSettings`), `:303-305`
+  (`normalize` validates only `rate`) · `shell/ui/src/components/models/ModelRows.tsx:457`,
+  `:563-577` (the engine/voice picker), `:811-818` (the grouped picker already
+  supports headings) · `shell/src-tauri/examples/tts_bench.rs` (the CPU baseline)
+
+## 1. Problem
+
+Three things are wrong with the voice, and each one is provable from the tree.
+
+**There are two engines, and neither was chosen.** `speak_text` matches a settings
+string and the fallback arm shells out to macOS `say`:
+
+```
+$ grep -n 'Command::new("say")' shell/src-tauri/src/tts.rs
+75:        std::process::Command::new("say")
+190:                    if let Ok(child) = std::process::Command::new("say")
+$ sed -n '1,2p' shell/src-tauri/src/tts.rs
+//! TTS setup (RFC-0005): system voices as the always-available fallback
+//! engine (macOS `say`); the Piper-class primary engine arrives with M3.
+```
+
+The cost is per bug report: rate means 175 wpm × a multiplier clamped to 80–500 on
+one path (`tts.rs:62-63`, `:74`) and a `speed` float on the other (`:405`), the
+voice is a `say -v ?` line on one path and a Kokoro id on the other, and
+`normalize` validates neither (`settings.rs:303-305`), so a profile can hold
+`engine: "system"` and a macOS voice name — the settings test fixture does
+(`settings.rs:772-775`, `voice: "Tingting"`) — and hand `Tingting` to Kokoro,
+which answers `Voice not found: Tingting` (`kokoro-micro src/lib.rs:522`) on
+every read-aloud.
+
+**The picker offers every voice and describes none.** The pack holds 54 entries
+(`docs/evidence/2026-12-11/kokoro-one-voice/voices.md`), 28 of them English, and
+the picker shows all 54 in engine order labelled `Name (US|UK|ZH|JA|ES|FR|IT|PT|HI)`.
+There is no `tts.language` key, so the voice *is* the language, silently. A person
+who wants "a calm narration voice" is guessing among 54 names, and the default —
+`af_heart`, only because an empty setting falls through to that literal at
+`tts.rs:171-175` — is invisible.
+
+**The accelerator ships unused.** The release build links CoreML and carries ONNX
+Runtime's CoreML execution provider and its MLAS flash-attention kernels, and
+nothing asks for either:
+
+```
+$ otool -L shell/src-tauri/target/release/examples/tts_bench | grep -i coreml
+	/System/Library/Frameworks/CoreML.framework/Versions/A/CoreML (compatibility version 1.0.0, current version 1.0.0)
+$ nm shell/src-tauri/target/release/examples/tts_bench | grep -cE "CoreMLExecutionProvider|MlasFlashAttention"
+73
+```
+
+`kokoro_engine` calls `with_paths` (`tts.rs:251`), which is `Device::Auto`, and
+`compiled_gpu_providers()` lists only CUDA (`kokoro-micro device.rs:132-140`), so
+`auto` resolves to the CPU. Synthesis runs at `RTF 0.17–0.23` with first audio at
+566 ms and a 1.4 GiB resident peak (`baseline.md`); nobody has ever asked whether
+the GPU is better for an 82 M-parameter voice.
+
+## 2. Solution
+
+Delete the second engine, make the device and the graph explicit settings, and
+replace the 54-name menu with ten described English voices behind a language row:
+`tts.backend` (`metal` | `cpu`, default `metal`), `tts.flash_attn` (`on` | `off`,
+default `on`), `tts.language` (`en`, closed set), and `tts.voice` validated
+against one catalogue constant. The mechanism, the five-condition measurement
+rule and the rollback for each decision are RFC-0014 §4.2–§4.6; this PRD only
+carries requirements with gates.
+
+| Rejected | Reason |
+| --- | --- |
+| Keep `say` as the fallback for a missing model | Two rate semantics, two interruption paths, two voice vocabularies, forever. RFC-0014 §4.2. |
+| Keep the engine picker, default it to Kokoro | The other option is the thing R1 deletes; a control whose second value should never be chosen generates bug reports. |
+| Keep all 54 voices labelled, add search | Search over names with no descriptions is still a naming lottery, and 26 of the 54 are for languages the app cannot answer in. RFC-0014 §4.2. |
+| Add `tts.backend = "auto"` | There is one GPU provider on this platform and the engine already demotes itself on a GPU inference failure (`fallback_to_cpu`, `kokoro-micro src/lib.rs:308-313`); `auto` would name a state the engine reaches anyway. |
+| Ship a flash-attention switch without a fused graph | It would be a placebo: the MLAS flash kernel is reachable only from `com.microsoft.MultiHeadAttention`, and the shipped model has 0 such nodes. R5 exists for this. |
+
+## 3. Requirements
+
+- [x] R1 — The app shall have one voice engine. `say` shall not be reachable from
+  any code path, the `tts.engine` key shall not be read, `tts_list_voices` and
+  `tts_test_voice` shall not be registered, and the Settings picker shall offer no
+  system-voice option.
+  - Serves: "There are two engines, and neither was chosen."
+  - Gate: `! grep -rn 'Command::new("say")' shell/src-tauri/src shell/src-tauri/examples` → no output, exit 0; `cd shell/src-tauri && cargo test --lib tts` → all pass
+  - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R1.md
+- [x] R2 — When a profile carries `tts.engine = "system"`, or a `tts.voice` that is
+  not a Kokoro id (a macOS voice name such as `Tingting`), loading it shall migrate
+  the value instead of failing: the engine key is dropped, the voice becomes the
+  language default, and one log line names what was replaced.
+  - Serves: `Voice not found: Tingting` on every read-aloud.
+  - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::normalize` → passes, including `a_system_engine_and_a_macos_voice_are_migrated`
+  - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R2.md
+- [x] R3 — `tts.backend` (`metal` | `cpu`, default `metal`) shall resolve once at
+  engine load, `metal` shall run ONNX Runtime's CoreML execution provider through a
+  vendored `kokoro-micro`, and the engine shall log one line naming the backend and
+  the provider it actually got. A GPU that fails mid-inference shall fall back to
+  the CPU and say so, not lose the sentence.
+  - Serves: "The accelerator ships unused."
+  - Gate: `cd shell/src-tauri && cargo run --release --example tts_bench -- --backend metal --runs 1` → `provider=CoreMLExecutionProvider`; `--backend cpu` → `provider=CPU`
+  - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R3.md
+- [ ] R4 — `tts.flash_attn` (`on` | `off`, default `on`) shall resolve to ONNX
+  Runtime's fused-attention policy before a session is created and be reported in
+  the same log line; while the loaded model has no fused attention node, the
+  Settings row shall say the switch is not used by the current model instead of
+  implying a speedup.
+  - Serves: a switch that would otherwise sell a speedup it cannot deliver.
+  - Gate: `cd shell/src-tauri && cargo run --release --example tts_bench -- --flash-attn off --runs 1` → `flash=off`; `--flash-attn on` → `flash=on`, and the shipped model also prints the "not used by this model" line
+  - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R4.md
+- [ ] R5 — A fused-attention Kokoro artifact shall be produced by a script in the
+  repository, shall report a non-zero count of fused attention nodes, and shall be
+  measured against the current model on both devices before it can become the
+  downloaded default. If it fails any of RFC-0014 §4.2's five conditions, it shall
+  not be published.
+  - Serves: a decision nobody can re-check.
+  - Gate: `uv run python scripts/optimize-kokoro.py --model "$HOME/Library/Application Support/com.ruoxi.shell/models/kokoro-tiny.onnx" --out /tmp/kokoro-fused.onnx` → `fused attention nodes: <n>` with `n >= 1`; `test -s docs/evidence/2026-12-11/kokoro-one-voice/R5.md` → exit 0
+  - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R5.md
+- [ ] R6 — Every decision in this PRD shall be reversible with a settings key and
+  no rebuild: `tts.backend = "cpu"`, `tts.flash_attn = "off"`, and an unknown value
+  in either key shall reset to its default on load rather than reach the engine.
+  - Serves: a GPU default that cannot be backed out of on a machine where it misbehaves.
+  - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::normalize_resets_invalid_enums` → passes with the new backend/flash arms; `grep -n 'tts.backend\|tts.flash_attn' shell/src-tauri/src/settings.rs` → both keys present
+  - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R6.md
+- [ ] R7 — The voice picker shall offer exactly ten English voices — five female
+  (`af_heart`, `af_bella`, `af_nova`, `af_sky`, `bf_emma`) and five male (`am_adam`,
+  `am_michael`, `am_onyx`, `am_puck`, `bm_fable`) — from one constant in the shell,
+  each with its own one-line description, grouped by gender; `tts.language` shall be
+  a closed set whose only enabled value is `en`; a voice id the catalogue does not
+  name shall never reach the picker; and the voice row shall be shown in Settings
+  as described in RFC-0014 §4.6.
+  - Serves: "The picker offers every voice and describes none."
+  - Gate: `cd shell/src-tauri && cargo test --lib tts_voice` → `catalogue_is_ten_voices_five_female_five_male`, `every_catalogue_voice_exists_in_the_shipped_pack`, `hidden_engine_voice_cannot_reach_the_picker`, `unknown_language_reads_as_english` all pass; `test -s docs/evidence/2026-12-11/kokoro-one-voice/ui-voice-row.png` → exit 0
+  - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R7.md
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate:
+`bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS`. R1–R7 touch
+the Rust shell, so each also names its own `cargo test --lib` or `cargo run
+--example` command above; R7 touches the UI, so its evidence image is captured
+with `node shell/ui/scripts/capture-design-screens.mjs`.
+
+## 4. Visual
+
+![The voice row, the language row and the release notes](docs/evidence/2026-12-11/kokoro-one-voice/ui-voice-row.png)
+
+Settings → Models after this PRD: the voice row headed *Female English · 5* /
+*Male English · 5* with one description per voice, the *Voice language* row showing
+`English` with its "more languages arrive with their voices" help, and the flash
+attention row showing its own state for the loaded model. Captured from the
+shipping app once R7 lands.
+
+## 5. Out of scope
+
+- A second language's voices. The pack already holds 8 Mandarin, 5 Japanese, 3
+  Spanish, 3 Portuguese, 4 Hindi, 2 Italian and 1 French voice; a group ships with
+  its own copy and its own gate.
+- Per-sentence script switching. RFC-0005 §4.6 promised it and the code never
+  implemented it; with one language enabled there is nothing to switch between.
+- Removing the 44 hidden voices from the download. They stay in the 28.2 MB
+  voicepack; the catalogue hides them and a later group re-uses them without a
+  re-download.
+- Re-star or re-tune the voice itself (prosody, cloning, speed beyond the existing
+  `tts.rate` slider).
+- The STT side of the same two questions. `stt.backend` and `stt.flash_attn` are
+  RFC-0012/RFC-0013's; this PRD reads them, never changes them.
+- WebGPU as the macOS accelerator. Rejected in RFC-0014 §4.2 until a measurement
+  says CoreML partitions this graph badly.
+
+## 6. History
+
+- 2026-12-11 — PRD written from RFC-0014 §9, after the owner asked for one voice,
+  a device picker defaulting to Metal, a flash-attention switch defaulting to on,
+  and a voice picker narrowed to ten described English voices with a language row.
+- 2026-12-11 — R1 landed: `say`, the system-voice list, `tts_list_voices`,
+  `tts_test_voice` and `tts_save_engine` are deleted, `TtsSettings::engine` is
+  gone so a stored engine key is dropped on load, and the Settings picker holds
+  Kokoro voice ids only. Evidence in R1.md; the migration of an existing
+  `engine`/macOS-voice profile is R2's.
+- 2026-12-11 — R2 landed: `settings::normalize` rejects a `tts.voice` that is not a
+  Kokoro id (a macOS name such as `Tingting`) and replaces it with the default
+  English voice, with one log line naming the replacement; `tts_voice::is_kokoro_id`
+  is the one place that decides the shape, and a real-but-not-yet-offered id
+  (`zf_xiaoni`) survives for R7's catalogue to narrow. Evidence in R2.md.
+- 2026-12-11 — R3 landed: `kokoro-micro` is vendored so its `metal` feature can
+  register ONNX Runtime's CoreML provider, `tts.backend` resolves once at engine
+  load into `Device::Gpu`/`Device::Cpu`, the engine logs
+  `backend= provider= reason=`, a failed `metal` load falls back to the CPU and
+  says why, and the benchmark names the arm it measured. Evidence in R3.md.

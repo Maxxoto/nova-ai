@@ -1,6 +1,6 @@
 # RFC-0002 — Platform Shell & Lifecycle (Tauri 2)
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-12-10) — the Tauri 2 shell, tray, panel, supervisor and lifecycle shipped in [#6](https://github.com/Maxxoto/nova-ai/pull/6), with the clean-checkout build in [#24](https://github.com/Maxxoto/nova-ai/pull/24) and the login item in [#39](https://github.com/Maxxoto/nova-ai/pull/39); **not** covered: signing and notarization (`sign-and-notarize-builds`, blocked) and `honour-the-default-scope` (open, proposed in [#91](https://github.com/Maxxoto/nova-ai/pull/91))
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)
@@ -29,7 +29,7 @@ other component RFC.
 ## 3. Goals / Non-Goals
 
 **Goals**
-- Tray/menu-bar resident app with no Dock/taskbar clutter (AC-01).
+- Tray/menu-bar resident app with no Dock/taskbar **window** clutter (AC-01); a Dock tile behind a `dock_icon` switch is [RFC-0015](RFC-0015-ruoxi-in-the-dock.md).
 - Global hotkeys incl. PTT with **key-down AND key-up** semantics.
 - Transparent region-select overlay + frameless floating result panel.
 - Guided onboarding permission ritual with a "why" line per permission (AC-12).
@@ -66,7 +66,7 @@ adapter seam). The WebView layer stays presentational.
 ### 4.2 Tray & lifecycle
 
 - Menu-bar/tray icon from launch; activation policy set to accessory (no Dock
-  icon, no taskbar button) → AC-01.
+  icon, no taskbar button) → AC-01; [RFC-0015](RFC-0015-ruoxi-in-the-dock.md) amends this.
 - Launch at login: opt-in during onboarding, via the registered platform
   mechanism (login-items / Run-key equivalent).
 - Quit, pause captures, open settings, open timeline from the tray menu.
@@ -154,6 +154,10 @@ req  memory.search/save {...}             → RFC-0006/0008
   shutdown on app quit.
 - Cold-start budget: brain must answer first `ping` within ~2s of spawn
   (target, validate in M0).
+- The degraded state's panel words, its action, and the restart budget a person may spend
+  again after giving up are decided in [RFC-0016](RFC-0016-bring-the-brain-back.md).
+  This section keeps the spawn, ping, backoff and give-up contract; §5's `PanelState` stays
+  the panel's own four values, because the link's resting state is a second axis.
 
 ### 4.8 RAM budget strategy (risk #4)
 
