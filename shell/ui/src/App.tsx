@@ -8,6 +8,8 @@ import { parseRitualStep } from "./components/onboarding/types";
 import type { RitualStep } from "./components/onboarding/types";
 import CaptureOverlay from "./components/overlay/CaptureOverlay";
 import type { OverlaySelection } from "./components/overlay/CaptureOverlay";
+import DailyBrief from "./components/brief/DailyBrief";
+import type { BriefCard as DailyBriefCard } from "./components/brief/DailyBrief";
 import MeetingPrompt from "./components/meeting/MeetingPrompt";
 import type { MeetingPromptOffer } from "./components/meeting/MeetingPrompt";
 import MeetingPill from "./components/meeting/MeetingPill";
@@ -278,6 +280,24 @@ export default function App() {
         }
       : undefined;
   const timelineDemo = timelineView && params.get("demo") === "1";
+  /* The brief's window loads ?view=brief; the card comes from the shell
+     (cache or brain), and from the query only so the design gallery can draw
+     the card without a day of memory behind it. */
+  const briefView = params.get("view") === "brief";
+  const briefPreview: DailyBriefCard | undefined =
+    briefView && !window.__TAURI_INTERNALS__?.invoke
+      ? {
+          greeting: params.get("greeting") ?? "Good morning, Maxxoto.",
+          line:
+            params.get("line") ??
+            "Yesterday you finished the brief's cache and opened its window.",
+          highlights: [
+            { id: "mem_01", text: "Wrote the per-day cache and the tray's first line." },
+            { id: "mem_02", text: "Answered the R5 review on the false-grounding guard." },
+            { id: "mem_03", text: "Shipped the brief window at the design's level." },
+          ],
+        }
+      : undefined;
   /* The running indicator's window loads ?view=meeting-indicator; the meeting,
      its start and its control come from the shell, and from the query only so
      the design gallery can render the pill without a meeting on screen. */
@@ -344,23 +364,24 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView) {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView && !briefView) {
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view");
       return;
     }
     if (panelView) root.classList.add("panel-view");
     if (overlayView) root.classList.add("overlay-view");
     if (promptView) root.classList.add("meeting-prompt-view");
     if (indicatorView) root.classList.add("meeting-indicator-view");
+    if (briefView) root.classList.add("brief-view");
     return () => {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView]);
+  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView, briefView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
   useEffect(() => {
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !promptView && !indicatorView) {
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !promptView && !indicatorView && !briefView) {
       document.documentElement.classList.remove("dark");
       return;
     }
@@ -404,7 +425,7 @@ export default function App() {
       if (detachMq) detachMq();
       root.classList.remove("dark");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, isTauri]);
+  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, briefView, isTauri]);
 
   useEffect(() => {
     if (!panelView || !isTauri) return;
@@ -579,6 +600,10 @@ export default function App() {
 
   if (promptView) {
     return <MeetingPrompt preview={promptPreview} />;
+  }
+
+  if (briefView) {
+    return <DailyBrief preview={briefPreview} />;
   }
 
   if (indicatorView) {

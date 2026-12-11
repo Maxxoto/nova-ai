@@ -151,13 +151,14 @@ key and the egress decision stay where every other call keeps them.
   - Gate: `cd shell/src-tauri && cargo test --lib unknown_memory_ids_are_dropped` → `1 passed`
   - Evidence: `docs/evidence/2026-12-11/daily-brief/R5.md`
 
-- [ ] R6 — The tray menu shall carry the brief as its first item, above "Show
+- [x] R6 — The tray menu shall carry the brief as its first item, above "Show
       Result Panel", and a click shall open the card in a window whose size,
       radius and level match `DESIGN.md:248-255` and `:410`.
   - Serves: the design's front door (`DESIGN.md:275`) and its z-order
     (`ptt-pill < daily-brief < panel`), so the card cannot land above the panel
     it belongs under.
   - Gate: `cd shell/src-tauri && cargo test --lib tray_item_and_window_match_the_design` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-11/daily-brief/R6.md`
 
 - [ ] R7 — The PRD shall show the brief card as the shipping UI draws it, with a
       greeting, one line and three highlights.
@@ -240,3 +241,12 @@ corrects the comment in the same change.
   the false-grounding guard, applied before the cap so an invented row cannot
   cost the card one it could have shown. Evidence:
   `docs/evidence/2026-12-11/daily-brief/R5.md`.
+- 2026-12-11 — R6 implemented: the tray's first line is the brief
+  (`tray::menu_head` builds it first, above "Show Result Panel"), its click
+  opens the card in the `brief` window at the component's own tokens — the
+  panel's width, `{rounded.xl}` and one level under the panel — and the card is
+  the shipping `DailyBrief` view. A day that is cached is drawn at once, one
+  that still has to be generated opens the window on the click and hands the
+  card over, and an open that could not run leaves its reason on the tray line.
+  `DESIGN.md`'s `rounded.lg` comment was corrected to the component token it
+  contradicted. Evidence: `docs/evidence/2026-12-11/daily-brief/R6.md`.

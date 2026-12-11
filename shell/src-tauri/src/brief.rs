@@ -11,8 +11,14 @@
 //! readable in it is not drawn at all.
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
+use tauri::{Emitter, Manager};
+use serde_json::{json, Value};
+
+use crate::brain::BrainLink;
+use crate::memory::MemoryStore;
 
 /// The most memory highlights the design gives the card (`DESIGN.md:513`).
 pub const MAX_HIGHLIGHTS: usize = 3;
@@ -221,7 +227,7 @@ where
 }
 
 /// The first tray item's title, before any reason qualifies it.
-const TRAY_ITEM: &str = "Daily brief";
+pub const TRAY_ITEM: &str = "Daily brief";
 
 /// Why an open produced no card, in the words the tray item shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -261,6 +267,17 @@ impl BriefOpen {
             BriefOpen::Card(_) => TRAY_ITEM.to_string(),
             BriefOpen::Skipped(skip) => format!("{TRAY_ITEM} — {}", skip.reason()),
         }
+    }
+}
+
+/// The tray item's words before any open. Offline mode is known at install
+/// time, so the first line can be honest immediately instead of promising a
+/// card it cannot fetch.
+pub fn tray_title(offline: bool) -> String {
+    if offline {
+        format!("{TRAY_ITEM} — {}", BriefSkip::Offline.reason())
+    } else {
+        TRAY_ITEM.to_string()
     }
 }
 
@@ -313,6 +330,288 @@ where
 /// The shell reads it once from the clock (`local_utc_offset_secs`).
 pub fn local_day_name(ts_ms: u64, offset_secs: i64) -> String {
     crate::capture_store::local_day(ts_ms, offset_secs).day
+}
+
+// ---- the tray's door and the card's window (R6) -----------------------------
+
+/// The tray item's id. It is the menu's first line, above the panel's own
+/// (`DESIGN.md:275`, `:410`), and its own id because a click on it opens the
+/// brief and nothing else.
+pub const BRIEF_ITEM_ID: &str = "daily_brief";
+
+/// The window's label. One window for the card: Tauri keys a window by its
+/// label, so a second open raises the card already on screen instead of
+/// stacking a second copy of the same day.
+pub const BRIEF_LABEL: &str = "brief";
+
+/// The view the window loads — the card, as the shipping UI draws it
+/// (`shell/ui/src/components/brief/DailyBrief.tsx`).
+pub const BRIEF_VIEW: &str = "index.html?view=brief";
+
+/// The card's window, as the design fixes it: the surface, radius and shadow
+/// are `DESIGN.md:248-255` (the `daily-brief` token block) and the z-order is
+/// `:410` (`ptt-pill < daily-brief < panel < capture-overlay`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BriefWindow {
+    pub label: &'static str,
+    pub url: &'static str,
+    /// `{spacing.panel-w}`: the card is the panel's width, so the brief and the
+    /// answer read as one column.
+    pub width: f64,
+    /// A greeting, one line and three highlights at their drawn heights, with
+    /// room for the shadow the card carries.
+    pub height: f64,
+    pub always_on_top: bool,
+    /// The panel joins a full-screen app's Space; a card opened from the tray
+    /// must do the same, or it arrives behind the app the person is in.
+    pub joins_fullscreen_spaces: bool,
+    /// False: the card is read and dismissed, so it never takes the keyboard
+    /// from the work it talks about.
+    pub takes_focus: bool,
+}
+
+pub const BRIEF_WINDOW: BriefWindow = BriefWindow {
+    label: BRIEF_LABEL,
+    url: BRIEF_VIEW,
+    width: 400.0,
+    height: 248.0,
+    always_on_top: true,
+    joins_fullscreen_spaces: true,
+    takes_focus: false,
+};
+
+/// The card the open window shows. The window may finish loading after the
+/// card is ready (a cached day) or before it (a generated one), so the value is
+/// kept here as well as emitted: the view reads it on mount and the event
+/// covers a window that is already open.
+static CARD: Mutex<Option<BriefCard>> = Mutex::new(None);
+
+/// The card the window should show, for the view's first read.
+#[tauri::command]
+pub fn brief_state() -> Result<Option<BriefCard>, String> {
+    Ok(CARD.lock().map_err(|e| e.to_string())?.clone())
+}
+
+/// The `session.brief` params: the material the card may be built from, in the
+/// shape the sidecar reads (`src/app/interfaces/sidecar/server.py:482-503`).
+pub fn brief_params(material: &BriefMaterial) -> Value {
+    json!({
+        "digest": material.digest,
+        "hits": material
+            .hits
+            .iter()
+            .map(|hit| json!({ "id": hit.id, "snippet": hit.text }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// The card in the sidecar's answer, or the reason there is none.
+///
+/// A skipped answer is an error here, not an empty card: `RFC-0007:140` makes a
+/// brief that cannot run a silent skip, so the open reports the tray reason and
+/// caches nothing. Everything else is shaped by
+/// [`BriefCard::from_material`], which drops a highlight the material cannot
+/// ground (R5) before it counts the cap.
+pub fn card_from_answer(answer: &Value, material: &BriefMaterial) -> Result<BriefCard, String> {
+    if let Some(skip) = answer.get("skipped").and_then(Value::as_str) {
+        return Err(format!("brief skipped: {skip}"));
+    }
+    let text = |key: &str| {
+        answer
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+    };
+    let highlights = answer
+        .get("highlights")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(|row| {
+                    Some(BriefHighlight {
+                        id: row.get("id")?.as_str()?.to_string(),
+                        text: row.get("text")?.as_str()?.to_string(),
+                    })
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    Ok(BriefCard::from_material(
+        material,
+        text("greeting"),
+        text("line"),
+        highlights,
+    ))
+}
+
+/// One click of the tray item (R6): today's card, in the window the design
+/// gives it, from the cache or from the brain.
+///
+/// A cached day is drawn at once, whatever the network is doing (R2). A day
+/// that still has to be generated opens the window on the click — the gesture
+/// has an answer immediately — and the card arrives through `brief:card` when
+/// the brain answers; an open that could not run hides the window again and
+/// puts its reason on the tray item (R3).
+pub fn open(app: &tauri::AppHandle) -> Result<(), String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("data dir: {e}"))?;
+    let store = MemoryStore::open(&dir)?;
+    let cache = BriefCache::at(store.root());
+    let now = crate::capture_store::now_ms();
+    let offset = crate::capture_store::local_utc_offset_secs();
+    let day = local_day_name(now, offset);
+    let offline = crate::settings::load(app).offline;
+
+    if let Some(card) = cache.cached(&day) {
+        show(app, card);
+        return Ok(());
+    }
+    if offline {
+        // Nothing is asked and nothing is written: the day is not spent by a
+        // click that could not have produced anything (`RFC-0009`).
+        note(app, BriefOpen::Skipped(BriefSkip::Offline));
+        return Ok(());
+    }
+
+    let link = app.state::<BrainLink>().inner().clone();
+    show_window(app);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        let open = open_brief(&cache, &day, offline, link.is_online(), || {
+            let material = material_for(&store, now, offset)?;
+            let answer = link.rpc("session.brief", brief_params(&material))?;
+            card_from_answer(&answer, &material)
+        });
+        match open {
+            BriefOpen::Card(card) => show(&handle, card),
+            BriefOpen::Skipped(skip) => {
+                hide(&handle);
+                note(&handle, BriefOpen::Skipped(skip));
+            }
+        }
+    });
+    Ok(())
+}
+
+/// The tray item's words for this open, written where the click came from.
+fn note(app: &tauri::AppHandle, open: BriefOpen) {
+    crate::tray::note_brief(app, open.tray_label());
+}
+
+/// What the card was built from: yesterday's digest and the day's own diary
+/// entries, whose ids are the rows the model may cite.
+///
+/// Yesterday is a *local* day — the day the person counts, not the UTC day —
+/// because the cache is keyed the same way and the card is about their
+/// yesterday. The entries are bounded above as well as below, so a brief asked
+/// for at 08:00 does not describe the morning the person is living through.
+fn material_for(store: &MemoryStore, now_ms: u64, offset_secs: i64) -> Result<BriefMaterial, String> {
+    let yesterday = crate::capture_store::local_day(now_ms.saturating_sub(86_400_000), offset_secs);
+    let since = crate::memory::iso_utc(yesterday.start_ms.max(0) as u64);
+    let until = crate::memory::iso_utc(yesterday.end_ms.max(0) as u64);
+    let hits = store
+        .episodic_since(&since, 24)?
+        .iter()
+        .filter_map(|row| {
+            let created = row.get("created")?.as_str()?;
+            if created >= until.as_str() {
+                return None;
+            }
+            Some(BriefHighlight {
+                id: row.get("id")?.as_str()?.to_string(),
+                text: row.get("body")?.as_str()?.to_string(),
+            })
+        })
+        .collect();
+    Ok(BriefMaterial::new(store.digest(), hits))
+}
+
+/// Shows `card`: the window, raised to the level the design gives it, with the
+/// card handed to the view.
+pub fn show(app: &tauri::AppHandle, card: BriefCard) {
+    if let Ok(mut slot) = CARD.lock() {
+        *slot = Some(card.clone());
+    }
+    if let Some(win) = app.get_webview_window(BRIEF_WINDOW.label) {
+        raise(app, &win);
+        if let Err(e) = app.emit_to(BRIEF_WINDOW.label, "brief:card", &card) {
+            eprintln!("ruoxi: brief card emit failed: {e}");
+        }
+        note(app, BriefOpen::Card(card));
+        return;
+    }
+    show_window(app);
+    if let Err(e) = app.emit_to(BRIEF_WINDOW.label, "brief:card", &card) {
+        // The view's first read of `brief_state` still has the card; the event
+        // is only the second route to the same value.
+        eprintln!("ruoxi: brief card emit failed: {e}");
+    }
+    note(app, BriefOpen::Card(card));
+}
+
+/// Builds the card's window if it is not on screen. The window is built once
+/// and re-used: a second click raises the one card rather than stacking.
+pub fn show_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window(BRIEF_WINDOW.label) {
+        raise(app, &win);
+        return;
+    }
+    let built = tauri::WebviewWindowBuilder::new(
+        app,
+        BRIEF_WINDOW.label,
+        tauri::WebviewUrl::App(BRIEF_WINDOW.url.into()),
+    )
+    .title("Ruoxi — today's brief")
+    .inner_size(BRIEF_WINDOW.width, BRIEF_WINDOW.height)
+    .resizable(false)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(BRIEF_WINDOW.always_on_top)
+    .skip_taskbar(true)
+    .shadow(false)
+    .focused(BRIEF_WINDOW.takes_focus)
+    .accept_first_mouse(true)
+    .visible(true)
+    .build();
+    match built {
+        Ok(win) => {
+            if BRIEF_WINDOW.joins_fullscreen_spaces {
+                raise(app, &win);
+            }
+        }
+        // No window, no card: a card nobody can read is not a brief.
+        Err(e) => eprintln!("ruoxi: brief window failed: {e}"),
+    }
+}
+
+/// Puts the card's window in its designed place: the level one step below the
+/// panel (`panel::window_level`), on every Space including a full-screen app's.
+fn raise(app: &tauri::AppHandle, win: &tauri::WebviewWindow) {
+    crate::panel::raise_above_fullscreen(
+        app,
+        win,
+        BRIEF_WINDOW.label,
+        Some((BRIEF_WINDOW.width, BRIEF_WINDOW.height)),
+    );
+}
+
+/// Takes the card off the screen without answering it. The window is hidden,
+/// not destroyed: the next open re-uses it.
+pub fn hide(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window(BRIEF_WINDOW.label) {
+        let _ = win.hide();
+    }
+    if let Ok(mut slot) = CARD.lock() {
+        *slot = None;
+    }
+}
+
+/// Puts the card away — the window's own control and its `Esc`.
+#[tauri::command]
+pub fn hide_brief(app: tauri::AppHandle) {
+    hide(&app);
 }
 
 #[cfg(test)]
@@ -603,5 +902,163 @@ mod tests {
         });
         assert_eq!(calls, 2, "a cached day sends no request, even offline");
         assert_eq!(again_offline, BriefOpen::Card(card("back online")));
+    }
+
+    /// The `key: value` lines inside `"  <section>:"` — a component's or a
+    /// token scale's own block — bounded by the section's indentation.
+    fn design_block<'a>(design: &'a str, section: &str) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut base: Option<usize> = None;
+        for line in design.lines() {
+            let trimmed = line.trim_start();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let indent = line.len() - trimmed.len();
+            match base {
+                None => {
+                    if trimmed == format!("{section}:") {
+                        base = Some(indent);
+                    }
+                }
+                Some(base) => {
+                    if indent <= base {
+                        break;
+                    }
+                    out.push(trimmed);
+                }
+            }
+        }
+        out
+    }
+
+    /// `key`'s value inside a block, with the quotes DESIGN.md wraps a token in.
+    fn block_value<'a>(block: &[&'a str], key: &str) -> Option<&'a str> {
+        block.iter().find_map(|line| {
+            line.strip_prefix(&format!("{key}:"))
+                .map(|value| value.split('#').next().unwrap_or("").trim().trim_matches('"'))
+        })
+    }
+
+    /// A `Npx` token as its number, so a design value can be compared to the
+    /// number the shell and the UI set.
+    fn px(value: &str) -> f64 {
+        value
+            .trim_matches(|c: char| !c.is_ascii_digit() && c != '.')
+            .parse()
+            .unwrap_or_else(|e| panic!("not a pixel value: {value:?} ({e})"))
+    }
+
+    #[test]
+    fn tray_item_and_window_match_the_design() {
+        // R6 is a claim about the design, so the test reads DESIGN.md instead
+        // of restating it: a token or an ordering that moves in the document
+        // has to move in the card too.
+        let docs = format!("{}/../../docs", env!("CARGO_MANIFEST_DIR"));
+        let design = std::fs::read_to_string(format!("{docs}/DESIGN.md")).expect("DESIGN.md");
+
+        // The tray: the brief is the menu's first line, above the panel's.
+        let head = crate::tray::menu_head();
+        assert_eq!(head[0], (BRIEF_ITEM_ID, TRAY_ITEM));
+        assert_eq!(head[1], ("show_panel", "Show Result Panel"));
+        assert_ne!(BRIEF_ITEM_ID, "show_panel", "its own door, not the panel's");
+        let tray = design_block(&design, "tray-menu");
+        let first_item = tray
+            .iter()
+            .find(|line| line.starts_with("- "))
+            .expect("the tray-menu component lists its items");
+        assert!(
+            first_item.contains("daily brief"),
+            "the brief is the menu's first line: {first_item}"
+        );
+        assert!(
+            first_item.contains("opens brief card"),
+            "the first line opens the card: {first_item}"
+        );
+
+        // The z-order (`DESIGN.md:410`): ptt-pill < daily-brief < panel, and
+        // the shell's levels say the same thing.
+        let hierarchy = design
+            .lines()
+            .find(|line| line.contains("Floating-surface hierarchy"))
+            .expect("DESIGN.md:410's hierarchy");
+        let order = hierarchy
+            .rsplit("**")
+            .next()
+            .expect("the hierarchy list")
+            .trim()
+            .trim_end_matches('.')
+            .split('<')
+            .map(str::trim)
+            .collect::<Vec<_>>();
+        let at = |name: &str| {
+            order
+                .iter()
+                .position(|entry| *entry == name)
+                .unwrap_or_else(|| panic!("{name} missing from {order:?}"))
+        };
+        assert!(at("ptt-pill") < at("daily-brief"));
+        assert!(at("daily-brief") < at("panel"));
+        assert!(at("panel") < at("capture-overlay"));
+        assert!(
+            crate::panel::window_level(BRIEF_WINDOW.label)
+                < crate::panel::window_level(crate::panel::PANEL_LABEL),
+            "the card cannot be painted over the panel it arrived beside"
+        );
+        assert!(
+            crate::panel::window_level(BRIEF_WINDOW.label) > 0,
+            "above ordinary windows, as a floating surface"
+        );
+
+        // The surface (`DESIGN.md:248-255`): the component's own radius token,
+        // which the UI draws from the same step of the scale.
+        let component = design_block(&design, "daily-brief");
+        let rounded = block_value(&component, "rounded").expect("the card's rounded token");
+        assert_eq!(rounded, "{rounded.xl}", "the component names its step");
+        let scale = design_block(&design, "rounded");
+        let radius = px(block_value(&scale, "xl").expect("rounded.xl"));
+        assert_eq!(radius, 18.0);
+
+        let ui = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/src/components/brief/DailyBrief.tsx"
+        ))
+        .expect("the card's view");
+        assert!(
+            ui.contains("rounded-xl"),
+            "the view draws the designed radius: {radius}"
+        );
+        let tailwind = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../ui/tailwind.config.ts"
+        ))
+        .expect("the UI's token scale");
+        assert!(
+            tailwind.contains(&format!("xl: \"{radius}px\"")),
+            "the UI's xl step is the design's xl step"
+        );
+        assert!(
+            component
+                .iter()
+                .any(|line| line.starts_with("shadow:") && line.contains("e3")),
+            "the card carries the panel's elevation"
+        );
+
+        // The size: the panel's width (`{spacing.panel-w}`), tall enough for
+        // the greeting, the line and three highlights.
+        let spacing = design_block(&design, "spacing");
+        assert_eq!(
+            BRIEF_WINDOW.width,
+            px(block_value(&spacing, "panel-w").expect("spacing.panel-w"))
+        );
+        assert!(BRIEF_WINDOW.height >= 180.0 && BRIEF_WINDOW.height <= 320.0);
+
+        // The window itself: one label, the card's view, never the keyboard.
+        assert_eq!(BRIEF_WINDOW.label, BRIEF_LABEL);
+        assert_eq!(BRIEF_WINDOW.url, BRIEF_VIEW);
+        assert!(BRIEF_WINDOW.url.contains("view=brief"));
+        assert!(BRIEF_WINDOW.always_on_top);
+        assert!(BRIEF_WINDOW.joins_fullscreen_spaces);
+        assert!(!BRIEF_WINDOW.takes_focus, "the card never takes the keyboard");
     }
 }
