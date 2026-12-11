@@ -152,9 +152,10 @@ pub fn stored_search_key() -> Option<String> {
 pub fn search_save_key(app: tauri::AppHandle, key: String) -> Result<bool, String> {
     let store = KeychainStore::new()?;
     let set = write_key(&store, &key)?;
-    let mut current = crate::settings::load(&app);
-    current.search_key_set = set;
-    crate::settings::save(&app, &current)?;
+    // The flag is written inside the profile write lock (`settings::update`), so
+    // any other settings write that lands while the key is being stored is
+    // kept, not overwritten by a snapshot read before it (PR #124).
+    crate::settings::update(&app, |current| current.search_key_set = set)?;
     Ok(set)
 }
 
@@ -162,9 +163,7 @@ pub fn search_save_key(app: tauri::AppHandle, key: String) -> Result<bool, Strin
 pub fn search_clear_key(app: tauri::AppHandle) -> Result<bool, String> {
     let store = KeychainStore::new()?;
     delete_key(&store)?;
-    let mut current = crate::settings::load(&app);
-    current.search_key_set = false;
-    crate::settings::save(&app, &current)?;
+    crate::settings::update(&app, |current| current.search_key_set = false)?;
     Ok(false)
 }
 
