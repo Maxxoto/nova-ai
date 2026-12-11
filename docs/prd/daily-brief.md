@@ -12,7 +12,7 @@ depends: []
 # Say the day's brief on the first tray click
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2–R4 implemented; R5–R7 open
+- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2–R7 implemented and green on this branch; ready for review
 - **Refs:** `docs/ruoxi_prd.md:99` (F-12, "Daily brief on tray click — Ambient
   value, zero prompting") · `docs/ruoxi_prd.md:153-158` (J6: "a one-line summary
   when I click the tray … so that I re-orient instantly") · `docs/DESIGN.md:275`
@@ -256,3 +256,9 @@ corrects the comment in the same change.
   `BRIEF_WINDOW`'s 400×248 from `?view=brief`, in the dawn and the night theme
   on one sheet, and writes the image `## Visual` embeds. Evidence:
   `docs/evidence/2026-12-11/daily-brief/R7.md`.
+- 2026-12-11 — R2–R7 are on one branch and every gate is green (`GATE: PASS`,
+  121 pytest and 311 rust tests, each requirement's own test named in its
+  evidence file); the branch was synced onto `stage` and is ready for review. No
+  requirement changed here — the status line still read "R5–R7 open" while they
+  were implemented, and a reviewer reading it first would have looked for work
+  that is already done.
