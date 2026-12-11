@@ -32,17 +32,25 @@ pub const FUSED_ATTENTION_OPS: [&str; 2] = ["MultiHeadAttention", "GroupQueryAtt
 /// the model's own memory.
 const CHUNK: usize = 64 * 1024;
 
-/// Counts the fused attention nodes in an ONNX model, one pattern at a time.
+/// Counts the fused attention nodes in an ONNX model in one streaming read.
 ///
-/// The patterns do not overlap each other (`MultiHeadAttention` and
-/// `GroupQueryAttention` share no prefix), and each is counted in its own pass
-/// so a shorter name can never be counted inside a longer one.
+/// The two patterns are counted together because neither contains the other
+/// (`MultiHeadAttention` and `GroupQueryAttention` share no substring), so one
+/// pass can count both without a shorter name being counted inside a longer one
+/// — halving the bytes read from a 325 MB model (PR #118 review, finding 10).
+///
+/// The census matches the op-type names anywhere in the file, not only in an
+/// `op_type` field, so it over-counts in one direction: an unfused node whose
+/// *name* happens to contain `MultiHeadAttention` (an export shape such as
+/// `.../MultiHeadAttention/MatMul`) reads as fused-capable. That direction is
+/// deliberate and is the same one RFC-0014 §4.3's `strings` census takes: the
+/// count can fail to say the switch is idle, but it never hides a model that
+/// does carry a fused node. Counting only `op_type` fields would buy the other
+/// direction at the price of decoding the graph, which is the load this census
+/// exists to avoid (PR #118 review, finding 4).
 pub fn fused_attention_nodes(model: &Path) -> io::Result<usize> {
-    let mut total = 0;
-    for op in FUSED_ATTENTION_OPS {
-        total += count_occurrences(model, op.as_bytes())?;
-    }
-    Ok(total)
+    let needles: Vec<&[u8]> = FUSED_ATTENTION_OPS.iter().map(|op| op.as_bytes()).collect();
+    count_occurrences(model, &needles)
 }
 
 /// The sentence the load line and the settings row say when the policy has
@@ -54,16 +62,21 @@ pub fn not_used(nodes: usize) -> Option<String> {
     })
 }
 
-/// Counts every occurrence of `needle` in a file, streaming it.
+/// Counts every occurrence of any of `needles` in a file, streaming it once.
 ///
-/// The window is the previous chunk's last `needle.len() - 1` bytes plus the
-/// chunk just read, so a match spanning two reads is still seen. Every match in
-/// the window is counted exactly once: a match starting in the carry cannot be
-/// complete inside it (the carry is one byte shorter than the needle), and a
-/// match that started in the previous window cannot begin in this carry.
-fn count_occurrences(model: &Path, needle: &[u8]) -> io::Result<usize> {
-    debug_assert!(!needle.is_empty());
-    let keep = needle.len() - 1;
+/// The window is the previous chunk's last `longest - 1` bytes plus the chunk
+/// just read, so a match spanning two reads is still seen. A match that lies
+/// entirely inside the carry was already counted in the previous window and is
+/// skipped; every other match is counted exactly once, whichever needle it is
+/// and however long that needle is.
+fn count_occurrences(model: &Path, needles: &[&[u8]]) -> io::Result<usize> {
+    let longest = needles.iter().map(|needle| needle.len()).max().unwrap_or(0);
+    debug_assert!(longest > 0, "the census has nothing to count with");
+    debug_assert!(
+        needles.iter().all(|needle| !needle.is_empty()),
+        "an empty needle matches everywhere"
+    );
+    let keep = longest - 1;
     let mut file = File::open(model)?;
     let mut chunk = vec![0u8; CHUNK];
     let mut carry: Vec<u8> = Vec::new();
@@ -73,13 +86,25 @@ fn count_occurrences(model: &Path, needle: &[u8]) -> io::Result<usize> {
         if read == 0 {
             return Ok(count);
         }
-        let mut window = Vec::with_capacity(carry.len() + read);
+        let carried = carry.len();
+        let mut window = Vec::with_capacity(carried + read);
         window.extend_from_slice(&carry);
         window.extend_from_slice(&chunk[..read]);
-        count += window
-            .windows(needle.len())
-            .filter(|window| *window == needle)
-            .count();
+        let mut at = 0;
+        while at < window.len() {
+            match needles
+                .iter()
+                .find(|needle| window[at..].starts_with(needle))
+            {
+                Some(needle) => {
+                    if at + needle.len() > carried {
+                        count += 1;
+                    }
+                    at += needle.len();
+                }
+                None => at += 1,
+            }
+        }
         let start = window.len().saturating_sub(keep);
         carry.clear();
         carry.extend_from_slice(&window[start..]);
@@ -141,6 +166,39 @@ mod tests {
             fused_attention_nodes(file.path()).unwrap(),
             2,
             "one straddling the first boundary, one at the end"
+        );
+    }
+
+    /// The census now counts both op types in one pass, so the carry is sized
+    /// for the longer name and a match of the shorter one must still be counted
+    /// once — not skipped as "already inside the carry" and not counted twice.
+    #[test]
+    fn a_shorter_node_name_across_two_reads_is_counted_exactly_once() {
+        let mut bytes = vec![b'x'; CHUNK - 4];
+        bytes.extend_from_slice(b"MultiHeadAttention");
+        bytes.extend_from_slice(&vec![b'y'; CHUNK]);
+        bytes.extend_from_slice(b"MultiHeadAttention");
+        bytes.extend_from_slice(&vec![b'z'; CHUNK]);
+        bytes.extend_from_slice(b"GroupQueryAttention");
+        let file = model_with(&bytes);
+        assert_eq!(
+            fused_attention_nodes(file.path()).unwrap(),
+            3,
+            "two short names straddling or ending a read, one long name, each once"
+        );
+    }
+
+    /// The documented direction of the census: it over-counts rather than hides.
+    /// An unfused node whose *name* contains an op type reads as capable, and a
+    /// model that carries a real fused node is never reported as idle.
+    #[test]
+    fn the_census_over_counts_a_name_that_merely_contains_an_op_type() {
+        let file = model_with(b"graph/encoder/MultiHeadAttention/MatMul");
+        assert_eq!(
+            fused_attention_nodes(file.path()).unwrap(),
+            1,
+            "the false-positive direction is deliberate: the count can stay quiet, but it \
+             cannot hide a model that does carry a fused node"
         );
     }
 

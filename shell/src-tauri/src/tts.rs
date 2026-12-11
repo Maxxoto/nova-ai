@@ -21,19 +21,30 @@ pub fn tts_save_rate(app: tauri::AppHandle, rate: f64) -> Result<(), String> {
 /// the engine actually landed on: a `metal` reload that fails speaks on the CPU
 /// and records `cpu`, instead of returning an error with a profile that names a
 /// device the process is not on (PR #108 review, findings 3 and 4).
+///
+/// The profile is read twice and written once: the first read resolves the
+/// request, the second happens after the rebuild and receives only the fields
+/// the move landed on. A rebuild is seconds long, so writing back the copy read
+/// before it would overwrite a voice or a rate saved while it ran (PR #118
+/// review, finding 1).
 #[tauri::command]
 pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<(), String> {
     if !matches!(backend.as_str(), "metal" | "cpu") {
         return Err(format!("unknown backend: {backend}"));
     }
-    let mut current = crate::settings::load(&app);
+    let requested =
+        crate::tts_backend::resolve(&backend, &crate::settings::load(&app).tts.flash_attn);
     let (decision, provider) = match KOKORO.get() {
         Some(engine) => {
-            let requested = crate::tts_backend::resolve(&backend, &current.tts.flash_attn);
             // A session rebuild is a blocking load — 2.7 s for CoreML on the
             // machine `tts_bench` measured — so it runs off the async worker
             // rather than stalling it, the way synthesis already does.
             tauri::async_runtime::spawn_blocking(move || {
+                // The policy is part of the session a rebuild creates, and ONNX
+                // Runtime reads it while it builds one: applying it here is what
+                // keeps a device move from inheriting a value a half-applied
+                // switch left in the environment (PR #118 review, finding 6).
+                crate::tts_backend::apply_flash_policy(requested.flash);
                 crate::tts_backend::settle_after_move(requested, |device| {
                     engine.reload_on_device(device)
                 })
@@ -45,13 +56,11 @@ pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<
         // Nothing is loaded yet, so there is no engine to move: the choice is
         // recorded and the first load reads it, which is the path that already
         // logs the line and already falls back to the CPU.
-        None => (
-            crate::tts_backend::resolve(&backend, &current.tts.flash_attn),
-            String::new(),
-        ),
+        None => (requested, String::new()),
     };
 
-    current.tts.backend = decision.backend.name().to_string();
+    let mut current = crate::settings::load(&app);
+    decision.record(&mut current.tts);
     crate::settings::save(&app, &current)?;
 
     if !provider.is_empty() {
@@ -70,6 +79,13 @@ pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<
 /// built (RFC-0014 §6), so the policy is set first and the engine is then
 /// reloaded on the device it is already on; the file is written afterwards with
 /// what the engine landed on, the rule `tts_save_backend` follows.
+///
+/// A switch that no device accepts is undone before the error comes back: the
+/// profile still records the old policy, so the process has to go back to it
+/// rather than leaving the new one sticky for every later rebuild (PR #118
+/// review, finding 5). The write happens on a profile read *after* the rebuild,
+/// so it cannot overwrite a setting saved while the session was loading
+/// (finding 1).
 #[tauri::command]
 pub async fn tts_save_flash_attn(
     app: tauri::AppHandle,
@@ -78,20 +94,21 @@ pub async fn tts_save_flash_attn(
     if !matches!(flash_attn.as_str(), "on" | "off") {
         return Err(format!("unknown flash attention setting: {flash_attn}"));
     }
-    let mut current = crate::settings::load(&app);
-    let decision = crate::tts_backend::resolve(&current.tts.backend, &flash_attn);
+    let profile = crate::settings::load(&app);
+    let recorded = crate::tts_backend::resolve_flash_attn(&profile.tts.flash_attn);
+    let decision = crate::tts_backend::resolve(&profile.tts.backend, &flash_attn);
     match KOKORO.get() {
         Some(engine) => {
             let (landed, provider) = tauri::async_runtime::spawn_blocking(move || {
-                crate::tts_backend::apply_flash_policy(decision.flash);
-                crate::tts_backend::settle_after_move(decision, |device| {
+                crate::tts_backend::settle_flash_switch(decision, recorded, |device| {
                     engine.reload_on_device(device)
                 })
                 .map(|landed| (landed, engine.backend().provider))
             })
             .await
             .map_err(|e| format!("tts flash attention switch task: {e}"))??;
-            current.tts.flash_attn = landed.flash.name().to_string();
+            let mut current = crate::settings::load(&app);
+            landed.record(&mut current.tts);
             crate::settings::save(&app, &current)?;
             eprintln!("{}", landed.line(&provider));
             if let Ok(mut slot) = LOADED_PROVIDER.lock() {
@@ -99,7 +116,8 @@ pub async fn tts_save_flash_attn(
             }
         }
         None => {
-            current.tts.flash_attn = decision.flash.name().to_string();
+            let mut current = crate::settings::load(&app);
+            decision.record(&mut current.tts);
             crate::settings::save(&app, &current)?;
         }
     }
@@ -228,9 +246,10 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
             let model = model_path.to_str().unwrap_or_default();
             let voices = voices_path.to_str().unwrap_or_default();
             // R4: ONNX Runtime reads this while it builds a session, so it is
-            // set under the engine lock before the first one — and again on
-            // every later load, because it is process-global and a previous
-            // profile may have left the other value behind.
+            // set under the engine lock before this process's first one. Every
+            // later rebuild applies its own policy in the command that triggers
+            // it, because this closure runs once per process (PR #118 review,
+            // finding 9).
             crate::tts_backend::apply_flash_policy(decision.flash);
             let (engine, landed) =
                 match kokoro_micro::TtsEngine::on_device(model, voices, decision.device()).await {
@@ -255,14 +274,24 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
             eprintln!("{}", landed.line(&provider));
             // R4: the switch is only as real as the graph it runs on. The count
             // is the model's, not the setting's, so the line is said once per
-            // load and only when there is no fused node to switch on.
-            match crate::tts_flash::fused_attention_nodes(&model_path) {
-                Ok(nodes) => {
+            // process — here, where the graph is read — and the save commands
+            // say their own line after the rebuild they trigger (PR #118 review,
+            // finding 9). Streaming the graph is a blocking read of the whole
+            // file, so it runs off the async worker like the load beside it
+            // (finding 8).
+            let census_path = model_path.clone();
+            match tauri::async_runtime::spawn_blocking(move || {
+                crate::tts_flash::fused_attention_nodes(&census_path)
+            })
+            .await
+            {
+                Ok(Ok(nodes)) => {
                     if let Some(line) = crate::tts_flash::not_used(nodes) {
                         eprintln!("ruoxi: tts {line}");
                     }
                 }
-                Err(e) => eprintln!("ruoxi: tts model graph: {e}"),
+                Ok(Err(e)) => eprintln!("ruoxi: tts model graph: {e}"),
+                Err(e) => eprintln!("ruoxi: tts model graph: census task failed: {e}"),
             }
             if let Ok(mut slot) = LOADED_PROVIDER.lock() {
                 *slot = Some(provider);

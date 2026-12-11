@@ -149,6 +149,22 @@ impl Decision {
             },
         }
     }
+
+    /// Writes what this decision landed on into the profile it came from, so
+    /// the file names the device and the policy the live session is on rather
+    /// than the ones the settings asked for.
+    ///
+    /// Both fields travel together because a session is built under both at
+    /// once: a `metal` move that falls back to the CPU has to record `cpu` even
+    /// when the command only switched the policy, and a policy the session was
+    /// rebuilt under has to be recorded even when the command only switched the
+    /// device (PR #118 review, findings 1 and 2). Every other field is left as
+    /// the caller read it, so a voice or rate saved while the session was
+    /// rebuilding is not overwritten by an older copy of the profile.
+    pub fn record(self, tts: &mut crate::settings::TtsSettings) {
+        tts.backend = self.backend.name().to_string();
+        tts.flash_attn = self.flash.name().to_string();
+    }
 }
 
 /// Runs a device move and answers the decision the profile should record.
@@ -186,6 +202,29 @@ pub fn settle_after_move(
             }
         }
     }
+}
+
+/// Runs a flash-attention switch: apply the requested policy, move the live
+/// engine, and put the recorded policy back when nothing lands.
+///
+/// `ORT_DISABLE_FLASH_ATTENTION` is process-global and the profile is not, so
+/// an error path that returned after [`apply_flash_policy`] would leave the
+/// process on a policy the file does not name — and every later session
+/// rebuild, including a device move, would inherit a setting nobody chose. The
+/// switch is only half applied when the move fails, so it is undone here
+/// instead of being left for the next load to trip over (PR #118 review,
+/// finding 5).
+pub fn settle_flash_switch(
+    requested: Decision,
+    recorded: FlashAttn,
+    move_to: impl FnMut(Device) -> Result<(), String>,
+) -> Result<Decision, String> {
+    apply_flash_policy(requested.flash);
+    let outcome = settle_after_move(requested, move_to);
+    if outcome.is_err() {
+        apply_flash_policy(recorded);
+    }
+    outcome
 }
 
 /// Resolves the `tts.backend` setting to the device the engine is asked for and
@@ -232,6 +271,13 @@ pub fn resolve_flash_attn(requested: &str) -> FlashAttn {
 ///
 /// Process-global by ONNX Runtime's own design (RFC-0014 §6), which is why this
 /// is called under the engine lock and there is one engine.
+///
+/// `std::env::set_var`/`remove_var` are safe in this crate's edition (2021) and
+/// become `unsafe` in edition 2024, where a concurrent reader of the environment
+/// is a data race the compiler can no longer ignore. There is one writer at a
+/// time — the load path and the two commands that rebuild the session — but the
+/// marker is here so the edition bump is a decision about this function rather
+/// than a surprise in a dependency upgrade (PR #118 review, finding 7).
 pub fn apply_flash_policy(flash: FlashAttn) {
     if flash.disabled() {
         std::env::set_var(ORT_FLASH_ATTENTION_ENV, "1");
@@ -260,6 +306,16 @@ pub fn demotion_line(was: &str, now: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The two tests below mutate the same process-global variable, and Rust
+    /// runs tests in parallel threads inside one process: without this lock one
+    /// test's `on` can erase the other's `off` mid-assertion (PR #118 review,
+    /// finding 7).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     #[test]
     fn the_setting_resolves_to_the_device_it_names() {
@@ -326,6 +382,7 @@ mod tests {
     /// the same variable.
     #[test]
     fn the_policy_is_the_variable_onnxruntime_reads_before_a_session() {
+        let _guard = env_lock();
         apply_flash_policy(FlashAttn::Off);
         assert_eq!(
             std::env::var(ORT_FLASH_ATTENTION_ENV).as_deref(),
@@ -449,6 +506,62 @@ mod tests {
     fn a_move_that_works_saves_the_backend_that_was_asked_for() {
         let landed = settle_after_move(resolve("metal", "on"), |_| Ok(())).expect("metal answered");
         assert_eq!(landed, resolve("metal", "on"));
+    }
+
+    /// R4, from Settings: a switch that moved the engine records what the
+    /// session is actually on — both halves of the decision — and leaves the
+    /// rest of the profile alone. A `metal` profile whose rebuild fell back to
+    /// the CPU must save `cpu`, not keep the `metal` it asked for.
+    #[test]
+    fn what_a_move_landed_on_is_what_the_profile_records() {
+        let mut profile = crate::settings::Settings::default();
+        profile.tts.voice = "af_heart".to_string();
+        profile.tts.rate = 1.25;
+        profile.tts.backend = "metal".to_string();
+        profile.tts.flash_attn = "on".to_string();
+
+        let landed = resolve("metal", "off").landed(Some(
+            "register CoreMLExecutionProvider: no such provider".to_string(),
+        ));
+        landed.record(&mut profile.tts);
+
+        assert_eq!(
+            profile.tts.backend, "cpu",
+            "a rebuild that fell back records the device it is on, even when the command only \
+             switched the policy"
+        );
+        assert_eq!(
+            profile.tts.flash_attn, "off",
+            "the policy the session was built under is recorded, not the one the file asked for"
+        );
+        assert_eq!(
+            profile.tts.voice, "af_heart",
+            "an unrelated field is untouched"
+        );
+        assert_eq!(profile.tts.rate, 1.25, "an unrelated field is untouched");
+    }
+
+    /// R4, the failure path: when no device accepts the rebuild, the process is
+    /// left on the policy the profile still records instead of the one nobody
+    /// managed to apply.
+    #[test]
+    fn a_flash_switch_that_lands_nowhere_puts_the_recorded_policy_back() {
+        let _guard = env_lock();
+        apply_flash_policy(FlashAttn::On);
+
+        let outcome = settle_flash_switch(resolve("cpu", "off"), FlashAttn::On, |_| {
+            Err("cpu session would not build".to_string())
+        });
+
+        assert!(
+            outcome.is_err(),
+            "with no session the switch has not happened"
+        );
+        assert!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).is_err(),
+            "the variable is back to the unset state the profile records, so no later rebuild \
+             inherits a policy nobody chose"
+        );
     }
 
     #[test]
