@@ -141,7 +141,6 @@ Captured from the shipping UI once R1 and R2 land.
   the viewer deletes the frame it shows through it, and a new `capture_delete` removes one
   capture (image, sidecar, index row, cached thumbnails) and sweeps the memory refs that
   cited it.
-- 2026-12-11 — R2 landed: a card opens the stored bytes at fit and steps 1×–8×.
 - 2026-12-11 — R3 landed: ← and → walk the captures of the day the viewer was
   opened on, wrapping at both ends, and Esc closes it over an unmoved Timeline.
 - 2026-12-11 — R2 landed: a card opens the viewer, the frame fits the window, ⌘+ / ⌘− / scroll /
