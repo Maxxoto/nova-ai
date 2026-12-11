@@ -179,11 +179,11 @@ while a generation is alive.
   the stopped phase shall ask the shell to restart the brain. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R2.md
   - Serves: a resting banner whose words are untrue and whose `Restart` button runs nothing.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/resting.spec.ts` → `2 passed`
-- [ ] R3 — When the panel asks for a restart after the budget is spent, the shell shall supervise
+- [x] R3 — When the panel asks for a restart after the budget is spent, the shell shall supervise
   again with a fresh restart budget and announce `ready` once a generation has spawned, without
   the app being relaunched and without spawning a second sidecar while one is alive — a request
   made while a generation is running shall be refused with a reason the caller can read, not
-  queued and not acted on.
+  queued and not acted on. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R3.md
   - Serves: the only recovery being "quit and reopen the app", said in a tooltip.
   - Gate: `cd shell/src-tauri && cargo test --lib supervisor::tests::a_restart_after_giving_up_supervises_again` → `1 passed`
 - [ ] R4 — When an ask is refused because the link is down, the panel shall leave the thinking
@@ -261,3 +261,9 @@ image, with a `### History` line naming the date.
   shell for `brain_restart` — the command R3 registers. The dev-QA harness seeds
   the phase with `?resting=` because a browser has no child process to kill.
   Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R2.md`.
+- 2026-12-11 — R3 ticked: `Revive` holds the restart counter and the click's
+  permit, `supervisor::run` waits on it in the `stopped` phase instead of
+  returning, and `brain_restart` answers `Err("brain is running")` unless the
+  budget is spent — so a revive pays for a fresh budget and a stray click
+  cannot spawn a second sidecar. Evidence:
+  `docs/evidence/2026-12-11/bring-the-brain-back/R3.md`.

@@ -72,12 +72,16 @@ pub fn run() {
     let tray_intents = None;
     let brain = brain::BrainLink::new();
     let supervisor_brain = brain.clone();
+    // RFC-0016: the restart counter and the panel's revive signal, one per
+    // process — the command and the pump must see the same one.
+    let revive = std::sync::Arc::new(supervisor::Revive::new());
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {
             // M0: there is no window to focus; a second launch is a no-op.
         }))
         .manage(brain)
+        .manage(revive.clone())
         .manage(overlay::OverlayState::new());
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(capture_shortcut_plugin(intent_tx));
@@ -111,6 +115,7 @@ pub fn run() {
             brain::session_ask,
             brain::research_start,
             brain::session_abort,
+            supervisor::brain_restart,
             models::stt_catalog,
             models::stt_download,
             models::download_cancel,
@@ -377,8 +382,9 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let brain = supervisor_brain.clone();
+            let revive = revive.clone();
             tauri::async_runtime::spawn(async move {
-                supervisor::run(handle, brain).await;
+                supervisor::run(handle, brain, revive).await;
             });
 
             // Nightly reflection (RFC-0011 D7): distil yesterday's diary into
