@@ -1512,21 +1512,21 @@ export default function SettingsWindow({
           <div className="flex flex-wrap gap-3" role="group" aria-label="Theme">
             <ThemeSwatch
               selected={settings.theme === "dawn"}
-              label="Dawn sky"
+              label="Light Mode"
               caption="Cool paper canvas, dawn-blue accent"
               preview={DAWN_PREVIEW}
               onSelect={() => setField({ theme: "dawn" })}
             />
             <ThemeSwatch
               selected={settings.theme === "night"}
-              label="Night before dawn"
+              label="Dark Mode"
               caption="Deep night-blue, brighter blue accent"
               preview={NIGHT_PREVIEW}
               onSelect={() => setField({ theme: "night" })}
             />
             <ThemeSwatch
               selected={settings.theme === "system"}
-              label="Follow the system"
+              label="Follow System Settings"
               caption="Switches with macOS appearance"
               preview={SYSTEM_PREVIEW}
               onSelect={() => setField({ theme: "system" })}
@@ -1535,13 +1535,6 @@ export default function SettingsWindow({
           <p className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
             Ruoxi follows the system by default.
           </p>
-        </div>
-        <div className="flex flex-col">
-          <Row
-            label="Reduce motion"
-            help="Follows the system setting."
-            side={<Tag>{reducedMotion ? "Reduce" : "System"}</Tag>}
-          />
         </div>
       </Section>
 
