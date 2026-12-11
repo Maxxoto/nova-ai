@@ -129,11 +129,13 @@ carries requirements with gates.
   repository, shall report a non-zero count of fused attention nodes, and shall be
   measured against the current model on both devices before it can become the
   downloaded default. If it fails any of RFC-0014 §4.2's five conditions, it shall
-  not be published.
+  not be published. (blocked: ONNX Runtime's transformer optimiser crashes on the
+  shipped graph and fuses nothing on it, and the Python ONNX/torch toolchain is an
+  owner dependency decision — see `NEEDS-INPUT.md`, 2026-12-11)
   - Serves: a decision nobody can re-check.
   - Gate: `uv run python scripts/optimize-kokoro.py --model "$HOME/Library/Application Support/com.ruoxi.shell/models/kokoro-tiny.onnx" --out /tmp/kokoro-fused.onnx` → `fused attention nodes: <n>` with `n >= 1`; `test -s docs/evidence/2026-12-11/kokoro-one-voice/R5.md` → exit 0
   - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R5.md
-- [ ] R6 — Every decision in this PRD shall be reversible with a settings key and
+- [x] R6 — Every decision in this PRD shall be reversible with a settings key and
   no rebuild: `tts.backend = "cpu"`, `tts.flash_attn = "off"`, and an unknown value
   in either key shall reset to its default on load rather than reach the engine.
   - Serves: a GPU default that cannot be backed out of on a machine where it misbehaves.
@@ -215,3 +217,11 @@ shipping app once R7 lands.
   `stage` as #108, so it was re-applied on a branch re-cut from `stage`
   (`591e5e9`) with the gate and both benchmark arms re-run. The branch now
   carries R4 alone; R5, R6 and R7 remain.
+- 2026-12-11 — R6 landed: `settings::normalize` repairs `tts.flash_attn` the way it
+  already repaired `tts.backend`, so an unreadable policy becomes the default on load
+  and `off` survives as a choice; the enum test now asserts the pair the engine resolves
+  (`metal`+`on` for garbage, `cpu`+`off` for a choice), not only the stored strings.
+  Evidence in R6.md. R5 is marked `(blocked: …)`: ONNX Runtime's transformer optimiser
+  raises `TypeError` in `fuse_simplified_layer_norm` on the shipped graph and fuses no
+  attention node on it, and the Python ONNX/torch toolchain it needs is an owner
+  dependency decision — the question is in `NEEDS-INPUT.md`, 2026-12-11.

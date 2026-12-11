@@ -331,6 +331,14 @@ impl Settings {
         if !matches!(self.tts.backend.as_str(), "metal" | "cpu") {
             self.tts.backend = default_tts_backend();
         }
+        // R6 (kokoro-one-voice): the flash-attention key is the other half of
+        // the rollback §4.5 promises, so it is repaired here for the same
+        // reason `backend` is — the profile keeps a value the engine can read,
+        // and `off` survives as a choice rather than being mistaken for the
+        // default. An unreadable value never reaches the engine.
+        if !matches!(self.tts.flash_attn.as_str(), "on" | "off") {
+            self.tts.flash_attn = default_tts_flash_attn();
+        }
         // R2 (kokoro-one-voice): a profile that still carries a macOS voice
         // name (`Tingting`) would reach Kokoro as `Voice not found` on every
         // read-aloud. There is one voice vocabulary now, so anything that is
@@ -967,6 +975,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 9.0,
                 backend: "gpu".to_string(),
+                flash_attn: "maybe".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -987,6 +996,17 @@ mod tests {
             invalid.tts.backend, "metal",
             "an unreadable device falls back to the RFC's default, never to a third mode"
         );
+        assert_eq!(
+            invalid.tts.flash_attn, "on",
+            "an unreadable flash policy falls back to the RFC's default, so no third policy reaches the engine"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&invalid.tts.backend, &invalid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Metal, flash: crate::tts_backend::FlashAttn::On, .. }
+            ),
+            "normalize leaves the two keys in the state the engine resolves: metal + on"
+        );
 
         let mut valid = Settings {
             answer_length: "normal".to_string(),
@@ -1001,6 +1021,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 1.4,
                 backend: "cpu".to_string(),
+                flash_attn: "off".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -1019,6 +1040,17 @@ mod tests {
         assert_eq!(
             valid.tts.backend, "cpu",
             "the CPU escape hatch survives normalize — it is a choice, not a typo"
+        );
+        assert_eq!(
+            valid.tts.flash_attn, "off",
+            "the flash-attention rollback survives normalize — it is a choice, not a typo"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&valid.tts.backend, &valid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Cpu, flash: crate::tts_backend::FlashAttn::Off, .. }
+            ),
+            "a profile that chose cpu and off resolves to exactly that, with no rebuild"
         );
 
         // A dragged position is a first-class placement: normalize must keep
