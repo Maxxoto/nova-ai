@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import {
   SAMPLE_ROWS,
@@ -17,7 +17,8 @@ import {
 } from "./format";
 import type { CaptureRow, CaptureStats } from "./format";
 import CaptureViewer from "./CaptureViewer";
-import { CARD_BUTTON, DANGER_BUTTON, FOCUS_RING, GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
+import ConfirmDelete from "./ConfirmDelete";
+import { CARD_BUTTON, FOCUS_RING, GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
 
 /* ── wire commands (backend contract; every call is guarded by tauri.ts) ── */
 const LOAD_LIMIT = 1000;
@@ -193,72 +194,6 @@ function EmptyCard({ title, body }: { title: string; body: string }) {
     <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border bg-card px-5 py-10 text-center">
       <p className="font-ui text-[14px] font-semibold leading-[1.4] text-foreground">{title}</p>
       <p className="max-w-[56ch] font-ui text-[13px] leading-[1.45] text-muted-foreground">{body}</p>
-    </div>
-  );
-}
-
-function ConfirmDeleteDialog({
-  count,
-  onCancel,
-  onConfirm,
-}: {
-  count: number;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const [typed, setTyped] = useState("");
-  const inputId = useId();
-  const titleId = useId();
-  const canDelete = typed === "DELETE";
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center p-6">
-      <div aria-hidden="true" className="absolute inset-0 bg-foreground/40" onClick={onCancel} />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="relative w-[440px] max-w-full rounded-lg border border-border bg-card p-6 shadow-e3"
-      >
-        <h3 id={titleId} className="font-ui text-[17px] font-semibold leading-[1.3] text-foreground">
-          {count === 0 ? "Delete all captures?" : `Delete all ${count} capture${count === 1 ? "" : "s"}?`}
-        </h3>
-        <p className="mt-2 font-ui text-[13px] leading-[1.45] text-muted-foreground">
-          This removes every stored capture from this Mac. It cannot be undone, and nothing is recoverable from a
-          server. Type <span className="font-mono font-medium text-foreground">DELETE</span> to confirm.
-        </p>
-        <div className="mt-4 flex flex-col gap-1.5">
-          <label htmlFor={inputId} className="font-ui text-[13px] text-muted-foreground">
-            Confirmation
-          </label>
-          <input
-            id={inputId}
-            value={typed}
-            autoFocus
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="DELETE"
-            onChange={(event) => setTyped(event.target.value)}
-            className={`rounded border border-border bg-card px-3 py-2 font-mono text-[13px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
-          />
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className={GHOST_BUTTON_SM}>
-            Cancel
-          </button>
-          <button type="button" disabled={!canDelete} onClick={onConfirm} className={DANGER_BUTTON}>
-            Delete all
-          </button>
-        </div>
-      </div>
     </div>
   );
 }
@@ -592,15 +527,34 @@ export default function TimelineView({
       </section>
 
       {confirmOpen ? (
-        <ConfirmDeleteDialog
-          count={stats?.count ?? rows.length}
+        <ConfirmDelete
+          title={
+            (stats?.count ?? rows.length) === 0
+              ? "Delete all captures?"
+              : `Delete all ${stats?.count ?? rows.length} capture${(stats?.count ?? rows.length) === 1 ? "" : "s"}?`
+          }
+          body="This removes every stored capture from this Mac. It cannot be undone, and nothing is recoverable from a server."
+          confirmLabel="Delete all"
           onCancel={() => setConfirmOpen(false)}
           onConfirm={handleConfirmDelete}
         />
       ) : null}
 
       {viewing ? (
-        <CaptureViewer row={viewing} day={viewingDay} onShow={setViewing} onClose={() => setViewing(null)} />
+        <CaptureViewer
+          row={viewing}
+          day={viewingDay}
+          onShow={setViewing}
+          onClose={() => setViewing(null)}
+          onDeleted={(row) => {
+            /* The viewer deleted the frame it was showing: drop that card so
+               the list matches the store, and say what happened rather than
+               leave a hole nobody explained. */
+            setViewing(null);
+            setRows((prev) => prev.filter((candidate) => candidate.capture_id !== row.capture_id));
+            setNotice("Capture deleted from this Mac. Nothing left the machine.");
+          }}
+        />
       ) : null}
     </div>
   );

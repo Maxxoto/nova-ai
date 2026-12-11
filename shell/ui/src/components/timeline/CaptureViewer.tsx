@@ -1,7 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { invokeTauriAsync } from "../../tauri";
-import { GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
+import ConfirmDelete from "./ConfirmDelete";
+import { DANGER_BUTTON, GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
 import { formatBytes, formatClock, formatDayLabel, formatDimensions, formatScope, stepWithin } from "./format";
 import type { CaptureRow } from "./format";
 
@@ -52,18 +53,21 @@ export default function CaptureViewer({
   day,
   onShow,
   onClose,
+  onDeleted,
 }: {
   row: CaptureRow;
   day: CaptureRow[];
   onShow: (row: CaptureRow) => void;
   onClose: () => void;
+  onDeleted: (row: CaptureRow) => void;
 }) {
   const titleId = useId();
   const stageRef = useRef<HTMLDivElement | null>(null);
   const wheelRef = useRef(0);
   const [source, setSource] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [revealNote, setRevealNote] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [zoom, setZoom] = useState(ZOOM_MIN);
   const [natural, setNatural] = useState<{ w: number; h: number } | null>(null);
   const [stage, setStage] = useState({ w: 0, h: 0 });
@@ -73,6 +77,8 @@ export default function CaptureViewer({
     let active = true;
     setSource(null);
     setFailure(null);
+    setNote(null);
+    setConfirmOpen(false);
     setNatural(null);
     setZoom(ZOOM_MIN);
     const pending = invokeTauriAsync("capture_original", { captureId: row.capture_id });
@@ -102,6 +108,9 @@ export default function CaptureViewer({
   /* Esc leaves, ← / → walk the day, ⌘+ / ⌘− step the zoom. */
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      /* The confirmation owns the keyboard while it is open: Esc cancels the
+         delete, it does not also dismiss the viewer behind it. */
+      if (confirmOpen) return;
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
@@ -125,7 +134,7 @@ export default function CaptureViewer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [day, onClose, onShow, row.capture_id]);
+  }, [confirmOpen, day, onClose, onShow, row.capture_id]);
 
   /* Wheel and trackpad pinch step the same zoom. A native listener, because
      React's root `wheel` handler is passive and cannot stop the page scroll. */
@@ -165,15 +174,31 @@ export default function CaptureViewer({
   /* Reveal in Finder shows the stored file itself: the same confined path the
      viewer read, so what opens in Finder is what is on screen. */
   const reveal = () => {
-    setRevealNote(null);
+    setNote(null);
     const pending = invokeTauriAsync("capture_reveal", { captureId: row.capture_id });
     if (!pending) {
-      setRevealNote("Reveal in Finder needs the app — this browser view has no file to open.");
+      setNote("Reveal in Finder needs the app — this browser view has no file to open.");
       return;
     }
     pending.then(
-      () => setRevealNote("Shown in Finder."),
-      () => setRevealNote("That capture's file is not on disk right now. Nothing was changed."),
+      () => setNote("Shown in Finder."),
+      () => setNote("That capture's file is not on disk right now. Nothing was changed."),
+    );
+  };
+
+  /* Deleting the frame on screen goes through the same typed word the Timeline
+     asks for, then closes the viewer: a dialog that outlived its capture would
+     be showing pixels that no longer exist. */
+  const confirmDelete = () => {
+    setConfirmOpen(false);
+    const pending = invokeTauriAsync("capture_delete", { captureId: row.capture_id });
+    if (!pending) {
+      setNote("Deleting a capture needs the app — this browser view has no store to change.");
+      return;
+    }
+    pending.then(
+      () => onDeleted(row),
+      () => setNote("Could not delete that capture. Nothing was removed."),
     );
   };
 
@@ -252,15 +277,24 @@ export default function CaptureViewer({
             >
               Reveal in Finder
             </button>
+            <button
+              type="button"
+              onClick={() => setConfirmOpen(true)}
+              aria-label="Delete capture"
+              title="Delete this capture from this Mac"
+              className={DANGER_BUTTON}
+            >
+              Delete
+            </button>
             <button type="button" onClick={onClose} aria-label="Close viewer" className={GHOST_BUTTON_SM}>
               Close
             </button>
           </div>
         </header>
 
-        {revealNote ? (
+        {note ? (
           <p role="status" className="border-b border-border px-4 py-1.5 font-ui text-[11px] leading-[1.4] text-muted-foreground">
-            {revealNote}
+            {note}
           </p>
         ) : null}
 
@@ -290,6 +324,16 @@ export default function CaptureViewer({
           </div>
         </div>
       </div>
+
+      {confirmOpen ? (
+        <ConfirmDelete
+          title="Delete this capture?"
+          body="This removes the stored capture from this Mac — the image, its index row and the memory notes that cited it. It cannot be undone, and nothing is recoverable from a server."
+          confirmLabel="Delete capture"
+          onCancel={() => setConfirmOpen(false)}
+          onConfirm={confirmDelete}
+        />
+      ) : null}
     </div>
   );
 }

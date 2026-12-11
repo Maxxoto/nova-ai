@@ -33,6 +33,12 @@ const ROWS = [
 /** The modifier the PRD spells ⌘, which is Control off macOS. */
 const ZOOM_MODIFIER = process.platform === "darwin" ? "Meta" : "Control";
 
+/** The heading the viewer takes: the row's window title, then its app. */
+function viewerTitle(rows: typeof ROWS, captureId: string): string {
+  const row = rows.find((candidate) => candidate.capture_id === captureId) ?? rows[0];
+  return row.window_title?.trim() || row.app?.trim() || "Capture";
+}
+
 async function openTheViewer(page: Page, rows: typeof ROWS = ROWS, captureId = rows[0].capture_id) {
   await page.addInitScript(
     ({ wireRows, frame }) => {
@@ -42,14 +48,18 @@ async function openTheViewer(page: Page, rows: typeof ROWS = ROWS, captureId = r
           transformCallback?: () => number;
         };
         __INVOKED__?: string[];
+        __INVOKED_CALLS__?: { cmd: string; args?: Record<string, unknown> }[];
       };
       /* Every command the UI sends, so a test can prove an affordance reached
          the shell without mocking the component that draws it. */
       const invoked: string[] = [];
+      const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
       host.__INVOKED__ = invoked;
+      host.__INVOKED_CALLS__ = calls;
       host.__TAURI_INTERNALS__ = {
-        invoke: (cmd) => {
+        invoke: (cmd, args) => {
           invoked.push(cmd);
+          calls.push({ cmd, args });
           if (cmd === "timeline_list") return Promise.resolve(wireRows);
           if (cmd === "capture_original") return Promise.resolve(frame);
           return Promise.resolve(null);
@@ -65,7 +75,10 @@ async function openTheViewer(page: Page, rows: typeof ROWS = ROWS, captureId = r
   await expect(card).toBeVisible();
   await card.click();
 
-  const dialog = page.getByRole("dialog");
+  /* Named, not just `getByRole("dialog")`: the delete confirmation is a second
+     dialog on the same page, and the viewer is the one headed by the capture's
+     window title. */
+  const dialog = page.getByRole("dialog", { name: viewerTitle(rows, captureId) });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("img")).toBeVisible();
   return dialog;
@@ -180,4 +193,41 @@ test("arrow keys move within the day", async ({ page }) => {
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   expect(await page.evaluate(() => window.scrollY)).toBe(scrolledTo);
+});
+
+test("delete from the viewer runs the same confirm", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+
+  /* The viewer offers the destructive action, but it does not perform it:
+     clicking it opens the guard. */
+  await dialog.getByRole("button", { name: "Delete capture" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this capture?" });
+  await expect(confirm).toBeVisible();
+
+  /* The same type-DELETE confirmation as the Timeline: the button refuses a
+     click until the word is typed exactly. */
+  const confirmButton = confirm.getByRole("button", { name: "Delete capture" });
+  await expect(confirmButton).toBeDisabled();
+  await confirm.getByLabel("Confirmation").fill("delete");
+  await expect(confirmButton).toBeDisabled();
+  await confirm.getByLabel("Confirmation").fill("DELETE");
+  await expect(confirmButton).toBeEnabled();
+  await confirmButton.click();
+
+  /* Exactly one capture is asked for — the one on screen, by id — and the
+     viewer closes itself afterwards. */
+  await expect(dialog).toBeHidden();
+  await expect(confirm).toBeHidden();
+  const calls = await page.evaluate(
+    () =>
+      (window as unknown as { __INVOKED_CALLS__?: { cmd: string; args?: { captureId?: string } }[] })
+        .__INVOKED_CALLS__ ?? [],
+  );
+  const deletes = calls.filter((call) => call.cmd === "capture_delete");
+  expect(deletes).toHaveLength(1);
+  expect(deletes[0].args?.captureId).toBe(ROWS[0].capture_id);
+
+  /* The card that was deleted is gone from the Timeline: the list matches the
+     store instead of leaving a hole that opens a missing file. */
+  await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toHaveCount(0);
 });

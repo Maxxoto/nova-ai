@@ -90,8 +90,8 @@ new command for the stored file unchanged, which is the same bytes on disk that
   in Finder for the stored file. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R4.md
   - Serves: a picture with no provenance.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline_row_carries_what_the_viewer_shows` → `1 passed`
-- [ ] R5 — The viewer shall delete the capture it is showing through the same
-  type-DELETE confirmation as the Timeline, and shall close itself afterwards.
+- [x] R5 — The viewer shall delete the capture it is showing through the same
+  type-DELETE confirmation as the Timeline, and shall close itself afterwards. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R5.md
   - Serves: a destructive action reachable from a new surface without the guard
     the old one had.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "delete from the viewer runs the same confirm"` → `1 passed`
@@ -134,6 +134,10 @@ Captured from the shipping UI once R1 and R2 land.
 - 2026-12-10 — R1 landed: `capture_original` serves the stored file byte for
   byte and refuses a record whose path leaves the store.
 - 2026-12-10 — status set to `In progress`: R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72), the rest open.
+- 2026-12-11 — R5 landed: the Timeline's type-DELETE dialog became one shared component,
+  the viewer deletes the frame it shows through it, and a new `capture_delete` removes one
+  capture (image, sidecar, index row, cached thumbnails) and sweeps the memory refs that
+  cited it.
 - 2026-12-11 — R2 landed: a card opens the stored bytes at fit and steps 1×–8×.
 - 2026-12-11 — R3 landed: ← and → walk the captures of the day the viewer was
   opened on, wrapping at both ends, and Esc closes it over an unmoved Timeline.

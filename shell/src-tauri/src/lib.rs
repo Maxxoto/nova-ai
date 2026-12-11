@@ -132,6 +132,7 @@ pub fn run() {
             permissions::open_privacy_pane,
             capture_store::capture_store_stats,
             capture_store::capture_delete_all,
+            capture_store::capture_delete,
             capture_store::capture_set_pinned,
             timeline::show_timeline,
             timeline::timeline_list,
