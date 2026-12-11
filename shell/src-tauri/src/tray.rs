@@ -483,21 +483,27 @@ pub fn install(
             "show_settings" => crate::settings::show(app),
             "open_timeline" => crate::timeline::show(app),
             "pause_captures" => {
-                let mut s = settings::load(app);
-                s.pause_captures = !s.pause_captures;
-                if let Err(e) = settings::save(app, &s) {
-                    eprintln!("ruoxi: failed to persist settings: {e}");
+                match settings::update(app, |s| {
+                    s.pause_captures = !s.pause_captures;
+                    s.clone()
+                }) {
+                    Ok(s) => {
+                        let _ = app.emit("settings:changed", &s);
+                    }
+                    Err(e) => eprintln!("ruoxi: failed to persist settings: {e}"),
                 }
-                let _ = app.emit("settings:changed", &s);
                 refresh_icon(app);
             }
             "offline_mode" => {
-                let mut s = settings::load(app);
-                s.offline = !s.offline;
-                if let Err(e) = settings::save(app, &s) {
-                    eprintln!("ruoxi: failed to persist settings: {e}");
+                match settings::update(app, |s| {
+                    s.offline = !s.offline;
+                    s.clone()
+                }) {
+                    Ok(s) => {
+                        let _ = app.emit("settings:changed", &s);
+                    }
+                    Err(e) => eprintln!("ruoxi: failed to persist settings: {e}"),
                 }
-                let _ = app.emit("settings:changed", &s);
                 refresh_icon(app);
             }
             FORGET_ITEM_ID => {

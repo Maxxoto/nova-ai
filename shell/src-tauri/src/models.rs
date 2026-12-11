@@ -486,9 +486,7 @@ pub fn stt_select(app: tauri::AppHandle, id: String) -> Result<(), String> {
     if catalog_entry(&id).is_none() {
         return Err(format!("unknown model: {id}"));
     }
-    let mut current = settings::load(&app);
-    current.stt.model = id;
-    settings::save(&app, &current)
+    settings::update(&app, |settings| settings.stt.model = id)
 }
 
 #[tauri::command]
@@ -500,20 +498,14 @@ pub fn stt_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
         std::fs::remove_file(&path).map_err(|e| format!("delete model: {e}"))?;
         let _ = std::fs::remove_file(path.with_extension("sha256"));
     }
-    let mut current = settings::load(&app);
-    let mut changed = false;
-    if current.stt.model == id {
-        current.stt.model = String::new();
-        changed = true;
-    }
-    if current.tts.model == id {
-        current.tts.model = String::new();
-        changed = true;
-    }
-    if changed {
-        settings::save(&app, &current)?;
-    }
-    Ok(())
+    settings::update(&app, |settings| {
+        if settings.stt.model == id {
+            settings.stt.model = String::new();
+        }
+        if settings.tts.model == id {
+            settings.tts.model = String::new();
+        }
+    })
 }
 
 #[tauri::command]
@@ -521,9 +513,7 @@ pub fn tts_model_select(app: tauri::AppHandle, id: String) -> Result<(), String>
     if !TTS_CATALOG.iter().any(|m| m.id == id) {
         return Err(format!("unknown tts model: {id}"));
     }
-    let mut current = settings::load(&app);
-    current.tts.model = id;
-    settings::save(&app, &current)
+    settings::update(&app, |settings| settings.tts.model = id)
 }
 
 #[cfg(test)]
