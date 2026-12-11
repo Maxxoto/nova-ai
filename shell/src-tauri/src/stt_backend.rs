@@ -234,14 +234,17 @@ pub const RECORDED_VERDICT_PARAKEET: Verdict = Verdict::CpuFaster;
 ///
 /// Kokoro is a text-to-speech family and never reaches the engine: the voice
 /// path refuses it before a model is loaded (`voice::ensure_family_language_served`).
-/// It takes the CPU verdict so the match is total, and so a file the catalog
-/// cannot classify — which falls back to Whisper, and is therefore not this
-/// arm — is never the only thing keeping the function compiling.
+/// It is `Unmeasured`, not `CpuFaster`: no `stt_backend` measurement was ever
+/// taken on a TTS family, and this file's own rule is that `Unmeasured` is the
+/// honest value for a family nobody measured (review, PR #113 finding 4).
+/// `auto` resolves it to BLAS all the same, so the match stays total and a file
+/// the catalog cannot classify — which falls back to Whisper, and is therefore
+/// not this arm — is never the only thing keeping the function compiling.
 pub fn recorded_verdict(family: ModelFamily) -> Verdict {
     match family {
         ModelFamily::Whisper => RECORDED_VERDICT_WHISPER,
         ModelFamily::Parakeet => RECORDED_VERDICT_PARAKEET,
-        ModelFamily::Kokoro => Verdict::CpuFaster,
+        ModelFamily::Kokoro => Verdict::Unmeasured,
     }
 }
 
@@ -312,7 +315,6 @@ pub fn resolve_for_engine(requested: &str, family: ModelFamily) -> SttBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::ModelFamily;
 
     fn inputs(metal_compiled: bool, verdict: Verdict, low_power: bool) -> BackendInputs {
         BackendInputs {

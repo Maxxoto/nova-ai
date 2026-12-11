@@ -516,6 +516,15 @@ pub fn transcribe_with_backend(
 /// flash request against one says so on the log and transcribes on the path
 /// it always does. The family comes in on the decision, so the loader and the
 /// verdict describe the same engine and the catalog is read once.
+///
+/// **The caller owes this function a `decision` built from
+/// [`family_for_path`] of the same `path`.** `decision.family` is trusted for
+/// the language refusal and for the loader, so a decision taken for a
+/// different family silently runs that family's language check and its loader
+/// against this file (review, PR #113 finding 2). The app's callers reach it
+/// through [`transcribe_with_settings`] → `decision_for_path`, and
+/// `the_settings_path_reads_the_family_from_the_model_it_was_handed` pins that
+/// seam.
 pub fn transcribe_with_flash_attn(
     path: &std::path::Path,
     samples: &[f32],
@@ -1037,6 +1046,68 @@ mod tests {
             !refusal.contains("  "),
             "an empty language list must not be joined into a double space \
              (\"it serves  only\"): {refusal}"
+        );
+    }
+
+    /// The settings path — `transcribe_with_settings` → `decision_for_path` —
+    /// resolves the family from the file a profile asked for, so a Parakeet
+    /// profile can never be served the Whisper verdict (review, PR #113
+    /// finding 1). The refusal is the observation: a Whisper family accepts
+    /// Indonesian and fails later at the load, so a refusal that names Parakeet
+    /// is only possible if the family came from the catalog rather than from a
+    /// literal in the caller.
+    ///
+    /// This pins behaviour that is already correct; it is a regression pin, not
+    /// the red test of a new requirement. Passing `ModelFamily::Whisper` to
+    /// `decide_for_engine_with_flash` inside `decision_for_path` makes it fail
+    /// with an `engine-load-failed` where the refusal is expected.
+    #[test]
+    fn the_settings_path_reads_the_family_from_the_model_it_was_handed() {
+        use crate::models::ModelFamily;
+        use crate::settings::Settings;
+
+        let parakeet = std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin");
+        let whisper = std::path::Path::new("ggml-small-q5_1.bin");
+
+        // The seam itself: the family the settings path takes is the one the
+        // path names, and the decision is the one the entry point takes for
+        // that family — not a decision taken for a fixed family.
+        for (path, family) in [
+            (parakeet, ModelFamily::Parakeet),
+            (whisper, ModelFamily::Whisper),
+        ] {
+            let decision = decision_for_path(path, "auto", "off");
+            assert_eq!(
+                decision.family, family,
+                "the settings path must read {family:?} off {path:?}"
+            );
+            assert_eq!(
+                decision,
+                crate::stt_backend::decide_for_engine_with_flash(
+                    "auto",
+                    "off",
+                    family_for_path(path)
+                ),
+                "the settings path must take the decision for the family its path names"
+            );
+        }
+
+        // And through the entry point a profile reaches: an Indonesian ask
+        // against a Parakeet model is refused by name, before any model is
+        // touched.
+        let stt = crate::settings::SttSettings {
+            language: "id".to_string(),
+            ..Settings::default().stt
+        };
+        let refusal = transcribe_with_settings(parakeet, &[0.0, 0.1, 0.0, -0.1], &stt)
+            .expect_err("parakeet cannot transcribe Indonesian");
+        assert!(
+            refusal.contains("Parakeet") && refusal.contains("cannot transcribe"),
+            "the settings path refused the pair by naming the family its path resolved: {refusal}"
+        );
+        assert!(
+            !refusal.contains("engine-load-failed"),
+            "the pair must be refused before the loader runs: {refusal}"
         );
     }
 
