@@ -102,6 +102,7 @@ pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRe
     }
 }
 
+#[derive(Debug)]
 pub struct Captured {
     pub scope: Scope,
     pub png: Vec<u8>,

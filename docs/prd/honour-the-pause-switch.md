@@ -197,13 +197,13 @@ producers, the worker seam, the note's window rules, and the one spelling of the
   build's tests when a later capture producer is written without it.
   - Serves: a switch no capture path consults.
   - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::no_producer_takes_a_bitmap_without_the_gate` → `1 passed` · evidence: docs/evidence/2026-12-11/honour-the-pause-switch/R1.md
-- [ ] R2 — While the switch is on, each of the shell's capture gestures — the three capture
+- [x] R2 — While the switch is on, each of the shell's capture gestures — the three capture
   hotkeys, the three tray capture items, and a region drag — shall write no capture row, no
   PNG and no index entry, shall send no `panel:capture` event, and shall raise exactly one
   note naming the switch; the same gestures with the switch off shall behave exactly as they
   do today.
   - Serves: a paused app that still records the screen.
-  - Gate: `cd shell/src-tauri && cargo test --lib capture_gate::tests::a_paused_gesture_writes_nothing_and_says_so` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib capture_gate::tests::a_paused_gesture_writes_nothing_and_says_so` → `1 passed` · evidence: docs/evidence/2026-12-11/honour-the-pause-switch/R2.md
 - [ ] R3 — The refusal note shall be one line above every window, in the words the switch
   already uses, and shall take no keyboard focus, join a full-screen app's Space, re-use one
   window rather than stacking a second note, and disappear without a click.
@@ -290,3 +290,9 @@ tray and no child process to refuse.
 - 2026-12-11 — R1 landed: `capture::admit` returns `Admitted`, every producer and
   `overlay::start`/`commit` require it, and the source-level guard fails a new producer that
   does not. A paused gesture now writes nothing; the note it raises is R2's.
+- 2026-12-11 — R2 landed: the capture worker's body is `capture_gate::handle_intent`, whose
+  three seams (take, publish, note) are what the unit test observes over a temporary store. A
+  paused gesture reaches neither the bitmap nor the panel and raises one note in the switch's
+  words, in a new `capture-paused-note` window placed top-centre like the recording pill. The
+  test is proved by mutation: with `admit` not reading the switch it fails with a stored
+  capture. R3's own gate test and R7's screenshot are not part of this run.

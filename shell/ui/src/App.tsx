@@ -14,6 +14,7 @@ import MeetingPrompt from "./components/meeting/MeetingPrompt";
 import type { MeetingPromptOffer } from "./components/meeting/MeetingPrompt";
 import MeetingPill from "./components/meeting/MeetingPill";
 import type { MeetingPillState } from "./components/meeting/MeetingPill";
+import CaptureNote from "./components/meeting/CaptureNote";
 import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
@@ -349,6 +350,11 @@ export default function App() {
   const indicatorNowParam = params.get("meeting_at")
     ? parseDimension(params.get("meeting_at"), Date.now())
     : undefined;
+  /* The refusal note's window loads ?view=capture-note; the words come from
+     the shell that refused the gesture, and from the query only so the design
+     gallery can draw the line without a shell behind it. */
+  const noteView = params.get("view") === "capture-note";
+  const notePreview = noteView ? (params.get("words") ?? "captures are paused") : undefined;
   const overlaySelection = parseOverlaySelection(params.get("sel"));
   const meetingTitle = params.get("meeting");
   const meetingNowParam = params.get("meeting_at");
@@ -404,8 +410,8 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView && !briefView) {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view");
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView && !briefView && !noteView) {
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view", "capture-note-view");
       return;
     }
     if (panelView) root.classList.add("panel-view");
@@ -413,10 +419,11 @@ export default function App() {
     if (promptView) root.classList.add("meeting-prompt-view");
     if (indicatorView) root.classList.add("meeting-indicator-view");
     if (briefView) root.classList.add("brief-view");
+    if (noteView) root.classList.add("capture-note-view");
     return () => {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view");
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view", "capture-note-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView, briefView]);
+  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView, briefView, noteView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
@@ -681,6 +688,10 @@ export default function App() {
 
   if (indicatorView) {
     return <MeetingPill preview={indicatorPreview} now={indicatorNowParam} />;
+  }
+
+  if (noteView) {
+    return <CaptureNote preview={notePreview} />;
   }
 
   if (overlayView) {

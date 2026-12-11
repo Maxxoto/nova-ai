@@ -10,6 +10,8 @@ pub mod ask;
 pub mod brain;
 pub mod brief;
 pub mod capture;
+pub mod capture_gate;
+pub mod capture_note;
 pub mod capture_store;
 pub mod memory;
 pub mod displays;
@@ -141,6 +143,7 @@ pub fn run() {
             permissions::permissions_status,
             permissions::permissions_request,
             permissions::open_privacy_pane,
+            capture_note::capture_note_state,
             capture_store::capture_store_stats,
             capture_store::capture_delete_all,
             capture_store::capture_delete,
@@ -433,73 +436,81 @@ fn capture_worker(
         }
     };
     while let Ok(intent) = intents.recv() {
-        // The policy is read per intent, not once at start: a tighter cap saved
-        // in Settings has to bound the very next capture, and the store only
-        // trims through the policy it holds.
+        // The switch, the settings and the store's policy are read per intent,
+        // not once at start: a capture paused or a cap tightened a second ago
+        // has to bound this gesture, not the next launch.
         let current = settings::load(&handle);
-        store.set_policy(current.retention_policy());
-        // RFC-0017: the switch is read here, at the gesture, and a refusal ends
-        // this intent before any bitmap exists — no row, no PNG, no index entry.
-        let admitted = match capture::admit(&current) {
-            Ok(admitted) => admitted,
-            Err(refusal) => {
-                eprintln!("ruoxi: capture refused — {}", refusal.words());
-                continue;
-            }
-        };
-        let result = match intent {
-            hotkeys::CaptureIntent::Fullscreen => {
-                capture::capture_fullscreen(&admitted, current.fullscreen_display_id)
-            }
-            hotkeys::CaptureIntent::Window => {
-                capture::capture_window(&admitted, std::process::id())
-            }
-            hotkeys::CaptureIntent::Region => match overlay::start(&handle, &admitted) {
-                Ok(()) => continue,
-                Err(e) => {
-                    eprintln!("ruoxi: overlay start failed, using system picker: {e}");
-                    capture::capture_region_interactive(&admitted)
+
+        // RFC-0017 R2: the worker's body is `capture_gate::handle_intent`, and
+        // these are the three doors it may open. A refused gesture reaches
+        // neither the bitmap nor the panel — the note is the only thing it
+        // raises.
+        let take_handle = handle.clone();
+        let take = |admitted: &capture::Admitted, intent: hotkeys::CaptureIntent| {
+            match intent {
+                hotkeys::CaptureIntent::Fullscreen => capture_gate::Taken::from_result(
+                    capture::capture_fullscreen(admitted, current.fullscreen_display_id),
+                ),
+                hotkeys::CaptureIntent::Window => capture_gate::Taken::from_result(
+                    capture::capture_window(admitted, std::process::id()),
+                ),
+                hotkeys::CaptureIntent::Region => {
+                    match overlay::start(&take_handle, admitted) {
+                        Ok(()) => capture_gate::Taken::OverlayOpened,
+                        Err(e) => {
+                            eprintln!("ruoxi: overlay start failed, using system picker: {e}");
+                            capture_gate::Taken::from_result(
+                                capture::capture_region_interactive(admitted),
+                            )
+                        }
+                    }
                 }
-            },
+            }
         };
-        // What the insert's trim removed, if anything: raised as the tray's
-        // last-trim line so a capture that cost the store older images says so.
+        let publish_handle = handle.clone();
+        let publish = |record: &capture_store::CaptureRecord, origin: (f64, f64)| {
+            // Scope the panel to this capture before the raise reads it (the
+            // raise is async; show-before-set raced the placement).
+            ask::set_current_capture(record, origin);
+            panel::show(&publish_handle);
+            emit_capture(&publish_handle, record, origin);
+        };
+        let note_handle = handle.clone();
+        let note = |refusal: capture::CaptureRefusal| {
+            capture_note::show(&note_handle, refusal);
+        };
+        let seams = capture_gate::Seams {
+            take: &take,
+            publish: &publish,
+            note: &note,
+        };
+
+        let outcome = capture_gate::handle_intent(&store, &current, intent, &seams);
         let mut trimmed = capture_store::Trimmed::default();
-        let message = match result {
-            Ok(cap) => {
-                // The capture's screen origin travels beside the record (the
-                // store schema has no x/y): CG top-left points for placement.
-                let origin = (cap.origin_x, cap.origin_y);
-                // A trim runs inside this insert and reports what it took; the
-                // report travels out to the tray's last-trim line below.
-                match store.insert(&capture::to_new_capture(cap)) {
-                    Ok(capture_store::InsertOutcome {
-                        record,
-                        created,
-                        trimmed: removed,
-                    }) => {
-                        trimmed = removed;
-                        // Scope the panel to this capture before the raise reads it
-                        // (the raise is async; show-before-set raced the placement).
-                        ask::set_current_capture(&record, origin);
-                        panel::show(&handle);
-                        emit_capture(&handle, &record, origin);
-                        format!(
-                            "Ruoxi — saved {} ({})",
-                            record.capture_id,
-                            if created { "new" } else { "duplicate" }
-                        )
-                    }
-                    Err(e) => {
-                        eprintln!("ruoxi: capture store error: {e}");
-                        format!("Ruoxi — capture store error: {e}")
-                    }
-                }
+        let message = match outcome {
+            capture_gate::GestureOutcome::Stored {
+                record,
+                created,
+                trimmed: removed,
+                ..
+            } => {
+                trimmed = removed;
+                format!(
+                    "Ruoxi — saved {} ({})",
+                    record.capture_id,
+                    if created { "new" } else { "duplicate" }
+                )
             }
-            Err(capture::CaptureError::Cancelled) => "Ruoxi — capture cancelled".to_string(),
-            Err(e) => {
-                eprintln!("ruoxi: capture failed: {e}");
-                format!("Ruoxi — capture failed: {e}")
+            // The region drag's own window is on screen; its commit owns the
+            // rest of that gesture.
+            capture_gate::GestureOutcome::OverlayOpened => continue,
+            // The note already said why, in the switch's words. The tray line
+            // is left as it was: a paused gesture costs the person nothing.
+            capture_gate::GestureOutcome::Refused(_) => continue,
+            capture_gate::GestureOutcome::Cancelled => "Ruoxi — capture cancelled".to_string(),
+            capture_gate::GestureOutcome::Failed(e) => {
+                eprintln!("ruoxi: {e}");
+                format!("Ruoxi — {e}")
             }
         };
         let app = handle.clone();
