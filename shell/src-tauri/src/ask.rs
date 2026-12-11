@@ -47,6 +47,12 @@ pub struct CurrentCapture {
     /// would be written back into. `None` when the capture path never learned
     /// one (region, fullscreen, the system picker) or the record predates it.
     pub target_pid: Option<u32>,
+    /// `true` when a capture hotkey, the region overlay or the system picker
+    /// put this capture here, so the person chose it and the next unboxed ask
+    /// asks about it. `false` when an unboxed ask took it: that capture answered
+    /// the ask that took it, and the next ask must look at the screen again
+    /// rather than answer about a frame from before the last question.
+    pub held_by_user: bool,
 }
 
 impl CurrentCapture {
@@ -164,11 +170,14 @@ pub fn scope_label(store_scope: &str) -> &str {
 }
 
 /// R1: the capture an unboxed ask takes, from the scope the Settings switch
-/// names. `None` when a capture is already held — that capture is this ask's
-/// context. Pure: the loaded settings are an argument, and no store or screen
-/// is touched, so both mappings are a unit test. `settings::load` normalises
-/// every other string to `window` (`settings.rs`), so the fallback here is the
-/// stored default rather than a third, unscoped branch.
+/// names. `None` when the person already holds a capture — one they took with
+/// a capture hotkey, the region overlay or the picker — because that capture is
+/// this ask's context. A capture an earlier ask took is not "held" here: the
+/// next ask means "look at the screen now", so it takes a fresh one. Pure: the
+/// loaded settings are an argument, and no store or screen is touched, so both
+/// mappings are a unit test. `settings::load` normalises every other string to
+/// `window` (`settings.rs`), so the fallback here is the stored default rather
+/// than a third, unscoped branch.
 pub fn unboxed_capture(
     settings: &crate::settings::Settings,
     held: bool,
@@ -200,11 +209,16 @@ pub fn take_unboxed_capture(
     ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
     store: &crate::capture_store::CaptureStore,
 ) -> Option<CaptureRecord> {
-    let scope = unboxed_capture(settings, current_capture().is_some())?;
+    let held = current_capture().is_some_and(|capture| capture.held_by_user);
+    let scope = unboxed_capture(settings, held)?;
     let captured = match source(scope) {
         Ok(captured) => captured,
         Err(e) => {
             eprintln!("ruoxi: unboxed ask capture refused ({e}); asking unscoped");
+            // A capture an earlier ask took is older than this question; it
+            // must not scope an ask whose fresh grab was refused, or the answer
+            // describes the frame from before the last question.
+            drop_stale_capture();
             return None;
         }
     };
@@ -216,13 +230,23 @@ pub fn take_unboxed_capture(
     store.set_policy(settings.retention_policy());
     match store.insert(&crate::capture::to_new_capture(captured)) {
         Ok(outcome) => {
-            set_current_capture(&outcome.record, origin);
+            set_capture(&outcome.record, origin, false);
             Some(outcome.record)
         }
         Err(e) => {
             eprintln!("ruoxi: unboxed ask capture store error: {e}");
+            drop_stale_capture();
             None
         }
+    }
+}
+
+/// Drops the capture a failed retake leaves behind, but never one the person
+/// chose: a hotkey capture needs no store to be named, so a store problem must
+/// not cost the ask its context.
+fn drop_stale_capture() {
+    if current_capture().is_some_and(|capture| !capture.held_by_user) {
+        clear_current_capture();
     }
 }
 
@@ -292,7 +316,13 @@ fn unboxed_ask(
 ) -> UnboxedAsk {
     let capture = match store {
         Some(store) => take_unboxed_capture(settings, source, store),
-        None => None,
+        None => {
+            // No store cannot retake, so an ask-taken capture from an earlier
+            // question must not be shipped again; a capture the person chose
+            // still scopes this ask even without a store.
+            drop_stale_capture();
+            None
+        }
     };
     UnboxedAsk {
         params: with_answer_length(ask_params(transcript), &settings.answer_length),
@@ -321,11 +351,18 @@ fn capture_slot() -> std::sync::MutexGuard<'static, Option<CurrentCapture>> {
     CURRENT_CAPTURE.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Remembers `record` as the capture the panel is asking about. `origin` is
+/// Remembers a capture the person chose — a capture hotkey, the region overlay
+/// or the system picker — as the capture the panel is asking about. `origin` is
 /// the capture's top-left in CG global top-left logical points (see
 /// [`CurrentCapture`]); paths that cannot produce one pass `(0.0, 0.0)` and
 /// the panel's centred fallback covers it.
 pub fn set_current_capture(record: &CaptureRecord, origin: (f64, f64)) {
+    set_capture(record, origin, true);
+}
+
+/// The one writer of [`CURRENT_CAPTURE`]. `held_by_user` says whether the
+/// person chose this capture (see [`CurrentCapture::held_by_user`]).
+fn set_capture(record: &CaptureRecord, origin: (f64, f64), held_by_user: bool) {
     *capture_slot() = Some(CurrentCapture {
         id: record.capture_id.clone(),
         scope: scope_label(&record.scope).to_string(),
@@ -336,6 +373,7 @@ pub fn set_current_capture(record: &CaptureRecord, origin: (f64, f64)) {
         scale: record.scale,
         display_id: record.display_id.clone(),
         target_pid: record.target_pid,
+        held_by_user,
     });
 }
 
@@ -807,6 +845,97 @@ mod tests {
             asked.params["capture_ids"],
             json!([record.capture_id.clone()]),
             "session.ask names exactly the capture this ask took"
+        );
+
+        clear_current_capture();
+    }
+
+    /// The reported bug: the first push-to-talk ask took a capture, and every
+    /// later ask reused it — a second press answered about the frame from before
+    /// the last question. An ask-taken capture scopes the ask that took it; the
+    /// next ask takes the screen again, while a capture the person chose with a
+    /// hotkey stays as that ask's context (R4).
+    #[test]
+    fn the_next_ask_recaptures_the_screen() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "window".to_string();
+        let calls = std::cell::Cell::new(0u8);
+        let source = |scope: crate::capture_store::Scope| {
+            let n = calls.get() + 1;
+            calls.set(n);
+            Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x40 + n))
+        };
+
+        let first = voiced_ask(&settings, "what is this?", &source, Some(&store));
+        let first_record = first.capture.expect("the first ask takes a capture");
+
+        let second = voiced_ask(&settings, "and now?", &source, Some(&store));
+        let second_record = second
+            .capture
+            .expect("the next ask looks at the screen again");
+        assert_eq!(calls.get(), 2, "each ask takes its own capture");
+        assert_ne!(
+            first_record.capture_id, second_record.capture_id,
+            "the second ask is not scoped to the first frame"
+        );
+        assert_eq!(
+            second.params["capture_ids"],
+            json!([second_record.capture_id.clone()])
+        );
+
+        // A capture the person chose is still the context: the switch does not
+        // replace what a hotkey just took.
+        set_current_capture(&second_record, (0.0, 0.0));
+        let chosen = voiced_ask(&settings, "what about this?", &source, Some(&store));
+        assert_eq!(calls.get(), 2, "a chosen capture is asked about, not retaken");
+        assert!(chosen.capture.is_none());
+        assert_eq!(
+            chosen.params["capture_ids"],
+            json!([second_record.capture_id.clone()])
+        );
+
+        clear_current_capture();
+    }
+
+    /// A retake that is refused must not ship the frame it was replacing: the
+    /// person asked about the screen now, and a stale id would answer about a
+    /// screen the question was not about. R5's unscoped ask is the outcome.
+    #[test]
+    fn a_refused_retake_asks_unscoped() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "window".to_string();
+        let takes = std::cell::Cell::new(false);
+        let source = |scope: crate::capture_store::Scope| {
+            if takes.replace(true) {
+                return Err(crate::capture::CaptureError::NoTarget);
+            }
+            Ok(captured_with(scope, 0x60))
+        };
+
+        let first = voiced_ask(&settings, "what is this?", &source, Some(&store));
+        assert!(first.capture.is_some(), "the first ask takes a capture");
+        assert!(current_capture().is_some());
+
+        let second = voiced_ask(&settings, "and now?", &source, Some(&store));
+        assert!(second.capture.is_none(), "the refused retake takes nothing");
+        assert_eq!(
+            second.params["capture_ids"],
+            json!([]),
+            "the old frame does not scope the new question"
+        );
+        assert!(
+            current_capture().is_none(),
+            "nothing stale is left for the ask after this one"
         );
 
         clear_current_capture();
