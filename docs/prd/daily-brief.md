@@ -12,7 +12,7 @@ depends: []
 # Say the day's brief on the first tray click
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2 implemented; R3–R7 open
+- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2 and R3 implemented; R4–R7 open
 - **Refs:** `docs/ruoxi_prd.md:99` (F-12, "Daily brief on tray click — Ambient
   value, zero prompting") · `docs/ruoxi_prd.md:153-158` (J6: "a one-line summary
   when I click the tray … so that I re-orient instantly") · `docs/DESIGN.md:275`
@@ -125,13 +125,14 @@ key and the egress decision stay where every other call keeps them.
   - Gate: `cd shell/src-tauri && cargo test --lib cache_is_per_local_day` → `1 passed`
   - Evidence: `docs/evidence/2026-12-11/daily-brief/R2.md`
 
-- [ ] R3 — While offline mode is on, or the brain is not online, opening the
+- [x] R3 — While offline mode is on, or the brain is not online, opening the
       brief shall neither request a card nor cache the day: the tray item shall
       read its reason, and the first open once online shall still generate.
   - Serves: `RFC-0007:140`'s "failure = silent skip (tray stays useful)" and
     RFC-0009's offline promise — a day is not spent by an attempt that could not
     have run.
   - Gate: `cd shell/src-tauri && cargo test --lib offline_open_does_not_spend_the_day` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-11/daily-brief/R3.md`
 
 - [ ] R4 — When the shell sends `session.brief`, the sidecar shall answer
       `{greeting, line, highlights}` built from the digest and the hits it was
@@ -221,3 +222,7 @@ corrects the comment in the same change.
   day is not spent. The cache is not wired to a tray click yet — R6 adds the
   item and R4 the sidecar method. Evidence:
   `docs/evidence/2026-12-11/daily-brief/R2.md`.
+- 2026-12-11 — R3 implemented: `brief::open_brief` serves a cached card at any
+  network state and refuses to generate while offline mode is on or the brain
+  is not online, writing nothing; `BriefSkip`/`BriefOpen::tray_label` give the
+  tray item its reason. Evidence: `docs/evidence/2026-12-11/daily-brief/R3.md`.

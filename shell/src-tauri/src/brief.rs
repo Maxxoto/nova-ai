@@ -157,6 +157,92 @@ where
     Ok(card)
 }
 
+/// The first tray item's title, before any reason qualifies it.
+const TRAY_ITEM: &str = "Daily brief";
+
+/// Why an open produced no card, in the words the tray item shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BriefSkip {
+    /// Offline mode is on: the product promised zero network (`RFC-0009`).
+    Offline,
+    /// Offline mode is off, but the brain is not online — the supervisor is
+    /// still starting it, or a request failed at the moment of the open.
+    BrainOffline,
+}
+
+impl BriefSkip {
+    /// The reason as the tray item reads it.
+    pub fn reason(self) -> &'static str {
+        match self {
+            BriefSkip::Offline => "offline",
+            BriefSkip::BrainOffline => "brain offline",
+        }
+    }
+}
+
+/// What one open of the brief produced: a card to show, or the reason there
+/// is none right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BriefOpen {
+    Card(BriefCard),
+    Skipped(BriefSkip),
+}
+
+impl BriefOpen {
+    /// The first tray item's text for this open. A skipped open says why
+    /// instead of pretending the item is a working door: the tray stays useful
+    /// (`RFC-0007:140`), and a person can tell an unavailable brief from an
+    /// empty one without clicking.
+    pub fn tray_label(&self) -> String {
+        match self {
+            BriefOpen::Card(_) => TRAY_ITEM.to_string(),
+            BriefOpen::Skipped(skip) => format!("{TRAY_ITEM} — {}", skip.reason()),
+        }
+    }
+}
+
+/// Opens the brief for `day`, generating only when it can and only when the
+/// day has not already paid for a card.
+///
+/// A card already cached for today is served whatever the network is doing:
+/// reading it costs nothing and the day is already paid for. Only generation
+/// is gated — offline mode means zero network (`RFC-0009`), and a brain that
+/// is not online cannot answer — so an open that cannot generate returns the
+/// reason and writes nothing. The day is left unspent for the first open that
+/// can, which is the whole point: an attempt that could not have run must not
+/// cost the one model call the day is allowed (`RFC-0006:143-145`).
+///
+/// `generate` is the `session.brief` request. A request that fails at the
+/// moment of the call is reported the same way as a brain that is not online:
+/// no card, nothing cached, the reason on the tray item.
+pub fn open_brief<F>(
+    cache: &BriefCache,
+    day: &str,
+    offline: bool,
+    brain_online: bool,
+    generate: F,
+) -> BriefOpen
+where
+    F: FnOnce() -> Result<BriefCard, String>,
+{
+    if let Some(card) = cache.cached(day) {
+        return BriefOpen::Card(card);
+    }
+    if offline {
+        return BriefOpen::Skipped(BriefSkip::Offline);
+    }
+    if !brain_online {
+        return BriefOpen::Skipped(BriefSkip::BrainOffline);
+    }
+    match card_for_day(cache, day, generate) {
+        Ok(card) => BriefOpen::Card(card),
+        Err(error) => {
+            eprintln!("ruoxi: brief skipped: {error}");
+            BriefOpen::Skipped(BriefSkip::BrainOffline)
+        }
+    }
+}
+
 /// The local calendar day one instant falls in, as `YYYY-MM-DD`.
 ///
 /// The offset is an argument for the same reason `capture_store::local_day`
@@ -184,7 +270,7 @@ mod tests {
     /// Opens the brief at `ts_ms`: the day comes from the local clock, and
     /// `generate` is the only place a card is made, so `calls` counts the
     /// `session.brief` requests the open would have sent.
-    fn open(
+    fn open_at(
         cache: &BriefCache,
         ts_ms: u64,
         offset_secs: i64,
@@ -271,7 +357,7 @@ mod tests {
         let mut calls = 0usize;
 
         // First open of 2026-12-11 local (23:30 in Jakarta).
-        let first = open(&cache, 1_797_006_600_000, OFFSET, &mut calls).expect("first open");
+        let first = open_at(&cache, 1_797_006_600_000, OFFSET, &mut calls).expect("first open");
         assert_eq!(calls, 1, "the first open of a day generates");
         assert_eq!(first.line, "day 1");
         assert!(
@@ -280,24 +366,24 @@ mod tests {
         );
 
         // Second open, fifteen minutes later on the same local day.
-        let again = open(&cache, 1_797_007_500_000, OFFSET, &mut calls).expect("second open");
+        let again = open_at(&cache, 1_797_007_500_000, OFFSET, &mut calls).expect("second open");
         assert_eq!(calls, 1, "a second open of the same day sends no request");
         assert_eq!(again, first, "the cached card is the one the user saw");
 
         // 00:15 local on 2026-12-12 — a new local day inside the same UTC day.
-        let new_day = open(&cache, 1_797_009_300_000, OFFSET, &mut calls).expect("new day");
+        let new_day = open_at(&cache, 1_797_009_300_000, OFFSET, &mut calls).expect("new day");
         assert_eq!(calls, 2, "the first open of a new local day generates again");
         assert_eq!(new_day.line, "day 2");
 
         // 07:30 local on 2026-12-12 — the UTC day has rolled over, the local
         // one has not, so this is still the cached card.
         let after_utc_midnight =
-            open(&cache, 1_797_035_400_000, OFFSET, &mut calls).expect("same local day");
+            open_at(&cache, 1_797_035_400_000, OFFSET, &mut calls).expect("same local day");
         assert_eq!(calls, 2, "a UTC day change does not spend a new card");
         assert_eq!(after_utc_midnight, new_day);
 
         // 00:15 local on 2026-12-13 — the local day rolls into a third card.
-        let third = open(&cache, 1_797_095_700_000, OFFSET, &mut calls).expect("third day");
+        let third = open_at(&cache, 1_797_095_700_000, OFFSET, &mut calls).expect("third day");
         assert_eq!(calls, 3);
         assert_eq!(third.line, "day 3");
 
@@ -309,7 +395,7 @@ mod tests {
             Err("brain offline".to_string())
         );
         assert_eq!(cache.cached(&failed_day), None, "a failed open stores nothing");
-        let recovered = open(&cache, 1_796_904_000_000, OFFSET, &mut calls).expect("retry");
+        let recovered = open_at(&cache, 1_796_904_000_000, OFFSET, &mut calls).expect("retry");
         assert_eq!(calls, 4, "the next open on the same day tries again");
         assert_eq!(recovered.line, "day 4");
 
@@ -318,5 +404,73 @@ mod tests {
         std::fs::write(dir.path().join("brief/2026-12-09.json"), "not a card")
             .expect("corrupt cache");
         assert_eq!(cache.cached("2026-12-09"), None);
+    }
+
+    #[test]
+    fn offline_open_does_not_spend_the_day() {
+        const OFFSET: i64 = 25_200;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cache = BriefCache::at(dir.path());
+        // 23:30 in Jakarta on 2026-12-11.
+        let day = local_day_name(1_797_006_600_000, OFFSET);
+        let mut calls = 0usize;
+
+        // Offline mode: no request, no cache file, and the item says why.
+        let offline = open_brief(&cache, &day, true, true, || {
+            calls += 1;
+            Ok(card("offline"))
+        });
+        assert_eq!(calls, 0, "offline mode sends no request");
+        assert_eq!(offline, BriefOpen::Skipped(BriefSkip::Offline));
+        assert_eq!(offline.tray_label(), "Daily brief — offline");
+        assert_eq!(
+            cache.cached(&day),
+            None,
+            "an offline open does not spend the day"
+        );
+        assert!(
+            !dir.path().join("brief").exists(),
+            "offline mode writes nothing"
+        );
+
+        // The brain is not online: the same answer, in its own words.
+        let resting = open_brief(&cache, &day, false, false, || {
+            calls += 1;
+            Ok(card("resting"))
+        });
+        assert_eq!(calls, 0, "a brain that is not online is not asked");
+        assert_eq!(resting, BriefOpen::Skipped(BriefSkip::BrainOffline));
+        assert_eq!(resting.tray_label(), "Daily brief — brain offline");
+        assert_eq!(cache.cached(&day), None);
+
+        // A request that fails at the moment of the call is the same answer:
+        // no card, nothing cached, the day still available.
+        let failed = open_brief(&cache, &day, false, true, || {
+            calls += 1;
+            Err("request timed out".to_string())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(failed, BriefOpen::Skipped(BriefSkip::BrainOffline));
+        assert_eq!(cache.cached(&day), None);
+
+        // The first open once online still generates, and pays for the day.
+        let online = open_brief(&cache, &day, false, true, || {
+            calls += 1;
+            Ok(card("back online"))
+        });
+        assert_eq!(calls, 2);
+        assert_eq!(online, BriefOpen::Card(card("back online")));
+        assert_eq!(online.tray_label(), "Daily brief");
+        assert!(cache.cached(&day).is_some(), "the online open caches the day");
+
+        // That card is still the day's card when the network goes away: a
+        // cache read needs nothing online, and a second request is the one R2
+        // removed.
+        let again_offline = open_brief(&cache, &day, true, false, || {
+            calls += 1;
+            Ok(card("unreachable"))
+        });
+        assert_eq!(calls, 2, "a cached day sends no request, even offline");
+        assert_eq!(again_offline, BriefOpen::Card(card("back online")));
     }
 }
