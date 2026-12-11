@@ -9,9 +9,7 @@ pub fn tts_save_rate(app: tauri::AppHandle, rate: f64) -> Result<(), String> {
     if !rate.is_finite() || !(0.5..=2.0).contains(&rate) {
         return Err(format!("speaking rate out of range: {rate}"));
     }
-    let mut current = crate::settings::load(&app);
-    current.tts.rate = rate;
-    crate::settings::save(&app, &current)
+    crate::settings::update(&app, |settings| settings.tts.rate = rate)
 }
 
 /// Writes `tts.backend` and moves the already-loaded engine to it, so the
@@ -22,11 +20,12 @@ pub fn tts_save_rate(app: tauri::AppHandle, rate: f64) -> Result<(), String> {
 /// and records `cpu`, instead of returning an error with a profile that names a
 /// device the process is not on (PR #108 review, findings 3 and 4).
 ///
-/// The profile is read twice and written once: the first read resolves the
-/// request, the second happens after the rebuild and receives only the fields
-/// the move landed on. A rebuild is seconds long, so writing back the copy read
-/// before it would overwrite a voice or a rate saved while it ran (PR #118
-/// review, finding 1).
+/// The profile is read once to resolve the request, and the write is an
+/// [`crate::settings::update`] that re-reads it under the profile write lock
+/// and records only the fields the move landed on. A rebuild is seconds long,
+/// so writing back the copy read before it would overwrite a voice or a rate
+/// saved while it ran, and a read taken before another write landed would do
+/// the same (PR #118 review, finding 1; PR #120 review, finding 3).
 ///
 /// The whole body runs under [`crate::tts_backend::rebuild_gate`], so a switch
 /// sent while this one is loading waits instead of building a session
@@ -64,9 +63,7 @@ pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<
         None => (requested, String::new()),
     };
 
-    let mut current = crate::settings::load(&app);
-    decision.record(&mut current.tts);
-    crate::settings::save(&app, &current)?;
+    crate::settings::update(&app, |settings| decision.record(&mut settings.tts))?;
 
     if !provider.is_empty() {
         eprintln!("{}", decision.line(&provider));
@@ -117,18 +114,14 @@ pub async fn tts_save_flash_attn(
             })
             .await
             .map_err(|e| format!("tts flash attention switch task: {e}"))??;
-            let mut current = crate::settings::load(&app);
-            landed.record(&mut current.tts);
-            crate::settings::save(&app, &current)?;
+            crate::settings::update(&app, |settings| landed.record(&mut settings.tts))?;
             eprintln!("{}", landed.line(&provider));
             if let Ok(mut slot) = LOADED_PROVIDER.lock() {
                 *slot = Some(provider);
             }
         }
         None => {
-            let mut current = crate::settings::load(&app);
-            decision.record(&mut current.tts);
-            crate::settings::save(&app, &current)?;
+            crate::settings::update(&app, |settings| decision.record(&mut settings.tts))?;
         }
     }
     Ok(())
@@ -136,9 +129,7 @@ pub async fn tts_save_flash_attn(
 
 #[tauri::command]
 pub fn tts_save_voice(app: tauri::AppHandle, voice: String) -> Result<(), String> {
-    let mut current = crate::settings::load(&app);
-    current.tts.voice = voice;
-    crate::settings::save(&app, &current)
+    crate::settings::update(&app, |settings| settings.tts.voice = voice)
 }
 
 /// Writes `tts.language` and resets the voice to that language's default
@@ -147,10 +138,10 @@ pub fn tts_save_voice(app: tauri::AppHandle, voice: String) -> Result<(), String
 #[tauri::command]
 pub fn tts_save_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
     let language = crate::tts_voice::TtsLanguage::from_setting(&language);
-    let mut current = crate::settings::load(&app);
-    current.tts.language = language.name().to_string();
-    current.tts.voice = crate::tts_voice::default_voice(language).to_string();
-    crate::settings::save(&app, &current)
+    crate::settings::update(&app, |settings| {
+        settings.tts.language = language.name().to_string();
+        settings.tts.voice = crate::tts_voice::default_voice(language).to_string();
+    })
 }
 
 /// Whether `text` carries a CJK character — Han, Hiragana, Katakana, Hangul or

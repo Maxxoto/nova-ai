@@ -103,16 +103,18 @@ pub fn llm_save_config(
     {
         keychain_entry()?.set_password(key).map_err(|e| format!("keychain write failed: {e}"))?;
     }
-    let mut current = crate::settings::load(&app);
-    let had_key = current.llm.api_key_set || api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).is_some();
-    current.llm = LlmSettings {
-        base_url: base_url.trim().to_string(),
-        model: model.trim().to_string(),
-        vision_model: vision_model.trim().to_string(),
-        api_key_set: had_key,
-    };
-    crate::settings::save(&app, &current)?;
-    Ok(current.llm)
+    let saved = crate::settings::update(&app, |settings| {
+        let had_key = settings.llm.api_key_set
+            || api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).is_some();
+        settings.llm = LlmSettings {
+            base_url: base_url.trim().to_string(),
+            model: model.trim().to_string(),
+            vision_model: vision_model.trim().to_string(),
+            api_key_set: had_key,
+        };
+        settings.llm.clone()
+    })?;
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -124,10 +126,11 @@ pub fn llm_clear_api_key(app: tauri::AppHandle) -> Result<LlmSettings, String> {
             other => Err(other),
         })
         .map_err(|e| format!("keychain delete failed: {e}"))?;
-    let mut current = crate::settings::load(&app);
-    current.llm.api_key_set = false;
-    crate::settings::save(&app, &current)?;
-    Ok(current.llm)
+    let cleared = crate::settings::update(&app, |settings| {
+        settings.llm.api_key_set = false;
+        settings.llm.clone()
+    })?;
+    Ok(cleared)
 }
 
 /// Round-trips `config.test` through the brain, which performs a 1-token

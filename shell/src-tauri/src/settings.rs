@@ -488,24 +488,76 @@ fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn load(app: &tauri::AppHandle) -> Settings {
-    let mut settings = match settings_path(app) {
-        Ok(path) => match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => Settings::default(),
-        },
+    match settings_path(app) {
+        Ok(path) => read_path(&path),
+        Err(_) => Settings::default(),
+    }
+}
+
+/// The profile as the file holds it, normalized — the read half of the seam a
+/// test drives, so the write rule below is proved without a live app handle.
+fn read_path(path: &Path) -> Settings {
+    let mut settings = match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         Err(_) => Settings::default(),
     };
     settings.normalize();
     settings
 }
 
-pub fn save(app: &tauri::AppHandle, settings: &Settings) -> Result<(), String> {
+/// One write lock for the whole profile (PR #120 review, finding 3).
+///
+/// Every writer used to read the profile, change one field and write the whole
+/// struct back, so a value another writer saved between the read and the write
+/// was overwritten with the pre-change copy: a voice saved while a device
+/// rebuild ran could put the old `backend` and `flash_attn` back. `save` takes
+/// this lock so two writes cannot interleave, and [`update`] takes it across
+/// its read as well, so a writer's snapshot cannot predate a write that has
+/// already landed. Writers that hold a value across an `await` keep doing that
+/// outside the lock and call [`update`] once they know what to write.
+static PROFILE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    // A poisoned lock still owns a usable profile file; recover instead of
+    // panicking in the middle of a save.
+    PROFILE_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads the profile, applies `change` to it and writes it back under the one
+/// write lock, so a writer never saves a snapshot it read before another
+/// writer's write landed (PR #120 review, finding 3). `change` returns whatever
+/// the caller needs — usually a field of the settings it just saved — and runs
+/// while the lock is held, so it must not await or call back into `update`.
+///
+/// There is deliberately no whole-struct `save` any more: a caller holding a
+/// `Settings` it read earlier is exactly the lost update this lock exists to
+/// stop, so a writer has to say which fields it owns.
+pub fn update<T>(
+    app: &tauri::AppHandle,
+    change: impl FnOnce(&mut Settings) -> T,
+) -> Result<T, String> {
     let path = settings_path(app)?;
+    update_path(&path, change)
+}
+
+fn update_path<T>(
+    path: &Path,
+    change: impl FnOnce(&mut Settings) -> T,
+) -> Result<T, String> {
+    let _writing = write_lock();
+    let mut settings = read_path(path);
+    let out = change(&mut settings);
+    write_path(path, &settings)?;
+    Ok(out)
+}
+
+/// The write half of the seam. Callers hold [`PROFILE_WRITE`] already.
+fn write_path(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create data dir: {e}"))?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("write settings: {e}"))
+    fs::write(path, text).map_err(|e| format!("write settings: {e}"))
 }
 
 #[tauri::command]
@@ -520,12 +572,15 @@ pub fn get_settings(app: tauri::AppHandle) -> Result<Settings, String> {
 /// sends) clears the vault.
 #[tauri::command]
 pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Settings, String> {
-    let mut settings = load(&app);
-    settings.vault_path = match path.as_deref().map(str::trim) {
+    // Validated before the write, so a refused folder never reaches the file.
+    let validated = match path.as_deref().map(str::trim) {
         Some(picked) if !picked.is_empty() => Some(validate_vault_path(Path::new(picked))?),
         _ => None,
     };
-    save(&app, &settings)?;
+    let settings = update(&app, |settings| {
+        settings.vault_path = validated;
+        settings.clone()
+    })?;
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     Ok(settings)
@@ -539,10 +594,16 @@ fn placement_changed(old: &Settings, new: &Settings) -> bool {
 
 #[tauri::command]
 pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
-    // Read the previous values BEFORE the save overwrites them — the
-    // placement comparison below needs the pre-change state.
-    let previous = load(&app);
-    save(&app, &settings)?;
+    // The whole profile is replaced in one locked write, and the pre-change
+    // copy comes back from the same locked read the replacement was made on —
+    // the placement comparison below needs it, and a save that read the file
+    // before another writer's write would put its values back (PR #120 review,
+    // finding 3).
+    let previous = update(&app, |current| {
+        let previous = current.clone();
+        *current = settings.clone();
+        previous
+    })?;
     // The switch takes effect now, not at the next launch. A failure comes
     // back to the caller that saved instead of being logged and dropped: the
     // person who flipped the switch is the one who can act on it.
@@ -612,10 +673,8 @@ pub fn hide_onboarding(app: tauri::AppHandle) {
     use tauri::Manager;
     // Completing the ritual is what clears the first-run gate; a quit part
     // way through leaves it set, so the next launch opens the ritual again.
-    let mut settings = load(&app);
-    if settings.needs_onboarding {
-        settings.needs_onboarding = false;
-        if let Err(e) = save(&app, &settings) {
+    if load(&app).needs_onboarding {
+        if let Err(e) = update(&app, |settings| settings.needs_onboarding = false) {
             eprintln!("ruoxi: failed to persist onboarding completion: {e}");
         }
     }
@@ -1373,5 +1432,80 @@ mod tests {
         let error = validate_vault_path(Path::new("Obsidian/Brain"))
             .expect_err("a relative path is not a vault");
         assert!(error.contains("absolute"), "got {error:?}");
+    }
+
+    /// PR #120 review, finding 3: the lost-update fix in that pull request
+    /// covered the two rebuild commands, so a short writer — a voice or a rate
+    /// save — could still read the profile, lose the race to a rebuild's write,
+    /// and put the old `backend` back. The read and the write are one step now,
+    /// taken under one lock, so a value that landed after a reader's read
+    /// survives that reader's write.
+    #[test]
+    fn a_write_that_lands_after_a_reader_read_is_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let mut seed = Settings::default();
+        seed.tts.backend = "cpu".to_string();
+        write_path(&path, &seed).expect("seed the profile");
+
+        // The shape the finding named: a short writer reads, a device rebuild
+        // lands, and only then does the short writer write.
+        let stale = read_path(&path);
+        update_path(&path, |settings| settings.tts.backend = "metal".to_string())
+            .expect("the rebuild lands");
+        update_path(&path, |settings| settings.tts.rate = 1.25).expect("the rate save");
+
+        let after = read_path(&path);
+        assert_eq!(
+            after.tts.backend, "metal",
+            "the rebuild's backend survives the save that read the profile before it"
+        );
+        assert_eq!(after.tts.rate, 1.25, "and the rate save is written");
+        assert_eq!(
+            stale.tts.backend, "cpu",
+            "the snapshot the old shape would have written is the lost update"
+        );
+    }
+
+    /// The other half of finding 3: only one function may open the profile for
+    /// writing, so a writer added later cannot carry the whole-struct snapshot
+    /// back in. `fs::write` appears once, in `write_path`, and the whole-struct
+    /// `save` that every writer used is gone.
+    #[test]
+    fn the_profile_is_written_through_one_locked_path() {
+        let source = include_str!("settings.rs");
+        // The tests below write files of their own; only the module's own body
+        // is the profile writer.
+        let production = &source[..source.find("#[cfg(test)]").expect("a tests module")];
+        assert_eq!(
+            production.matches("fs::write(").count(),
+            1,
+            "one write path, under the profile lock"
+        );
+        let write_path = source
+            .find("fn write_path(")
+            .expect("write_path is the write half of the seam");
+        let body = &source[write_path..];
+        let body = &body[..body.find("\n}\n").expect("write_path closes")];
+        assert!(
+            body.contains("fs::write("),
+            "the only file write is write_path's, which every caller reaches under the lock"
+        );
+        for (module, text) in [
+            ("tts.rs", include_str!("tts.rs")),
+            ("llm.rs", include_str!("llm.rs")),
+            ("models.rs", include_str!("models.rs")),
+            ("panel.rs", include_str!("panel.rs")),
+            ("tray.rs", include_str!("tray.rs")),
+        ] {
+            assert!(
+                !text.contains("settings::save("),
+                "{module} writes the profile through update, never a snapshot of its own"
+            );
+            assert!(
+                !text.contains("serde_json::to_string_pretty"),
+                "{module} does not encode the profile itself"
+            );
+        }
     }
 }
