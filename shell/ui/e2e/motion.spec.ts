@@ -330,8 +330,9 @@ test.describe("tokens-settings — settings / models / timeline / shell interact
     const segmented = await animationOf(page, 'button[aria-pressed]:has-text("Short")');
     expect(segmented.transitionDuration).toBe("0.08s");
 
-    // theme swatch (aria-pressed) → 80ms
-    const swatch = await animationOf(page, 'button[aria-pressed]:has-text("Light Mode")');
+    // theme swatch (aria-pressed) → 80ms. Addressed by the hook, not the
+    // label: a rename is not a test failure (PR #121 review, finding 3).
+    const swatch = await animationOf(page, 'button[data-swatch="dawn"]');
     expect(swatch.transitionDuration).toBe("0.08s");
 
     // anchor picker (an aria-pressed press) → 80ms; reveal it via fixed placement

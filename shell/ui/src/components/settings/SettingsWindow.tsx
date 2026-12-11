@@ -542,12 +542,17 @@ function applyThemeClass(theme: Theme) {
 }
 
 function ThemeSwatch({
+  swatch,
   selected,
   label,
   caption,
   preview,
   onSelect,
 }: {
+  /** The theme name the swatch picks, as a hook: the motion sample used to
+   *  locate this button by its label, so every wording change broke the test
+   *  (PR #121 review, finding 3). Copy stays a label, not an address. */
+  swatch: string;
   selected: boolean;
   label: string;
   caption: string;
@@ -557,6 +562,7 @@ function ThemeSwatch({
   return (
     <button
       type="button"
+      data-swatch={swatch}
       aria-pressed={selected}
       onClick={onSelect}
       className={`flex min-w-0 flex-1 basis-[30%] flex-col items-start gap-1.5 rounded border bg-card p-3 text-left transition-colors duration-[80ms] ${FOCUS_RING} ${
@@ -1511,6 +1517,7 @@ export default function SettingsWindow({
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap gap-3" role="group" aria-label="Theme">
             <ThemeSwatch
+              swatch="dawn"
               selected={settings.theme === "dawn"}
               label="Light Mode"
               caption="Cool paper canvas, dawn-blue accent"
@@ -1518,6 +1525,7 @@ export default function SettingsWindow({
               onSelect={() => setField({ theme: "dawn" })}
             />
             <ThemeSwatch
+              swatch="night"
               selected={settings.theme === "night"}
               label="Dark Mode"
               caption="Deep night-blue, brighter blue accent"
@@ -1525,6 +1533,7 @@ export default function SettingsWindow({
               onSelect={() => setField({ theme: "night" })}
             />
             <ThemeSwatch
+              swatch="system"
               selected={settings.theme === "system"}
               label="Follow System Settings"
               caption="Switches with macOS appearance"
