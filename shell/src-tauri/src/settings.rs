@@ -1504,6 +1504,7 @@ mod tests {
             ("models.rs", include_str!("models.rs")),
             ("panel.rs", include_str!("panel.rs")),
             ("tray.rs", include_str!("tray.rs")),
+            ("search.rs", include_str!("search.rs")),
         ] {
             assert!(
                 !text.contains("settings::save("),
