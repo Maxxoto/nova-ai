@@ -12,8 +12,10 @@ depends: []
 # The speech graph each engine gets
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 implemented
-  ([evidence](../evidence/2026-12-11/stt-flash-attention/R1.md)); R2–R3 open
+- **Status:** Complete — R1–R3 implemented
+  ([R1](../evidence/2026-12-11/stt-flash-attention/R1.md),
+  [R2](../evidence/2026-12-11/stt-flash-attention/R2.md),
+  [R3](../evidence/2026-12-11/stt-flash-attention/R4.md))
 - **Refs:** [RFC-0013](../rfc/RFC-0013-stt-flash-attention.md) §4.3.4, §4.3.5,
   §5, §7 q1, §9 R3/R4 · `shell/src-tauri/src/stt_backend.rs:198` (one global
   verdict) and `:214` (one global flash constant) ·
@@ -121,7 +123,7 @@ a case-or-punctuation condition.
     `auto_resolves_each_family_from_its_own_verdict`,
     `stt_backend_blas_never_uses_the_gpu` and
     `stt_backend_auto_declines_metal_in_low_power_mode`
-- [ ] R2 — When the engine initialises, the one log line it prints before ggml's
+- [x] R2 — When the engine initialises, the one log line it prints before ggml's
   device enumeration shall name the engine family the model belongs to and the
   backend that decision produced, so a user's own log answers which decision
   applied instead of only which backend ran. The family is named on every path,
@@ -140,7 +142,8 @@ a case-or-punctuation condition.
     `the_line_names_the_family_on_an_explicit_backend` (the override path), so
     the count is auditable from the gate line rather than from a filter that
     happens to match two tests
-- [ ] R3 — The transcript condition **flash attention** must meet on the Whisper
+  - evidence: docs/evidence/2026-12-11/stt-flash-attention/R2.md
+- [x] R3 — The transcript condition **flash attention** must meet on the Whisper
   family shall be written down before it is applied — "same words, same order,
   differences only in case or punctuation" — and flash attention shall be
   re-measured on the ten-chunk meeting fixture under that condition, with the
@@ -188,6 +191,10 @@ a case-or-punctuation condition.
   - Serves: a bar invented after the number is known, which is not a bar.
   - Gate: `test "$(grep -cxE 'verdict: (pass|fail)' docs/evidence/2026-12-11/stt-flash-attention/R4.md)" = 1 && grep -q 'same words, same order' docs/prd/stt-flash-attention.md && cd shell/src-tauri && cargo test --lib stt_backend::tests::the_flash_constant_matches_the_recorded_verdict`
     → `1 passed`
+  - Evidence: `docs/evidence/2026-12-11/stt-flash-attention/R4.md` —
+    `verdict: fail` on the ten-chunk fixture: nine chunks meet the bar, and
+    `chunk_03` joins `engine start` into `EngineStart`, a word-boundary
+    difference the bar does not permit. So `RECORDED_FLASH_ATTN` stays `false`.
 
 ### Baseline gate
 
@@ -269,3 +276,44 @@ says. `visual: false`.
   from the one-shot gate into `the_flash_constant_matches_the_recorded_verdict`,
   so the durable guard enforces both halves of "exactly when" and an appended
   verdict goes red without a human re-running the gate.
+- 2026-12-11 — R2 implemented on `feat/stt-flash-attention`. `Decision::line()`
+  now prints `ruoxi: stt family=… backend=… flash=… reason=…`, the spelling and
+  order RFC-0013 §4.3.5 fixes, from a `ModelFamily::name()` that uses the
+  catalog's lowercase field; `reason=` is unchanged, so the line still says
+  whether the backend came from the recorded verdict or a request. Red: the two
+  named tests failed on the old line ("the auto path must name family=whisper",
+  "an explicit metal still names family=whisper"). Green: the R2 gate → 2
+  passed; `cargo test --lib` → 276 passed; `gate.sh` → `GATE: PASS`. Evidence:
+  [R2.md](../evidence/2026-12-11/stt-flash-attention/R2.md).
+- 2026-12-11 — R3 implemented on `feat/stt-flash-attention`. The bar the PRD
+  wrote before the run ("same words, same order, differences only in case or
+  punctuation") was applied to the ten-chunk meeting fixture on the Whisper
+  model, `--backend metal --flash-attn off|on`, 5 passes per arm per chunk. It
+  reads `verdict: fail`: nine of ten chunks meet it, `chunk_03` does not, because
+  flash attention joins `engine start` into `EngineStart` — a word-boundary
+  difference, not a case or punctuation one, and carving out a camel-case rule
+  after seeing the number is the move R3 exists to prevent.
+  `RECORDED_FLASH_ATTN` therefore stays `false`, and the link between it and the
+  record is now a test rather than a comment:
+  `the_flash_constant_matches_the_recorded_verdict` reads
+  `docs/evidence/2026-12-11/stt-flash-attention/R4.md`, goes red on a missing or
+  unreadable file (never a skip), red on a second `verdict:` line, and red on a
+  constant that disagrees with the single line it found. Red: the new test
+  panicked "the R4 measurement record must be readable … No such file or
+  directory"; and with `RECORDED_FLASH_ATTN` flipped to `true` it failed on
+  "`RECORDED_FLASH_ATTN` is true, and … R4.md says verdict: fail". Green: the R3
+  gate → `1 passed`; `cargo test --lib` → 277 passed; `gate.sh` → `GATE: PASS`.
+  Evidence: [R4.md](../evidence/2026-12-11/stt-flash-attention/R4.md).
+- 2026-12-11 — review (PR #119 finding 1) asked for the comparator behind the
+  verdict to live in the tree, since `verdict: fail` was recorded as prose and a
+  `/tmp` script. `shell/src-tauri/fixtures/stt/compare-transcripts.py` now
+  carries the same rule next to the fixture generator, the twenty transcripts it
+  read are committed beside the record (`transcripts/off|on`, 5.4 KB per arm,
+  synthetic `say` speech), and `tests/unit/test_stt_transcript_bar.py` pins both
+  the rule (case and edge punctuation pass, `engine start` against `EngineStart`
+  fails) and the outcome (exactly `chunk_03` fails, exit 1), so the verdict is
+  re-derivable offline instead of re-implemented from the description. R4.md
+  names the committed path and now states what the family verdict extrapolates:
+  the catalog carries three Whisper artifacts and one was measured. Red: the
+  test's import fails without the script (`FileNotFoundError`); green: `6
+  passed`; `gate.sh` → `GATE: PASS`.
