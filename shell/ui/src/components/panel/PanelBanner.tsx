@@ -84,8 +84,9 @@ export default function PanelBanner(props: PanelBannerProps) {
 
   /* The action is present in both phases and live only where a click can act:
      a restart that is already scheduled has nothing to ask for, so the second
-     phase is the one with the enabled control (RFC-0016 §5). */
-  const live = props.phase === "stopped";
+     phase is the one with the enabled control (RFC-0016 §5). It also needs a
+     handler — without one the control would look live and do nothing. */
+  const live = props.phase === "stopped" && props.onAction !== undefined;
   return (
     <div
       role="status"
