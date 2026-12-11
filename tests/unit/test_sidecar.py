@@ -1317,6 +1317,74 @@ def test_reflect_no_entries_short_circuits() -> None:
         sidecar.close()
 
 
+def test_brief_builds_the_card_from_digest_and_hits(tmp_path: Path) -> None:
+    canned = (
+        '```json\n'
+        '{"greeting": "Morning, Maxxoto.", '
+        '"line": "You shipped the tray brief and slept late.", '
+        '"highlights": [{"id": "mem_a1", "text": "shipped the tray brief"}, '
+        '{"id": "mem_b2", "text": "prefers short answers"}]}\n'
+        '```'
+    )
+    script = _script_file(tmp_path, [{"content": canned, "tool_calls": []}])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        reply = sidecar.request(
+            2,
+            "session.brief",
+            {
+                "digest": "- prefers short answers\n- shipped the tray brief",
+                "hits": [
+                    {"id": "mem_a1", "kind": "note", "snippet": "shipped the tray brief"},
+                    {"id": "mem_b2", "kind": "preference", "snippet": "prefers short answers"},
+                ],
+            },
+        )
+        result = reply.get("result") or {}
+        assert result.get("greeting") == "Morning, Maxxoto."
+        assert result.get("line") == "You shipped the tray brief and slept late."
+        assert result.get("highlights") == [
+            {"id": "mem_a1", "text": "shipped the tray brief"},
+            {"id": "mem_b2", "text": "prefers short answers"},
+        ]
+    finally:
+        sidecar.close()
+
+
+def test_brief_offline_skips_without_calling_the_model(tmp_path: Path) -> None:
+    # The script holds a card, so a result that is not that card is the proof:
+    # the model was never consulted, not merely ignored.
+    canned = '{"greeting": "Morning.", "line": "You shipped the brief.", "highlights": []}'
+    script = _script_file(tmp_path, [{"content": canned, "tool_calls": []}])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+            "RUOXI_OFFLINE": "true",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        reply = sidecar.request(
+            2,
+            "session.brief",
+            {"digest": "- prefers short answers", "hits": [{"id": "mem_a1", "snippet": "x"}]},
+        )
+        assert reply.get("result") == {"skipped": "offline"}
+    finally:
+        sidecar.close()
+
+
 def test_parse_reflection_json_tolerates_garbage() -> None:
     from app.interfaces.sidecar.server import SidecarServer
 
