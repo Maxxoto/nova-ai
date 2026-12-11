@@ -66,6 +66,13 @@
  *             `get_settings` and `capture_store_stats` through the same invoke
  *             boundary; the row and its words are the shipping
  *             `SettingsWindow`.
+ *   research → ui-research-brief.png — a research job in the panel: the plan it
+ *             wrote before its first search with the step in flight, then the
+ *             finished brief with its Sources list, each in the dawn theme and
+ *             in the night theme (`docs/prd/research-assistant.md`, R8). The
+ *             shell owns the job, so the group supplies what it would report
+ *             through the panel's dev-QA query parameters; the view, the step
+ *             caption and the brief are the shipping `ResultPanel`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -913,6 +920,37 @@ const GROUPS = {
        reads the offer and the running state in the theme their Mac picks. */
     return [
       { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
+    ];
+  },
+
+  /** A research job in the panel (R8 of `docs/prd/research-assistant.md`): the
+   *  plan it wrote before its first search with the step in flight, then the
+   *  brief with its Sources list — each in the dawn and the night theme. The
+   *  shell owns the job and reports every step; the dev-QA query supplies only
+   *  what it would report, and the panel is the shipping `ResultPanel`. */
+  async research(browser, baseUrl) {
+    const panel = ({ colorScheme, ...query }) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", ...query },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const step = { research_step: "5", research_of: "12", research_tool: "web_fetch" };
+    const [runningDawn, runningNight, briefDawn, briefNight] = await Promise.all([
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "light" }),
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "dark" }),
+      panel({ state: "complete", research: "brief", colorScheme: "light" }),
+      panel({ state: "complete", research: "brief", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-research-brief.png",
+        png: composeRows([[runningDawn, runningNight], [briefDawn, briefNight]]),
+      },
     ];
   },
 

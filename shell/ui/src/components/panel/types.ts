@@ -7,6 +7,7 @@ export type PanelState =
   | "speaking"
   | "streaming"
   | "complete"
+  | "aborted"
   | "error"
   | "degraded";
 
@@ -21,6 +22,7 @@ export const PANEL_STATES: PanelState[] = [
   "speaking",
   "streaming",
   "complete",
+  "aborted",
   "error",
   "degraded",
 ];
@@ -38,6 +40,7 @@ export const CANONICAL_STATE: Record<PanelState, CanonicalState> = {
   speaking: "answered",
   streaming: "thinking",
   complete: "answered",
+  aborted: "answered",
   error: "idle",
   degraded: "idle",
 };
@@ -65,3 +68,11 @@ export function isPanelState(v: string | null): v is PanelState {
 export function isNetState(v: string | null): v is NetState {
   return v !== null && (NET_STATES as string[]).includes(v);
 }
+
+/** One executed step of a research job, as the shell reports it (`panel:tool_step`). */
+export type ResearchStep = { step: number; of: number; tool: string };
+
+/** What the panel knows about the running research job: the shell owns it, the
+    panel only renders it (`docs/prd/research-assistant.md` R6). `aborted` is the
+    job stopped by Esc, whose findings stay on screen. */
+export type ResearchView = { plan: string[]; step: ResearchStep | null; aborted: boolean };

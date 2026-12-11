@@ -29,6 +29,7 @@ mod system_audio;
 pub mod models;
 pub mod overlay;
 pub mod reflect;
+pub mod search;
 pub mod panel;
 pub mod permissions;
 pub mod settings;
@@ -110,6 +111,7 @@ pub fn run() {
             memory::memory_archived_list,
             memory::memory_restore,
             brain::session_ask,
+            brain::research_start,
             brain::session_abort,
             models::stt_catalog,
             models::stt_download,
@@ -131,6 +133,9 @@ pub fn run() {
             models::tts_model_catalog,
             models::tts_model_select,
             llm::llm_save_config,
+            search::search_save_key,
+            search::search_clear_key,
+            search::search_key_set,
             llm::llm_clear_api_key,
             llm::llm_test,
             permissions::permissions_status,
@@ -523,7 +528,11 @@ pub(crate) fn emit_capture(
 /// store `capture_worker` opens. `None` (no data dir, unopenable store)
 /// disables the capture and never the ask: the person's question is still
 /// sent, unscoped.
-#[cfg(target_os = "macos")]
+///
+/// No `#[cfg(target_os = "macos")]`, though it carried one until
+/// [`unboxed_ask_for`] moved beside it: `ask::finish_ask` is compiled on every
+/// platform and reaches it through that function, and `capture` already falls
+/// back to its own non-macOS stubs for the grabs.
 fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::CaptureStore> {
     use tauri::Manager;
     let data_dir = match handle.path().app_data_dir() {
@@ -540,6 +549,54 @@ fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::Capture
             None
         }
     }
+}
+
+/// The `session.ask` a voiced utterance sends, from settings read now — the one
+/// entry point both PTT routes use (the tray recording with the panel hidden,
+/// and the in-panel recording while the mini panel sits on screen).
+///
+/// R3: the settings are loaded here, immediately before planning, so a scope
+/// saved in Settings applies to this ask and not to a snapshot taken at
+/// startup. R2: the planned capture goes through the same `capture_window` /
+/// `capture_fullscreen` pair the capture hotkeys call, into the same store the
+/// capture worker uses, and its row is what `panel:capture` carries. R4: a
+/// store that cannot open removes the capture, never the answer — and a
+/// capture the ask already holds is never retaken, because it needs no store
+/// to be named. R5: a refused grab returns no capture and the ask is still
+/// sent, unscoped.
+///
+/// Having one function is the fix for the panel route skipping all of the
+/// above: it built its payload straight from `ask_params` and answered blind.
+///
+/// It is deliberately not macOS-gated: its panel-visible caller,
+/// `ask::finish_ask`, is compiled on every platform, so a `cfg` here would
+/// break the other three builds at link time rather than at the grab.
+fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedAsk {
+    use tauri::Emitter;
+    let current = settings::load(handle);
+    // The two capture hotkeys' own calls, chosen by the plan.
+    let source = |scope: capture_store::Scope| match scope {
+        capture_store::Scope::Fullscreen => {
+            capture::capture_fullscreen(current.fullscreen_display_id)
+        }
+        // The planner names these two; anything else is the window grab the
+        // capture worker would make.
+        _ => capture::capture_window(std::process::id()),
+    };
+    let asked = ask::voiced_ask(
+        &current,
+        transcript,
+        &source,
+        unboxed_ask_store(handle).as_ref(),
+    );
+    if let Some(record) = &asked.capture {
+        // `emit_capture` would re-open the mic (`begin_ask_auto`); this ask
+        // already has its recording, so only the row.
+        if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
+            eprintln!("ruoxi: panel:capture emit failed: {e}");
+        }
+    }
+    asked
 }
 
 #[cfg(target_os = "macos")]
@@ -571,37 +628,8 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             eprintln!("ruoxi: transcript: {transcript}");
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
-            // R3: the settings are read here, inside the non-empty arm and
-            // immediately before planning, so a scope saved in Settings applies
-            // to this ask and not to a snapshot taken at startup.
-            let current = settings::load(&handle);
-            // The two capture hotkeys' own calls, chosen by the plan.
-            let source = |scope: capture_store::Scope| match scope {
-                capture_store::Scope::Fullscreen => {
-                    capture::capture_fullscreen(current.fullscreen_display_id)
-                }
-                // The planner names these two; anything else is the
-                // window grab the capture worker would make.
-                _ => capture::capture_window(std::process::id()),
-            };
-            // R4: a store that cannot open removes the capture, never the
-            // answer — and never a capture the ask already holds, which needs
-            // no store to be named.
-            let asked = ask::unboxed_ask(
-                &current,
-                &transcript,
-                &source,
-                unboxed_ask_store(&handle).as_ref(),
-            );
-            if let Some(record) = &asked.capture {
-                // `emit_capture` would re-open the mic (`begin_ask_auto`);
-                // this ask already has its recording, so only the row.
-                if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
-                    eprintln!("ruoxi: panel:capture emit failed: {e}");
-                }
-            }
-            let params = asked.params;
-            let _ = brain.send("session.ask", params);
+            let asked = unboxed_ask_for(&handle, &transcript);
+            let _ = brain.send("session.ask", asked.params);
             panel::show(&handle);
         }
         Ok(_) => eprintln!("ruoxi: no speech detected"),
