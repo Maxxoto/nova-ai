@@ -21,18 +21,35 @@ pub fn tts_save_rate(app: tauri::AppHandle, rate: f64) -> Result<(), String> {
 /// the engine actually landed on: a `metal` reload that fails speaks on the CPU
 /// and records `cpu`, instead of returning an error with a profile that names a
 /// device the process is not on (PR #108 review, findings 3 and 4).
+///
+/// The profile is read twice and written once: the first read resolves the
+/// request, the second happens after the rebuild and receives only the fields
+/// the move landed on. A rebuild is seconds long, so writing back the copy read
+/// before it would overwrite a voice or a rate saved while it ran (PR #118
+/// review, finding 1).
+///
+/// The whole body runs under [`crate::tts_backend::rebuild_gate`], so a switch
+/// sent while this one is loading waits instead of building a session
+/// underneath it.
 #[tauri::command]
 pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<(), String> {
     if !matches!(backend.as_str(), "metal" | "cpu") {
         return Err(format!("unknown backend: {backend}"));
     }
+    let _rebuilding = crate::tts_backend::rebuild_gate().await;
+    let requested =
+        crate::tts_backend::resolve(&backend, &crate::settings::load(&app).tts.flash_attn);
     let (decision, provider) = match KOKORO.get() {
         Some(engine) => {
-            let requested = crate::tts_backend::resolve(&backend);
             // A session rebuild is a blocking load — 2.7 s for CoreML on the
             // machine `tts_bench` measured — so it runs off the async worker
             // rather than stalling it, the way synthesis already does.
             tauri::async_runtime::spawn_blocking(move || {
+                // The policy is part of the session a rebuild creates, and ONNX
+                // Runtime reads it while it builds one: applying it here is what
+                // keeps a device move from inheriting a value a half-applied
+                // switch left in the environment (PR #118 review, finding 6).
+                crate::tts_backend::apply_flash_policy(requested.flash);
                 crate::tts_backend::settle_after_move(requested, |device| {
                     engine.reload_on_device(device)
                 })
@@ -44,17 +61,74 @@ pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<
         // Nothing is loaded yet, so there is no engine to move: the choice is
         // recorded and the first load reads it, which is the path that already
         // logs the line and already falls back to the CPU.
-        None => (crate::tts_backend::resolve(&backend), String::new()),
+        None => (requested, String::new()),
     };
 
     let mut current = crate::settings::load(&app);
-    current.tts.backend = decision.backend.name().to_string();
+    decision.record(&mut current.tts);
     crate::settings::save(&app, &current)?;
 
     if !provider.is_empty() {
         eprintln!("{}", decision.line(&provider));
         if let Ok(mut slot) = LOADED_PROVIDER.lock() {
             *slot = Some(provider);
+        }
+    }
+    Ok(())
+}
+
+/// Writes `tts.flash_attn` and rebuilds the session it is read into, so the
+/// switch is reversible without a rebuild or a restart (RFC-0014 §4.5, §5).
+///
+/// `ORT_DISABLE_FLASH_ATTENTION` is process-global and read while a session is
+/// built (RFC-0014 §6), so the policy is set first and the engine is then
+/// reloaded on the device it is already on; the file is written afterwards with
+/// what the engine landed on, the rule `tts_save_backend` follows.
+///
+/// A switch that no device accepts is undone before the error comes back: the
+/// profile still records the old policy, so the process has to go back to it
+/// rather than leaving the new one sticky for every later rebuild (PR #118
+/// review, finding 5). The write happens on a profile read *after* the rebuild,
+/// so it cannot overwrite a setting saved while the session was loading
+/// (finding 1).
+///
+/// The body runs under [`crate::tts_backend::rebuild_gate`], the same queue the
+/// device switch takes: `tts_save_backend` builds its session under this
+/// profile's policy, so the two cannot load at once.
+#[tauri::command]
+pub async fn tts_save_flash_attn(
+    app: tauri::AppHandle,
+    flash_attn: String,
+) -> Result<(), String> {
+    if !matches!(flash_attn.as_str(), "on" | "off") {
+        return Err(format!("unknown flash attention setting: {flash_attn}"));
+    }
+    let _rebuilding = crate::tts_backend::rebuild_gate().await;
+    let profile = crate::settings::load(&app);
+    let recorded = crate::tts_backend::resolve_flash_attn(&profile.tts.flash_attn);
+    let decision = crate::tts_backend::resolve(&profile.tts.backend, &flash_attn);
+    match KOKORO.get() {
+        Some(engine) => {
+            let (landed, provider) = tauri::async_runtime::spawn_blocking(move || {
+                crate::tts_backend::settle_flash_switch(decision, recorded, |device| {
+                    engine.reload_on_device(device)
+                })
+                .map(|landed| (landed, engine.backend().provider))
+            })
+            .await
+            .map_err(|e| format!("tts flash attention switch task: {e}"))??;
+            let mut current = crate::settings::load(&app);
+            landed.record(&mut current.tts);
+            crate::settings::save(&app, &current)?;
+            eprintln!("{}", landed.line(&provider));
+            if let Ok(mut slot) = LOADED_PROVIDER.lock() {
+                *slot = Some(provider);
+            }
+        }
+        None => {
+            let mut current = crate::settings::load(&app);
+            decision.record(&mut current.tts);
+            crate::settings::save(&app, &current)?;
         }
     }
     Ok(())
@@ -150,7 +224,15 @@ pub fn tts_stop() {
 
 /// Loads (and caches) the Kokoro engine from the app-data models. Present
 /// files mean its own downloader never runs — ours owns the artifacts.
+///
+/// The whole body runs under [`crate::tts_backend::rebuild_gate`], the queue the
+/// two switch commands take: the first load is a session built under the same
+/// process-global policy, so it is the third rebuild and not a path beside them.
+/// The gate is taken before the profile is read, not after, so a switch that
+/// landed while this call was queued is what this session is built under
+/// (PR #118 review, finding 1).
 async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::TtsEngine, String> {
+    let _rebuilding = crate::tts_backend::rebuild_gate().await;
     let settings = crate::settings::load(app);
     let dir = crate::models::models_dir(app)?;
     let model_id = if settings.tts.model.is_empty() {
@@ -173,12 +255,20 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
     // R3 (kokoro-one-voice): the device is a setting, resolved here and asked
     // for by name. `metal` requests CoreML explicitly rather than leaving the
     // choice to the engine's `auto`, which this crate resolves to the CPU.
-    let decision = crate::tts_backend::resolve(&settings.tts.backend);
+    // R4 travels with it: the fused-attention policy is part of the same
+    // decision, and it has to be set before a session exists.
+    let decision = crate::tts_backend::resolve(&settings.tts.backend, &settings.tts.flash_attn);
     let started = std::time::Instant::now();
     let engine = KOKORO
         .get_or_try_init(|| async {
             let model = model_path.to_str().unwrap_or_default();
             let voices = voices_path.to_str().unwrap_or_default();
+            // R4: ONNX Runtime reads this while it builds a session, so it is
+            // set under the engine lock before this process's first one. Every
+            // later rebuild applies its own policy in the command that triggers
+            // it, because this closure runs once per process (PR #118 review,
+            // finding 9).
+            crate::tts_backend::apply_flash_policy(decision.flash);
             let (engine, landed) =
                 match kokoro_micro::TtsEngine::on_device(model, voices, decision.device()).await {
                     Ok(engine) => (engine, decision),
@@ -200,6 +290,27 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
                 };
             let provider = engine.backend().provider;
             eprintln!("{}", landed.line(&provider));
+            // R4: the switch is only as real as the graph it runs on. The count
+            // is the model's, not the setting's, so the line is said once per
+            // process — here, where the graph is read — and the save commands
+            // say their own line after the rebuild they trigger (PR #118 review,
+            // finding 9). Streaming the graph is a blocking read of the whole
+            // file, so it runs off the async worker like the load beside it
+            // (finding 8).
+            let census_path = model_path.clone();
+            match tauri::async_runtime::spawn_blocking(move || {
+                crate::tts_flash::fused_attention_nodes(&census_path)
+            })
+            .await
+            {
+                Ok(Ok(nodes)) => {
+                    if let Some(line) = crate::tts_flash::not_used(nodes) {
+                        eprintln!("ruoxi: tts {line}");
+                    }
+                }
+                Ok(Err(e)) => eprintln!("ruoxi: tts model graph: {e}"),
+                Err(e) => eprintln!("ruoxi: tts model graph: census task failed: {e}"),
+            }
             if let Ok(mut slot) = LOADED_PROVIDER.lock() {
                 *slot = Some(provider);
             }
@@ -409,6 +520,60 @@ fn speak_kokoro_chunked(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The queue both write findings on `a9b48cd` rest on is one line per call
+    /// site, and deleting it leaves every runtime test green: the two commands
+    /// need a live Tauri app and a loaded engine, and the load path needs a
+    /// 325 MB model, so nothing in this suite would notice the gate had stopped
+    /// being taken. It is pinned where it lives instead — the same way
+    /// `the_changed_vendor_file_carries_the_changed_file_notice` pins the
+    /// vendored notice — so a refactor that drops it fails here rather than in
+    /// a reviewer's head (PR #118 review, findings 1 and 3).
+    #[test]
+    fn every_session_load_and_rebuild_takes_the_gate_before_it_reads_the_profile() {
+        let source = include_str!("tts.rs");
+        let gate = "crate::tts_backend::rebuild_gate().await";
+        for (who, opens_at, closes_at, first_read) in [
+            (
+                "tts_save_backend",
+                "pub async fn tts_save_backend",
+                "pub async fn tts_save_flash_attn",
+                "crate::settings::load(&app)",
+            ),
+            (
+                "tts_save_flash_attn",
+                "pub async fn tts_save_flash_attn",
+                "pub fn tts_save_voice",
+                "crate::settings::load(&app)",
+            ),
+            (
+                "kokoro_engine",
+                "async fn kokoro_engine",
+                "fn report_backend",
+                "crate::settings::load(app)",
+            ),
+        ] {
+            let start = source
+                .find(opens_at)
+                .unwrap_or_else(|| panic!("{who} is not in this file any more"));
+            let body = &source[start..];
+            let end = body
+                .find(closes_at)
+                .unwrap_or_else(|| panic!("the body of {who} has no end marker"));
+            let body = &body[..end];
+            let gate_at = body
+                .find(gate)
+                .unwrap_or_else(|| panic!("{who} does not take the rebuild gate"));
+            let read_at = body
+                .find(first_read)
+                .unwrap_or_else(|| panic!("{who} no longer reads the profile"));
+            assert!(
+                gate_at < read_at,
+                "{who} reads the profile before it takes the gate, so a switch that landed \
+                 while it was queued would be resolved against a stale policy"
+            );
+        }
+    }
 
     #[test]
     fn sentences_split_on_latin_and_cjk_terminators() {

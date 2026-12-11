@@ -51,6 +51,46 @@ impl TtsBackend {
 /// someone says otherwise.
 pub const DEFAULT_TTS_BACKEND: TtsBackend = TtsBackend::Metal;
 
+/// ONNX Runtime's fused-attention policy (RFC-0014 §4.4, §5).
+///
+/// One process-wide switch, read by the CPU `MultiHeadAttention` kernel while a
+/// session is built: `off` asks for the unfused graph, `on` asks for the fused
+/// one. It is a policy, not a promise — whether the loaded graph carries a
+/// fused attention node at all is a property of the model, which
+/// [`crate::tts_flash`] counts and the load line reports beside this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlashAttn {
+    On,
+    Off,
+}
+
+impl FlashAttn {
+    /// The name the setting, the log line and the benchmark all use, so one
+    /// word cannot mean two policies in two places.
+    pub fn name(self) -> &'static str {
+        match self {
+            FlashAttn::On => "on",
+            FlashAttn::Off => "off",
+        }
+    }
+
+    /// Whether this policy turns ONNX Runtime's fused attention off, which is
+    /// the one thing the environment variable can say.
+    pub fn disabled(self) -> bool {
+        matches!(self, FlashAttn::Off)
+    }
+}
+
+/// The default policy, and the owner's product decision (RFC-0014 §4.2): ask
+/// for the fused graph unless someone says otherwise. A model without a fused
+/// node does not answer the switch — [`crate::tts_flash`] is what says so.
+pub const DEFAULT_FLASH_ATTN: FlashAttn = FlashAttn::On;
+
+/// The lever ONNX Runtime's CPU `MultiHeadAttention` kernel reads in its own
+/// constructor, so it has to be set before the session that kernel belongs to
+/// is created (RFC-0014 §4.4, §6).
+pub const ORT_FLASH_ATTENTION_ENV: &str = "ORT_DISABLE_FLASH_ATTENTION";
+
 /// The reason a load landed where it did, in words a person reading the log
 /// should not have to work out — the same shape `stt_backend::Decision` uses.
 const REASON_REQUESTED_METAL: &str = "requested metal";
@@ -64,6 +104,9 @@ const REASON_METAL_UNAVAILABLE: &str = "requested metal, but the provider would 
 pub struct Decision {
     /// The device the engine will run on.
     pub backend: TtsBackend,
+    /// The fused-attention policy the process is set to when the session is
+    /// created.
+    pub flash: FlashAttn,
     /// Which input decided it: a fixed sentence with no newline in it, so the
     /// log line stays one line a reader can compare across machines.
     pub reason: &'static str,
@@ -76,14 +119,15 @@ impl Decision {
 
     /// The single line the engine logs when it loads (RFC-0014 §5): the
     /// backend the profile asked for, the provider the session actually got,
-    /// and the reason it got it. `provider=` is read back from the engine, not
-    /// repeated from the request, so the line cannot claim a device the
-    /// session is not on.
+    /// the fused-attention policy it was built under, and the reason it got
+    /// that device. `provider=` is read back from the engine, not repeated from
+    /// the request, so the line cannot claim a device the session is not on.
     pub fn line(self, provider: &str) -> String {
         format!(
-            "ruoxi: tts backend={} provider={} reason={}",
+            "ruoxi: tts backend={} provider={} flash={} reason={}",
             self.backend.name(),
             provider,
+            self.flash.name(),
             self.reason
         )
     }
@@ -100,9 +144,26 @@ impl Decision {
             None => self,
             Some(_) => Decision {
                 backend: TtsBackend::Cpu,
+                flash: self.flash,
                 reason: REASON_METAL_UNAVAILABLE,
             },
         }
+    }
+
+    /// Writes what this decision landed on into the profile it came from, so
+    /// the file names the device and the policy the live session is on rather
+    /// than the ones the settings asked for.
+    ///
+    /// Both fields travel together because a session is built under both at
+    /// once: a `metal` move that falls back to the CPU has to record `cpu` even
+    /// when the command only switched the policy, and a policy the session was
+    /// rebuilt under has to be recorded even when the command only switched the
+    /// device (PR #118 review, findings 1 and 2). Every other field is left as
+    /// the caller read it, so a voice or rate saved while the session was
+    /// rebuilding is not overwritten by an older copy of the profile.
+    pub fn record(self, tts: &mut crate::settings::TtsSettings) {
+        tts.backend = self.backend.name().to_string();
+        tts.flash_attn = self.flash.name().to_string();
     }
 }
 
@@ -143,7 +204,52 @@ pub fn settle_after_move(
     }
 }
 
-/// Resolves the `tts.backend` setting to the device the engine is asked for.
+/// Runs a flash-attention switch: apply the requested policy, move the live
+/// engine, and put the recorded policy back when nothing lands.
+///
+/// `ORT_DISABLE_FLASH_ATTENTION` is process-global and the profile is not, so
+/// an error path that returned after [`apply_flash_policy`] would leave the
+/// process on a policy the file does not name — and every later session
+/// rebuild, including a device move, would inherit a setting nobody chose. The
+/// switch is only half applied when the move fails, so it is undone here
+/// instead of being left for the next load to trip over (PR #118 review,
+/// finding 5).
+pub fn settle_flash_switch(
+    requested: Decision,
+    recorded: FlashAttn,
+    move_to: impl FnMut(Device) -> Result<(), String>,
+) -> Result<Decision, String> {
+    apply_flash_policy(requested.flash);
+    let outcome = settle_after_move(requested, move_to);
+    if outcome.is_err() {
+        apply_flash_policy(recorded);
+    }
+    outcome
+}
+
+/// The queue the two settings commands take before they rebuild the session.
+///
+/// `ORT_DISABLE_FLASH_ATTENTION` is process-global and ONNX Runtime reads it
+/// while it builds a session, and `reload_on_device` releases the session slot
+/// for the whole multi-second load, so two rebuilds running at once would let
+/// one session be built under a policy the other applied mid-load, and the
+/// second answer from a backend the first had already replaced. Nothing above
+/// this serialises them: each `#[tauri::command]` is its own task and the
+/// settings page can send two, which is why the queue is here and not in the
+/// frontend or the engine (PR #118 review, finding 1).
+static REBUILD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Waits for a rebuild already in flight before the caller starts its own.
+///
+/// The guard is the whole contract: hold it from before the profile is read
+/// until after what the move landed on is saved, so a queued switch resolves
+/// and records against the profile the rebuild before it left behind.
+pub async fn rebuild_gate() -> tokio::sync::MutexGuard<'static, ()> {
+    REBUILD.lock().await
+}
+
+/// Resolves the `tts.backend` setting to the device the engine is asked for and
+/// `tts.flash_attn` to the fused-attention policy it is built under.
 ///
 /// - `metal` asks for the CoreML provider (the default).
 /// - `cpu` is the escape hatch, and is honourable whatever the build has.
@@ -151,20 +257,57 @@ pub fn settle_after_move(
 ///   newer build wrote — reads as [`DEFAULT_TTS_BACKEND`]. `settings::normalize`
 ///   rewrites it on the next load, so a typo cannot pin a device, and the
 ///   `reason=` half of the line names the substitution instead of hiding it.
-pub fn resolve(requested: &str) -> Decision {
+pub fn resolve(backend: &str, flash: &str) -> Decision {
+    let (backend, reason) = match backend {
+        "metal" => (TtsBackend::Metal, REASON_REQUESTED_METAL),
+        "cpu" => (TtsBackend::Cpu, REASON_REQUESTED_CPU),
+        _ => (DEFAULT_TTS_BACKEND, REASON_UNREADABLE),
+    };
+    Decision {
+        backend,
+        flash: resolve_flash_attn(flash),
+        reason,
+    }
+}
+
+/// Resolves `tts.flash_attn` to the policy the session is built under.
+///
+/// `off` asks ONNX Runtime for the unfused graph; `on` (the default) leaves the
+/// variable alone, which is the state every profile ran in before the key
+/// existed. An unreadable value reads as the default, the way an unreadable
+/// `tts.backend` does.
+pub fn resolve_flash_attn(requested: &str) -> FlashAttn {
     match requested {
-        "metal" => Decision {
-            backend: TtsBackend::Metal,
-            reason: REASON_REQUESTED_METAL,
-        },
-        "cpu" => Decision {
-            backend: TtsBackend::Cpu,
-            reason: REASON_REQUESTED_CPU,
-        },
-        _ => Decision {
-            backend: DEFAULT_TTS_BACKEND,
-            reason: REASON_UNREADABLE,
-        },
+        "off" => FlashAttn::Off,
+        "on" => FlashAttn::On,
+        _ => DEFAULT_FLASH_ATTN,
+    }
+}
+
+/// Sets ONNX Runtime's fused-attention policy where the session reads it: the
+/// process environment, before the session is created. `on` removes the
+/// variable rather than writing `"0"`, because an unset variable is the state
+/// the engine already treats as `on` and the one a person inheriting the app's
+/// environment can see.
+///
+/// Process-global by ONNX Runtime's own design (RFC-0014 §6), which is why this
+/// is called under the engine lock and there is one engine, and the three places
+/// that build or rebuild a session are serialised by [`rebuild_gate`]: the first
+/// load ([`crate::tts::kokoro_engine`], which takes the queue before it reads the
+/// profile) and the two commands that switch the device or the policy.
+///
+/// `std::env::set_var`/`remove_var` are safe in this crate's edition (2021) and
+/// become `unsafe` in edition 2024, where a concurrent reader of the environment
+/// is a data race the compiler can no longer ignore. There is one writer at a
+/// time — the load path, which runs once per process, and the two commands that
+/// rebuild the session, all three of them through [`rebuild_gate`] — but the
+/// marker is here so the edition bump is a decision about this function rather
+/// than a surprise in a dependency upgrade (PR #118 review, findings 1 and 7).
+pub fn apply_flash_policy(flash: FlashAttn) {
+    if flash.disabled() {
+        std::env::set_var(ORT_FLASH_ATTENTION_ENV, "1");
+    } else {
+        std::env::remove_var(ORT_FLASH_ATTENTION_ENV);
     }
 }
 
@@ -189,9 +332,19 @@ pub fn demotion_line(was: &str, now: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The two tests below mutate the same process-global variable, and Rust
+    /// runs tests in parallel threads inside one process: without this lock one
+    /// test's `on` can erase the other's `off` mid-assertion (PR #118 review,
+    /// finding 7).
+    static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn env_lock() -> std::sync::MutexGuard<'static, ()> {
+        ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     #[test]
     fn the_setting_resolves_to_the_device_it_names() {
-        let metal = resolve("metal");
+        let metal = resolve("metal", "on");
         assert_eq!(metal.backend, TtsBackend::Metal);
         assert_eq!(metal.reason, "requested metal");
         assert_eq!(
@@ -200,36 +353,77 @@ mod tests {
             "`metal` asks for the graph on the CoreML execution provider, not for whatever `auto` picks"
         );
 
-        let cpu = resolve("cpu");
+        let cpu = resolve("cpu", "on");
         assert_eq!(cpu.backend, TtsBackend::Cpu);
         assert_eq!(cpu.device(), kokoro_micro::Device::Cpu);
 
         assert_eq!(
-            resolve("gpu").backend,
+            resolve("gpu", "on").backend,
             DEFAULT_TTS_BACKEND,
             "an unreadable value never reaches the engine as a third mode"
         );
-        assert_eq!(resolve("").backend, DEFAULT_TTS_BACKEND);
+        assert_eq!(resolve("", "").backend, DEFAULT_TTS_BACKEND);
         assert_eq!(DEFAULT_TTS_BACKEND, TtsBackend::Metal);
     }
 
     #[test]
     fn the_load_line_names_the_backend_and_the_provider_it_got() {
-        let line = resolve("metal").line("CoreMLExecutionProvider");
+        let line = resolve("metal", "on").line("CoreMLExecutionProvider");
         assert_eq!(
             line,
-            "ruoxi: tts backend=metal provider=CoreMLExecutionProvider reason=requested metal"
+            "ruoxi: tts backend=metal provider=CoreMLExecutionProvider flash=on \
+             reason=requested metal"
         );
-        let line = resolve("cpu").line("CPU");
+        let line = resolve("cpu", "off").line("CPU");
         assert_eq!(
             line,
-            "ruoxi: tts backend=cpu provider=CPU reason=requested cpu"
+            "ruoxi: tts backend=cpu provider=CPU flash=off reason=requested cpu"
+        );
+    }
+
+    /// R4: the policy is resolved once, from two names, and a profile that says
+    /// neither — an older file, a typo, a value a newer build wrote — runs the
+    /// default policy instead of a third state.
+    #[test]
+    fn the_flash_setting_resolves_to_the_policy_it_names() {
+        assert_eq!(resolve_flash_attn("off"), FlashAttn::Off);
+        assert_eq!(resolve_flash_attn("on"), FlashAttn::On);
+        assert_eq!(resolve_flash_attn(""), DEFAULT_FLASH_ATTN);
+        assert_eq!(resolve_flash_attn("yes"), DEFAULT_FLASH_ATTN);
+        assert_eq!(
+            DEFAULT_FLASH_ATTN,
+            FlashAttn::On,
+            "RFC-0014 §4.2 asks for the fused graph unless someone says otherwise"
+        );
+        assert!(
+            resolve("metal", "off").flash.disabled(),
+            "the policy travels with the device in one decision"
+        );
+    }
+
+    /// R4: `off` is the variable ONNX Runtime's CPU `MultiHeadAttention` kernel
+    /// reads while it builds a session, and `on` is the state a profile that
+    /// never heard of the key already runs in — not a second value written into
+    /// the same variable.
+    #[test]
+    fn the_policy_is_the_variable_onnxruntime_reads_before_a_session() {
+        let _guard = env_lock();
+        apply_flash_policy(FlashAttn::Off);
+        assert_eq!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).as_deref(),
+            Ok("1"),
+            "`off` has to reach ONNX Runtime through the variable, not through a session option"
+        );
+        apply_flash_policy(FlashAttn::On);
+        assert!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).is_err(),
+            "`on` leaves the variable unset, the state every earlier profile ran in"
         );
     }
 
     #[test]
     fn a_metal_load_that_fails_falls_back_to_the_cpu_and_says_so() {
-        let landed = resolve("metal").landed(Some(
+        let landed = resolve("metal", "on").landed(Some(
             "register CoreMLExecutionProvider: no such provider".to_string(),
         ));
         assert_eq!(landed.backend, TtsBackend::Cpu);
@@ -240,7 +434,7 @@ mod tests {
         assert_eq!(landed.device(), kokoro_micro::Device::Cpu);
         assert_eq!(
             landed.line("CPU"),
-            "ruoxi: tts backend=cpu provider=CPU \
+            "ruoxi: tts backend=cpu provider=CPU flash=on \
              reason=requested metal, but the provider would not load"
         );
     }
@@ -283,7 +477,7 @@ mod tests {
     #[test]
     fn a_metal_move_that_fails_lands_on_the_cpu_and_is_what_gets_saved() {
         let mut asked = Vec::new();
-        let landed = settle_after_move(resolve("metal"), |device| {
+        let landed = settle_after_move(resolve("metal", "on"), |device| {
             asked.push(device);
             if device == kokoro_micro::Device::Gpu {
                 return Err("register CoreMLExecutionProvider: no such provider".to_string());
@@ -309,7 +503,7 @@ mod tests {
     #[test]
     fn a_move_that_nowhere_lands_answers_the_error_and_nothing_is_saved() {
         let mut asked = Vec::new();
-        let both_failed = settle_after_move(resolve("metal"), |device| {
+        let both_failed = settle_after_move(resolve("metal", "on"), |device| {
             asked.push(device);
             Err(format!("cannot move to {device:?}"))
         });
@@ -321,7 +515,7 @@ mod tests {
         assert_eq!(asked.len(), 2, "both attempts were made");
 
         let mut asked = Vec::new();
-        let cpu_failed = settle_after_move(resolve("cpu"), |device| {
+        let cpu_failed = settle_after_move(resolve("cpu", "on"), |device| {
             asked.push(device);
             Err("cpu session would not build".to_string())
         });
@@ -335,8 +529,130 @@ mod tests {
 
     #[test]
     fn a_move_that_works_saves_the_backend_that_was_asked_for() {
-        let landed = settle_after_move(resolve("metal"), |_| Ok(())).expect("metal answered");
-        assert_eq!(landed, resolve("metal"));
+        let landed = settle_after_move(resolve("metal", "on"), |_| Ok(())).expect("metal answered");
+        assert_eq!(landed, resolve("metal", "on"));
+    }
+
+    /// R4, from Settings: a switch that moved the engine records what the
+    /// session is actually on — both halves of the decision — and leaves the
+    /// rest of the profile alone. A `metal` profile whose rebuild fell back to
+    /// the CPU must save `cpu`, not keep the `metal` it asked for.
+    #[test]
+    fn what_a_move_landed_on_is_what_the_profile_records() {
+        let mut profile = crate::settings::Settings::default();
+        profile.tts.voice = "af_heart".to_string();
+        profile.tts.rate = 1.25;
+        profile.tts.backend = "metal".to_string();
+        profile.tts.flash_attn = "on".to_string();
+
+        let landed = resolve("metal", "off").landed(Some(
+            "register CoreMLExecutionProvider: no such provider".to_string(),
+        ));
+        landed.record(&mut profile.tts);
+
+        assert_eq!(
+            profile.tts.backend, "cpu",
+            "a rebuild that fell back records the device it is on, even when the command only \
+             switched the policy"
+        );
+        assert_eq!(
+            profile.tts.flash_attn, "off",
+            "the policy the session was built under is recorded, not the one the file asked for"
+        );
+        assert_eq!(
+            profile.tts.voice, "af_heart",
+            "an unrelated field is untouched"
+        );
+        assert_eq!(profile.tts.rate, 1.25, "an unrelated field is untouched");
+    }
+
+    /// R4, the success path: a switch that lands leaves the process on the
+    /// policy it applied — the restore above is an error path only, and the move
+    /// is asked for the device the profile names (PR #118 review, finding 3).
+    #[test]
+    fn a_flash_switch_that_lands_keeps_the_policy_it_applied() {
+        let _guard = env_lock();
+        apply_flash_policy(FlashAttn::On);
+
+        let mut asked = Vec::new();
+        let landed = settle_flash_switch(resolve("cpu", "off"), FlashAttn::On, |device| {
+            asked.push(device);
+            Ok(())
+        })
+        .expect("the cpu accepts the rebuild");
+
+        assert_eq!(
+            landed.flash,
+            FlashAttn::Off,
+            "what gets recorded is the switch that was applied"
+        );
+        assert_eq!(
+            asked,
+            vec![kokoro_micro::Device::Cpu],
+            "the move is asked once, for the device the switching profile names"
+        );
+        assert_eq!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).as_deref(),
+            Ok("1"),
+            "a landed switch keeps the policy it applied, so the session it just built and the \
+             next one are built the same way"
+        );
+        apply_flash_policy(FlashAttn::On);
+    }
+
+    /// Two commands that rebuild the same session under the same process-global
+    /// policy cannot overlap: without the queue the second one builds a session
+    /// while the first is still loading (PR #118 review, finding 1).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_two_rebuilds_are_serialised() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let in_flight = std::sync::Arc::new(AtomicUsize::new(0));
+        let peak = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..2 {
+            let in_flight = in_flight.clone();
+            let peak = peak.clone();
+            tasks.push(tokio::spawn(async move {
+                let _rebuilding = rebuild_gate().await;
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                // The rebuild a real command runs here is a multi-second load.
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for task in tasks {
+            task.await.expect("a rebuild task");
+        }
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            1,
+            "a rebuild started while another was still building a session"
+        );
+    }
+
+    /// R4, the failure path: when no device accepts the rebuild, the process is
+    /// left on the policy the profile still records instead of the one nobody
+    /// managed to apply.
+    #[test]
+    fn a_flash_switch_that_lands_nowhere_puts_the_recorded_policy_back() {
+        let _guard = env_lock();
+        apply_flash_policy(FlashAttn::On);
+
+        let outcome = settle_flash_switch(resolve("cpu", "off"), FlashAttn::On, |_| {
+            Err("cpu session would not build".to_string())
+        });
+
+        assert!(
+            outcome.is_err(),
+            "with no session the switch has not happened"
+        );
+        assert!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).is_err(),
+            "the variable is back to the unset state the profile records, so no later rebuild \
+             inherits a policy nobody chose"
+        );
     }
 
     #[test]

@@ -117,7 +117,7 @@ carries requirements with gates.
   - Serves: "The accelerator ships unused."
   - Gate: `cd shell/src-tauri && cargo run --release --example tts_bench -- --backend metal --runs 1` → `provider=CoreMLExecutionProvider`; `--backend cpu` → `provider=CPU`
   - evidence: docs/evidence/2026-12-11/kokoro-one-voice/R3.md
-- [ ] R4 — `tts.flash_attn` (`on` | `off`, default `on`) shall resolve to ONNX
+- [x] R4 — `tts.flash_attn` (`on` | `off`, default `on`) shall resolve to ONNX
   Runtime's fused-attention policy before a session is created and be reported in
   the same log line; while the loaded model has no fused attention node, the
   Settings row shall say the switch is not used by the current model instead of
@@ -205,3 +205,13 @@ shipping app once R7 lands.
   load into `Device::Gpu`/`Device::Cpu`, the engine logs
   `backend= provider= reason=`, a failed `metal` load falls back to the CPU and
   says why, and the benchmark names the arm it measured. Evidence in R3.md.
+- 2026-12-11 — R4 landed: `tts.flash_attn` resolves with `tts.backend` into one
+  `Decision`, `apply_flash_policy` sets `ORT_DISABLE_FLASH_ATTENTION` before the
+  session is built, the load line carries `flash=`, and the graph is counted on
+  load so a model with no fused attention node is described as one instead of
+  implying a speedup (`tts_flash`, `--flash-attn` on the benchmark). Evidence in
+  R4.md; the Settings row it feeds is R7's.
+- 2026-12-11 — R4's commit was never pushed after the R1–R3 slice merged into
+  `stage` as #108, so it was re-applied on a branch re-cut from `stage`
+  (`591e5e9`) with the gate and both benchmark arms re-run. The branch now
+  carries R4 alone; R5, R6 and R7 remain.
