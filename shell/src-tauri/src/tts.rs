@@ -27,11 +27,16 @@ pub fn tts_save_rate(app: tauri::AppHandle, rate: f64) -> Result<(), String> {
 /// the move landed on. A rebuild is seconds long, so writing back the copy read
 /// before it would overwrite a voice or a rate saved while it ran (PR #118
 /// review, finding 1).
+///
+/// The whole body runs under [`crate::tts_backend::rebuild_gate`], so a switch
+/// sent while this one is loading waits instead of building a session
+/// underneath it.
 #[tauri::command]
 pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<(), String> {
     if !matches!(backend.as_str(), "metal" | "cpu") {
         return Err(format!("unknown backend: {backend}"));
     }
+    let _rebuilding = crate::tts_backend::rebuild_gate().await;
     let requested =
         crate::tts_backend::resolve(&backend, &crate::settings::load(&app).tts.flash_attn);
     let (decision, provider) = match KOKORO.get() {
@@ -86,6 +91,10 @@ pub async fn tts_save_backend(app: tauri::AppHandle, backend: String) -> Result<
 /// review, finding 5). The write happens on a profile read *after* the rebuild,
 /// so it cannot overwrite a setting saved while the session was loading
 /// (finding 1).
+///
+/// The body runs under [`crate::tts_backend::rebuild_gate`], the same queue the
+/// device switch takes: `tts_save_backend` builds its session under this
+/// profile's policy, so the two cannot load at once.
 #[tauri::command]
 pub async fn tts_save_flash_attn(
     app: tauri::AppHandle,
@@ -94,6 +103,7 @@ pub async fn tts_save_flash_attn(
     if !matches!(flash_attn.as_str(), "on" | "off") {
         return Err(format!("unknown flash attention setting: {flash_attn}"));
     }
+    let _rebuilding = crate::tts_backend::rebuild_gate().await;
     let profile = crate::settings::load(&app);
     let recorded = crate::tts_backend::resolve_flash_attn(&profile.tts.flash_attn);
     let decision = crate::tts_backend::resolve(&profile.tts.backend, &flash_attn);

@@ -227,6 +227,27 @@ pub fn settle_flash_switch(
     outcome
 }
 
+/// The queue the two settings commands take before they rebuild the session.
+///
+/// `ORT_DISABLE_FLASH_ATTENTION` is process-global and ONNX Runtime reads it
+/// while it builds a session, and `reload_on_device` releases the session slot
+/// for the whole multi-second load, so two rebuilds running at once would let
+/// one session be built under a policy the other applied mid-load, and the
+/// second answer from a backend the first had already replaced. Nothing above
+/// this serialises them: each `#[tauri::command]` is its own task and the
+/// settings page can send two, which is why the queue is here and not in the
+/// frontend or the engine (PR #118 review, finding 1).
+static REBUILD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Waits for a rebuild already in flight before the caller starts its own.
+///
+/// The guard is the whole contract: hold it from before the profile is read
+/// until after what the move landed on is saved, so a queued switch resolves
+/// and records against the profile the rebuild before it left behind.
+pub async fn rebuild_gate() -> tokio::sync::MutexGuard<'static, ()> {
+    REBUILD.lock().await
+}
+
 /// Resolves the `tts.backend` setting to the device the engine is asked for and
 /// `tts.flash_attn` to the fused-attention policy it is built under.
 ///
@@ -270,14 +291,17 @@ pub fn resolve_flash_attn(requested: &str) -> FlashAttn {
 /// environment can see.
 ///
 /// Process-global by ONNX Runtime's own design (RFC-0014 §6), which is why this
-/// is called under the engine lock and there is one engine.
+/// is called under the engine lock and there is one engine, and the load path
+/// and the two commands that rebuild the session are serialised by
+/// [`rebuild_gate`].
 ///
 /// `std::env::set_var`/`remove_var` are safe in this crate's edition (2021) and
 /// become `unsafe` in edition 2024, where a concurrent reader of the environment
 /// is a data race the compiler can no longer ignore. There is one writer at a
-/// time — the load path and the two commands that rebuild the session — but the
-/// marker is here so the edition bump is a decision about this function rather
-/// than a surprise in a dependency upgrade (PR #118 review, finding 7).
+/// time — the load path, which runs once per process, and the two commands that
+/// rebuild the session, which wait on [`rebuild_gate`] — but the marker is here
+/// so the edition bump is a decision about this function rather than a surprise
+/// in a dependency upgrade (PR #118 review, findings 1 and 7).
 pub fn apply_flash_policy(flash: FlashAttn) {
     if flash.disabled() {
         std::env::set_var(ORT_FLASH_ATTENTION_ENV, "1");
@@ -539,6 +563,72 @@ mod tests {
             "an unrelated field is untouched"
         );
         assert_eq!(profile.tts.rate, 1.25, "an unrelated field is untouched");
+    }
+
+    /// R4, the success path: a switch that lands leaves the process on the
+    /// policy it applied — the restore above is an error path only, and the move
+    /// is asked for the device the profile names (PR #118 review, finding 3).
+    #[test]
+    fn a_flash_switch_that_lands_keeps_the_policy_it_applied() {
+        let _guard = env_lock();
+        apply_flash_policy(FlashAttn::On);
+
+        let mut asked = Vec::new();
+        let landed = settle_flash_switch(resolve("cpu", "off"), FlashAttn::On, |device| {
+            asked.push(device);
+            Ok(())
+        })
+        .expect("the cpu accepts the rebuild");
+
+        assert_eq!(
+            landed.flash,
+            FlashAttn::Off,
+            "what gets recorded is the switch that was applied"
+        );
+        assert_eq!(
+            asked,
+            vec![kokoro_micro::Device::Cpu],
+            "the move is asked once, for the device the switching profile names"
+        );
+        assert_eq!(
+            std::env::var(ORT_FLASH_ATTENTION_ENV).as_deref(),
+            Ok("1"),
+            "a landed switch keeps the policy it applied, so the session it just built and the \
+             next one are built the same way"
+        );
+        apply_flash_policy(FlashAttn::On);
+    }
+
+    /// Two commands that rebuild the same session under the same process-global
+    /// policy cannot overlap: without the queue the second one builds a session
+    /// while the first is still loading (PR #118 review, finding 1).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_two_rebuilds_are_serialised() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let in_flight = std::sync::Arc::new(AtomicUsize::new(0));
+        let peak = std::sync::Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..2 {
+            let in_flight = in_flight.clone();
+            let peak = peak.clone();
+            tasks.push(tokio::spawn(async move {
+                let _rebuilding = rebuild_gate().await;
+                let now = in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                peak.fetch_max(now, Ordering::SeqCst);
+                // The rebuild a real command runs here is a multi-second load.
+                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                in_flight.fetch_sub(1, Ordering::SeqCst);
+            }));
+        }
+        for task in tasks {
+            task.await.expect("a rebuild task");
+        }
+        assert_eq!(
+            peak.load(Ordering::SeqCst),
+            1,
+            "a rebuild started while another was still building a session"
+        );
     }
 
     /// R4, the failure path: when no device accepts the rebuild, the process is

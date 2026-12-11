@@ -67,14 +67,26 @@ pub fn not_used(nodes: usize) -> Option<String> {
 /// The window is the previous chunk's last `longest - 1` bytes plus the chunk
 /// just read, so a match spanning two reads is still seen. A match that lies
 /// entirely inside the carry was already counted in the previous window and is
-/// skipped; every other match is counted exactly once, whichever needle it is
-/// and however long that needle is.
+/// skipped; every other match is counted exactly once.
+///
+/// The skip-past advances by the whole needle, which is only honest while no
+/// needle can start inside another needle's match — [`can_start_inside`] is
+/// what says so, and the debug assertion below makes a third op type answer the
+/// question instead of quietly losing a count (PR #118 review, finding 4).
 fn count_occurrences(model: &Path, needles: &[&[u8]]) -> io::Result<usize> {
     let longest = needles.iter().map(|needle| needle.len()).max().unwrap_or(0);
     debug_assert!(longest > 0, "the census has nothing to count with");
     debug_assert!(
         needles.iter().all(|needle| !needle.is_empty()),
         "an empty needle matches everywhere"
+    );
+    #[cfg(debug_assertions)]
+    debug_assert!(
+        needles.iter().enumerate().all(|(i, outer)| needles
+            .iter()
+            .enumerate()
+            .all(|(j, inside)| i == j || !can_start_inside(inside, outer))),
+        "a needle that can start inside another is stepped over by the skip-past"
     );
     let keep = longest - 1;
     let mut file = File::open(model)?;
@@ -109,6 +121,23 @@ fn count_occurrences(model: &Path, needles: &[&[u8]]) -> io::Result<usize> {
         carry.clear();
         carry.extend_from_slice(&window[start..]);
     }
+}
+
+/// Whether a match of `inside` can start inside a match of `outer`, which the
+/// skip-past in [`count_occurrences`] would step over.
+///
+/// The only bytes known about that position are `outer`'s, so a needle *can* be
+/// hidden there when `outer`'s tail agrees with `inside`'s head for as far as
+/// `outer` reaches — which covers a needle that is a substring of another and
+/// one whose prefix overlaps another's suffix. Neither happens for the two op
+/// types this census counts, which is why the single pass may skip a whole match
+/// at a time (PR #118 review, finding 4).
+#[cfg(debug_assertions)]
+fn can_start_inside(inside: &[u8], outer: &[u8]) -> bool {
+    (1..outer.len()).any(|at| {
+        let shared = (outer.len() - at).min(inside.len());
+        outer[at..at + shared] == inside[..shared]
+    })
 }
 
 #[cfg(test)]
@@ -199,6 +228,48 @@ mod tests {
             1,
             "the false-positive direction is deliberate: the count can stay quiet, but it \
              cannot hide a model that does carry a fused node"
+        );
+    }
+
+    /// The other half of the carry: a name that ends exactly on a read boundary
+    /// is counted in the window it ends in, and the next window then finds the
+    /// same name *whole* inside the carry — the one case the not-counted-twice
+    /// branch exists for (PR #118 review, finding 2).
+    #[test]
+    fn a_node_name_that_ends_on_a_read_boundary_is_counted_once() {
+        let mut bytes = vec![b'x'; CHUNK - b"MultiHeadAttention".len()];
+        bytes.extend_from_slice(b"MultiHeadAttention");
+        bytes.extend_from_slice(&vec![b'y'; CHUNK]);
+        let file = model_with(&bytes);
+        assert_eq!(
+            fused_attention_nodes(file.path()).unwrap(),
+            1,
+            "counted in the window it ends in, and not again from the carry it sits whole inside"
+        );
+    }
+
+    /// The skip-past relies on the two op-type names sharing no overlap, so a
+    /// third name added later is checked rather than assumed: a name that could
+    /// start inside another would be stepped over and never counted
+    /// (PR #118 review, finding 4).
+    #[test]
+    fn no_op_type_can_start_inside_another() {
+        let names: Vec<&[u8]> = FUSED_ATTENTION_OPS.iter().map(|op| op.as_bytes()).collect();
+        assert!(
+            names.iter().enumerate().all(|(i, outer)| names
+                .iter()
+                .enumerate()
+                .all(|(j, inside)| i == j
+                    || !can_start_inside(inside, outer))),
+            "the shipped op types do not overlap, so one pass may skip a whole match"
+        );
+        assert!(
+            can_start_inside(b"Attention", b"MultiHeadAttention"),
+            "a needle that is a substring of another would be missed after the skip-past"
+        );
+        assert!(
+            can_start_inside(b"AttentionQuery", b"GroupQueryAttention"),
+            "a needle whose head overlaps another's tail would be missed too"
         );
     }
 
