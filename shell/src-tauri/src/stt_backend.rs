@@ -123,12 +123,18 @@ pub struct Decision {
 
 impl Decision {
     /// The single line the engine logs when it initialises (PRD R4, RFC-0013
-    /// §9 R5). One `backend=` and one `flash=` for the machine, one `reason=`
-    /// for the person, so the device enumeration ggml prints on the next line
-    /// has an answer above it that names the whole graph.
+    /// §9 R5), naming the family whose verdict was read (PRD `stt-flash-attention`
+    /// R2, §4.3.5): one `family=` for the engine, one `backend=` and one
+    /// `flash=` for the machine, one `reason=` for the person, so the device
+    /// enumeration ggml prints on the next line has an answer above it that
+    /// names the whole graph and the engine it was decided for.
+    ///
+    /// The family is named on every path — an explicit `stt_backend` reads no
+    /// verdict, and still says which engine it overrode.
     pub fn line(self) -> String {
         format!(
-            "ruoxi: stt backend={} flash={} reason={}",
+            "ruoxi: stt family={} backend={} flash={} reason={}",
+            self.family.name(),
             self.backend.name(),
             if self.flash_attn { "on" } else { "off" },
             self.reason
@@ -726,6 +732,85 @@ mod tests {
         );
         for line in [on.line(), off.line(), auto.line()] {
             assert_eq!(line.lines().count(), 1, "still one line, got {line:?}");
+        }
+    }
+
+    /// R2 of PRD `stt-flash-attention`: the init line names the family whose
+    /// verdict `auto` read, not only the backend that verdict bought. The two
+    /// families were measured apart and disagree (R1), so `backend=blas` alone
+    /// cannot tell a person reading their log whether they are looking at
+    /// Whisper's answer or Parakeet's. RFC-0013 §4.3.5 fixes the spelling and
+    /// the position: `ruoxi: stt family=… backend=… flash=… reason=…`.
+    #[test]
+    fn the_line_names_the_family_from_the_recorded_verdict() {
+        let whisper = decide(
+            "auto",
+            "auto",
+            ModelFamily::Whisper,
+            inputs(true, recorded_verdict(ModelFamily::Whisper), false),
+        );
+        let parakeet = decide(
+            "auto",
+            "auto",
+            ModelFamily::Parakeet,
+            inputs(true, recorded_verdict(ModelFamily::Parakeet), false),
+        );
+
+        for (decision, family) in [(whisper, "whisper"), (parakeet, "parakeet")] {
+            let line = decision.line();
+            let named = line
+                .find(&format!("family={family}"))
+                .unwrap_or_else(|| panic!("the auto path must name family={family}, got {line:?}"));
+            let backend = line
+                .find("backend=")
+                .unwrap_or_else(|| panic!("the line still names its backend, got {line:?}"));
+            assert!(
+                named < backend,
+                "the family is named before the backend it produced, got {line:?}"
+            );
+            assert!(
+                line.contains("reason=auto,"),
+                "the verdict path still names its reason, got {line:?}"
+            );
+            assert_eq!(line.lines().count(), 1, "still one line, got {line:?}");
+        }
+
+        // The whole reason the family had to be named: the same `auto` buys a
+        // different backend for each, and now the line says which.
+        assert_ne!(
+            whisper.backend, parakeet.backend,
+            "two families, two recorded verdicts"
+        );
+    }
+
+    /// R2 on the other path: an explicit `stt_backend` reads no verdict, and
+    /// the family is still named. An override that logged only
+    /// `reason=requested metal` would hide which engine was handed that line,
+    /// which is exactly what the per-family split made worth knowing.
+    #[test]
+    fn the_line_names_the_family_on_an_explicit_backend() {
+        for (family, name) in [
+            (ModelFamily::Whisper, "whisper"),
+            (ModelFamily::Parakeet, "parakeet"),
+        ] {
+            for requested in ["metal", "blas"] {
+                let decision = decide(
+                    requested,
+                    "off",
+                    family,
+                    inputs(true, recorded_verdict(family), false),
+                );
+                let line = decision.line();
+                assert!(
+                    line.contains(&format!("family={name}")),
+                    "an explicit {requested} still names family={name}, got {line:?}"
+                );
+                assert!(
+                    line.contains("reason=requested"),
+                    "the override still says the value was requested, got {line:?}"
+                );
+                assert_eq!(line.lines().count(), 1, "still one line, got {line:?}");
+            }
         }
     }
 }

@@ -12,8 +12,9 @@ depends: []
 # The speech graph each engine gets
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 implemented
-  ([evidence](../evidence/2026-12-11/stt-flash-attention/R1.md)); R2–R3 open
+- **Status:** In progress — R1–R2 implemented
+  ([R1](../evidence/2026-12-11/stt-flash-attention/R1.md),
+  [R2](../evidence/2026-12-11/stt-flash-attention/R2.md)); R3 open
 - **Refs:** [RFC-0013](../rfc/RFC-0013-stt-flash-attention.md) §4.3.4, §4.3.5,
   §5, §7 q1, §9 R3/R4 · `shell/src-tauri/src/stt_backend.rs:198` (one global
   verdict) and `:214` (one global flash constant) ·
@@ -121,7 +122,7 @@ a case-or-punctuation condition.
     `auto_resolves_each_family_from_its_own_verdict`,
     `stt_backend_blas_never_uses_the_gpu` and
     `stt_backend_auto_declines_metal_in_low_power_mode`
-- [ ] R2 — When the engine initialises, the one log line it prints before ggml's
+- [x] R2 — When the engine initialises, the one log line it prints before ggml's
   device enumeration shall name the engine family the model belongs to and the
   backend that decision produced, so a user's own log answers which decision
   applied instead of only which backend ran. The family is named on every path,
@@ -140,6 +141,7 @@ a case-or-punctuation condition.
     `the_line_names_the_family_on_an_explicit_backend` (the override path), so
     the count is auditable from the gate line rather than from a filter that
     happens to match two tests
+  - evidence: docs/evidence/2026-12-11/stt-flash-attention/R2.md
 - [ ] R3 — The transcript condition **flash attention** must meet on the Whisper
   family shall be written down before it is applied — "same words, same order,
   differences only in case or punctuation" — and flash attention shall be
@@ -269,3 +271,12 @@ says. `visual: false`.
   from the one-shot gate into `the_flash_constant_matches_the_recorded_verdict`,
   so the durable guard enforces both halves of "exactly when" and an appended
   verdict goes red without a human re-running the gate.
+- 2026-12-11 — R2 implemented on `feat/stt-flash-attention`. `Decision::line()`
+  now prints `ruoxi: stt family=… backend=… flash=… reason=…`, the spelling and
+  order RFC-0013 §4.3.5 fixes, from a `ModelFamily::name()` that uses the
+  catalog's lowercase field; `reason=` is unchanged, so the line still says
+  whether the backend came from the recorded verdict or a request. Red: the two
+  named tests failed on the old line ("the auto path must name family=whisper",
+  "an explicit metal still names family=whisper"). Green: the R2 gate → 2
+  passed; `cargo test --lib` → 276 passed; `gate.sh` → `GATE: PASS`. Evidence:
+  [R2.md](../evidence/2026-12-11/stt-flash-attention/R2.md).
