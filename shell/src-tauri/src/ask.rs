@@ -226,6 +226,28 @@ pub fn take_unboxed_capture(
     }
 }
 
+/// R1 on every route: the ask a voiced utterance sends, whichever PTT path
+/// recorded it. The panel-hidden tray recording and the panel-visible one both
+/// end here, so the default scope is applied to every ask instead of only to
+/// the route that happens to have no panel on screen. At launch the mini panel
+/// is already visible, so the panel route is the normal one — and it used to
+/// build its payload straight from [`ask_params`], answering blind while the
+/// switch said otherwise.
+///
+/// The rule is [`unboxed_capture`]'s: take the scope the settings name unless a
+/// capture is already held, in which case that capture is this ask's context
+/// and is not retaken.
+pub fn voiced_ask(
+    settings: &crate::settings::Settings,
+    transcript: &str,
+    source: &dyn Fn(
+        crate::capture_store::Scope,
+    ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
+    store: Option<&crate::capture_store::CaptureStore>,
+) -> UnboxedAsk {
+    unboxed_ask(settings, transcript, source, store)
+}
+
 /// R3: one unboxed ask, assembled from the settings it began with.
 ///
 /// [`unboxed_ask`] hands it back so the caller can emit the record's
@@ -529,8 +551,13 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
             eprintln!("ruoxi: ask transcript: {}", utterance.text);
             emit(app, "panel:transcript", json!({ "text": utterance.text }));
             let brain = app.state::<crate::brain::BrainLink>();
-            let length = crate::settings::load(app).answer_length;
-            if let Err(e) = brain.send("session.ask", with_answer_length(ask_params(&utterance.text), &length)) {
+            // The capture plan is not the panel-hidden route's alone: at launch
+            // the mini panel is already on screen, so this is the route most
+            // push-to-talk presses take. `unboxed_ask_for` reads the settings
+            // now, takes the planned capture when none is held, and emits the
+            // row — the same call the hidden route makes.
+            let asked = crate::unboxed_ask_for(app, &utterance.text);
+            if let Err(e) = brain.send("session.ask", asked.params) {
                 eprintln!("ruoxi: ask send failed: {e}");
             }
         }
@@ -734,6 +761,47 @@ mod tests {
         assert_eq!(
             ask_params("and now?")["capture_ids"],
             json!([second.capture_id.clone()])
+        );
+
+        clear_current_capture();
+    }
+
+    /// R1 on the route the user actually presses: at launch the mini panel is
+    /// already on screen, so a push-to-talk ask is the panel-visible one — and
+    /// it used to skip the capture plan entirely, answering blind. With no
+    /// capture held, that route must take the scope the switch names just as
+    /// the panel-hidden one does.
+    #[test]
+    fn the_panel_route_takes_the_capture_when_none_is_held() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "fullscreen".to_string();
+        let source = |scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            assert_eq!(scope, crate::capture_store::Scope::Fullscreen);
+            Ok(captured_with(scope, 0x33))
+        };
+        let asked = voiced_ask(&settings, "what does this error mean?", &source, Some(&store));
+
+        let record = asked
+            .capture
+            .expect("the panel-visible route takes its own capture");
+        assert_eq!(record.scope, "fullscreen");
+        assert!(
+            store
+                .lookup(&record.capture_id)
+                .expect("lookup")
+                .is_some(),
+            "the capture is stored, so the panel's context row and the timeline can read it"
+        );
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!([record.capture_id.clone()]),
+            "session.ask names exactly the capture this ask took"
         );
 
         clear_current_capture();
