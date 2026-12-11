@@ -1,0 +1,144 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * A refused ask, and the Retry that answers it (R4 of
+ * `docs/prd/bring-the-brain-back.md`).
+ *
+ * The shell refuses an ask while the link is down with `Err("brain offline")`
+ * before it queues anything (`shell/src-tauri/src/brain.rs:52-58`), and it is
+ * what tells the panel the link is resting (`panel:resting` / `panel:ready`,
+ * R1 of the same PRD). A browser has neither the process nor the error, so
+ * this spec stands in at the two boundaries the shell owns — the invoke
+ * command boundary and the event callbacks — and reads what the production
+ * build does with them. No timers, no network: what the panel shows is the
+ * last thing the shell said.
+ */
+
+type StubCall = { cmd: string; args?: Record<string, unknown> };
+
+/** The answer a finished ask paints, the same text the other panel specs use. */
+const ANSWER = "the test suite is failing on the sidecar handshake";
+
+/**
+ * Boot the panel as a shell would: commands recorded and answered, events
+ * delivered to the callbacks the app registered, and one switch that makes the
+ * link refuse an ask the way `BrainLink::send` does.
+ */
+async function openPanelAsShell(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    const calls: StubCall[] = [];
+    const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
+    const listeners = new Map<string, number[]>();
+    const flags = { linkDown: false };
+    let nextCallback = 1;
+
+    scope.__CALLS__ = calls;
+    scope.__FLAGS__ = flags;
+    scope.__LISTENERS__ = listeners;
+    scope.__EMIT__ = (event: string, payload: unknown) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+    };
+
+    scope.__TAURI_INTERNALS__ = {
+      transformCallback: (cb: (ev: { event: string; payload: unknown }) => void) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+          return handler;
+        }
+        if (cmd === "session_ask" && flags.linkDown) {
+          /* Tauri rejects with the string the command returned, and the
+             command returns `Err("brain offline")` while the link is down. */
+          throw "brain offline";
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=panel");
+}
+
+/** The panel listens at mount; an event emitted before that goes nowhere. */
+async function waitForListeners(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
+      | Map<string, number[]>
+      | undefined;
+    if (!listeners) return false;
+    return ["panel:complete", "panel:error", "panel:resting", "panel:ready"].every(
+      (event) => (listeners.get(event) ?? []).length > 0,
+    );
+  });
+}
+
+async function emit(page: Page, event: string, payload: unknown = {}): Promise<void> {
+  await page.evaluate(
+    ({ event, payload }) => {
+      const emitEvent = (window as unknown as Record<string, unknown>).__EMIT__ as (
+        event: string,
+        payload: unknown,
+      ) => void;
+      emitEvent(event, payload);
+    },
+    { event, payload },
+  );
+}
+
+async function shellCalls(page: Page): Promise<string[]> {
+  const calls = await page.evaluate(
+    () => ((window as unknown as Record<string, unknown>).__CALLS__ as StubCall[]) ?? [],
+  );
+  return calls.map((call) => call.cmd);
+}
+
+test("a refused ask rests the panel, and Retry asks for a restart", async ({ page }) => {
+  await openPanelAsShell(page);
+  const surface = page.locator(".panel-surface");
+  await expect(surface).toBeVisible();
+  await waitForListeners(page);
+
+  /* A finished answer, then the model failure the error banner exists for. */
+  await emit(page, "panel:complete", { answer: ANSWER });
+  await emit(page, "panel:error", { message: "brain timed out" });
+  await expect(page.locator(".panel-error-banner")).toBeVisible();
+
+  /* The core dies while that banner is up. R2 shows the link's own banner over
+     whatever is on screen, so both are up: the error is the model's, the
+     resting banner is the link's. */
+  await emit(page, "panel:resting", { phase: "stopped" });
+  await expect(page.locator('[data-resting-phase="stopped"]')).toBeVisible();
+
+  /* Retry here asks the shell for a fresh budget. An ask into a dead link can
+     only be refused again, so nothing may be queued. */
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect.poll(() => shellCalls(page)).toContain("brain_restart");
+  expect(await shellCalls(page)).not.toContain("session_ask");
+
+  /* The core comes back, then is refused again while the panel is asking: the
+     orbit has to end in the resting banner, not in the model's error. */
+  await emit(page, "panel:ready");
+  await expect(page.locator("[data-resting-phase]")).toHaveCount(0);
+  await page.evaluate(() => {
+    ((window as unknown as Record<string, unknown>).__FLAGS__ as { linkDown: boolean }).linkDown = true;
+  });
+  await page.getByRole("button", { name: "Retry" }).click();
+
+  /* Retry left the error banner for the thinking state and asked; the shell's
+     refusal is the link's own, so the panel lands back on the answer with the
+     link's banner over it — and the first Retry asked for a restart, so this
+     is the only `session_ask` the shell heard. */
+  await expect(surface).toHaveAttribute("data-phase", "complete");
+  await expect(page.locator('[data-resting-phase="stopped"]')).toBeVisible();
+  await expect(page.locator(".panel-error-banner")).toHaveCount(0);
+  await expect(surface).toContainText(ANSWER);
+  expect((await shellCalls(page)).filter((cmd) => cmd === "session_ask")).toHaveLength(1);
+});

@@ -29,6 +29,24 @@ import type { TauriUnlisten } from "./tauri";
 
 const SHIPPED_IDLE = IDLE_CONCEPTS[1]; /* board record — the tray's resting mark is the v4 capture frame */
 
+/** The refusal `BrainLink::send` returns before it queues anything while the
+ *  link is down (`shell/src-tauri/src/brain.rs:52-58`). A rejection carrying it
+ *  is the app's own dead child process, not a model or a key: RFC-0016 §5 keeps
+ *  `is_online()` the send-time truth, so the panel reads it off the refusal. */
+const LINK_REFUSAL = "brain offline";
+
+function isLinkRefusal(reason: unknown): boolean {
+  const text =
+    typeof reason === "string"
+      ? reason
+      : reason instanceof Error
+        ? reason.message
+        : typeof reason === "object" && reason !== null && "message" in reason
+          ? String((reason as { message?: unknown }).message ?? "")
+          : "";
+  return text.toLowerCase().includes(LINK_REFUSAL);
+}
+
 type CapturePayload = {
   id: string;
   at_ms?: number;
@@ -621,6 +639,36 @@ export default function App() {
     invokeTauriAsync("voice_ask_cancel");
   };
 
+  /* R4 of `bring-the-brain-back`: Retry is the panel's one way to ask again, so
+     it is where a dead link is met. With the resting banner up it asks the
+     shell for a fresh budget instead — an ask into a dead link can only be
+     refused again — and a refusal that does arrive ends the orbit in that
+     banner: the link's own refusal is not a model failure, so it must not
+     paint the error banner that sends a person auditing a key or a quota. */
+  const retryAsk = () => {
+    if (liveResting) {
+      invokeTauri("brain_restart");
+      return;
+    }
+    setLiveState("thinking");
+    const pending = invokeTauriAsync("session_ask", {
+      transcript: lastSpokenQuestionRef.current || "what is this?",
+      captureIds: liveCapture ? [liveCapture.id] : [],
+    });
+    pending?.catch((reason) => {
+      if (!isLinkRefusal(reason)) return;
+      /* No phase heard yet means this panel mounted after the budget was spent;
+         `stopped` is the phase whose action is live, and a revive asked for
+         while a retry is still scheduled is refused by the shell
+         (`brain_restart` answers `brain is running`) rather than spawning a
+         second sidecar, so the guess cannot cost a process. */
+      setLiveResting((prev) => prev ?? "stopped");
+      /* What the person was reading stays: the answer if there is one, and
+         otherwise the capture with the prompt to ask about it. */
+      setLiveState(liveAnswer.trim() ? "complete" : "ask");
+    });
+  };
+
   /* R9: the panel's stop control, the same stop ⌥⇧D performs. The answer is the
      state after the stop, so the band redraws from the shell, not from a guess. */
   const stopMeeting = () => {
@@ -734,17 +782,7 @@ export default function App() {
                 }
               : undefined
           }
-          onRetry={
-            isTauri
-              ? () => {
-                  setLiveState("thinking");
-                  invokeTauriAsync("session_ask", {
-                    transcript: lastSpokenQuestionRef.current || "what is this?",
-                    captureIds: liveCapture ? [liveCapture.id] : [],
-                  })?.catch(() => undefined);
-                }
-              : undefined
-          }
+          onRetry={isTauri ? retryAsk : undefined}
           onInsert={
             isTauri
               ? (text) => {

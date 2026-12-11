@@ -186,10 +186,11 @@ while a generation is alive.
   queued and not acted on. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R3.md
   - Serves: the only recovery being "quit and reopen the app", said in a tooltip.
   - Gate: `cd shell/src-tauri && cargo test --lib supervisor::tests::a_restart_after_giving_up_supervises_again` → `1 passed`
-- [ ] R4 — When an ask is refused because the link is down, the panel shall leave the thinking
+- [x] R4 — When an ask is refused because the link is down, the panel shall leave the thinking
   state into the resting banner instead of an endless orbit, and shall not show the model-error
   banner for a refusal the link itself made; Retry while the banner is up shall ask the shell to
   restart the brain rather than queue an ask into a dead link.
+  · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R4.md
   - Serves: a Retry that hangs the panel, and a dead process reported as a broken model.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/resting-ask.spec.ts` → `1 passed`
 - [ ] R5 — The PRD shall show the resting banner as it ships, in both phases, with the action
@@ -267,3 +268,8 @@ image, with a `### History` line naming the date.
   budget is spent — so a revive pays for a fresh budget and a stray click
   cannot spawn a second sidecar. Evidence:
   `docs/evidence/2026-12-11/bring-the-brain-back/R3.md`.
+- 2026-12-11 — R4 ticked: Retry with the resting banner up sends
+  `brain_restart` instead of queueing an ask, and a `session_ask` the link
+  refused (`"brain offline"`, `brain.rs:52-58`) ends the orbit in that banner —
+  keeping the answer on screen and never painting the model-error banner.
+  Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R4.md`.
