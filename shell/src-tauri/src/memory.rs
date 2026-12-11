@@ -301,6 +301,21 @@ impl MemoryStore {
         }
     }
 
+    /// The memory directory this store owns (`<app data>/memory`). A surface
+    /// that keeps something beside the store — the brief's per-day cache —
+    /// opens it the same way, instead of re-deriving the path and drifting
+    /// from this one.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Yesterday's digest as `refresh_digest` wrote it, or nothing when it has
+    /// not been written yet. A missing file is an empty digest, not an error:
+    /// a fresh profile has no day to summarise, and that is a quiet day.
+    pub fn digest(&self) -> String {
+        std::fs::read_to_string(self.root.join("digest").join("MEMORY.md")).unwrap_or_default()
+    }
+
     /// Writes the entry file, inserts the index row, refreshes the digest.
     /// The index is the mirror of the file — one writer (this process), no
     /// triggers needed.
@@ -1122,9 +1137,7 @@ impl MemoryRouter {
     }
 
     fn digest(&self) -> Result<serde_json::Value, String> {
-        let path = self.store.root.join("digest").join("MEMORY.md");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        Ok(serde_json::json!({ "digest": text }))
+        Ok(serde_json::json!({ "digest": self.store.digest() }))
     }
 
     fn lookup(&self, params: &serde_json::Value) -> Result<serde_json::Value, String> {

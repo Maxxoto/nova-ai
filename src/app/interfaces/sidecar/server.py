@@ -470,6 +470,130 @@ class SidecarServer:
         )
         return hits
 
+    async def _brief(self, params: dict[str, object]) -> dict[str, object]:
+        """RFC-0007 §4.8: the day's card, one line and at most three highlights.
+
+        The shell asks once per day and caches the answer; the model sees the
+        digest and the hits the shell already retrieved, and replies with
+        strict JSON in the card's designed shape (`DESIGN.md:513`). The call is
+        cloud-gated (`RFC-0007:140`): offline mode answers the skip the shell
+        turns into a tray reason, and an unconfigured or failing provider
+        answers it too, so a brief that cannot run is a silent skip rather
+        than an error in the tray.
+
+        An answer that is not the card's JSON is the empty card, not a skip: a
+        thin day still produces a card with nothing in it, and the shell fills
+        its greeting and quiet line (`brief::BriefCard::from_answer`).
+        """
+        if offline_mode():
+            LOG.info("brief | skipped: offline")
+            return {"skipped": "offline"}
+        scripted = bool(os.environ.get("RUOXI_LLM_SCRIPT", "").strip())
+        base_url = os.environ.get("RUOXI_LLM_BASE_URL", "").strip()
+        api_key = os.environ.get("RUOXI_LLM_API_KEY", "").strip()
+        if not scripted and (not base_url or not api_key):
+            LOG.info("brief | skipped: unconfigured")
+            return {"skipped": "unconfigured"}
+        digest = str(params.get("digest") or "").strip()
+        if not digest:
+            digest = await self._memory_digest()
+        raw_hits = params.get("hits")
+        hits = [
+            hit
+            for hit in (raw_hits if isinstance(raw_hits, list) else [])
+            if isinstance(hit, dict) and str(hit.get("id") or "").strip()
+        ]
+        material: list[str] = []
+        if digest:
+            material.append(f"Yesterday's digest:\n{digest}")
+        else:
+            material.append("Yesterday's digest: (nothing recorded)")
+        if hits:
+            lines = [
+                f"[{hit.get('id')}] {str(hit.get('snippet') or '').replace(chr(10), ' ')[:300]}"
+                for hit in hits
+            ]
+            material.append("Memory hits:\n" + "\n".join(lines))
+        else:
+            material.append("Memory hits: (none)")
+        messages = [
+            {
+                "role": "system",
+                "content": (
+                    "You write the one card a personal assistant shows when its "
+                    "user opens it the next day. Read yesterday's memory digest "
+                    "and the memory hits, and reply with STRICT JSON only, no "
+                    "prose:\n"
+                    '{"greeting": str, "line": str, '
+                    '"highlights": [{"id": str, "text": str}]}\n'
+                    "greeting is one short salutation. line is one sentence "
+                    "about yesterday. highlights are at most three, each "
+                    "quoting one of the given hits and carrying that hit's id "
+                    "verbatim; never invent an id. If yesterday left nothing, "
+                    "say so in line and return no highlights."
+                ),
+            },
+            {"role": "user", "content": "\n\n".join(material)},
+        ]
+        started = time.monotonic()
+        try:
+            response = await self._llm_client().chat_completion(messages=messages)
+        except Exception as exc:  # noqa: BLE001 — provider errors are a normal skip
+            LOG.warning("brief | llm failed: %s", exc)
+            return {"skipped": "failed"}
+        content = ""
+        if isinstance(response, dict):
+            content = str(response.get("response") or "")
+            if not content:
+                try:
+                    content = str(response["choices"][0]["message"]["content"] or "")
+                except (KeyError, IndexError, TypeError):
+                    pass
+        card = self._parse_brief_json(content)
+        LOG.info(
+            "brief | %d digest char(s), %d hit(s) -> %d highlight(s) %.0fms",
+            len(digest),
+            len(hits),
+            len(card["highlights"]),
+            (time.monotonic() - started) * 1000,
+        )
+        return card
+
+    @staticmethod
+    def _parse_brief_json(content: str) -> dict[str, object]:
+        """The card from the model's reply; an unreadable reply is an empty card.
+
+        A reply that is not JSON is logged and answered as the card with no
+        greeting, no line and no highlights, so the shell still shows the day
+        rather than a skip. A highlight without an id or without text is
+        dropped: a row the card cannot trace back to a memory is not shown.
+        """
+        text = content.strip()
+        fenced = re.search(r"```(?:json)?\s*(.*?)```", text, re.DOTALL)
+        if fenced:
+            text = fenced.group(1).strip()
+        empty: dict[str, object] = {"greeting": "", "line": "", "highlights": []}
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError:
+            if text:
+                LOG.warning("brief | unparseable LLM output: %.80r", text)
+            return empty
+        if not isinstance(data, dict):
+            return empty
+        highlights: list[dict[str, object]] = []
+        for item in data.get("highlights") or []:
+            if not isinstance(item, dict):
+                continue
+            memory_id = str(item.get("id") or "").strip()
+            body = str(item.get("text") or "").strip()
+            if memory_id and body:
+                highlights.append({"id": memory_id, "text": body})
+        return {
+            "greeting": str(data.get("greeting") or "").strip(),
+            "line": str(data.get("line") or "").strip(),
+            "highlights": highlights,
+        }
     async def _memory_save(self, entry: dict[str, object]) -> dict[str, object]:
         """Ask the shell's memory store to keep a note, and return what it wrote.
 
@@ -934,6 +1058,10 @@ class SidecarServer:
         elif method == "session.reflect":
             params = request.params if isinstance(request.params, dict) else {}
             result = await self._reflect(params)
+            await self._send(RpcResponse(id=request.id, result=result))
+        elif method == "session.brief":
+            params = request.params if isinstance(request.params, dict) else {}
+            result = await self._brief(params)
             await self._send(RpcResponse(id=request.id, result=result))
         elif method == "config.test":
             result = await asyncio.to_thread(llm_config_test, request.params if isinstance(request.params, dict) else None)

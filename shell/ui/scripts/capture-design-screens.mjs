@@ -51,6 +51,13 @@
  *             has no capture store, so the group seeds one row and its stored
  *             frame through the same invoke boundary the viewer's test stubs;
  *             the viewer and its zoom are the shipping `CaptureViewer`.
+ *   brief → ui-brief.png — the day's card the tray's first line opens: one
+ *             greeting, one line about yesterday and three memory highlights,
+ *             in the dawn theme and in the night theme
+ *             (`docs/prd/daily-brief.md`, R7). The browser has no shell behind
+ *             the window, so `?view=brief` draws the card from its query the way
+ *             the design gallery does; the card, its tokens and its window are
+ *             the shipping `DailyBrief` at `BRIEF_WINDOW`'s size.
  *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
  *             `Keep captures` window both off their defaults, so the two
  *             controls are legible beside the store's size and the `Delete
@@ -1089,6 +1096,32 @@ const GROUPS = {
     } finally {
       await page.close();
     }
+  },
+
+  /** The day's brief (`docs/prd/daily-brief.md`, R7): the card the tray's first
+   *  line opens — one greeting, one line about yesterday and three highlights
+   *  with their memory ids — in the dawn theme and in the night theme. The
+   *  viewport is `BRIEF_WINDOW` (400×248, `shell/src-tauri/src/brief.rs`), so
+   *  the tile is the window the shell raises, not a wider one that would leave
+   *  the card stretched. `?view=brief` fills the card from its query only when
+   *  there is no shell behind the window, which is exactly a browser. The card
+   *  is transparent over the desktop in the app, so each tile omits the page
+   *  background and lands on the composed sheet. */
+  async brief(browser, baseUrl) {
+    const size = { width: 400, height: 248 };
+    const card = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "brief" },
+        selector: ".panel-surface",
+        colorScheme,
+        size,
+        transparent: true,
+      });
+
+    const [dawn, night] = await Promise.all([card("light"), card("dark")]);
+
+    return [{ name: "ui-brief.png", png: composeRows([[dawn, night]]) }];
   },
 };
 

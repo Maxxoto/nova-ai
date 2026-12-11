@@ -96,6 +96,8 @@ pub fn run() {
             panel::hide_panel,
             panel::set_panel_mode,
             panel::begin_panel_drag,
+            brief::brief_state,
+            brief::hide_brief,
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,

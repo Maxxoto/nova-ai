@@ -127,8 +127,8 @@ typography:
 rounded:
   sm: 6px      # inputs, chips, small buttons
   md: 10px     # default --radius: buttons, cards, menu items
-  lg: 14px     # panel shell, modals, daily-brief card
-  xl: 18px     # onboarding cards, settings windows
+  lg: 14px     # panel shell, modals
+  xl: 18px     # onboarding cards, settings windows, daily-brief card
   pill: 9999px # ptt-pill, waveform pill, cloud-indicator chip, orb
   sharp: 2px   # capture selection rectangle ONLY — precision against softness
 
