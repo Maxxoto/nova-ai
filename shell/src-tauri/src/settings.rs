@@ -1498,6 +1498,34 @@ mod tests {
             body.contains("fs::write("),
             "the only file write is write_path's, which every caller reaches under the lock"
         );
+        // PR #125 review, finding 1: the comment on the search flag promises the
+        // lock covers *any* other settings write, which is only true if no
+        // module can bypass `update`. That holds by visibility rather than by the
+        // list below: the profile's path and both halves of the seam are private,
+        // so from outside this module `update` is the only write entry there is,
+        // and it takes the lock. Pin the visibility, or the promise is a comment.
+        for helper in [
+            "fn settings_path(",
+            "fn read_path(",
+            "fn update_path<T>(",
+            "fn write_path(",
+        ] {
+            let at = production.find(helper).expect("the seam helper exists");
+            let start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let end = production[at..]
+                .find('\n')
+                .map(|i| at + i)
+                .unwrap_or(production.len());
+            let line = &production[start..end];
+            assert!(
+                !line.contains("pub"),
+                "{helper} stays module-private, so no other module holds the profile path"
+            );
+        }
+        assert!(
+            production.contains("pub fn update<T>("),
+            "update is the public write entry, and the only one"
+        );
         for (module, text) in [
             ("tts.rs", include_str!("tts.rs")),
             ("llm.rs", include_str!("llm.rs")),
