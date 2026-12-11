@@ -160,10 +160,11 @@ key and the egress decision stay where every other call keeps them.
   - Gate: `cd shell/src-tauri && cargo test --lib tray_item_and_window_match_the_design` → `1 passed`
   - Evidence: `docs/evidence/2026-12-11/daily-brief/R6.md`
 
-- [ ] R7 — The PRD shall show the brief card as the shipping UI draws it, with a
+- [x] R7 — The PRD shall show the brief card as the shipping UI draws it, with a
       greeting, one line and three highlights.
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/daily-brief/ui-brief.png` → exit 0
+  - Evidence: `docs/evidence/2026-12-11/daily-brief/R7.md`
 
 ### Baseline gate
 
@@ -250,3 +251,8 @@ corrects the comment in the same change.
   card over, and an open that could not run leaves its reason on the tray line.
   `DESIGN.md`'s `rounded.lg` comment was corrected to the component token it
   contradicted. Evidence: `docs/evidence/2026-12-11/daily-brief/R6.md`.
+- 2026-12-11 — R7 implemented: the `brief` capture group in
+  `shell/ui/scripts/capture-design-screens.mjs` shoots the card at
+  `BRIEF_WINDOW`'s 400×248 from `?view=brief`, in the dawn and the night theme
+  on one sheet, and writes the image `## Visual` embeds. Evidence:
+  `docs/evidence/2026-12-11/daily-brief/R7.md`.
