@@ -327,8 +327,7 @@ fn download(app: tauri::AppHandle, id: String) {
     }
     let part_path = dir.join(format!("{}.{}.part", model.file, ulid::Ulid::generate()));
     let result = fetch_to(&app, &id, model, &part_path).and_then(|sha256| {
-        std::fs::rename(&part_path, &final_path).map_err(|e| format!("finalize download: {e}"))?;
-        Ok(sha256)
+        accept_download(model, &part_path, &final_path, &sha256).map(|()| sha256)
     });
     match result {
         Ok(sha256) => {
@@ -345,6 +344,31 @@ fn download(app: tauri::AppHandle, id: String) {
             let _ = app.emit("model:error", serde_json::json!({ "id": id, "message": message }));
         }
     }
+}
+
+/// Make a finished download the model, or discard it.
+///
+/// R2 (`verify-the-model-checksum`): the bytes that arrived are not the model
+/// until they match the digest the row publishes. The download streams into
+/// `<file>.<ulid>.part` and only this rename makes it the path the engine opens,
+/// so a refusal here is the one place that keeps a damaged file from being
+/// served — and leaves neither a final file for `voice::resolve_model_path` to
+/// hand to whisper nor a part file for a later download to resume onto. The
+/// error is the arm `download` reports on `model:error`.
+fn accept_download(
+    model: &SttModel,
+    part_path: &std::path::Path,
+    final_path: &std::path::Path,
+    actual_sha256: &str,
+) -> Result<(), String> {
+    if actual_sha256 != model.sha256 {
+        let _ = std::fs::remove_file(part_path);
+        return Err(format!(
+            "sha256 mismatch for {}: the row publishes {}, the download is {} — discarded",
+            model.file, model.sha256, actual_sha256
+        ));
+    }
+    std::fs::rename(part_path, final_path).map_err(|e| format!("finalize download: {e}"))
 }
 
 /// The shell's own `User-Agent` on every model download. GitHub's release-asset
@@ -648,6 +672,94 @@ mod tests {
 
         // The download and selection state change nothing about the languages.
         assert_eq!(parakeet.info(true, true).languages, parakeet.languages());
+    }
+
+    /// R2 (`verify-the-model-checksum`): a download that does not match the
+    /// digest its row publishes is discarded, not renamed into place.
+    ///
+    /// The bytes a broken transfer leaves behind are the case `is_file()`
+    /// cannot see: a file cut short by a full disk, written short by a process
+    /// killed before the rename, or replaced through §4.3's manual-import path
+    /// passes the existence check and reaches the engine, where the only symptom
+    /// is a failed or invented transcript. So the fixture is hashed from the
+    /// bytes actually on disk — the same read the download's own digest is
+    /// compared with — and its digest must disagree with the row's.
+    #[test]
+    fn a_download_that_mismatches_its_digest_is_discarded() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let row = catalog_entry("whisper-base-q5").expect("the base row is in the catalogue");
+        let part_path = dir.path().join(format!("{}.test.part", row.file));
+        let final_path = dir.path().join(row.file);
+        std::fs::write(&part_path, b"ggml: a transfer that was cut short")
+            .expect("write a part file that is not the model");
+        let arrived = file_sha256(&part_path).expect("hash what arrived");
+        assert_ne!(
+            arrived, row.sha256,
+            "the fixture's own digest must not be the one the row publishes"
+        );
+
+        let refusal = accept_download(row, &part_path, &final_path, &arrived)
+            .expect_err("a digest that disagrees with the row is refused");
+
+        assert!(
+            refusal.contains(row.sha256),
+            "the refusal names the expected digest, so the log can diagnose it: {refusal}"
+        );
+        assert!(
+            refusal.contains(&arrived),
+            "the refusal names what arrived: {refusal}"
+        );
+        assert!(
+            !final_path.exists(),
+            "no model file may be left where `voice::resolve_model_path` would open it"
+        );
+        assert!(
+            !part_path.exists(),
+            "the part file is discarded, not left for a later download to resume onto"
+        );
+    }
+
+    #[test]
+    fn a_download_that_matches_its_digest_becomes_the_model() {
+        // The same path, accepting: without this, a refusal that never renames
+        // anything would pass the test above while no download could ever
+        // become a model. The row is a fixture because a real catalogue row's
+        // 60–574 MB cannot be written here; only the digest and the two paths
+        // matter to `accept_download`.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bytes = b"ggml: the bytes the row publishes";
+        let part_path = dir.path().join("fixture.bin.1.part");
+        let final_path = dir.path().join("fixture.bin");
+        std::fs::write(&part_path, bytes).expect("write the part file");
+        let digest = file_sha256(&part_path).expect("hash the part file");
+        let row = SttModel {
+            id: "fixture",
+            kind: ModelKind::Stt,
+            family: ModelFamily::Whisper,
+            name: "fixture",
+            file: "fixture.bin",
+            url: "https://example.test/fixture.bin",
+            // `SttModel` carries static strings; the fixture's digest is made
+            // once, for this test, and lives for the process.
+            sha256: Box::leak(digest.into_boxed_str()),
+            size_bytes: bytes.len() as u64,
+            zh: "",
+            note: "",
+            resident_mb: None,
+        };
+
+        accept_download(&row, &part_path, &final_path, row.sha256)
+            .expect("a download that matches its row is accepted");
+
+        assert_eq!(
+            std::fs::read(&final_path).expect("the model file exists"),
+            bytes,
+            "the bytes that were checked are the bytes the engine opens"
+        );
+        assert!(
+            !part_path.exists(),
+            "the part file is consumed by the rename"
+        );
     }
 
     #[test]

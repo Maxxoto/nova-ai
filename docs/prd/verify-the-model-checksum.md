@@ -180,13 +180,13 @@ satisfied.
     where upstream publishes none), because the gate can prove a digest is
     well formed but not that it is the right one.
   · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R1.md
-- [ ] R2 — When a download finishes, the app shall compare the bytes it wrote
+- [x] R2 — When a download finishes, the app shall compare the bytes it wrote
   with the row's published digest before the file becomes the model, and a
   mismatch shall leave no model file behind, remove the part file and report on
   the `model:error` channel it already uses.
   - Serves: a download that is served to the engine without ever being checked.
   - Gate: `cd shell/src-tauri && cargo test --lib models::tests::a_download_that_mismatches_its_digest_is_discarded -- --exact` → `1 passed`
-  · evidence: docs/evidence/<YYYY-MM-DD>/verify-the-model-checksum/R2.md
+  · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R2.md
 - [ ] R3 — When a speech file exists but its bytes do not match its row's
   published digest, resolving the model for a recording shall refuse — the
   engine is not opened, the refusal logs the row's expected digest beside the
@@ -257,3 +257,9 @@ that gate already.
   bytes its URL serves, and the gate is green. `fetch_to` sends
   `Accept: application/octet-stream` so the asset-id URL answers with the file
   rather than the asset's JSON.
+- 2026-12-11 — R2 ticked: the rename that makes a part file the model is now
+  `accept_download`, which compares the streamed digest with the row's before
+  renaming; a mismatch removes the part file and returns the message `download`
+  already emits on `model:error`, so neither the final file nor the `.sha256`
+  sidecar nor `model:done` exists for bytes that were refused. The accepting half
+  is pinned beside the refusing one.
