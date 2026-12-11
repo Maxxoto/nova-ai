@@ -197,11 +197,12 @@ export default function ResultPanel({
     [],
   );
 
-  /* ⌘⏎ performs the panel's primary action. Which one that is belongs to the
-     shell (R7): with Accessibility granted it writes the finished answer back
-     into the app the capture came from — the target comes from the capture it
-     holds, never from what is frontmost — and without it the same gesture
-     copies, because a write would be refused. */
+  /* The panel's primary action. Which one that is belongs to the shell (R7):
+     with Accessibility granted it writes the finished answer back into the app
+     the capture came from — the target comes from the capture it holds, never
+     from what is frontmost — and without it the action copies, because a write
+     would be refused. The button is the only way in: the panel floats without
+     taking keyboard focus, so a webview keydown chord never fires here. */
   const [affordance, setAffordance] = useState<WriteAffordance | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -254,18 +255,6 @@ export default function ResultPanel({
     onInsert?.(answer);
   }, [affordance, answer, copyAnswer, onInsert, state]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
-      if (state !== "complete" || !answer || !answer.trim()) return;
-      if (!onInsert && !onCopy) return;
-      e.preventDefault();
-      runPrimary();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [answer, onCopy, onInsert, runPrimary, state]);
-
   /* The trust chip is the one place the panel says why it cannot write. It
      opens the Privacy pane the shell resolves through `permissions.rs`'s map
      (`pane_for`), never a pane name the UI made up. */
@@ -276,11 +265,11 @@ export default function ResultPanel({
     );
   };
 
-  /* ⌘Z is the panel's own undo: it puts back the text the last ⌘⏎ replaced, in
-     the app that answer went to. The target app's undo stack is not involved —
-     nothing was typed there, so it never saw an edit it could name — and the
-     shell addresses the write from the span it recorded, never from what has
-     focus now. */
+  /* ⌘Z is the panel's own undo: it puts back the text the last insertion
+     replaced, in the app that answer went to. The target app's undo stack is
+     not involved — nothing was typed there, so it never saw an edit it could
+     name — and the shell addresses the write from the span it recorded, never
+     from what has focus now. */
   useEffect(() => {
     if (!onUndo) return;
     const onKey = (e: KeyboardEvent) => {
@@ -374,12 +363,11 @@ export default function ResultPanel({
                 <button
                   type="button"
                   onClick={runPrimary}
-                  title={`${affordance.label} · ⌘⏎`}
+                  title={affordance.label}
                   className={`panel-primary-action ${FOCUS_RING}`}
                 >
                   {affordance.primary === "copy" ? <CopyGlyph /> : <InsertGlyph />}
                   <span>{copied ? "Copied" : affordance.label}</span>
-                  <kbd>⌘⏎</kbd>
                 </button>
               ) : null}
             </div>
