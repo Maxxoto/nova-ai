@@ -517,7 +517,29 @@ pub(crate) fn emit_capture(
 /// store `capture_worker` opens. `None` (no data dir, unopenable store)
 /// disables the capture and never the ask: the person's question is still
 /// sent, unscoped.
-#[cfg(target_os = "macos")]
+///
+/// No `#[cfg(target_os = "macos")]`, though it carried one until
+/// [`unboxed_ask_for`] moved beside it: `ask::finish_ask` is compiled on every
+/// platform and reaches it through that function, and `capture` already falls
+/// back to its own non-macOS stubs for the grabs.
+fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::CaptureStore> {
+    use tauri::Manager;
+    let data_dir = match handle.path().app_data_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture skipped, no data dir: {e}");
+            return None;
+        }
+    };
+    match capture_store::CaptureStore::open(&data_dir) {
+        Ok(store) => Some(store),
+        Err(e) => {
+            eprintln!("ruoxi: unboxed ask capture skipped, store: {e}");
+            None
+        }
+    }
+}
+
 /// The `session.ask` a voiced utterance sends, from settings read now — the one
 /// entry point both PTT routes use (the tray recording with the panel hidden,
 /// and the in-panel recording while the mini panel sits on screen).
@@ -534,6 +556,10 @@ pub(crate) fn emit_capture(
 ///
 /// Having one function is the fix for the panel route skipping all of the
 /// above: it built its payload straight from `ask_params` and answered blind.
+///
+/// It is deliberately not macOS-gated: its panel-visible caller,
+/// `ask::finish_ask`, is compiled on every platform, so a `cfg` here would
+/// break the other three builds at link time rather than at the grab.
 fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedAsk {
     use tauri::Emitter;
     let current = settings::load(handle);
@@ -560,24 +586,6 @@ fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedA
         }
     }
     asked
-}
-
-fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::CaptureStore> {
-    use tauri::Manager;
-    let data_dir = match handle.path().app_data_dir() {
-        Ok(dir) => dir,
-        Err(e) => {
-            eprintln!("ruoxi: unboxed ask capture skipped, no data dir: {e}");
-            return None;
-        }
-    };
-    match capture_store::CaptureStore::open(&data_dir) {
-        Ok(store) => Some(store),
-        Err(e) => {
-            eprintln!("ruoxi: unboxed ask capture skipped, store: {e}");
-            None
-        }
-    }
 }
 
 #[cfg(target_os = "macos")]
