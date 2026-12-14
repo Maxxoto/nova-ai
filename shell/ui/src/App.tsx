@@ -12,9 +12,11 @@ import MeetingPrompt from "./components/meeting/MeetingPrompt";
 import type { MeetingPromptOffer } from "./components/meeting/MeetingPrompt";
 import MeetingPill from "./components/meeting/MeetingPill";
 import type { MeetingPillState } from "./components/meeting/MeetingPill";
+import CaptureNote from "./components/meeting/CaptureNote";
 import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
+import { PAUSED_WORDS } from "./components/panel/paused";
 import ResultPanel from "./components/panel/ResultPanel";
 import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
 import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
@@ -58,6 +60,7 @@ type CapturePayload = {
   width?: number;
   height?: number;
 };
+type CaptureSkippedPayload = { reason?: string };
 type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
 type CompletePayload = { answer: string };
@@ -308,8 +311,10 @@ export default function App() {
   const [liveAnswer, setLiveAnswer] = useState("");
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
+  const [liveCaptureSkipped, setLiveCaptureSkipped] = useState<string | null>(null);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
+  const [livePaused, setLivePaused] = useState(false);
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
   /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
@@ -354,6 +359,11 @@ export default function App() {
   const indicatorNowParam = params.get("meeting_at")
     ? parseDimension(params.get("meeting_at"), Date.now())
     : undefined;
+  /* The refusal note's window loads ?view=capture-note; the words come from
+     the shell that refused the gesture, and from the query only so the design
+     gallery can draw the line without a shell behind it. */
+  const noteView = params.get("view") === "capture-note";
+  const notePreview = noteView ? (params.get("words") ?? PAUSED_WORDS) : undefined;
   const overlaySelection = parseOverlaySelection(params.get("sel"));
   const meetingTitle = params.get("meeting");
   const meetingNowParam = params.get("meeting_at");
@@ -391,6 +401,10 @@ export default function App() {
   const rawResting = params.get("resting");
   const panelViewResting: RestingPhase | null = isRestingPhase(rawResting) ? rawResting : null;
   const panelViewNet: NetState = isNetState(rawNet) ? rawNet : "local_only";
+  /* Dev QA (`?pause=1`): the browser harness has no tray switch, so the paused
+     state — the header chip and a skipped-capture context line — is seeded in
+     the same way the other window-only states are. */
+  const panelViewPaused = params.get("pause") === "1";
   const panelViewCapture: CaptureInfo = (() => {
     const rawScope = params.get("scope");
     const scope = rawScope !== null ? readScope(rawScope) : DEMO_CAPTURE.scope;
@@ -413,18 +427,19 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView) {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView && !noteView) {
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
       return;
     }
     if (panelView) root.classList.add("panel-view");
     if (overlayView) root.classList.add("overlay-view");
     if (promptView) root.classList.add("meeting-prompt-view");
     if (indicatorView) root.classList.add("meeting-indicator-view");
+    if (noteView) root.classList.add("capture-note-view");
     return () => {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view");
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView]);
+  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView, noteView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
@@ -489,6 +504,7 @@ export default function App() {
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
           setLiveResearch(null);
+          setLiveCaptureSkipped(null);
           setLiveState("transcribing");
         }),
       );
@@ -503,6 +519,21 @@ export default function App() {
             width: typeof p.width === "number" && p.width > 0 ? p.width : dim.width,
             height: typeof p.height === "number" && p.height > 0 ? p.height : dim.height,
           });
+          setLiveCaptureSkipped(null);
+          setLiveAnswer("");
+          setLiveTranscript("");
+          lastSpokenQuestionRef.current = "";
+          setLiveState("ask");
+        }),
+      );
+      track(
+        await listenTauri<CaptureSkippedPayload>("panel:capture_skipped", (p) => {
+          const reason =
+            typeof p?.reason === "string" && p.reason.trim().length > 0
+              ? p.reason.trim()
+              : PAUSED_WORDS;
+          setLiveCapture(undefined);
+          setLiveCaptureSkipped(reason);
           setLiveAnswer("");
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
@@ -513,6 +544,7 @@ export default function App() {
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
           setLiveResearch(null);
+          setLiveCaptureSkipped(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("listening");
@@ -587,16 +619,21 @@ export default function App() {
       const pendingSettings = invokeTauriAsync("get_settings");
       pendingSettings?.then(
         (raw) => {
-          const record = raw && typeof raw === "object" ? (raw as { offline?: unknown; ptt_hotkey?: unknown }) : {};
+          const record =
+            raw && typeof raw === "object"
+              ? (raw as { offline?: unknown; ptt_hotkey?: unknown; pause_captures?: unknown })
+              : {};
           setLiveNet(netFromOffline(Boolean(record.offline)));
           setHotkeyLabel(formatHotkey(record.ptt_hotkey));
+          setLivePaused(Boolean(record.pause_captures));
         },
         () => undefined,
       );
       track(
-        await listenTauri<{ offline?: boolean }>("settings:changed", (s) =>
-          setLiveNet(netFromOffline(Boolean(s?.offline))),
-        ),
+        await listenTauri<{ offline?: boolean; pause_captures?: boolean }>("settings:changed", (s) => {
+          setLiveNet(netFromOffline(Boolean(s?.offline)));
+          setLivePaused(Boolean(s?.pause_captures));
+        }),
       );
       track(
         await listenTauri<{ mode?: string }>("panel:mode", (p) => {
@@ -730,6 +767,10 @@ export default function App() {
     return <MeetingPill preview={indicatorPreview} now={indicatorNowParam} />;
   }
 
+  if (noteView) {
+    return <CaptureNote preview={notePreview} />;
+  }
+
   if (overlayView) {
     return <CaptureOverlay selection={overlaySelection} reducedMotion={reducedMotion} />;
   }
@@ -739,6 +780,7 @@ export default function App() {
       return (
         <MiniMark
           state={isTauri ? liveState : panelViewState}
+          paused={isTauri ? livePaused : panelViewPaused}
           onOpen={() => setPanelMode("panel")}
           reducedMotion={reducedMotion}
         />
@@ -762,7 +804,9 @@ export default function App() {
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
-          capture={isTauri ? liveCapture : panelViewCapture}
+          capture={isTauri ? liveCapture : panelViewPaused ? undefined : panelViewCapture}
+          captureSkipped={isTauri ? liveCaptureSkipped : panelViewPaused ? PAUSED_WORDS : undefined}
+          paused={isTauri ? livePaused : panelViewPaused}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}

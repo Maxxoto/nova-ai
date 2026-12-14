@@ -13,6 +13,8 @@ pub enum CaptureError {
     Cancelled,
     NoTarget,
     Unsupported,
+    /// The capture switch is on, so no bitmap was taken (RFC-0017).
+    Paused,
 }
 
 impl std::fmt::Display for CaptureError {
@@ -24,6 +26,7 @@ impl std::fmt::Display for CaptureError {
             CaptureError::Cancelled => write!(f, "capture cancelled"),
             CaptureError::NoTarget => write!(f, "no capturable target"),
             CaptureError::Unsupported => write!(f, "unsupported on this platform"),
+            CaptureError::Paused => write!(f, "{PAUSED_WORDS}"),
         }
     }
 }
@@ -42,6 +45,64 @@ impl From<std::io::Error> for CaptureError {
     }
 }
 
+/// What the app says when the capture switch refuses a gesture (RFC-0017 §3):
+/// one spelling, so the tray, the note and the tests cannot drift into three
+/// different sentences for the same state.
+pub const PAUSED_WORDS: &str = "captures are paused";
+
+/// The one gate between a gesture and a bitmap (RFC-0017 §4.2).
+///
+/// The token is zero-sized with a private field, so [`admit`] is the only place
+/// it is built and a capture route cannot be written without asking the switch.
+/// It is created at the gesture that needs it and never stored: a token held
+/// across a flip would be a capture taken under a state the person has left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admitted(());
+
+/// Why a gesture was refused. There is one reason today, and it is the switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureRefusal {
+    Paused,
+}
+
+impl CaptureRefusal {
+    /// The words the person reads, identical wherever the refusal is shown.
+    pub fn words(self) -> &'static str {
+        match self {
+            CaptureRefusal::Paused => PAUSED_WORDS,
+        }
+    }
+}
+
+impl std::fmt::Display for CaptureRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.words())
+    }
+}
+
+impl std::error::Error for CaptureRefusal {}
+
+impl From<CaptureRefusal> for CaptureError {
+    fn from(refusal: CaptureRefusal) -> Self {
+        match refusal {
+            CaptureRefusal::Paused => CaptureError::Paused,
+        }
+    }
+}
+
+/// Reads the switch now, at the gesture, never at app start: a snapshot taken
+/// once would keep capturing after the person paused, which is the defect this
+/// gate removes.
+#[must_use = "a refused gesture must not fall through to a capture"]
+pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRefusal> {
+    if settings.pause_captures {
+        Err(CaptureRefusal::Paused)
+    } else {
+        Ok(Admitted(()))
+    }
+}
+
+#[derive(Debug)]
 pub struct Captured {
     pub scope: Scope,
     pub png: Vec<u8>,
@@ -155,7 +216,7 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Captured, CaptureError, WindowMeta};
+    use super::{Admitted, Captured, CaptureError, WindowMeta};
     use crate::capture_store::Scope;
     use xcap::{Monitor, Window};
 
@@ -216,6 +277,7 @@ mod mac {
     }
 
     pub fn capture_fullscreen(
+        _admitted: &Admitted,
         preferred_display_id: Option<u32>,
     ) -> Result<Captured, CaptureError> {
         let monitor = preferred_display_id
@@ -242,7 +304,7 @@ mod mac {
         Ok(captured)
     }
 
-    pub fn capture_window(own_pid: u32) -> Result<Captured, CaptureError> {
+    pub fn capture_window(_admitted: &Admitted, own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
         let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
@@ -271,7 +333,7 @@ mod mac {
         Ok(captured)
     }
 
-    pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
+    pub fn capture_region_interactive(_admitted: &Admitted) -> Result<Captured, CaptureError> {
         use std::process::Command;
         let path = std::env::temp_dir().join(format!(
             "ruoxi-region-{}.png",
@@ -337,18 +399,19 @@ pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_fullscreen(
+    _admitted: &Admitted,
     _preferred_display_id: Option<u32>,
 ) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn capture_window(_own_pid: u32) -> Result<Captured, CaptureError> {
+pub fn capture_window(_admitted: &Admitted, _own_pid: u32) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
+pub fn capture_region_interactive(_admitted: &Admitted) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
@@ -447,9 +510,333 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_switch_admits_no_capture() {
+        let unpaused = crate::settings::Settings::default();
+        assert!(admit(&unpaused).is_ok(), "an unpaused switch admits the gesture");
+        let paused = crate::settings::Settings {
+            pause_captures: true,
+            ..Default::default()
+        };
+        assert_eq!(admit(&paused), Err(CaptureRefusal::Paused));
+        assert_eq!(CaptureRefusal::Paused.words(), PAUSED_WORDS);
+    }
+
+    /// RFC-0017 §4.2: the token is worth only the guard that keeps the next
+    /// producer asking for it. Every function that can take a bitmap must carry
+    /// `&Admitted` in its signature, and every `capture_image()` call must sit
+    /// inside such a function, so a capture route added without the gate fails
+    /// here instead of shipping. This is the test that outlives this PRD's own
+    /// author.
+    #[test]
+    fn no_producer_takes_a_bitmap_without_the_gate() {
+        struct Function<'a> {
+            name: &'a str,
+            signature: &'a str,
+            body: &'a str,
+            start: usize,
+            end: usize,
+        }
+
+        /// The name a `fn` line declares, after the visibility and modifiers.
+        fn declaration(line: &str) -> Option<&str> {
+            let mut rest = line.trim_start();
+            for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe ", "const "] {
+                if let Some(r) = rest.strip_prefix(prefix) {
+                    rest = r;
+                }
+            }
+            let rest = rest.strip_prefix("fn ")?;
+            let name = &rest[..rest
+                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .unwrap_or(rest.len())];
+            if name.is_empty() {
+                None
+            } else {
+                Some(name)
+            }
+        }
+
+        /// End of a body starting at its opening `{`, skipping comments, string
+        /// and char literals, and raw strings so a brace there cannot truncate
+        /// the span and hide a later producer.
+        fn body_end(source: &str, open: usize) -> Option<usize> {
+            let bytes = source.as_bytes();
+            let mut i = open;
+            let mut depth = 0usize;
+            let mut block_comment = 0usize;
+            while i < bytes.len() {
+                if block_comment > 0 {
+                    if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                        block_comment += 1;
+                        i += 2;
+                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                        block_comment -= 1;
+                        i += 2;
+                    } else {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                    while i < bytes.len() && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    block_comment = 1;
+                    i += 2;
+                    continue;
+                }
+                // Raw string: `r"..."`, `r#"..."#`, and the `br`/`cr` forms.
+                let raw_at = if bytes[i] == b'r' {
+                    Some(i + 1)
+                } else if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
+                    Some(i + 2)
+                } else {
+                    None
+                };
+                if let Some(mut j) = raw_at {
+                    let mut hashes = 0usize;
+                    while bytes.get(j) == Some(&b'#') {
+                        hashes += 1;
+                        j += 1;
+                    }
+                    if bytes.get(j) == Some(&b'"') {
+                        i = j + 1;
+                        while i < bytes.len() {
+                            if bytes[i] == b'"' {
+                                let mut tail = i + 1;
+                                let mut seen = 0usize;
+                                while seen < hashes && bytes.get(tail) == Some(&b'#') {
+                                    seen += 1;
+                                    tail += 1;
+                                }
+                                if seen == hashes {
+                                    i = tail;
+                                    break;
+                                }
+                            }
+                            i += 1;
+                        }
+                        continue;
+                    }
+                }
+                if bytes[i] == b'"' {
+                    i += 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == b'"' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    // A lifetime (`'a`, `'static`) is not a char literal.
+                    let mut after = source[i + 1..].chars();
+                    let char_like = match after.next() {
+                        Some('\\') => true,
+                        Some(_) => after.next() == Some('\''),
+                        None => false,
+                    };
+                    i += 1;
+                    if char_like {
+                        while i < bytes.len() {
+                            if bytes[i] == b'\\' {
+                                i += 2;
+                                continue;
+                            }
+                            if bytes[i] == b'\'' {
+                                i += 1;
+                                break;
+                            }
+                            i += 1;
+                        }
+                    }
+                    continue;
+                }
+                match bytes[i] {
+                    b'{' => depth += 1,
+                    b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            return Some(i + 1);
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+            None
+        }
+
+        /// Production source with every `#[cfg(test)]` item removed, so test
+        /// helpers and `mod tests` never count as capture producers.
+        fn without_cfg_test(source: &str) -> String {
+            let mut kept = String::new();
+            let mut at = 0usize;
+            while let Some(rel) = source[at..].find("#[cfg(test)]") {
+                let start = at + rel;
+                kept.push_str(&source[at..start]);
+                let after = start + "#[cfg(test)]".len();
+                let rest = &source[after..];
+                let brace = rest.find('{');
+                let semi = rest.find(';');
+                match (brace, semi) {
+                    (Some(b), Some(s)) if s < b => at = after + s + 1,
+                    (Some(b), _) => {
+                        let open = after + b;
+                        at = body_end(source, open).unwrap_or(source.len());
+                    }
+                    (None, Some(s)) => at = after + s + 1,
+                    (None, None) => at = source.len(),
+                }
+            }
+            kept.push_str(&source[at..]);
+            kept
+        }
+
+        /// Every function in `source` with the byte span of its body. Depth is
+        /// counted from the brace that opens the body and never inferred from
+        /// indentation, so `pub(crate) fn`, `async fn` and a nested declaration
+        /// are all just functions here.
+        fn functions(source: &str) -> Vec<Function<'_>> {
+            let mut out = Vec::new();
+            let mut offset = 0;
+            while offset < source.len() {
+                let line_end = source[offset..]
+                    .find('\n')
+                    .map(|i| offset + i + 1)
+                    .unwrap_or(source.len());
+                if let Some(name) = declaration(&source[offset..line_end]) {
+                    let open = offset + source[offset..].find('{').unwrap_or(0);
+                    let signature = &source[offset..open];
+                    // A `;` before the brace is a declaration, not a body.
+                    if !signature.contains(';') {
+                        if let Some(end) = body_end(source, open) {
+                            out.push(Function {
+                                name,
+                                signature,
+                                body: &source[open..end],
+                                start: offset,
+                                end,
+                            });
+                            offset = end;
+                            continue;
+                        }
+                    }
+                }
+                offset = line_end;
+            }
+            out
+        }
+
+        // The brace walker must not let braces in strings, chars or comments
+        // cut a span short: a synthetic producer with all three still resolves
+        // to its whole body and the function after it.
+        let synthetic = r##"
+fn takes_bitmap(&Admitted) -> Result<Captured, String> {
+    let s = "}";
+    // }
+    /* { nested /* } */ */
+    let c = '}';
+    let raw = r#"}"#;
+    Ok(todo!())
+}
+fn later() { format!("{}", 1); }
+"##;
+        let synthetic_spans = functions(synthetic);
+        assert_eq!(synthetic_spans.len(), 2, "braces in literals and comments");
+        assert!(synthetic_spans[0].body.contains("r#\"}\"#"));
+        assert_eq!(synthetic_spans[1].name, "later");
+
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("src dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src_root, &mut files);
+        files.sort();
+        assert!(files.len() > 1, "the guard walks every source file");
+
+        let mut producers = 0;
+        let mut grabs = 0;
+        for path in &files {
+            let file = path
+                .strip_prefix(&src_root)
+                .expect("file under src")
+                .to_string_lossy()
+                .into_owned();
+            let source = std::fs::read_to_string(path).expect("read source");
+            let production = without_cfg_test(&source);
+            let spans = functions(&production);
+            for function in &spans {
+                // A producer either reaches for a bitmap or is one of the
+                // `capture_*` entry points that hands one back. The name alone
+                // is not enough (`capture_region_commit` returns `()`), and the
+                // return type alone is not either (`encode_monitor_image`
+                // encodes a bitmap it was handed).
+                let takes_bitmap = function.body.contains("capture_image()")
+                    || function.body.contains("/usr/sbin/screencapture")
+                    || (function.name.starts_with("capture_")
+                        && function.signature.contains("Result<Captured"));
+                if takes_bitmap {
+                    producers += 1;
+                    assert!(
+                        function.signature.contains("Admitted"),
+                        "{file}: {} takes a bitmap without the capture gate (RFC-0017 §4.2)",
+                        function.name
+                    );
+                }
+            }
+            for (at, _) in production.match_indices("capture_image()") {
+                let line_start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+                if production[line_start..at].trim_start().starts_with("//") {
+                    continue; // prose that names the call, not a call
+                }
+                grabs += 1;
+                let owner = spans
+                    .iter()
+                    .find(|f| f.start <= at && at < f.end)
+                    .unwrap_or_else(|| {
+                        panic!("{file}: a capture_image() call outside any function at byte {at}")
+                    });
+                assert!(
+                    owner.signature.contains("Admitted"),
+                    "{file}: {} captures a bitmap without the capture gate (RFC-0017 §4.2)",
+                    owner.name
+                );
+            }
+        }
+        assert!(
+            producers >= 7,
+            "the guard found every producer, not only today's ({producers} found)"
+        );
+        assert!(
+            grabs >= 3,
+            "the guard found every bitmap grab, not only today's ({grabs} found)"
+        );
+    }
+
+    #[test]
     #[ignore = "needs a real display; run explicitly to exercise the live path"]
     fn fullscreen_capture_runs() {
-        match capture_fullscreen(None) {
+        let admitted = admit(&crate::settings::Settings::default()).expect("unpaused");
+        match capture_fullscreen(&admitted, None) {
             Ok(cap) => println!("captured {}x{} png {} bytes", cap.w_px, cap.h_px, cap.png.len()),
             Err(e) => println!("capture error (expected without Screen Recording grant): {e}"),
         }

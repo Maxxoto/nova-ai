@@ -65,6 +65,8 @@ export type ResultPanelProps = {
   answer?: string;
   transcript?: string;
   capture?: CaptureInfo;
+  captureSkipped?: string | null;
+  paused?: boolean;
   hotkeyLabel?: string;
   reducedMotion?: boolean;
   /** R9: the meeting recording now, or nothing. The band hides when idle. */
@@ -97,6 +99,8 @@ export default function ResultPanel({
   answer,
   transcript,
   capture,
+  captureSkipped,
+  paused,
   hotkeyLabel,
   reducedMotion,
   meeting,
@@ -313,7 +317,7 @@ export default function ResultPanel({
         entering ? " is-entering" : ""
       }${leaving ? " is-leaving" : ""}${reducedMotion ? " reduced-motion" : ""}`}
     >
-      <PanelHeader state={state} net={net} inflight={inflight} onCollapse={onCollapse} />
+      <PanelHeader state={state} net={net} inflight={inflight} paused={paused} onCollapse={onCollapse} />
       {meeting ? <MeetingBanner meeting={meeting} now={meetingNow} onStop={onStopMeeting} /> : null}
       <div
         data-tauri-drag-region="deep"
@@ -332,6 +336,7 @@ export default function ResultPanel({
           answer={answer}
           transcript={transcript}
           capture={capture}
+          captureSkipped={captureSkipped}
           net={net}
           research={research}
           hotkeyLabel={hotkeyLabel}

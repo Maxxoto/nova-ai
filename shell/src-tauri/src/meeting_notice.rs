@@ -178,7 +178,7 @@ impl NoticeHold {
     /// two surfaces cannot name the same state differently.
     pub fn reason(&self) -> &'static str {
         match self {
-            Self::CapturesPaused => "captures are paused",
+            Self::CapturesPaused => crate::capture::PAUSED_WORDS,
             Self::Offline => "offline mode is on",
         }
     }
