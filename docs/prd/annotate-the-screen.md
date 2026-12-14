@@ -92,9 +92,10 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-15/annotate-the-screen/R3.md
   - Serves: drawing that misses its target.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_ops_map_to_display_points` → `1 passed`
-- [ ] R4 — While annotations are visible, the layer shall be click-through,
+- [x] R4 — While annotations are visible, the layer shall be click-through,
   above a full-screen app, and shall not take keyboard focus — pressing through
   it must reach the app underneath.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R4.md
   - Serves: `README.md:48` "never takes keyboard focus from what you are doing".
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_layer_is_click_through` → `1 passed`
 - [ ] R5 — The annotation colour (default red), stroke width and lifetime shall be
@@ -148,3 +149,5 @@ app once R3 and R4 land.
 - 2026-12-15 — R3 landed: draw-op coordinates map from normalised capture space to the
   capture display's AppKit coordinates through the panel's CG → AppKit flip, with label
   baselines clamped inside the display bounds.
+- 2026-12-15 — R4 landed: the annotation layer window is click-through, joins
+  full-screen Spaces through the panel's show path, and never takes keyboard focus.

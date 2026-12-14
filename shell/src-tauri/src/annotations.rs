@@ -13,6 +13,29 @@ use serde::Deserialize;
 
 use crate::panel::Rect;
 
+/// The window label the annotation overlay is built under.
+pub const ANNOTATION_LAYER_LABEL: &str = "annotations";
+
+/// What R4 means to AppKit: the annotation layer is a drawing, never a
+/// control. It sits above ordinary and full-screen windows, passes every
+/// mouse event through to the app underneath, and never takes the keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LayerWindow {
+    pub label: &'static str,
+    pub always_on_top: bool,
+    pub joins_fullscreen_spaces: bool,
+    pub takes_focus: bool,
+    pub click_through: bool,
+}
+
+pub const ANNOTATION_LAYER_WINDOW: LayerWindow = LayerWindow {
+    label: ANNOTATION_LAYER_LABEL,
+    always_on_top: true,
+    joins_fullscreen_spaces: true,
+    takes_focus: false,
+    click_through: true,
+};
+
 /// One normalised point against the capture: `[x, y]`, both 0..1, top-left
 /// origin (the model's view of the screenshot).
 pub type NormalisedPoint = [f64; 2];
@@ -163,6 +186,71 @@ pub fn map_op(op: &DrawOp, capture_cg: Rect, display: DisplayBounds) -> Option<M
     }
 }
 
+/// Builds (or raises) the annotation layer window on the display under the
+/// cursor. It is transparent, above full-screen apps, click-through and never
+/// focused — `LayerWindow` is the single description the builder reads.
+#[cfg(target_os = "macos")]
+pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+
+    if let Some(win) = app.get_webview_window(ANNOTATION_LAYER_LABEL) {
+        crate::panel::raise_above_fullscreen(app, &win, ANNOTATION_LAYER_LABEL, None);
+        return Ok(());
+    }
+
+    let (cx, cy) = crate::capture::cursor_point();
+    let monitor = xcap::Monitor::from_point(cx, cy)
+        .map_err(|e| format!("annotations: no display: {e}"))?;
+    let x = monitor.x().map_err(|e| e.to_string())? as f64;
+    let y = monitor.y().map_err(|e| e.to_string())? as f64;
+    let w = monitor.width().map_err(|e| e.to_string())? as f64;
+    let h = monitor.height().map_err(|e| e.to_string())? as f64;
+
+    let spec = ANNOTATION_LAYER_WINDOW;
+    let built = WebviewWindowBuilder::new(
+        app,
+        spec.label,
+        WebviewUrl::App("index.html?view=annotations".into()),
+    )
+    .title("Ruoxi annotations")
+    .transparent(true)
+    .decorations(false)
+    .always_on_top(spec.always_on_top)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .position(x, y)
+    .inner_size(w, h)
+    .focused(spec.takes_focus)
+    .accept_first_mouse(false)
+    .visible(true)
+    .build();
+
+    match built {
+        Ok(win) => {
+            if spec.click_through {
+                win.set_ignore_cursor_events(true)
+                    .map_err(|e| format!("annotations: click-through: {e}"))?;
+            }
+            if spec.joins_fullscreen_spaces {
+                crate::panel::raise_above_fullscreen(app, &win, spec.label, None);
+            }
+            Ok(())
+        }
+        Err(e) => Err(format!("annotations: layer build failed: {e}")),
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn show_layer(_app: &tauri::AppHandle) -> Result<(), String> {
+    Err("annotations: unsupported on this platform".to_string())
+}
+
+#[tauri::command]
+pub fn show_annotation_layer(app: tauri::AppHandle) -> Result<(), String> {
+    show_layer(&app)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -272,5 +360,25 @@ mod tests {
             map_point([0.25, 0.25], secondary_capture, secondary),
             (1590.0, 725.0)
         );
+    }
+
+    #[test]
+    fn annotation_layer_is_click_through() {
+        // Above ordinary windows and tagged onto a full-screen app's Space.
+        assert!(ANNOTATION_LAYER_WINDOW.always_on_top);
+        assert!(ANNOTATION_LAYER_WINDOW.joins_fullscreen_spaces);
+        // Never the keyboard: the answer is already being spoken and typed
+        // nowhere; the layer is read only.
+        assert!(!ANNOTATION_LAYER_WINDOW.takes_focus);
+        // Click-through: a press on the drawing reaches the app underneath.
+        assert!(ANNOTATION_LAYER_WINDOW.click_through);
+        assert_eq!(ANNOTATION_LAYER_WINDOW.label, ANNOTATION_LAYER_LABEL);
+
+        // The one shared show path applies that per-window: the annotation
+        // layer ignores mouse events, while the panel keeps taking clicks.
+        assert!(crate::panel::ignores_mouse_events(
+            ANNOTATION_LAYER_WINDOW.label
+        ));
+        assert!(!crate::panel::ignores_mouse_events(crate::panel::PANEL_LABEL));
     }
 }

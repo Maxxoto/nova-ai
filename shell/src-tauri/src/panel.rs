@@ -251,6 +251,12 @@ const ESC_KEYCODE: i64 = 53; // kVK_Escape
 /// level (3); pop-up-menu level is what keeps the panel drawn above it.
 const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
 
+/// Whether a window with this label passes mouse events through to whatever
+/// is underneath. Only the annotation layer does; the panel keeps its clicks.
+pub(crate) fn ignores_mouse_events(label: &str) -> bool {
+    label == crate::annotations::ANNOTATION_LAYER_LABEL
+}
+
 /// One-time macOS window tuning: non-activating, visible on every space
 /// incl. fullscreen, excluded from the window cycle.
 pub fn apply_macos_panel_style(app: &AppHandle) {
@@ -438,7 +444,16 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
             let (): () = objc2::msg_send![ns_ref, setCollectionBehavior: PANEL_BEHAVIOR];
             let (): () = objc2::msg_send![ns_ref, setLevel: NS_POPUP_MENU_WINDOW_LEVEL];
             let (): () = objc2::msg_send![ns_ref, setAlphaValue: 1.0f64];
-            let (): () = objc2::msg_send![ns_ref, setIgnoresMouseEvents: false];
+            let (): () = objc2::msg_send![
+                ns_ref,
+                setIgnoresMouseEvents: ignores_mouse_events(label)
+            ];
+            // The annotation layer is read-only: non-activating even if the
+            // user clicks on it, so the app underneath keeps the keyboard.
+            if ignores_mouse_events(label) {
+                let mask: usize = objc2::msg_send![ns_ref, styleMask];
+                let (): () = objc2::msg_send![ns_ref, setStyleMask: mask | NS_STYLE_NONACTIVATING];
+            }
             let (): () = objc2::msg_send![ns_ref, orderFrontRegardless];
             // Nudge the frame so the window server re-commits the window: after
             // repeated show/hide the compositor can stop drawing it (and stop
