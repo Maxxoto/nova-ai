@@ -1,5 +1,5 @@
-//! Annotation geometry (R3 of `docs/prd/annotate-the-screen.md`) and the style
-//! the drawings are painted in (R5).
+//! Annotation geometry (R3 of `docs/prd/annotate-the-screen.md`), the style
+//! the drawings are painted in (R5), and their lifetime and dismissal (R6).
 //!
 //! The sidecar emits draw operations in normalised 0..1 coordinates against
 //! the capture the question was about — the model sees a downscaled frame, so
@@ -398,6 +398,143 @@ pub fn map_op(op: &DrawOp, capture_cg: Rect, display: DisplayBounds) -> Option<M
     }
 }
 
+/// How long the tail of an op's lifetime is spent fading to zero, in ms. The
+/// op is drawn at full opacity until this window, then ramps linearly to zero
+/// and is removed at its `ttl_ms`.
+pub const FADE_MS: u64 = 300;
+
+/// One op the layer is holding, with the clock reading when it was drawn and
+/// the lifetime resolved from its style (R5).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScheduledOp {
+    pub op: MappedOp,
+    pub style: ResolvedStyle,
+    pub born_ms: u64,
+    pub ttl_ms: u64,
+}
+
+/// What the layer paints for one frame: an op still alive with the opacity its
+/// remaining lifetime gives it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RenderedOp {
+    pub op: MappedOp,
+    pub style: ResolvedStyle,
+    pub opacity: f64,
+}
+
+/// One frame of the annotation layer. `cleared` is true on the frame where the
+/// last op expires (or on `clear`), so the layer takes itself down instead of
+/// leaving an empty window over the user's screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LayerFrame {
+    pub ops: Vec<RenderedOp>,
+    pub cleared: bool,
+}
+
+/// Opacity of an op at `elapsed_ms` into its `ttl_ms`: full until the final
+/// `FADE_MS`, then linear to zero at the deadline, and gone at/after it.
+pub fn op_opacity(elapsed_ms: u64, ttl_ms: u64) -> f64 {
+    if elapsed_ms >= ttl_ms {
+        return 0.0;
+    }
+    let remaining = ttl_ms - elapsed_ms;
+    if remaining >= FADE_MS {
+        1.0
+    } else {
+        remaining as f64 / FADE_MS as f64
+    }
+}
+
+/// The layer's lifetime state: ops carry their ttl, fade over the final
+/// `FADE_MS`, are removed at the deadline, and the layer reports cleared once
+/// nothing is left; `clear` drops everything immediately (R6).
+#[derive(Debug, Clone, Default)]
+pub struct AnnotationLayerState {
+    ops: Vec<ScheduledOp>,
+    now_ms: u64,
+}
+
+impl AnnotationLayerState {
+    pub fn new(now_ms: u64) -> Self {
+        Self {
+            ops: Vec::new(),
+            now_ms,
+        }
+    }
+
+    /// Schedules an op at the layer's current clock reading.
+    pub fn add(&mut self, op: MappedOp, style: ResolvedStyle) {
+        self.add_at(op, style, self.now_ms);
+    }
+
+    /// Schedules an op with an explicit birth time, clamped to the same bounds
+    /// the parser and settings enforce.
+    pub fn add_at(&mut self, op: MappedOp, style: ResolvedStyle, born_ms: u64) {
+        let ttl_ms = style.ttl_ms.clamp(MIN_TTL_MS, MAX_TTL_MS);
+        self.ops.push(ScheduledOp {
+            op,
+            style,
+            born_ms,
+            ttl_ms,
+        });
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ops.is_empty()
+    }
+
+    /// Advances the layer clock to `now_ms`, drops every op whose lifetime has
+    /// elapsed, and returns the frame still visible with its fade opacity.
+    /// `cleared` is true only on the frame that empties the layer, so a caller
+    /// hides the window once instead of on every later tick.
+    pub fn advance(&mut self, now_ms: u64) -> LayerFrame {
+        self.now_ms = now_ms;
+        let before = self.ops.len();
+        self.ops
+            .retain(|scheduled| now_ms.saturating_sub(scheduled.born_ms) < scheduled.ttl_ms);
+        let ops = self
+            .ops
+            .iter()
+            .map(|scheduled| {
+                let elapsed = now_ms.saturating_sub(scheduled.born_ms);
+                RenderedOp {
+                    op: scheduled.op.clone(),
+                    style: scheduled.style,
+                    opacity: op_opacity(elapsed, scheduled.ttl_ms),
+                }
+            })
+            .collect();
+        let cleared = before > 0 && self.ops.is_empty();
+        LayerFrame { ops, cleared }
+    }
+
+    /// Clears every op immediately, the ⌥⇧D path: no fade, no waiting for the
+    /// ttl, and the returned frame tells the caller the layer is now empty.
+    pub fn clear(&mut self) -> LayerFrame {
+        self.ops.clear();
+        LayerFrame {
+            ops: Vec::new(),
+            cleared: true,
+        }
+    }
+}
+
+/// Clears the annotation layer immediately (⌥⇧D): tells the layer's page to
+/// drop every op and hides the window so nothing is left over the screen.
+pub fn clear_layer(app: &tauri::AppHandle) -> Result<(), String> {
+    use tauri::{Emitter, Manager};
+    if let Some(win) = app.get_webview_window(ANNOTATION_LAYER_LABEL) {
+        let _ = app.emit_to(
+            ANNOTATION_LAYER_LABEL,
+            "annotations:clear",
+            serde_json::json!({}),
+        );
+        win.hide()
+            .map_err(|e| format!("annotations: hide layer: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Builds (or raises) the annotation layer window on the display under the
 /// cursor. It is transparent, above full-screen apps, click-through and never
 /// focused — `LayerWindow` is the single description the builder reads.
@@ -741,5 +878,101 @@ mod tests {
                 ttl_ms: MIN_TTL_MS,
             }
         );
+    }
+
+    /// R6: an op fades out over the tail of its lifetime and is removed at its
+    /// deadline; the layer reports cleared when the last one goes so the empty
+    /// window comes down; ⌥⇧D drops everything immediately.
+    #[test]
+    fn annotations_expire_after_their_ttl() {
+        let display = DisplayBounds {
+            screen_cg: (0.0, 0.0, 1440.0, 900.0),
+            screen_ns: (0.0, 0.0, 1440.0, 900.0),
+        };
+        let capture_cg = (0.0, 0.0, 1440.0, 900.0);
+        let style = |ttl_ms| ResolvedStyle {
+            color: palette_color("red").unwrap(),
+            width_pt: 3.0,
+            ttl_ms,
+        };
+        let arrow = map_op(
+            &op(serde_json::json!({
+                "shape": "arrow",
+                "start": [0.1, 0.1],
+                "end": [0.9, 0.9]
+            })),
+            capture_cg,
+            display,
+        )
+        .expect("an arrow maps");
+        let label = map_op(
+            &op(serde_json::json!({
+                "shape": "label",
+                "at": [0.5, 0.5],
+                "text": "the hypotenuse"
+            })),
+            capture_cg,
+            display,
+        )
+        .expect("a label maps");
+
+        let mut layer = AnnotationLayerState::new(0);
+        layer.add_at(arrow.clone(), style(1_000), 0);
+        layer.add_at(label.clone(), style(2_000), 0);
+
+        // Both ops are painted at full opacity when they arrive.
+        let start = layer.advance(0);
+        assert_eq!(start.ops.len(), 2);
+        assert!(start.ops.iter().all(|rendered| rendered.opacity == 1.0));
+        assert!(!start.cleared);
+
+        // Before the fade window opens, both are still at full opacity.
+        let steady = layer.advance(1_000 - FADE_MS - 1);
+        assert_eq!(steady.ops.len(), 2);
+        assert!(steady.ops.iter().all(|rendered| rendered.opacity == 1.0));
+
+        // Inside the fade window the shorter-lived op ramps toward zero while
+        // the longer-lived one is still at full opacity.
+        let fading = layer.advance(1_000 - FADE_MS / 2);
+        let fading_arrow = fading
+            .ops
+            .iter()
+            .find(|rendered| rendered.op == arrow)
+            .expect("the arrow is still fading");
+        assert!(fading_arrow.opacity > 0.0 && fading_arrow.opacity < 1.0);
+        let steady_label = fading
+            .ops
+            .iter()
+            .find(|rendered| rendered.op == label)
+            .expect("the label is still alive");
+        assert_eq!(steady_label.opacity, 1.0);
+
+        // At its ttl the first op is gone; the layer is not cleared while the
+        // second still has time left.
+        let after_first = layer.advance(1_000);
+        assert_eq!(after_first.ops.len(), 1);
+        assert_eq!(after_first.ops[0].op, label);
+        assert!(!after_first.cleared);
+
+        // When the last op's lifetime elapses the frame is empty and reports
+        // cleared, so the layer takes itself down instead of leaving an empty
+        // window over the user's screen.
+        let after_last = layer.advance(2_000);
+        assert!(after_last.ops.is_empty());
+        assert!(after_last.cleared);
+        assert!(layer.is_empty());
+
+        // ⌥⇧D clears every op immediately, without waiting for any ttl.
+        assert_eq!(
+            crate::hotkeys::DISMISS_ACCELERATOR,
+            "Alt+Shift+D",
+            "the clear shortcut is ⌥⇧D"
+        );
+        let mut layer = AnnotationLayerState::new(0);
+        layer.add_at(arrow, style(1_000), 0);
+        let cleared = layer.clear();
+        assert!(cleared.ops.is_empty());
+        assert!(cleared.cleared);
+        assert!(layer.is_empty());
     }
 }

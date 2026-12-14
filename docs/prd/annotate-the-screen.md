@@ -104,8 +104,9 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-15/annotate-the-screen/R5.md
   - Serves: a line the user cannot see against their own editor theme.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_style_round_trips_through_settings` → `1 passed`
-- [ ] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
+- [x] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
   itself entirely when nothing is left; ⌥⇧D shall clear immediately.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R6.md
   - Serves: a permanent scrawl over the user's screen.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_expire_after_their_ttl` → `1 passed`
 - [ ] R7 — While drawing, the explanation shall be spoken through the existing
@@ -156,3 +157,6 @@ app once R3 and R4 land.
   lifetime; the fixed palette maps R1's five colour tokens to real values, the three width
   tokens to 1.5/3.0/5.5 pt, and `AnnotationSettings::resolve` applies the person's style
   to an op carrying the parser's defaults.
+- 2026-12-15 — R6 landed: ops fade over the final 300 ms of their lifetime and are removed
+  at the deadline; the layer reports cleared when the last op is gone, and ⌥⇧D clears the
+  layer immediately.

@@ -361,8 +361,13 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel");
+                                    eprintln!(
+                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                    );
                                     panel::hide(app);
+                                    if let Err(e) = annotations::clear_layer(app) {
+                                        eprintln!("ruoxi: clear annotations: {e}");
+                                    }
                                 }
                             })
                         {
