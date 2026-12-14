@@ -278,6 +278,9 @@ fn forward(
     stopped: &AtomicBool,
     stream: cpal::Stream,
 ) {
+    // One report per meeting: a call side that never speaks is written off once
+    // by the timeline, and the panel is told once.
+    let mut reported_silent_call = false;
     while !stopped.load(Ordering::SeqCst) {
         // Everything the call has handed us since the last block. Its blocks are
         // already mono at the tap's rate.
@@ -304,6 +307,17 @@ fn forward(
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
+        // The tap opened and the other side has said nothing for longer than the
+        // timeline waits (a granted tap that delivers nothing, a call route this
+        // Mac cannot hear). The meeting is recording the microphone alone from
+        // here, so the state stops claiming a call it never heard.
+        if !reported_silent_call && timeline.gave_up_on_system() {
+            reported_silent_call = true;
+            eprintln!(
+                "ruoxi: meeting system audio delivered nothing — recording the microphone alone"
+            );
+            meeting_recorder::set_sources(MeetingSources::MicrophoneOnly);
+        }
     }
     // Still holding the last blocks queued before the stop: the seconds a person
     // spoke just before pressing stop are the seconds they will look for. The
@@ -320,6 +334,13 @@ fn forward(
         if !mixed.is_empty() {
             meeting_recorder::push_audio(&mixed);
         }
+    }
+    // And whatever the timeline itself is still holding — up to two seconds it
+    // was keeping back for a side that owed it audio. The recorder is closed by
+    // the stop that joined this thread, so this is the last block it can take.
+    let tail = timeline.release();
+    if !tail.is_empty() {
+        meeting_recorder::push_audio(&tail);
     }
     drop(stream);
 }

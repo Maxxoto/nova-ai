@@ -48,6 +48,15 @@ impl MeetingAudio {
         !self.silent_system
     }
 
+    /// Whether the call's side has been written off: the tap opened and the
+    /// other side of the meeting has said nothing for longer than the timeline
+    /// waits for it. From here the meeting is recording the microphone alone,
+    /// and the state that reports which sides are heard should say so rather
+    /// than claim a call it has never heard a word of.
+    pub fn gave_up_on_system(&self) -> bool {
+        !self.silent_system && self.timeline.gave_up_on_system()
+    }
+
     /// One block of mono microphone samples at the device rate; returns every
     /// mixed block the timeline can now hand the recorder.
     pub fn push_microphone(&mut self, samples: &[f32]) -> Vec<f32> {
@@ -72,6 +81,13 @@ impl MeetingAudio {
     /// How many 16 kHz samples this timeline has emitted.
     pub fn emitted(&self) -> usize {
         self.timeline.emitted()
+    }
+
+    /// Everything still buffered, as one last block. Called when the meeting
+    /// stops, so the seconds held back while the timeline waited for a side are
+    /// transcribed instead of dropped.
+    pub fn release(&mut self) -> Vec<f32> {
+        self.timeline.release()
     }
 }
 
@@ -155,6 +171,32 @@ mod tests {
         let next = audio.push_system(&interleave(&next_call, &next_call), 2);
         assert_eq!(next.len(), 1_600);
         assert_eq!(audio.emitted(), 3_200);
+    }
+
+    #[test]
+    fn a_call_side_that_says_nothing_is_written_off_but_the_room_is_kept() {
+        // The reproduction end to end at this level: the tap opened (so this is
+        // not the microphone-only path) and then delivered nothing, which is what
+        // put 44 bytes in every `audio.wav` since 2026-12-11.
+        let mut audio = MeetingAudio::new(48_000, 48_000);
+        assert!(audio.hears_system_audio(), "the tap opened");
+        let mut released: Vec<f32> = Vec::new();
+        for _ in 0..30 {
+            released.extend(audio.push_microphone(&tone(4_800, 1_000.0, 48_000)));
+        }
+        assert!(
+            audio.gave_up_on_system(),
+            "a call side that never speaks must be written off"
+        );
+        assert!(
+            audio.hears_system_audio(),
+            "the tap is still open, only quiet"
+        );
+        assert!(energy(&released) > 0.0, "the room reached the recorder");
+        assert!(
+            !audio.release().is_empty(),
+            "and the held tail came with it"
+        );
     }
 
     #[test]
