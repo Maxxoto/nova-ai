@@ -15,6 +15,7 @@ pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod insert;
+pub mod live_context;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;
@@ -172,6 +173,10 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+            // R1–R4 of `docs/prd/live-companion.md`: the pump that fills the
+            // live buffer and keeps the tray row truthful, for the life of the
+            // process. Off until the person turns the switch on in Settings.
+            live_context::spawn(app.handle().clone());
 
             // Apply the saved launch-at-login switch once, so a person who
             // turned it on in an earlier session still has an agent after an

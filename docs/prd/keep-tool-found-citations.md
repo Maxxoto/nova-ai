@@ -78,6 +78,13 @@ answer, the returned answer is identical, and a genuinely invented id is still d
 | Tell the model not to cite tool results | Removes the best grounding signal the product has, to satisfy a bug |
 | Widen the pre-retrieval `k` instead | The tool exists because the top-5 is not enough; a bigger `k` changes latency and prompt size for every ask |
 
+## Northstar
+
+- **Metric:** Count of the feature's three end-to-end citation guarantees that hold: a tool-found citation survives, the streamed answer equals the final answer, and an invented citation is removed
+- **Command:** `n=$(uv run pytest -q tests/unit/test_sidecar.py::test_tool_found_citation_survives tests/unit/test_sidecar.py::test_stream_matches_answer tests/unit/test_sidecar.py::test_invented_citation_is_stripped --disable-warnings | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' || true); n="${n:-0}"; echo "$n"; test "$n" -eq 3` → one number on stdout (even under `set -e`), exit 0 only when the count equals the target
+- **Target:** 3
+- **Last measured:** 3 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When a `memory_search` during the ask returns a hit, an answer citing that hit's
@@ -127,3 +134,6 @@ prints `GATE: PASS`.
   (`[mem_FAKE]` removed, `[mem_COLD]` kept) and fails on the pre-fix tree, so the run added
   no production code — the pin is the deliverable, and the guard stayed a guard.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar job: defined the metric as the three end-to-end citation guarantees (`tool_found_citation_survives`, `stream_matches_answer`, `invented_citation_is_stripped`), ran the command on this Mac and measured `3` against the target `3`.
+- 2026-12-15 — answered #143's review: the northstar command now selects those three tests by exact node id and exits 1 unless the count equals the target. `## Northstar` stays unnumbered because `docs/templates/prd.md` defines it that way.
+- 2026-12-15 — answered #143's second review: added `|| true` inside the command substitution so a missing pytest summary still prints `0` and exits 1 under `set -e` instead of aborting before `echo`; ran the command end to end on this Mac (`3`, exit 0).
