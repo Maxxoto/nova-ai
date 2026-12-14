@@ -302,6 +302,12 @@ pub struct Settings {
     /// from an older `settings.json` reads as off, with a 60 s window.
     #[serde(default)]
     pub live_context: crate::live_context::LiveContextSettings,
+    /// How the answer's drawings are painted — colour, stroke width and
+    /// lifetime (R5 of `docs/prd/annotate-the-screen.md`). Absent from an
+    /// older `settings.json` reads as the built-in defaults: red, medium,
+    /// six seconds.
+    #[serde(default)]
+    pub annotation: crate::annotations::AnnotationSettings,
     /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
     /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
     /// window" is the opt-in part); absent from an older `settings.json` reads
@@ -411,6 +417,7 @@ impl Settings {
             self.quota_gb = default_quota_gb();
         }
         self.live_context.normalize();
+        self.annotation.normalize();
     }
 
     /// The soft cap the capture store trims to, in bytes.
@@ -461,6 +468,7 @@ impl Default for Settings {
             tts: default_tts(),
             llm: default_llm(),
             live_context: crate::live_context::LiveContextSettings::default(),
+            annotation: crate::annotations::AnnotationSettings::default(),
             retention_days: None,
             quota_gb: default_quota_gb(),
             vault_path: None,
@@ -948,6 +956,11 @@ mod tests {
                 enabled: true,
                 window_secs: 90,
                 off_list: vec!["1Password".to_string()],
+            },
+            annotation: crate::annotations::AnnotationSettings {
+                color: "amber".to_string(),
+                width: "thick".to_string(),
+                ttl_ms: 9_000,
             },
             retention_days: Some(14),
             quota_gb: 2.5,
