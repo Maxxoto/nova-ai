@@ -204,11 +204,11 @@ producers, the worker seam, the note's window rules, and the one spelling of the
   do today.
   - Serves: a paused app that still records the screen.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_gate::tests::a_paused_gesture_writes_nothing_and_says_so` → `1 passed` · evidence: docs/evidence/2026-12-11/honour-the-pause-switch/R2.md
-- [ ] R3 — The refusal note shall be one line above every window, in the words the switch
+- [x] R3 — The refusal note shall be one line above every window, in the words the switch
   already uses, and shall take no keyboard focus, join a full-screen app's Space, re-use one
   window rather than stacking a second note, and disappear without a click.
   - Serves: a hotkey that silently does nothing while the switch is on.
-  - Gate: `cd shell/src-tauri && cargo test --lib capture_gate::tests::one_note_never_takes_the_keyboard` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib capture_gate::tests::one_note_never_takes_the_keyboard` → `1 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R3.md
 - [ ] R4 — While the switch is on, an unboxed push-to-talk ask shall still send its question
   and shall carry no capture — no bitmap, no store row, no `capture_ids` — and the shell shall
   tell the panel the picture was skipped and why, so the panel names the pause instead of
@@ -296,3 +296,10 @@ tray and no child process to refuse.
   words, in a new `capture-paused-note` window placed top-centre like the recording pill. The
   test is proved by mutation: with `admit` not reading the switch it fails with a stored
   capture. R3's own gate test and R7's screenshot are not part of this run.
+- 2026-12-15 — R3 landed: the note is built unfocusable (`.focusable(false)`, not merely
+  `.focused(false)`) and the reused-window path raises it through
+  `panel::raise_above_fullscreen` instead of Tauri's `Window::show`, which on macOS made a
+  second refused gesture key the note and steal the keyboard; `NoticeHold` now returns
+  `PAUSED_WORDS` instead of its own literal. `one_note_never_takes_the_keyboard` pins the
+  window rules, the one spelling, the single labelled window and the click-free dismissal,
+  and failed on the old build and reuse paths before the fix.

@@ -286,4 +286,79 @@ mod tests {
         assert_eq!(all_rows(&store).len(), 1);
         assert_eq!(images_on_disk(dir.path()), 1);
     }
+
+    /// RFC-0017 R3: the refusal note is one line above every window in the
+    /// switch's words, joins a full-screen app's Space, never takes the
+    /// keyboard, re-uses one window rather than stacking a second note, and
+    /// disappears without a click.
+    #[test]
+    fn one_note_never_takes_the_keyboard() {
+        use crate::capture_note::{LABEL, NOTE_H, VISIBLE_FOR, WINDOW};
+        use crate::meeting_notice::{NoticeWindow, INDICATOR_LABEL, PROMPT_LABEL};
+
+        // One window, keyed by its own label, distinct from the panel and the
+        // meeting surfaces so a refused gesture never stacks on or steals theirs.
+        assert_eq!(WINDOW.label, LABEL);
+        assert_eq!(
+            WINDOW,
+            NoticeWindow {
+                label: "capture-paused-note",
+                always_on_top: true,
+                joins_fullscreen_spaces: true,
+                takes_focus: false,
+            }
+        );
+        assert_ne!(WINDOW.label, PROMPT_LABEL);
+        assert_ne!(WINDOW.label, INDICATOR_LABEL);
+        assert_ne!(WINDOW.label, crate::panel::PANEL_LABEL);
+
+        // Above every window, on a full-screen app's Space, one line, and
+        // never the keyboard.
+        assert!(WINDOW.always_on_top, "the note is above ordinary windows");
+        assert!(
+            WINDOW.joins_fullscreen_spaces,
+            "the note is raised onto a full-screen Space"
+        );
+        assert!(!WINDOW.takes_focus, "the note is read, never typed into");
+        assert!(NOTE_H <= 48.0, "the note is one line, not a card: {NOTE_H}px");
+
+        // The switch's own words, identical wherever the refusal is shown.
+        assert_eq!(
+            crate::capture::CaptureRefusal::Paused.words(),
+            PAUSED_WORDS
+        );
+        assert_eq!(
+            crate::meeting_notice::NoticeHold::CapturesPaused.reason(),
+            PAUSED_WORDS
+        );
+
+        // It leaves on its own without a click: the auto-dismiss timer is
+        // armed on both the reuse and the first-build paths.
+        assert!(!VISIBLE_FOR.is_zero(), "the note dismisses on its own");
+
+        // The builder must make the window unfocusable, not merely unfocused
+        // at creation, and a repeated refusal must bring the one window back
+        // without `Window::show` — on macOS that calls
+        // `make_key_and_order_front_sync` and takes the keyboard from the app
+        // whose shortcut was refused.
+        let source = include_str!("capture_note.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        assert!(
+            production.contains(".focused(WINDOW.takes_focus)")
+                && production.contains(".focusable(WINDOW.takes_focus)"),
+            "the note must be built unfocusable, not merely unfocused at creation"
+        );
+        assert!(
+            !production.contains(".show()"),
+            "re-using the note must not call Window::show, which keys the window"
+        );
+        assert!(
+            production.contains("get_webview_window(LABEL)"),
+            "a repeated refusal re-uses the labelled note window"
+        );
+        assert!(
+            production.matches("arm_dismiss(app.clone())").count() >= 2,
+            "both the reuse and first-build paths arm the click-free dismissal"
+        );
+    }
 }

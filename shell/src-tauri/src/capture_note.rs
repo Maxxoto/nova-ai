@@ -81,7 +81,11 @@ pub fn show(app: &tauri::AppHandle, refusal: CaptureRefusal) {
     let _ = app.emit_to(LABEL, "capture:note", &state);
 
     if let Some(win) = app.get_webview_window(LABEL) {
-        let _ = win.show();
+        // Re-use the one window. Not Tauri's Window::show: on macOS it calls
+        // `make_key_and_order_front_sync`, which makes the note key and steals
+        // the keyboard from the app whose shortcut was refused. The panel's
+        // raise uses `orderFrontRegardless`, which puts it back above every
+        // window and on the full-screen Space without touching focus.
         if WINDOW.joins_fullscreen_spaces {
             crate::panel::raise_above_fullscreen(app, &win, LABEL, Some((NOTE_W, NOTE_H)));
         }
@@ -103,8 +107,10 @@ pub fn show(app: &tauri::AppHandle, refusal: CaptureRefusal) {
     .skip_taskbar(true)
     .shadow(false)
     // The note is read, never typed into: it must not take the keyboard from
-    // the app whose shortcut it refused.
+    // the app whose shortcut it refused. `focusable` keeps a later re-show or
+    // click from making it key; `focused` keeps the first paint from doing so.
     .focused(WINDOW.takes_focus)
+    .focusable(WINDOW.takes_focus)
     .accept_first_mouse(true)
     .visible(true)
     .build();
