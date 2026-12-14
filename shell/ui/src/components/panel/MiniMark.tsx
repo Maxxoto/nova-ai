@@ -1,5 +1,6 @@
 import { FOCUS_RING } from "../settings/primitives";
 import { invokeTauriAsync } from "../../tauri";
+import { PAUSED_CHIP } from "./paused";
 import { canonicalStateOf, type PanelState } from "./types";
 
 /**
@@ -35,7 +36,7 @@ export default function MiniMark({
   const canonical = canonicalStateOf(state);
   /* The mini disc cannot hold a chip at 44 px, so the pause takes the state
      line and the tooltip — the same words the panel header shows. */
-  const word = paused ? "captures paused" : WORD[state];
+  const word = paused ? PAUSED_CHIP : WORD[state];
   const answered = canonical === "answered";
   const title = `Ruoxi · ${word}${answered ? " — open to read" : ""}`;
 

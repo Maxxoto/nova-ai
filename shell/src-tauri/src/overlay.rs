@@ -287,13 +287,34 @@ pub fn overlay_cancel(app: tauri::AppHandle) {
     app.state::<OverlayState>().set(None);
 }
 
+/// What a refused region open or commit does besides returning the words: raise
+/// the one note naming the switch, and (for a commit) dismiss the overlay and
+/// forget the target so the next drag starts clean. The callbacks are values so
+/// a test observes all three without a window server (RFC-0017 §4.2, R2).
+fn on_refusal(
+    refusal: crate::capture::CaptureRefusal,
+    note: &dyn Fn(crate::capture::CaptureRefusal),
+    dismiss_overlay: &dyn Fn(),
+    clear_target: &dyn Fn(),
+) -> String {
+    note(refusal);
+    dismiss_overlay();
+    clear_target();
+    refusal.words().to_string()
+}
+
 #[tauri::command]
 pub fn start_region_capture(app: tauri::AppHandle) -> Result<(), String> {
     // The box is opened at the gesture, so the switch is read here rather than
     // when the window was built: a paused drag never begins (RFC-0017 §4.2).
     match crate::capture::admit(&crate::settings::load(&app)) {
         Ok(admitted) => start(&app, &admitted),
-        Err(refusal) => Err(refusal.words().to_string()),
+        Err(refusal) => Err(on_refusal(
+            refusal,
+            &|r| crate::capture_note::show(&app, r),
+            &|| {},
+            &|| {},
+        )),
     }
 }
 
@@ -317,9 +338,12 @@ pub async fn capture_region_commit(
     let admitted = match crate::capture::admit(&crate::settings::load(&app)) {
         Ok(admitted) => admitted,
         Err(refusal) => {
-            dismiss(&app);
-            app.state::<OverlayState>().set(None);
-            return Err(refusal.words().to_string());
+            return Err(on_refusal(
+                refusal,
+                &|r| crate::capture_note::show(&app, r),
+                &|| dismiss(&app),
+                &|| app.state::<OverlayState>().set(None),
+            ));
         }
     };
 
@@ -549,6 +573,39 @@ mod tests {
         assert!(dimmed[0] < 190, "the outside field is darker: {dimmed:?}");
         assert_eq!(dimmed[3], 255, "the frame stays opaque");
         assert_eq!(at(6, 15), dimmed, "just past the outline the field is dim");
+    }
+
+    #[test]
+    fn a_refused_region_raises_one_note_and_a_refused_commit_also_dismisses() {
+        use std::cell::Cell;
+        let refusal = crate::capture::CaptureRefusal::Paused;
+        let notes = Cell::new(0);
+        let dismissed = Cell::new(0);
+        let cleared = Cell::new(0);
+
+        let words = on_refusal(
+            refusal,
+            &|r| {
+                assert_eq!(r, refusal);
+                notes.set(notes.get() + 1);
+            },
+            &|| {},
+            &|| {},
+        );
+        assert_eq!(words, crate::capture::PAUSED_WORDS);
+        assert_eq!((notes.get(), dismissed.get(), cleared.get()), (1, 0, 0));
+
+        let words = on_refusal(
+            refusal,
+            &|r| {
+                assert_eq!(r, refusal);
+                notes.set(notes.get() + 1);
+            },
+            &|| dismissed.set(dismissed.get() + 1),
+            &|| cleared.set(cleared.get() + 1),
+        );
+        assert_eq!(words, crate::capture::PAUSED_WORDS);
+        assert_eq!((notes.get(), dismissed.get(), cleared.get()), (2, 1, 1));
     }
 
     #[test]

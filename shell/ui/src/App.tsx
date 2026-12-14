@@ -16,6 +16,7 @@ import CaptureNote from "./components/meeting/CaptureNote";
 import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
+import { PAUSED_WORDS } from "./components/panel/paused";
 import ResultPanel from "./components/panel/ResultPanel";
 import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
 import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
@@ -362,7 +363,7 @@ export default function App() {
      the shell that refused the gesture, and from the query only so the design
      gallery can draw the line without a shell behind it. */
   const noteView = params.get("view") === "capture-note";
-  const notePreview = noteView ? (params.get("words") ?? "captures are paused") : undefined;
+  const notePreview = noteView ? (params.get("words") ?? PAUSED_WORDS) : undefined;
   const overlaySelection = parseOverlaySelection(params.get("sel"));
   const meetingTitle = params.get("meeting");
   const meetingNowParam = params.get("meeting_at");
@@ -503,6 +504,7 @@ export default function App() {
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
           setLiveResearch(null);
+          setLiveCaptureSkipped(null);
           setLiveState("transcribing");
         }),
       );
@@ -529,7 +531,7 @@ export default function App() {
           const reason =
             typeof p?.reason === "string" && p.reason.trim().length > 0
               ? p.reason.trim()
-              : "captures are paused";
+              : PAUSED_WORDS;
           setLiveCapture(undefined);
           setLiveCaptureSkipped(reason);
           setLiveAnswer("");
@@ -542,6 +544,7 @@ export default function App() {
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
           setLiveResearch(null);
+          setLiveCaptureSkipped(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("listening");
@@ -802,7 +805,7 @@ export default function App() {
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewPaused ? undefined : panelViewCapture}
-          captureSkipped={isTauri ? liveCaptureSkipped : panelViewPaused ? "captures are paused" : undefined}
+          captureSkipped={isTauri ? liveCaptureSkipped : panelViewPaused ? PAUSED_WORDS : undefined}
           paused={isTauri ? livePaused : panelViewPaused}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}

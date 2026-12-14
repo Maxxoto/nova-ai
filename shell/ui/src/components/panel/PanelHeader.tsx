@@ -1,6 +1,7 @@
 import { FOCUS_RING } from "../settings/primitives";
 import { invokeTauriAsync } from "../../tauri";
 import CloudIndicator from "./CloudIndicator";
+import { PAUSED_CHIP } from "./paused";
 import Orb from "./Orb";
 import type { NetState, PanelState } from "./types";
 
@@ -60,7 +61,7 @@ export default function PanelHeader({
           className="panel-paused-chip inline-flex flex-none items-center gap-1 rounded-pill border border-border bg-card px-1.5 py-0.5 font-ui text-[10px] font-medium leading-[1.3] text-muted-foreground"
         >
           <PauseGlyph />
-          <span>captures paused</span>
+          <span>{PAUSED_CHIP}</span>
         </span>
       ) : null}
       <span className="min-w-2 flex-1" />

@@ -126,3 +126,23 @@ test("the mini mark names the pause in its state line and tooltip and clears it 
   await emit(page, "settings:changed", { offline: false, pause_captures: true });
   await expect(mark).toHaveAttribute("data-state-line", "captures paused");
 });
+
+test("a new ask clears the skipped-capture line left by an earlier paused ask", async ({ page }) => {
+  await openPanelAsShell(page, false);
+  await page.goto("/?view=panel");
+  await waitForSettingsListener(page);
+
+  await emit(page, "panel:capture_skipped", { reason: "captures are paused" });
+  const skipped = page.locator(".panel-surface .ctx-skipped");
+  await expect(skipped).toContainText("no capture — captures are paused");
+
+  // A new push-to-talk ask starts listening: the stale line must go before any
+  // new capture or skip arrives, so a failed grab cannot keep painting it.
+  await emit(page, "panel:listening", {});
+  await expect(skipped).toHaveCount(0);
+
+  await emit(page, "panel:capture_skipped", { reason: "captures are paused" });
+  await expect(skipped).toContainText("no capture — captures are paused");
+  await emit(page, "panel:transcribing", {});
+  await expect(skipped).toHaveCount(0);
+});
