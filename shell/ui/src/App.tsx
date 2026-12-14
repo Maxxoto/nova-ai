@@ -40,6 +40,7 @@ type CapturePayload = {
   width?: number;
   height?: number;
 };
+type CaptureSkippedPayload = { reason?: string };
 type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
 type CompletePayload = { answer: string };
@@ -290,6 +291,7 @@ export default function App() {
   const [liveAnswer, setLiveAnswer] = useState("");
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
+  const [liveCaptureSkipped, setLiveCaptureSkipped] = useState<string | null>(null);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
@@ -502,6 +504,21 @@ export default function App() {
             width: typeof p.width === "number" && p.width > 0 ? p.width : dim.width,
             height: typeof p.height === "number" && p.height > 0 ? p.height : dim.height,
           });
+          setLiveCaptureSkipped(null);
+          setLiveAnswer("");
+          setLiveTranscript("");
+          lastSpokenQuestionRef.current = "";
+          setLiveState("ask");
+        }),
+      );
+      track(
+        await listenTauri<CaptureSkippedPayload>("panel:capture_skipped", (p) => {
+          const reason =
+            typeof p?.reason === "string" && p.reason.trim().length > 0
+              ? p.reason.trim()
+              : "captures are paused";
+          setLiveCapture(undefined);
+          setLiveCaptureSkipped(reason);
           setLiveAnswer("");
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
@@ -727,6 +744,7 @@ export default function App() {
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
+          captureSkipped={isTauri ? liveCaptureSkipped : undefined}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}

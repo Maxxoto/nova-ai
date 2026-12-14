@@ -209,12 +209,12 @@ producers, the worker seam, the note's window rules, and the one spelling of the
   window rather than stacking a second note, and disappear without a click.
   - Serves: a hotkey that silently does nothing while the switch is on.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_gate::tests::one_note_never_takes_the_keyboard` → `1 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R3.md
-- [ ] R4 — While the switch is on, an unboxed push-to-talk ask shall still send its question
+- [x] R4 — While the switch is on, an unboxed push-to-talk ask shall still send its question
   and shall carry no capture — no bitmap, no store row, no `capture_ids` — and the shell shall
   tell the panel the picture was skipped and why, so the panel names the pause instead of
   drawing a context row for a capture that was not taken.
   - Serves: an answer that reads as if it saw a screen nobody let it see.
-  - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_paused_ask_keeps_its_words_and_loses_the_picture` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_paused_ask_keeps_its_words_and_loses_the_picture` → `1 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R4.md
 - [ ] R5 — While the switch is on, every route into `meeting_start` shall refuse before the
   microphone or the system-audio tap is opened, and shall return the switch's own words as the
   reason, which the tray already shows on its line.
@@ -303,3 +303,8 @@ tray and no child process to refuse.
   `PAUSED_WORDS` instead of its own literal. `one_note_never_takes_the_keyboard` pins the
   window rules, the one spelling, the single labelled window and the click-free dismissal,
   and failed on the old build and reuse paths before the fix.
+- 2026-12-15 — R4 landed: `UnboxedAsk::skipped` carries `CaptureRefusal::Paused` while the
+  switch is on; `unboxed_ask` refuses the capture before the source is reached and clears
+  `capture_ids` even when a capture was held before the flip. The shell emits
+  `panel:capture_skipped` with the switch's own words and the panel draws
+  `no capture — captures are paused` in place of the context row.

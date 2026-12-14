@@ -64,6 +64,7 @@ export type ResultPanelProps = {
   answer?: string;
   transcript?: string;
   capture?: CaptureInfo;
+  captureSkipped?: string | null;
   hotkeyLabel?: string;
   reducedMotion?: boolean;
   /** R9: the meeting recording now, or nothing. The band hides when idle. */
@@ -92,6 +93,7 @@ export default function ResultPanel({
   answer,
   transcript,
   capture,
+  captureSkipped,
   hotkeyLabel,
   reducedMotion,
   meeting,
@@ -329,6 +331,7 @@ export default function ResultPanel({
           answer={answer}
           transcript={transcript}
           capture={capture}
+          captureSkipped={captureSkipped}
           net={net}
           research={research}
           hotkeyLabel={hotkeyLabel}

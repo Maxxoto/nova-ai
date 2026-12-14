@@ -200,6 +200,11 @@ pub fn take_unboxed_capture(
     ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
     store: &crate::capture_store::CaptureStore,
 ) -> Option<CaptureRecord> {
+    // RFC-0017 R4: the switch gates the picture, never the question. A paused
+    // ask carries no capture even when one was held before the flip.
+    if crate::capture::admit(settings).is_err() {
+        return None;
+    }
     let scope = unboxed_capture(settings, current_capture().is_some())?;
     let captured = match source(scope) {
         Ok(captured) => captured,
@@ -261,6 +266,10 @@ pub struct UnboxedAsk {
     /// The capture this ask took; `None` when one was already held or the
     /// grab was refused (the ask is then sent unscoped).
     pub capture: Option<CaptureRecord>,
+    /// Why this ask carries no capture (RFC-0017 R4): `Some(Paused)` while the
+    /// capture switch is on, so the shell can tell the panel to name the pause
+    /// instead of drawing a context row for a picture that was never taken.
+    pub skipped: Option<crate::capture::CaptureRefusal>,
 }
 
 /// R3: builds an unboxed ask from settings the caller loaded *when the ask
@@ -290,13 +299,26 @@ fn unboxed_ask(
     ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
     store: Option<&crate::capture_store::CaptureStore>,
 ) -> UnboxedAsk {
-    let capture = match store {
-        Some(store) => take_unboxed_capture(settings, source, store),
-        None => None,
+    // RFC-0017 R4: read the switch at the ask itself. A paused switch refuses
+    // the capture half before the source is reached, so no bitmap and no store
+    // row exist; the question still leaves without any capture id.
+    let skipped = crate::capture::admit(settings).err();
+    let capture = if skipped.is_some() {
+        None
+    } else {
+        match store {
+            Some(store) => take_unboxed_capture(settings, source, store),
+            None => None,
+        }
     };
+    let mut params = with_answer_length(ask_params(transcript), &settings.answer_length);
+    if skipped.is_some() {
+        params["capture_ids"] = json!([]);
+    }
     UnboxedAsk {
-        params: with_answer_length(ask_params(transcript), &settings.answer_length),
+        params,
         capture,
+        skipped,
     }
 }
 
@@ -807,6 +829,63 @@ mod tests {
             asked.params["capture_ids"],
             json!([record.capture_id.clone()]),
             "session.ask names exactly the capture this ask took"
+        );
+
+        clear_current_capture();
+    }
+
+    /// R4: a paused unboxed ask still sends its words, carries no bitmap or
+    /// capture id, writes no store row, and reports why the picture is gone.
+    #[test]
+    fn a_paused_ask_keeps_its_words_and_loses_the_picture() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        // A capture held before the pause flip is not carried by the ask either.
+        set_current_capture(&record("window", 10, 20), (0.0, 0.0));
+
+        let mut settings = crate::settings::Settings::default();
+        settings.pause_captures = true;
+        let calls = std::cell::Cell::new(0);
+        let source = |_scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            calls.set(calls.get() + 1);
+            panic!("a paused ask must not grab a bitmap");
+        };
+        let asked = voiced_ask(&settings, "why is this failing?", &source, Some(&store));
+
+        assert_eq!(asked.skipped, Some(crate::capture::CaptureRefusal::Paused));
+        assert_eq!(
+            asked.skipped.expect("skipped").words(),
+            crate::capture::PAUSED_WORDS,
+            "the panel is told the switch's own words"
+        );
+        assert!(asked.capture.is_none(), "no capture is attached");
+        assert_eq!(calls.get(), 0, "no bitmap is taken");
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!([]),
+            "no capture id rides the ask"
+        );
+        assert_eq!(asked.params["transcript"], "why is this failing?");
+        assert_eq!(asked.params["answer_length"], settings.answer_length);
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "no store row is written"
+        );
+
+        // The shell's entry point emits the skipped reason for the panel.
+        let lib = include_str!("lib.rs");
+        assert!(
+            lib.contains("panel:capture_skipped"),
+            "the shell tells the panel the picture was skipped"
+        );
+        assert!(
+            lib.contains("refusal.words()"),
+            "the event carries the switch's own words as the reason"
         );
 
         clear_current_capture();

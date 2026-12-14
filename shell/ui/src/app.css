@@ -701,6 +701,9 @@ html.panel-view #root {
   font-size: 11px;
   color: hsl(var(--muted-foreground));
 }
+.ctx-skipped .ctx-label {
+  color: hsl(var(--muted-foreground));
+}
 .ask-stage {
   display: grid;
   place-items: center;
