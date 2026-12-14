@@ -74,9 +74,10 @@ focused" serves both.
   · evidence: docs/evidence/2026-12-15/coach-the-game/R2.md
   - Serves: a watcher that burns battery on a hidden window.
   - Gate: `cd shell/src-tauri && cargo test --lib watcher_idles_when_the_window_loses_focus` → `1 passed`
-- [ ] R3 — When the user presses the ask hotkey, the question shall be answered
+- [x] R3 — When the user presses the ask hotkey, the question shall be answered
   from the buffered frames of the nominated window, with no capture of the
   screen and no crop step.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R3.md
   - Serves: the crop-and-wait loop.
   - Gate: `cd shell/src-tauri && cargo test --lib ask_uses_the_buffered_frames` → `1 passed`
 - [ ] R4 — While watching, the answer shall be renderable in one of two modes —
@@ -133,3 +134,8 @@ R4 lands.
   `inactive` drops) while it is unfocused or minimised, resuming when frontmost
   (`shell/src-tauri/src/watcher.rs`). Evidence:
   `docs/evidence/2026-12-15/coach-the-game/R2.md`.
+- 2026-12-15 — R3: the watch keeps a four-frame in-memory ring and the ask answers
+  from it inline as base64 PNGs, with no screen capture or crop step
+  (`shell/src-tauri/src/watcher.rs`, `shell/src-tauri/src/ask.rs`,
+  `src/app/interfaces/sidecar/`). Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R3.md`.

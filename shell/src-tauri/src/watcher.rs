@@ -8,7 +8,7 @@
 //! as often as it likes, but only a tick [`FrameBudget::allows`] admits reaches
 //! the capture, and every tick it refused is counted with its reason.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,12 @@ pub const MIN_FRAME_INTERVAL_MS: u64 = 250;
 
 /// Above this a frame is older than the moment it is asked about.
 pub const MAX_FRAME_INTERVAL_MS: u64 = 30_000;
+
+/// How many frames a watch keeps. At the default two-second budget that is the
+/// last eight seconds of play — "what just happened" — and it is a count, not a
+/// duration, so the memory a watch holds is bounded by the budget the person
+/// chose instead of by how long they left it running.
+pub const WATCH_BUFFER_FRAMES: usize = 4;
 
 fn default_interval_ms() -> u64 {
     DEFAULT_FRAME_INTERVAL_MS
@@ -173,6 +179,76 @@ impl WatchStats {
     }
 }
 
+/// The last few seconds of a watch, in memory, oldest first. Bounded by frame
+/// count: a push that overflows drops the oldest frame, and nothing here ever
+/// writes a pixel anywhere — a watched frame is not a capture record, and the
+/// store learns about it only when the person saves one (R6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchBuffer {
+    capacity: usize,
+    frames: VecDeque<WatchedFrame>,
+}
+
+impl Default for WatchBuffer {
+    fn default() -> Self {
+        Self::new(WATCH_BUFFER_FRAMES)
+    }
+}
+
+impl WatchBuffer {
+    /// A buffer of at most `capacity` frames; a zero capacity keeps nothing,
+    /// which is a watch that can be read but never asked about.
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            capacity,
+            frames: VecDeque::with_capacity(capacity),
+        }
+    }
+
+    /// Adds the newest frame, dropping the oldest when the buffer is full. What
+    /// falls out is not recorded: the buffer is the window a question is asked
+    /// about, not a log of everything the watch ever saw.
+    pub fn push(&mut self, frame: WatchedFrame) {
+        if self.capacity == 0 {
+            return;
+        }
+        if self.frames.len() == self.capacity {
+            self.frames.pop_front();
+        }
+        self.frames.push_back(frame);
+    }
+
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.frames.clear();
+    }
+
+    pub fn latest(&self) -> Option<&WatchedFrame> {
+        self.frames.back()
+    }
+
+    /// The frames as an owned, oldest-first list — what crosses the wire on an
+    /// ask, so the model reads the last few seconds in the order they happened.
+    pub fn snapshot(&self) -> Vec<WatchedFrame> {
+        self.frames.iter().cloned().collect()
+    }
+
+    /// How much play the buffer covers, from its oldest frame to its newest.
+    pub fn span_ms(&self) -> u64 {
+        match (self.frames.front(), self.frames.back()) {
+            (Some(first), Some(last)) => last.at_ms.saturating_sub(first.at_ms),
+            _ => 0,
+        }
+    }
+}
+
 /// One watch of one nominated window.
 #[derive(Debug)]
 pub struct Watcher {
@@ -185,6 +261,9 @@ pub struct Watcher {
     /// minimised=false resumes it.
     active: bool,
     stats: WatchStats,
+    /// The last few seconds of this watch, in memory. R3 answers from it and R6
+    /// drops it when the watch stops.
+    buffer: WatchBuffer,
 }
 
 impl Watcher {
@@ -195,6 +274,7 @@ impl Watcher {
             last_capture_ms: None,
             active: true,
             stats: WatchStats::default(),
+            buffer: WatchBuffer::default(),
         }
     }
 
@@ -213,6 +293,19 @@ impl Watcher {
 
     pub fn stats(&self) -> WatchStats {
         self.stats.clone()
+    }
+
+    /// The frames this watch is holding: what a hotkey ask answers from instead
+    /// of capturing the screen again.
+    pub fn buffer(&self) -> &WatchBuffer {
+        &self.buffer
+    }
+
+    /// Drops every buffered frame without touching the target or the budget.
+    /// R6's stop calls it; asking about a frame again afterwards is an ask with
+    /// nothing to read.
+    pub fn drop_frames(&mut self) {
+        self.buffer.clear();
     }
 
     /// Record where the nominated window is now. A window that is unfocused or
@@ -249,6 +342,7 @@ impl Watcher {
                 frame.at_ms = now_ms;
                 self.last_capture_ms = Some(now_ms);
                 self.stats.captured += 1;
+                self.buffer.push(frame.clone());
                 Step::Captured(frame)
             }
             Err(e) => {
