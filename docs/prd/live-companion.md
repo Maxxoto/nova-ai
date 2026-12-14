@@ -73,8 +73,9 @@ the memory store gains meeting notes and sessions as first-class sources.
   · evidence: docs/evidence/2026-12-15/live-companion/R2.md
   - Serves: a question the user should not have to set up.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k answers_from_the_buffer_with_its_source` → `1 passed`
-- [ ] R3 — While live context is on, the tray shall show it, `pause_captures`
+- [x] R3 — While live context is on, the tray shall show it, `pause_captures`
   shall stop it, and any app on the user's off-list shall never enter the buffer.
+  · evidence: docs/evidence/2026-12-15/live-companion/R3.md
   - Serves: an always-on watcher that cannot be seen or scoped.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context_respects_pause_and_the_off_list` → `1 passed`
 - [ ] R4 — While the machine is on low power or the display is asleep, the buffer
@@ -127,3 +128,4 @@ lands.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
 - 2026-12-15 — R1 landed on a branch re-cut from stage: `live_context.rs` holds the bounded ring buffer (`LiveContext`, `LiveWindow`, `LiveFrame`, `LiveEntry`) with `LiveContextSettings` off by default and clamped to 5–600 s, proven by `ring_buffer_drops_the_oldest_frame` and the repository gate.
 - 2026-12-15 — R2 landed: `session.ask` carries `live_context` frames (base64 PNGs with per-frame window and timestamp), the sidecar attaches the newest five within the 1568 px vision budget, marks them untrusted in the prompt, and prefixes the answer with `Live context: <window>, last <n> s.`, proven by `answers_from_the_buffer_with_its_source` and the repository gate.
+- 2026-12-15 — R3 landed: `LiveContext::admit` is the one door into the buffer and refuses with `LiveSkip::{Off, Paused, OffList}` — `pause_captures` stops the feed without dropping what it held, an app named in `live_context.off_list` never enters it, and no frame enters while the switch is off. The tray grows its own record row (`LIVE_ITEM_ID`) naming the state or the window and seconds held, proven by `live_context_respects_pause_and_the_off_list`, `the_live_row_says_what_the_tray_is_holding` and the repository gate.
