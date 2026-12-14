@@ -80,9 +80,10 @@ focused" serves both.
   · evidence: docs/evidence/2026-12-15/coach-the-game/R3.md
   - Serves: the crop-and-wait loop.
   - Gate: `cd shell/src-tauri && cargo test --lib ask_uses_the_buffered_frames` → `1 passed`
-- [ ] R4 — While watching, the answer shall be renderable in one of two modes —
+- [x] R4 — While watching, the answer shall be renderable in one of two modes —
   HUD overlay above the watched window, or voice only — and the mode shall
   round-trip through `Settings`.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R4.md
   - Serves: a guide the user has to alt-tab to read.
   - Gate: `cd shell/src-tauri && cargo test --lib hud_mode_round_trips_through_settings` → `1 passed`
 - [ ] R5 — When the answer cites a guide URL, a single keystroke shall open it in
@@ -139,3 +140,7 @@ R4 lands.
   (`shell/src-tauri/src/watcher.rs`, `shell/src-tauri/src/ask.rs`,
   `src/app/interfaces/sidecar/`). Evidence:
   `docs/evidence/2026-12-15/coach-the-game/R3.md`.
+- 2026-12-15 — R4: the answer mode — `AnswerMode` (`hud` | `voice`) on
+  `WatchSettings`, a `Delivery` value the render path reads instead of deciding
+  again, and the mode carried from settings into the running watch. Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R4.md`.

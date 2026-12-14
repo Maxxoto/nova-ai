@@ -1,6 +1,6 @@
-//! Watching one nominated window instead of shooting it (R1-R2 of
-//! `docs/prd/coach-the-game.md`): the frame budget, the focus backoff and the
-//! record of what it threw away.
+//! Watching one nominated window instead of shooting it (R1-R4 of
+//! `docs/prd/coach-the-game.md`): the frame budget, the focus backoff, the
+//! record of what it threw away, and how an answer comes back.
 //!
 //! A `screencapture`-style one-shot is aimed by a person and costs a drag; a
 //! watch is aimed once, by naming a window, and then ticks on its own. What
@@ -34,18 +34,90 @@ fn default_interval_ms() -> u64 {
     DEFAULT_FRAME_INTERVAL_MS
 }
 
-/// The person's watch settings: today, the frame budget. A later requirement
-/// adds how an answer comes back.
+/// Where an answer goes while a window is being watched (R4 of
+/// `docs/prd/coach-the-game.md`).
+///
+/// A person watching a game is not looking at Ruoxi's panel, so the answer has
+/// to arrive without the panel: either painted over the window they are already
+/// looking at, or said out loud with nothing drawn. Which one is theirs to
+/// choose, and the choice is a setting — not something the render path decides
+/// again for every answer, which would lose it at the next launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnswerMode {
+    /// The HUD in the overlay window above the watched window: the answer, and
+    /// the guide it can open (R5).
+    #[default]
+    Hud,
+    /// Nothing on screen: the answer is spoken and the game keeps the display.
+    Voice,
+}
+
+impl AnswerMode {
+    /// The word `settings.json` carries, so a log or a tray row reads the same
+    /// name the file does.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnswerMode::Hud => "hud",
+            AnswerMode::Voice => "voice",
+        }
+    }
+}
+
+/// What one answer becomes while a watch is running. The two modes are a value
+/// rather than a boolean, so the path that paints the HUD and the path that
+/// speaks cannot disagree about which one the person picked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Delivery {
+    /// Drawn in the overlay above the watched window.
+    Hud { text: String },
+    /// Spoken only; nothing is painted over the game.
+    Voice { text: String },
+}
+
+impl Delivery {
+    /// The words being delivered, whichever way they are delivered.
+    pub fn text(&self) -> &str {
+        match self {
+            Delivery::Hud { text } | Delivery::Voice { text } => text,
+        }
+    }
+
+    pub fn shows_hud(&self) -> bool {
+        matches!(self, Delivery::Hud { .. })
+    }
+}
+
+impl AnswerMode {
+    /// How this mode delivers `answer`. The text is trimmed once, here, so a
+    /// HUD line and a spoken sentence carry the same words.
+    pub fn delivery(self, answer: &str) -> Delivery {
+        let text = answer.trim().to_string();
+        match self {
+            AnswerMode::Hud => Delivery::Hud { text },
+            AnswerMode::Voice => Delivery::Voice { text },
+        }
+    }
+}
+
+/// The person's watch settings: the frame budget, and how the answer comes
+/// back to them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WatchSettings {
     #[serde(default = "default_interval_ms")]
     pub interval_ms: u64,
+    /// How an answer reaches the person (R4). Absent from an older
+    /// `settings.json` reads as the HUD, which is what a watch without the key
+    /// meant.
+    #[serde(default)]
+    pub answer: AnswerMode,
 }
 
 impl Default for WatchSettings {
     fn default() -> Self {
         Self {
             interval_ms: default_interval_ms(),
+            answer: AnswerMode::default(),
         }
     }
 }
@@ -61,6 +133,13 @@ impl WatchSettings {
 
     pub fn frame_budget(&self) -> FrameBudget {
         FrameBudget::new(self.interval_ms)
+    }
+
+    /// How this watch's answers reach the person. Pure: the settings decide,
+    /// so the render path and its test read the same value with no window on
+    /// screen.
+    pub fn delivery(&self, answer: &str) -> Delivery {
+        self.answer.delivery(answer)
     }
 }
 
@@ -254,6 +333,10 @@ impl WatchBuffer {
 pub struct Watcher {
     target: WatchTarget,
     budget: FrameBudget,
+    /// How an answer about this watch reaches the person (R4), carried from
+    /// the settings the watch was opened with so the mode cannot change under
+    /// a running watch.
+    answer: AnswerMode,
     last_capture_ms: Option<u64>,
     /// Whether the nominated window was last observed frontmost. A watcher
     /// starts active so a caller that has not observed a window yet (R1's
@@ -271,6 +354,7 @@ impl Watcher {
         Self {
             target,
             budget,
+            answer: AnswerMode::default(),
             last_capture_ms: None,
             active: true,
             stats: WatchStats::default(),
@@ -278,13 +362,28 @@ impl Watcher {
         }
     }
 
-    /// A watch configured by the person's settings.
+    /// A watch configured by the person's settings: the budget is theirs, the
+    /// window is the one they nominated, and an answer comes back in the mode
+    /// they chose.
     pub fn from_settings(target: WatchTarget, settings: &WatchSettings) -> Self {
-        Self::new(target, settings.frame_budget())
+        let mut watcher = Self::new(target, settings.frame_budget());
+        watcher.answer = settings.answer;
+        watcher
     }
 
     pub fn target(&self) -> &WatchTarget {
         &self.target
+    }
+
+    /// The mode an answer about this watch is delivered in (R4).
+    pub fn answer_mode(&self) -> AnswerMode {
+        self.answer
+    }
+
+    /// How this watch delivers `answer` — the HUD above its window, or voice
+    /// only.
+    pub fn delivery(&self, answer: &str) -> Delivery {
+        self.answer.delivery(answer)
     }
 
     pub fn budget(&self) -> FrameBudget {
@@ -475,7 +574,10 @@ mod tests {
         let defaults = WatchSettings::default();
         assert_eq!(defaults.interval_ms, DEFAULT_FRAME_INTERVAL_MS);
         assert_eq!(defaults.frame_budget().interval_ms, 2_000);
-        let mut edited = WatchSettings { interval_ms: 10 };
+        let mut edited = WatchSettings {
+            interval_ms: 10,
+            ..Default::default()
+        };
         edited.normalize();
         assert_eq!(edited.interval_ms, MIN_FRAME_INTERVAL_MS);
 
