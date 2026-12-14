@@ -6,6 +6,7 @@
 //! - Settings persisted as JSON in the app data dir.
 //! - Brain sidecar supervised per RFC-0002 §4.7 (W5 counterpart).
 
+pub mod annotations;
 pub mod ask;
 pub mod brain;
 pub mod capture;
@@ -125,6 +126,7 @@ pub fn run() {
             tts::tts_save_voice,
             tts::tts_save_language,
             tts::tts_flash,
+            annotations::show_annotation_layer,
             tts::tts_save_rate,
             tts::tts_kokoro_voices,
             tts::tts_download_kokoro,
@@ -359,8 +361,13 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel");
+                                    eprintln!(
+                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                    );
                                     panel::hide(app);
+                                    if let Err(e) = annotations::clear_layer(app) {
+                                        eprintln!("ruoxi: clear annotations: {e}");
+                                    }
                                 }
                             })
                         {
