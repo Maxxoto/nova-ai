@@ -421,18 +421,31 @@ async fn stream_ask(
                 AskSignal::Complete {
                     answer,
                     live_refs,
+                    live_window,
+                    live_seconds,
                     draw_ops,
                     dropped,
                 } => {
                     if dropped > 0 {
                         eprintln!("ruoxi: annotations dropped {dropped} op(s)");
                     }
+                    let context_row = match (&live_window, live_seconds) {
+                        (Some(window), Some(seconds)) => {
+                            crate::panel::live_context_row(window, seconds)
+                        }
+                        _ => None,
+                    };
                     emit(
                         app,
                         "panel:complete",
                         serde_json::json!({
                             "answer": answer,
-                            "live_source": { "refs": live_refs },
+                            "live_source": {
+                                "window": live_window,
+                                "seconds": live_seconds,
+                                "refs": live_refs,
+                                "context_row": context_row,
+                            },
                         }),
                     );
                     // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
@@ -601,6 +614,8 @@ enum AskSignal {
     Complete {
         answer: String,
         live_refs: Vec<String>,
+        live_window: Option<String>,
+        live_seconds: Option<u64>,
         draw_ops: Vec<crate::annotations::DrawOp>,
         /// Ops the sidecar refused this turn (R2) — counted and surfaced in
         /// the log rather than left at the process boundary.
@@ -633,6 +648,13 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                         .collect()
                 })
                 .unwrap_or_default();
+            let live_window = result
+                .pointer("/live_source/window")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let live_seconds = result
+                .pointer("/live_source/seconds")
+                .and_then(Value::as_u64);
             let draw_ops = result
                 .get("draw_ops")
                 .and_then(Value::as_array)
@@ -651,6 +673,8 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
             return AskSignal::Complete {
                 answer: answer.to_string(),
                 live_refs,
+                live_window,
+                live_seconds,
                 draw_ops,
                 dropped,
             };
@@ -1145,6 +1169,8 @@ mod tests {
             AskSignal::Complete {
                 answer: "done".to_string(),
                 live_refs: Vec::new(),
+                live_window: None,
+                live_seconds: None,
                 draw_ops: Vec::new(),
                 dropped: 0,
             }
@@ -1242,13 +1268,21 @@ mod tests {
         // hands the shell the frames it used, named but not carried, so the
         // panel can hand them to a save.
         let live = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"live","live_source":{"window":"Terminal — \"make test\"","seconds":4,"refs":["live:Terminal@1000","live:Terminal@3000"]}}}"#;
-        let AskSignal::Complete { live_refs, .. } = classify_ask_line(live, 7) else {
+        let AskSignal::Complete {
+            live_refs,
+            live_window,
+            live_seconds,
+            ..
+        } = classify_ask_line(live, 7)
+        else {
             panic!("a result is a complete answer");
         };
         assert_eq!(
             live_refs,
             vec!["live:Terminal@1000".to_string(), "live:Terminal@3000".to_string()]
         );
+        assert_eq!(live_window.as_deref(), Some("Terminal — \"make test\""));
+        assert_eq!(live_seconds, Some(4));
         // A capture-based answer claims no live source at all.
         let plain = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"captured","live_source":{}}}"#;
         let AskSignal::Complete { live_refs, .. } = classify_ask_line(plain, 7) else {

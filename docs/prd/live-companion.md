@@ -89,11 +89,12 @@ the memory store gains meeting notes and sessions as first-class sources.
   - Serves: context that becomes a permanent record without being asked.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k nothing_is_remembered_unless_asked` → `1 passed`
   · evidence: docs/evidence/2026-12-15/live-companion/R5.md
-- [ ] R6 — While the panel answers from live context, it shall say so in the
+- [x] R6 — While the panel answers from live context, it shall say so in the
   panel's context row (window name, seconds) instead of the capture chip it shows
   today.
   - Serves: an answer whose provenance is invisible.
   - Gate: `cd shell/src-tauri && cargo test --lib panel_context_row_names_live_context` → `1 passed`
+  · evidence: docs/evidence/2026-12-15/live-companion/R6.md
 - [ ] R7 — The PRD shall show the panel answering from live context.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/live-companion/ui-live-context.png` → exit 0
@@ -133,3 +134,4 @@ lands.
 - 2026-12-15 — R3 landed: `LiveContext::admit` is the one door into the buffer and refuses with `LiveSkip::{Off, Paused, OffList}` — `pause_captures` stops the feed without dropping what it held, an app named in `live_context.off_list` never enters it, and no frame enters while the switch is off. The tray grows its own record row (`LIVE_ITEM_ID`) naming the state or the window and seconds held, proven by `live_context_respects_pause_and_the_off_list`, `the_live_row_says_what_the_tray_is_holding` and the repository gate.
 - 2026-12-15 — R4 landed: `LiveContext::retune_power` feeds low-power and display-sleep state into the buffer; either stops admission with `LiveSkip::{LowPower, DisplayAsleep}` and the tray row says which, while waking resumes over the entries already held, proven by `live_context_stops_under_low_power`, `the_live_row_says_what_the_tray_is_holding` and the repository gate.
 - 2026-12-15 — R5 landed: a live-context answer is not a record until the user saves it. The sidecar hands back `live_source` (`window`, `seconds`, `refs` — one `live:<app>@<at_ms>` per frame it read) and never writes the frames anywhere; `log_episodic` leaves a screen-derived turn out of the episodic store; and the panel's Save button records those refs as the note's `source_refs`, so a saved answer says which frames it came from, proven by `nothing_is_remembered_unless_asked`, the supervisor tests and the repository gate.
+- 2026-12-15 — R6 landed: a live-context answer names its source in the panel's context row. `panel::live_context_row` formats `<window> — last <seconds> s`; the supervisor keeps `live_source.window` and `live_source.seconds` and sends the formatted `context_row` on `panel:complete`; the panel renders it in place of the capture row and capture chip, proven by `panel_context_row_names_live_context`, the UI type-check and the repository gate.

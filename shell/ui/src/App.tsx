@@ -60,7 +60,10 @@ type CapturePayload = {
 };
 type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
-type CompletePayload = { answer: string; live_source?: { refs?: string[] } };
+type CompletePayload = {
+  answer: string;
+  live_source?: { window?: string; seconds?: number; refs?: string[]; context_row?: string };
+};
 type ErrorPayload = { message: string };
 type ResearchPlanPayload = { questions?: string[] };
 type ToolStepPayload = { step?: number; of?: number; tool?: string };
@@ -310,6 +313,9 @@ export default function App() {
      from, named but never carried. The panel keeps them so a save records
      which frames the answer used. */
   const [liveRefs, setLiveRefs] = useState<string[]>([]);
+  /* R6 of `docs/prd/live-companion.md`: the context row's words while the
+     answer came from the live buffer — e.g. `Terminal — last 40 s`. */
+  const [liveContextRow, setLiveContextRow] = useState<string>("");
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
@@ -508,6 +514,7 @@ export default function App() {
             height: typeof p.height === "number" && p.height > 0 ? p.height : dim.height,
           });
           setLiveAnswer("");
+          setLiveContextRow("");
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("ask");
@@ -516,6 +523,7 @@ export default function App() {
       track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
+          setLiveContextRow("");
           setLiveResearch(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
@@ -545,6 +553,7 @@ export default function App() {
         await listenTauri<CompletePayload>("panel:complete", (p) => {
           setLiveAnswer(p.answer);
           setLiveRefs(p.live_source?.refs ?? []);
+          setLiveContextRow(p.live_source?.context_row ?? "");
           setLiveState("complete");
         }),
       );
@@ -767,6 +776,7 @@ export default function App() {
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           liveRefs={isTauri ? liveRefs : undefined}
+          liveContextRow={isTauri ? liveContextRow : undefined}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
