@@ -255,6 +255,8 @@ fn live_label(mark: &LiveMark) -> String {
     match mark {
         LiveMark::Off => "Live Context: Off".to_string(),
         LiveMark::Paused => "Live Context: Paused".to_string(),
+        LiveMark::LowPower => "Live Context: Low Power".to_string(),
+        LiveMark::DisplayAsleep => "Live Context: Display Asleep".to_string(),
         LiveMark::Waiting => "Live Context: Waiting for a Frame".to_string(),
         LiveMark::Watch { .. } => format!("Live Context: {}", mark.label()),
     }
@@ -642,6 +644,16 @@ mod tests {
         // instead of leaving it to an icon that means something else.
         assert_eq!(live_label(&LiveMark::Off), "Live Context: Off");
         assert_eq!(live_label(&LiveMark::Paused), "Live Context: Paused");
+        assert_eq!(
+            live_label(&LiveMark::LowPower),
+            "Live Context: Low Power",
+            "R4: the tray says why the feed stopped, not merely that it did"
+        );
+        assert_eq!(
+            live_label(&LiveMark::DisplayAsleep),
+            "Live Context: Display Asleep",
+            "R4: a sleeping display is its own reason"
+        );
         assert_eq!(
             live_label(&LiveMark::Waiting),
             "Live Context: Waiting for a Frame"

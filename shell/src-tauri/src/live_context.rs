@@ -107,6 +107,11 @@ pub enum LiveSkip {
     Paused,
     /// The frontmost app is on the person's off-list.
     OffList,
+    /// The Mac is in Low Power Mode (R4): watching costs battery the person
+    /// did not agree to spend.
+    LowPower,
+    /// The display is asleep (R4): there is no screen to watch until it wakes.
+    DisplayAsleep,
 }
 
 impl LiveSkip {
@@ -116,6 +121,8 @@ impl LiveSkip {
             LiveSkip::Off => "off",
             LiveSkip::Paused => "paused",
             LiveSkip::OffList => "off-list",
+            LiveSkip::LowPower => "low power",
+            LiveSkip::DisplayAsleep => "display asleep",
         }
     }
 }
@@ -128,6 +135,10 @@ pub enum LiveMark {
     Off,
     /// On, but `pause_captures` holds it.
     Paused,
+    /// On, but the Mac is in Low Power Mode (R4).
+    LowPower,
+    /// On, but the display is asleep (R4).
+    DisplayAsleep,
     /// On and unpaused, with nothing held yet.
     Waiting,
     /// On, with `app`'s window held for the last `secs` seconds.
@@ -141,6 +152,8 @@ impl LiveMark {
         match self {
             LiveMark::Off => "off".to_string(),
             LiveMark::Paused => "paused".to_string(),
+            LiveMark::LowPower => "low power".to_string(),
+            LiveMark::DisplayAsleep => "display asleep".to_string(),
             LiveMark::Waiting => "waiting for a frame".to_string(),
             LiveMark::Watch { app, secs } => format!("{app} — last {secs} s"),
         }
@@ -218,6 +231,11 @@ pub struct LiveContext {
     enabled: bool,
     paused: bool,
     off_list: Vec<String>,
+    /// R4: the machine's power state and the display's sleep state, both
+    /// observed outside the buffer and fed in here. Either one stops the feed
+    /// without touching what is already held.
+    low_power: bool,
+    display_asleep: bool,
 }
 
 impl LiveContext {
@@ -230,6 +248,8 @@ impl LiveContext {
             enabled: false,
             paused: false,
             off_list: Vec::new(),
+            low_power: false,
+            display_asleep: false,
         }
     }
 
@@ -249,6 +269,14 @@ impl LiveContext {
         self.enabled = settings.live_context.enabled;
         self.paused = settings.pause_captures;
         self.off_list = settings.live_context.off_list.clone();
+    }
+
+    /// R4: records what the machine is doing. Being on low power or facing a
+    /// sleeping display stops the feed; coming back to full power and a lit
+    /// display resumes it over the entries that were already held.
+    pub fn retune_power(&mut self, low_power: bool, display_asleep: bool) {
+        self.low_power = low_power;
+        self.display_asleep = display_asleep;
     }
 
     pub fn window_ms(&self) -> u64 {
@@ -340,6 +368,12 @@ impl LiveContext {
         if self.paused {
             return Some(LiveSkip::Paused);
         }
+        if self.low_power {
+            return Some(LiveSkip::LowPower);
+        }
+        if self.display_asleep {
+            return Some(LiveSkip::DisplayAsleep);
+        }
         if self.off_list.iter().any(|app| {
             let app = app.trim();
             !app.is_empty() && app.eq_ignore_ascii_case(window.app.trim())
@@ -358,6 +392,12 @@ impl LiveContext {
         }
         if self.paused {
             return LiveMark::Paused;
+        }
+        if self.low_power {
+            return LiveMark::LowPower;
+        }
+        if self.display_asleep {
+            return LiveMark::DisplayAsleep;
         }
         match self.entries.back() {
             None => LiveMark::Waiting,
@@ -533,6 +573,65 @@ mod tests {
         assert_eq!(
             live.admit(&window("Terminal", "make test"), frame(12_000)),
             Err(LiveSkip::Off)
+        );
+    }
+
+    #[test]
+    fn live_context_stops_under_low_power() {
+        // R4 of `docs/prd/live-companion.md`: a machine on battery or a screen
+        // nobody is looking at is not a place to keep watching from, and what
+        // the buffer already held survives the pause.
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+        assert!(live
+            .admit(&window("Terminal", "make test"), frame(0))
+            .is_ok());
+
+        // Low power stops the feed and says why in words the tray can show.
+        live.retune_power(true, false);
+        assert_eq!(live.mark(), LiveMark::LowPower);
+        assert_eq!(live.mark().label(), "low power");
+        assert_eq!(
+            live.admit(&window("Terminal", "make test"), frame(2_000)),
+            Err(LiveSkip::LowPower),
+            "a low-power Mac takes no frames"
+        );
+        assert_eq!(
+            live.len(),
+            1,
+            "stopping under low power keeps what the buffer held"
+        );
+
+        // A sleeping display stops it too, even with power to spare.
+        live.retune_power(false, true);
+        assert_eq!(live.mark(), LiveMark::DisplayAsleep);
+        assert_eq!(live.mark().label(), "display asleep");
+        assert_eq!(
+            live.admit(&window("Terminal", "make test"), frame(4_000)),
+            Err(LiveSkip::DisplayAsleep),
+            "a sleeping display has nothing to watch"
+        );
+        assert_eq!(live.len(), 1);
+        assert_eq!(live.entries()[0].frame.at_ms, 0);
+
+        // Waking resumes on top of the same entries, not a fresh buffer.
+        live.retune_power(false, false);
+        assert!(live
+            .admit(&window("Terminal", "make test"), frame(6_000))
+            .is_ok());
+        assert_eq!(live.len(), 2);
+        assert_eq!(
+            live.entries().front().map(|e| e.frame.at_ms),
+            Some(0),
+            "the frame from before the pause is still held"
+        );
+        assert_eq!(
+            live.mark(),
+            LiveMark::Watch {
+                app: "Terminal".to_string(),
+                secs: 6
+            }
         );
     }
 
