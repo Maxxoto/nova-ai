@@ -86,9 +86,10 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-15/annotate-the-screen/R2.md
   - Serves: a stray op that lands on the wrong thing is worse than no op.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k drops_an_op_outside_the_screen` → `1 passed`
-- [ ] R3 — When the shell renders ops, it shall map normalised coordinates to the
+- [x] R3 — When the shell renders ops, it shall map normalised coordinates to the
   display the capture came from, through the same CG → AppKit flip the panel uses
   (`panel.rs:163`), and shall place the label baseline inside the display bounds.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R3.md
   - Serves: drawing that misses its target.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_ops_map_to_display_points` → `1 passed`
 - [ ] R4 — While annotations are visible, the layer shall be click-through,
@@ -144,3 +145,6 @@ app once R3 and R4 land.
   sidecar parses a closed `draw_ops` vocabulary and carries it beside the answer.
 - 2026-12-15 — R2 landed: malformed, out-of-range and unknown-shape ops are dropped
   and reported as `draw_ops_dropped` on the ask result.
+- 2026-12-15 — R3 landed: draw-op coordinates map from normalised capture space to the
+  capture display's AppKit coordinates through the panel's CG → AppKit flip, with label
+  baselines clamped inside the display bounds.
