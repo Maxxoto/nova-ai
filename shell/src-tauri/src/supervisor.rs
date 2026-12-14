@@ -418,8 +418,15 @@ async fn stream_ask(
                         serde_json::json!({ "step": step, "of": of, "tool": tool }),
                     );
                 }
-                AskSignal::Complete(answer) => {
-                    emit(app, "panel:complete", serde_json::json!({ "answer": answer }));
+                AskSignal::Complete { answer, live_refs } => {
+                    emit(
+                        app,
+                        "panel:complete",
+                        serde_json::json!({
+                            "answer": answer,
+                            "live_source": { "refs": live_refs },
+                        }),
+                    );
                     crate::tts::speak_answer(app, &answer);
                     log_episodic(app, params, &answer);
                     return true;
@@ -573,7 +580,13 @@ enum AskSignal {
     /// The sub-questions a research job means to answer, announced before its
     /// first search (`research.plan`).
     ResearchPlan(Vec<String>),
-    Complete(String),
+    /// The answer, plus the frames a live-context answer read (R5 of
+    /// `docs/prd/live-companion.md`): named but never carried, so the panel
+    /// can hand them to a save and the note keeps its provenance.
+    Complete {
+        answer: String,
+        live_refs: Vec<String>,
+    },
     /// The job stopped because the user asked it to — `ErrorCode::ABORTED`,
     /// `-32000` — which is not a failure: what it already found is kept.
     Aborted,
@@ -592,7 +605,19 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                 .get("answer")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            return AskSignal::Complete(answer.to_string());
+            let live_refs = result
+                .pointer("/live_source/refs")
+                .and_then(Value::as_array)
+                .map(|refs| {
+                    refs.iter()
+                        .filter_map(|r| r.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return AskSignal::Complete {
+                answer: answer.to_string(),
+                live_refs,
+            };
         }
         if value.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) {
             return AskSignal::Aborted;
@@ -675,7 +700,7 @@ impl ResearchProgress {
                 tool,
             }),
             AskSignal::ResearchPlan(questions) => self.plan = questions,
-            AskSignal::Complete(answer) => {
+            AskSignal::Complete { answer, .. } => {
                 self.text = answer;
                 self.ended = Some(ResearchEnd::Complete);
             }
@@ -724,7 +749,22 @@ impl RequestRouter for ChainedRouter {
 
 /// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
 /// entry referencing its captures. Never agent-writable.
+///
+/// R5 of `docs/prd/live-companion.md` closes the door on one kind of turn: an
+/// answer grounded in the live buffer is the user's own screen, and it is not a
+/// record until they ask for it. Its provenance rides with the answer instead,
+/// so a save records which frames it used.
+fn remembers_turn(params: &Value) -> bool {
+    match params.get("live_context").and_then(Value::as_array) {
+        Some(frames) => frames.is_empty(),
+        None => true,
+    }
+}
+
 fn log_episodic(app: &tauri::AppHandle, params: &Value, answer: &str) {
+    if !remembers_turn(params) {
+        return;
+    }
     use tauri::Manager;
     let Ok(dir) = app.path().app_data_dir() else {
         return;
@@ -1066,7 +1106,10 @@ mod tests {
         let done = r#"{"jsonrpc":"2.0","id":7,"result":{"answer_id":"ans_1","answer":"done","steps":[],"aborted":false}}"#;
         assert_eq!(
             classify_ask_line(done, 7),
-            AskSignal::Complete("done".to_string())
+            AskSignal::Complete {
+                answer: "done".to_string(),
+                live_refs: Vec::new(),
+            }
         );
         // An abort is its own outcome, not a failure: the research pump keeps
         // what the job already found instead of erasing it (R6).
@@ -1135,5 +1178,39 @@ mod tests {
         ));
         assert_eq!(run.ended, Some(ResearchEnd::Aborted));
         assert_eq!(run.text, findings);
+    }
+
+    #[test]
+    fn live_refs_ride_with_the_answer_and_nothing_else() {
+        // R5 of `docs/prd/live-companion.md`: an answer read from the buffer
+        // hands the shell the frames it used, named but not carried, so the
+        // panel can hand them to a save.
+        let live = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"live","live_source":{"window":"Terminal — \"make test\"","seconds":4,"refs":["live:Terminal@1000","live:Terminal@3000"]}}}"#;
+        let AskSignal::Complete { live_refs, .. } = classify_ask_line(live, 7) else {
+            panic!("a result is a complete answer");
+        };
+        assert_eq!(
+            live_refs,
+            vec!["live:Terminal@1000".to_string(), "live:Terminal@3000".to_string()]
+        );
+        // A capture-based answer claims no live source at all.
+        let plain = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"captured","live_source":{}}}"#;
+        let AskSignal::Complete { live_refs, .. } = classify_ask_line(plain, 7) else {
+            panic!("a result is a complete answer");
+        };
+        assert!(live_refs.is_empty());
+    }
+
+    #[test]
+    fn a_live_context_turn_is_not_written_to_memory_by_itself() {
+        // The first half of R5: an answer read from the live buffer is not a
+        // permanent record until the user saves it.
+        let live = serde_json::json!({ "transcript": "what was that?", "live_context": [{ "app": "Terminal", "at_ms": 1000 }] });
+        assert!(!remembers_turn(&live));
+        // An ordinary ask, or one with an empty buffer, keeps its diary entry.
+        let plain = serde_json::json!({ "transcript": "what was that?" });
+        assert!(remembers_turn(&plain));
+        let empty = serde_json::json!({ "transcript": "what was that?", "live_context": [] });
+        assert!(remembers_turn(&empty));
     }
 }

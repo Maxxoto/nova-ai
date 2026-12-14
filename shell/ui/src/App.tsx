@@ -60,7 +60,7 @@ type CapturePayload = {
 };
 type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
-type CompletePayload = { answer: string };
+type CompletePayload = { answer: string; live_source?: { refs?: string[] } };
 type ErrorPayload = { message: string };
 type ResearchPlanPayload = { questions?: string[] };
 type ToolStepPayload = { step?: number; of?: number; tool?: string };
@@ -306,6 +306,10 @@ export default function App() {
   const [panelVisible, setPanelVisible] = useState(true);
   const [liveState, setLiveState] = useState<PanelState>("idle");
   const [liveAnswer, setLiveAnswer] = useState("");
+  /* R5 of `docs/prd/live-companion.md`: the frames this answer was read
+     from, named but never carried. The panel keeps them so a save records
+     which frames the answer used. */
+  const [liveRefs, setLiveRefs] = useState<string[]>([]);
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
@@ -540,6 +544,7 @@ export default function App() {
       track(
         await listenTauri<CompletePayload>("panel:complete", (p) => {
           setLiveAnswer(p.answer);
+          setLiveRefs(p.live_source?.refs ?? []);
           setLiveState("complete");
         }),
       );
@@ -761,6 +766,7 @@ export default function App() {
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
+          liveRefs={isTauri ? liveRefs : undefined}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
