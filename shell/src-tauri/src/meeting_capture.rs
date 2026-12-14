@@ -260,6 +260,25 @@ fn open_inputs(
     (timeline, TapOwner::new(opened.ok()), tap_rx, hears_system_audio)
 }
 
+/// Which sides the state should say a meeting hears, from the two facts the
+/// capture can prove: the tap opened, and the timeline is not currently waiting
+/// on a call that has said nothing for long enough to mean it.
+///
+/// A tap that never opened is the microphone alone for the whole meeting. A tap
+/// that opened and went quiet is the microphone alone until the call speaks
+/// again, and then it is both sides again — the state follows the audio rather
+/// than the moment the timeline gave up (review, PR #135 finding 1).
+fn sources_for(hears_system_audio: bool, written_off: bool) -> MeetingSources {
+    if written_off {
+        MeetingSources::MicrophoneOnly
+    } else {
+        // The same decision `meeting_start` reports when the tap answers, so the
+        // forwarder's seed is what the shell already holds and the first block
+        // never has to correct it (review 11:52 UTC, finding 2).
+        MeetingSources::from_hears_system_audio(hears_system_audio)
+    }
+}
+
 /// Moves every mixed block to the recorder until the capture is stopped.
 ///
 /// The microphone and the call arrive on two channels at two rates, and the
@@ -278,9 +297,16 @@ fn forward(
     stopped: &AtomicBool,
     stream: cpal::Stream,
 ) {
-    // One report per meeting: a call side that never speaks is written off once
-    // by the timeline, and the panel is told once.
-    let mut reported_silent_call = false;
+    // What the shell was last told, so a transition is reported once and a
+    // steady state is not re-reported every block. The seed is the state
+    // `meeting_start` already reported through `set_sources` once the tap
+    // answered — it reports `from_hears_system_audio` before the panel is shown
+    // — so a granted tap reads both sides from the first block instead of
+    // waiting for a quiet-then-speak transition (review 11:52 UTC, finding 1).
+    // A meeting that never gets a tap is `MicrophoneOnly` both here and there,
+    // and `open_inputs` logged the refusal.
+    let tap_heard = timeline.hears_system_audio();
+    let mut reported = sources_for(tap_heard, false);
     while !stopped.load(Ordering::SeqCst) {
         // Everything the call has handed us since the last block. Its blocks are
         // already mono at the tap's rate.
@@ -308,15 +334,21 @@ fn forward(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
         // The tap opened and the other side has said nothing for longer than the
-        // timeline waits (a granted tap that delivers nothing, a call route this
-        // Mac cannot hear). The meeting is recording the microphone alone from
-        // here, so the state stops claiming a call it never heard.
-        if !reported_silent_call && timeline.gave_up_on_system() {
-            reported_silent_call = true;
-            eprintln!(
-                "ruoxi: meeting system audio delivered nothing — recording the microphone alone"
-            );
-            meeting_recorder::set_sources(MeetingSources::MicrophoneOnly);
+        // state waits (a granted tap that delivers nothing, a call route this
+        // Mac cannot hear), or it spoke again after such a spell. Either way the
+        // state follows the audio instead of claiming a call it never heard.
+        let sources = sources_for(tap_heard, timeline.call_has_gone_quiet());
+        if sources != reported {
+            reported = sources;
+            match sources {
+                MeetingSources::MicrophoneOnly => eprintln!(
+                    "ruoxi: meeting call audio has said nothing — recording the microphone alone"
+                ),
+                MeetingSources::MicrophoneAndCallAudio => {
+                    eprintln!("ruoxi: meeting call audio is being heard again")
+                }
+            }
+            meeting_recorder::set_sources(sources);
         }
     }
     // Still holding the last blocks queued before the stop: the seconds a person
@@ -567,6 +599,53 @@ mod tests {
                 phase.sin() * 0.5
             })
             .collect()
+    }
+
+    #[test]
+    fn the_state_follows_the_call_rather_than_the_moment_it_gave_up() {
+        // Review, PR #135 finding 1: the write-off was sticky and reported once,
+        // so a call that was quiet for its first two seconds — a recording
+        // started before the other person joined — stayed `MicrophoneOnly` for
+        // the rest of the meeting, though their voice was captured and mixed
+        // from the moment they spoke.
+        assert_eq!(
+            sources_for(true, false),
+            MeetingSources::MicrophoneAndCallAudio,
+            "a tap that opened and is being heard is both sides"
+        );
+        assert_eq!(
+            sources_for(true, true),
+            MeetingSources::MicrophoneOnly,
+            "a tap that opened and went quiet is the microphone alone"
+        );
+        assert_eq!(
+            sources_for(false, false),
+            MeetingSources::MicrophoneOnly,
+            "a tap that never opened is the microphone alone"
+        );
+        assert_eq!(
+            sources_for(false, true),
+            MeetingSources::MicrophoneOnly,
+            "and it cannot become a call by being quiet"
+        );
+    }
+
+    #[test]
+    fn the_first_block_agrees_with_what_the_start_told_the_shell() {
+        // Review 11:52 UTC, finding 2: `meeting_start` reports
+        // `from_hears_system_audio(tap_heard)` through `set_sources` before the
+        // panel is shown, and the forwarder seeds `reported` with
+        // `sources_for(tap_heard, false)`. If those two disagree the first block
+        // reports nothing and the panel keeps the recorder's start value —
+        // `MicrophoneOnly` — while the call is plainly audible. They are one
+        // decision, so they cannot disagree.
+        for tap_heard in [false, true] {
+            assert_eq!(
+                sources_for(tap_heard, false),
+                MeetingSources::from_hears_system_audio(tap_heard),
+                "the seed is the state the start already reported"
+            );
+        }
     }
 
     #[test]
