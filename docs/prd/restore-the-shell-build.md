@@ -125,7 +125,7 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
 ## Northstar
 
 - **Metric:** Count of the four clean-checkout shell build guarantees that hold: the development config declares no bundle resource, packaging refuses a missing brain and reports ready when staged, the Rust unit suite compiles and passes, and the integration test target compiles against the current spawn signature
-- **Command:** `n=0; python3 -c 'import json,sys; c=json.load(open("shell/src-tauri/tauri.conf.json")); sys.exit(0 if "resources" not in c["bundle"] else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --test sidecar_integration --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4` → one number on stdout, exit 0 only at the target
+- **Command:** `n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --test sidecar_integration --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4` → one number on stdout, exit 0 only at the target
 - **Target:** 4
 - **Last measured:** 4 — 2026-12-15
 
@@ -205,3 +205,4 @@ above as well; R3's script is bash and needs no build.
   --no-run` failed with `error[E0061]` at `tests/sidecar_integration.rs:59`.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — northstar job: defined the metric as the four clean-checkout shell build guarantees (dev config carries no bundle resource, packaging refuses a missing brain and reports ready when staged, Rust unit suite compiles and passes, integration target compiles), ran the command on this Mac and measured `4` against the target `4`.
+- 2026-12-15 — northstar command hardened per review: an absent `bundle` object or empty `bundle.resources` counts as declaring no bundle resource instead of aborting the config leg; re-measured `4` against the target `4`.
