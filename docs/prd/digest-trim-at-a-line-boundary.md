@@ -74,7 +74,7 @@ byte-identical, so trimming can never edit a fact it did not have to drop.
 ## Northstar
 
 - **Metric:** Count of the feature's three prompt guarantees that hold: a capped digest ends on a whole fact line, dropped facts are named in a truncation marker, and a fitting digest is returned byte-identical
-- **Command:** `n=$(uv run pytest -q tests/unit/test_sidecar.py::test_digest_ends_at_a_line_boundary tests/unit/test_sidecar.py::test_digest_marks_what_it_dropped tests/unit/test_sidecar.py::test_digest_under_cap_unchanged --disable-warnings | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$n" -eq 3` → one number on stdout, exit 0 only at the target
+- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar.py::test_digest_ends_at_a_line_boundary tests/unit/test_sidecar.py::test_digest_marks_what_it_dropped tests/unit/test_sidecar.py::test_digest_under_cap_unchanged --disable-warnings); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 3` → one number on stdout, exit 0 only at the target
 - **Target:** 3
 - **Last measured:** 3 — 2026-12-15
 
@@ -128,3 +128,4 @@ prints `GATE: PASS`.
   it did not have to touch. No production code changed; the pin is the deliverable.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — northstar job: defined the metric as the three prompt guarantees (`digest_ends_at_a_line_boundary`, `digest_marks_what_it_dropped`, `digest_under_cap_unchanged`), ran the command on this Mac and measured `3` against the target `3`.
+- 2026-12-15 — answered PR #144 review: the Northstar Command now gates on pytest's exit status as well as the exact `3 passed` count, so a failed run can never print 3 and exit 0.
