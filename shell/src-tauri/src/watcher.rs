@@ -100,6 +100,180 @@ impl AnswerMode {
     }
 }
 
+/// The single key that opens the guide an answer cites while its HUD is up
+/// (R5). One keystroke, not a click or a menu: the person is still looking at
+/// the game and should not have to aim at a link.
+pub const GUIDE_LINK_ACCELERATOR: &str = "Alt+Shift+G";
+
+/// The guide URL an answer cites, if it cites one. Only `http(s)` links are
+/// ever extracted, so a `javascript:` or `file:` string in an answer is not a
+/// link waiting for a keystroke to fire it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuideLink {
+    url: String,
+}
+
+impl GuideLink {
+    /// The first openable `http(s)` URL the answer cites. Markdown
+    /// `[label](https://…)`, angle-bracketed and bare URLs all read the same,
+    /// and a sentence's trailing punctuation is not part of the link.
+    pub fn from_answer(answer: &str) -> Option<Self> {
+        cited_urls(answer)
+            .into_iter()
+            .next()
+            .map(|url| Self { url: url.to_string() })
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+}
+
+/// Scan an answer for `http://` / `https://` candidates, in order, keeping
+/// only the ones [`is_openable_url`] accepts. The lowercased copy is used only
+/// for offsets: ASCII lowercasing preserves every byte index in the original.
+fn cited_urls(answer: &str) -> Vec<&str> {
+    let lower = answer.to_ascii_lowercase();
+    let mut urls = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < lower.len() {
+        let rest = &lower[cursor..];
+        let next = match (rest.find("https://"), rest.find("http://")) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        };
+        let Some(rel) = next else {
+            break;
+        };
+        let start = cursor + rel;
+        let tail = &answer[start..];
+        let end = tail
+            .char_indices()
+            .find(|(_, c)| {
+                c.is_whitespace()
+                    || matches!(c, '"' | '\'' | '<' | '>' | '`' | ')' | ']' | '}')
+            })
+            .map(|(index, _)| index)
+            .unwrap_or(tail.len());
+        let mut candidate = &tail[..end];
+        while let Some(last) = candidate.chars().last() {
+            if matches!(last, '.' | ',' | ';' | ':' | '!' | '?') {
+                candidate = &candidate[..candidate.len() - last.len_utf8()];
+            } else {
+                break;
+            }
+        }
+        if is_openable_url(candidate) {
+            urls.push(candidate);
+        }
+        cursor = start + 1;
+        while cursor < answer.len() && !answer.is_char_boundary(cursor) {
+            cursor += 1;
+        }
+    }
+    urls
+}
+
+/// Whether `url` is an `http` or `https` URL a browser can be asked to open:
+/// the scheme must be one of those two, case-insensitively, the rest must be
+/// a single token with a non-empty host, and no control characters or shell-
+/// or markup-looking delimiters may ride along.
+pub fn is_openable_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    let rest = if trimmed
+        .get(..8)
+        .map(|scheme| scheme.eq_ignore_ascii_case("https://"))
+        .unwrap_or(false)
+    {
+        &trimmed[8..]
+    } else if trimmed
+        .get(..7)
+        .map(|scheme| scheme.eq_ignore_ascii_case("http://"))
+        .unwrap_or(false)
+    {
+        &trimmed[7..]
+    } else {
+        return false;
+    };
+    if rest.is_empty()
+        || rest.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '"' | '\'' | '<' | '>' | '`')
+        })
+    {
+        return false;
+    }
+    let host_end = rest
+        .find(|c| matches!(c, '/' | '?' | '#'))
+        .unwrap_or(rest.len());
+    let host = &rest[..host_end];
+    if host.is_empty() || host.chars().all(|c| matches!(c, '.' | ':' | '-' | '_')) {
+        return false;
+    }
+    true
+}
+
+/// Open exactly `url` through `opener`, refusing anything that is not
+/// `http(s)` before the opener can run. The opener is a parameter so the gate
+/// can prove the refusal and the single call without launching a browser.
+pub fn open_guide_url<F>(url: &str, opener: F) -> Result<String, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    let trimmed = url.trim();
+    if !is_openable_url(trimmed) {
+        return Err(format!("refusing to open non-http(s) guide link: {trimmed}"));
+    }
+    opener(trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+/// What the guide keystroke does with the answer on the HUD: find the cited
+/// `http(s)` link and open it once. An answer with no link leaves the opener
+/// untouched and says why in plain words.
+pub fn open_cited_guide<F>(answer: &str, opener: F) -> Result<String, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    let link = GuideLink::from_answer(answer)
+        .ok_or_else(|| "this answer cites no http(s) guide link".to_string())?;
+    open_guide_url(link.url(), opener)
+}
+
+/// The shipping opener: the platform's default browser. Only call this after
+/// [`is_openable_url`] or through [`open_guide_url`] / [`open_cited_guide`].
+pub fn open_url_in_browser(url: &str) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !is_openable_url(trimmed) {
+        return Err(format!("refusing to open non-http(s) guide link: {trimmed}"));
+    }
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "linux")]
+    let program = "xdg-open";
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    return Err("opening a browser link is not supported on this platform".to_string());
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        std::process::Command::new(program)
+            .arg(trimmed)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("could not open guide link: {e}"))
+    }
+}
+
+/// The HUD's one-keystroke entry point: the UI hands over the answer it is
+/// showing, and the shell opens the guide it cites (R5 of
+/// `docs/prd/coach-the-game.md`).
+#[tauri::command]
+pub fn open_guide_link(answer: String) -> Result<String, String> {
+    open_cited_guide(&answer, open_url_in_browser)
+}
+
 /// The person's watch settings: the frame budget, and how the answer comes
 /// back to them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -586,5 +760,69 @@ mod tests {
         profile.watch.interval_ms = 10;
         profile.normalize();
         assert_eq!(profile.watch.interval_ms, MIN_FRAME_INTERVAL_MS);
+    }
+
+    #[test]
+    fn guide_link_opens_only_http_urls() {
+        use std::cell::RefCell;
+
+        let opened: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let opener = |url: &str| {
+            opened.borrow_mut().push(url.to_string());
+            Ok(())
+        };
+
+        let cited = "Vault the ledge now.\nGuide: https://guides.example/vault";
+        assert_eq!(
+            GuideLink::from_answer(cited).as_ref().map(GuideLink::url),
+            Some("https://guides.example/vault")
+        );
+        assert_eq!(
+            open_cited_guide(cited, opener),
+            Ok("https://guides.example/vault".to_string())
+        );
+        assert_eq!(opened.borrow().as_slice(), ["https://guides.example/vault"]);
+
+        let markdown = "See [the walkthrough](http://guides.example/start).";
+        assert_eq!(
+            open_cited_guide(markdown, opener),
+            Ok("http://guides.example/start".to_string())
+        );
+        assert_eq!(opened.borrow().len(), 2);
+
+        // Only http(s): schemes outside those two never reach the opener.
+        let before = opened.borrow().len();
+        for refused in [
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://guides.example/file",
+            "mailto:someone@example.com",
+            "https://",
+            "http://guides.example/has space",
+        ] {
+            assert!(
+                open_guide_url(refused, opener).is_err(),
+                "{refused} must not be openable"
+            );
+        }
+        assert_eq!(opened.borrow().len(), before);
+        assert!(!is_openable_url("javascript:alert(document.cookie)"));
+        assert!(is_openable_url("https://guides.example/ok"));
+        assert!(is_openable_url("HTTP://guides.example/ok"));
+        assert_eq!(
+            GuideLink::from_answer("try javascript:alert(1) instead"),
+            None
+        );
+        assert!(open_cited_guide("no link in this answer", opener).is_err());
+        assert_eq!(opened.borrow().len(), before);
+
+        // A single keystroke: the guide key performs the open once, with the
+        // URL the answer cited.
+        assert_eq!(GUIDE_LINK_ACCELERATOR, "Alt+Shift+G");
+        assert_eq!(
+            opened.borrow().last().map(String::as_str),
+            Some("http://guides.example/start")
+        );
     }
 }

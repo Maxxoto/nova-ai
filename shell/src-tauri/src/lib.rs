@@ -89,6 +89,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
+            watcher::open_guide_link,
             settings::set_settings,
             settings::set_vault_path,
             settings::show_settings,

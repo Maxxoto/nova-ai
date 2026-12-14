@@ -86,8 +86,9 @@ focused" serves both.
   · evidence: docs/evidence/2026-12-15/coach-the-game/R4.md
   - Serves: a guide the user has to alt-tab to read.
   - Gate: `cd shell/src-tauri && cargo test --lib hud_mode_round_trips_through_settings` → `1 passed`
-- [ ] R5 — When the answer cites a guide URL, a single keystroke shall open it in
+- [x] R5 — When the answer cites a guide URL, a single keystroke shall open it in
   the default browser, and only `http(s)` URLs shall be openable.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R5.md
   - Serves: a walkthrough the user cannot reach without leaving the game.
   - Gate: `cd shell/src-tauri && cargo test --lib guide_link_opens_only_http_urls` → `1 passed`
 - [ ] R6 — While watching, a tray mark and a stop control shall be visible;
@@ -144,3 +145,7 @@ R4 lands.
   `WatchSettings`, a `Delivery` value the render path reads instead of deciding
   again, and the mode carried from settings into the running watch. Evidence:
   `docs/evidence/2026-12-15/coach-the-game/R4.md`.
+- 2026-12-15 — R5: the guide keystroke opens the first cited `http(s)` URL through
+  an injected-or-platform opener and refuses every other scheme before it runs
+  (`shell/src-tauri/src/watcher.rs`, `shell/src-tauri/src/lib.rs`). Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R5.md`.
