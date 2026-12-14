@@ -63,9 +63,10 @@ focused" serves both.
 
 ## 3. Requirements
 
-- [ ] R1 — While a window is nominated for watching, the shell shall capture it at
+- [x] R1 — While a window is nominated for watching, the shell shall capture it at
   no more than the configured frame budget (default 1 frame per 2 s), and shall
   record what it dropped rather than silently skipping.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R1.md
   - Serves: "what just happened on screen" cannot be asked.
   - Gate: `cd shell/src-tauri && cargo test --lib watcher_respects_its_frame_budget` → `1 passed`
 - [ ] R2 — When the nominated window loses focus or is minimised, the watcher
@@ -124,3 +125,6 @@ R4 lands.
 - 2026-12-10 — PRD written. Milestone 2: the same capture path, watching instead
   of shooting.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
+- 2026-12-15 — R1: the frame budget and its drop record
+  (`shell/src-tauri/src/watcher.rs`), configured through `Settings::watch`.
+  Evidence: `docs/evidence/2026-12-15/coach-the-game/R1.md`.

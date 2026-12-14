@@ -43,6 +43,7 @@ pub mod tts_backend;
 pub mod tts_flash;
 pub mod tts_voice;
 pub mod voice;
+pub mod watcher;
 
 #[cfg(target_os = "macos")]
 pub mod ptt;

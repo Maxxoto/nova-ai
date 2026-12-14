@@ -303,6 +303,12 @@ pub struct Settings {
     /// six seconds.
     #[serde(default)]
     pub annotation: crate::annotations::AnnotationSettings,
+    /// How hard a watched window is polled (R1 of
+    /// `docs/prd/coach-the-game.md`): the frame budget, one frame per two
+    /// seconds by default. Absent from an older `settings.json` reads as that
+    /// default.
+    #[serde(default)]
+    pub watch: crate::watcher::WatchSettings,
     /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
     /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
     /// window" is the opt-in part); absent from an older `settings.json` reads
@@ -412,6 +418,7 @@ impl Settings {
             self.quota_gb = default_quota_gb();
         }
         self.annotation.normalize();
+        self.watch.normalize();
     }
 
     /// The soft cap the capture store trims to, in bytes.
@@ -462,6 +469,7 @@ impl Default for Settings {
             tts: default_tts(),
             llm: default_llm(),
             annotation: crate::annotations::AnnotationSettings::default(),
+            watch: crate::watcher::WatchSettings::default(),
             retention_days: None,
             quota_gb: default_quota_gb(),
             vault_path: None,
@@ -942,6 +950,7 @@ mod tests {
                 width: "thick".to_string(),
                 ttl_ms: 9_000,
             },
+            watch: crate::watcher::WatchSettings { interval_ms: 5_000 },
             retention_days: Some(14),
             quota_gb: 2.5,
             vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
@@ -975,6 +984,10 @@ mod tests {
         assert_eq!(back.llm.base_url, "https://api.example.com/v1");
         assert_eq!(back.llm.model, "gpt-test");
         assert!(back.llm.api_key_set);
+        assert_eq!(
+            back.watch.interval_ms, 5_000,
+            "the configured frame budget survives the round-trip"
+        );
         assert_eq!(back.retention_days, Some(14));
         assert_eq!(back.quota_bytes(), 2_684_354_560);
         assert_eq!(
