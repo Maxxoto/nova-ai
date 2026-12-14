@@ -6,9 +6,9 @@
 //! - Settings persisted as JSON in the app data dir.
 //! - Brain sidecar supervised per RFC-0002 §4.7 (W5 counterpart).
 
+pub mod annotations;
 pub mod ask;
 pub mod brain;
-pub mod brief;
 pub mod capture;
 pub mod capture_gate;
 pub mod capture_note;
@@ -74,12 +74,16 @@ pub fn run() {
     let tray_intents = None;
     let brain = brain::BrainLink::new();
     let supervisor_brain = brain.clone();
+    // RFC-0016: the restart counter and the panel's revive signal, one per
+    // process — the command and the pump must see the same one.
+    let revive = std::sync::Arc::new(supervisor::Revive::new());
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {
             // M0: there is no window to focus; a second launch is a no-op.
         }))
         .manage(brain)
+        .manage(revive.clone())
         .manage(overlay::OverlayState::new());
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(capture_shortcut_plugin(intent_tx));
@@ -98,8 +102,6 @@ pub fn run() {
             panel::hide_panel,
             panel::set_panel_mode,
             panel::begin_panel_drag,
-            brief::brief_state,
-            brief::hide_brief,
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
@@ -115,6 +117,7 @@ pub fn run() {
             brain::session_ask,
             brain::research_start,
             brain::session_abort,
+            supervisor::brain_restart,
             models::stt_catalog,
             models::stt_download,
             models::download_cancel,
@@ -125,6 +128,7 @@ pub fn run() {
             tts::tts_save_voice,
             tts::tts_save_language,
             tts::tts_flash,
+            annotations::show_annotation_layer,
             tts::tts_save_rate,
             tts::tts_kokoro_voices,
             tts::tts_download_kokoro,
@@ -360,8 +364,13 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel");
+                                    eprintln!(
+                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                    );
                                     panel::hide(app);
+                                    if let Err(e) = annotations::clear_layer(app) {
+                                        eprintln!("ruoxi: clear annotations: {e}");
+                                    }
                                 }
                             })
                         {
@@ -382,8 +391,9 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let brain = supervisor_brain.clone();
+            let revive = revive.clone();
             tauri::async_runtime::spawn(async move {
-                supervisor::run(handle, brain).await;
+                supervisor::run(handle, brain, revive).await;
             });
 
             // Nightly reflection (RFC-0011 D7): distil yesterday's diary into

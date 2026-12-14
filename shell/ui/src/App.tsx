@@ -8,8 +8,6 @@ import { parseRitualStep } from "./components/onboarding/types";
 import type { RitualStep } from "./components/onboarding/types";
 import CaptureOverlay from "./components/overlay/CaptureOverlay";
 import type { OverlaySelection } from "./components/overlay/CaptureOverlay";
-import DailyBrief from "./components/brief/DailyBrief";
-import type { BriefCard as DailyBriefCard } from "./components/brief/DailyBrief";
 import MeetingPrompt from "./components/meeting/MeetingPrompt";
 import type { MeetingPromptOffer } from "./components/meeting/MeetingPrompt";
 import MeetingPill from "./components/meeting/MeetingPill";
@@ -19,8 +17,8 @@ import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
-import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView } from "./components/panel/types";
+import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -31,6 +29,27 @@ import { invokeTauri, invokeTauriAsync, listenTauri } from "./tauri";
 import type { TauriUnlisten } from "./tauri";
 
 const SHIPPED_IDLE = IDLE_CONCEPTS[1]; /* board record — the tray's resting mark is the v4 capture frame */
+
+/** The refusal `BrainLink::send` returns before it queues anything while the
+ *  link is down (`shell/src-tauri/src/brain.rs:52-58`). A rejection carrying it
+ *  is the app's own dead child process, not a model or a key: RFC-0016 §5 keeps
+ *  `is_online()` the send-time truth, so the panel reads it off the refusal. */
+const LINK_REFUSAL = "brain offline";
+
+function isLinkRefusal(reason: unknown): boolean {
+  const text =
+    typeof reason === "string"
+      ? reason
+      : reason instanceof Error
+        ? reason.message
+        : typeof reason === "object" && reason !== null && "message" in reason
+          ? String((reason as { message?: unknown }).message ?? "")
+          : "";
+  /* An exact match, not a substring: only this string is the link's own
+     refusal, and a model or key failure whose prose happens to contain the
+     words must keep the error banner that sends a person to look at it. */
+  return text.trim().toLowerCase() === LINK_REFUSAL;
+}
 
 type CapturePayload = {
   id: string;
@@ -296,6 +315,10 @@ export default function App() {
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
+  /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
+     (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
+     the banner shows over an answer instead of taking its place. */
+  const [liveResting, setLiveResting] = useState<RestingPhase | null>(null);
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
@@ -318,24 +341,6 @@ export default function App() {
         }
       : undefined;
   const timelineDemo = timelineView && params.get("demo") === "1";
-  /* The brief's window loads ?view=brief; the card comes from the shell
-     (cache or brain), and from the query only so the design gallery can draw
-     the card without a day of memory behind it. */
-  const briefView = params.get("view") === "brief";
-  const briefPreview: DailyBriefCard | undefined =
-    briefView && !window.__TAURI_INTERNALS__?.invoke
-      ? {
-          greeting: params.get("greeting") ?? "Good morning, Maxxoto.",
-          line:
-            params.get("line") ??
-            "Yesterday you finished the brief's cache and opened its window.",
-          highlights: [
-            { id: "mem_01", text: "Wrote the per-day cache and the tray's first line." },
-            { id: "mem_02", text: "Answered the R5 review on the false-grounding guard." },
-            { id: "mem_03", text: "Shipped the brief window at the design's level." },
-          ],
-        }
-      : undefined;
   /* The running indicator's window loads ?view=meeting-indicator; the meeting,
      its start and its control come from the shell, and from the query only so
      the design gallery can render the pill without a meeting on screen. */
@@ -389,6 +394,10 @@ export default function App() {
     : panelViewResearch.brief
       ? "complete"
       : "streaming";
+  /* Dev QA (`?resting=restarting|stopped`): the browser harness has no child
+     process to kill, so the link state it cannot produce is seeded here. */
+  const rawResting = params.get("resting");
+  const panelViewResting: RestingPhase | null = isRestingPhase(rawResting) ? rawResting : null;
   const panelViewNet: NetState = isNetState(rawNet) ? rawNet : "local_only";
   const panelViewCapture: CaptureInfo = (() => {
     const rawScope = params.get("scope");
@@ -412,25 +421,24 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView && !briefView && !noteView) {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view", "capture-note-view");
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView && !noteView) {
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
       return;
     }
     if (panelView) root.classList.add("panel-view");
     if (overlayView) root.classList.add("overlay-view");
     if (promptView) root.classList.add("meeting-prompt-view");
     if (indicatorView) root.classList.add("meeting-indicator-view");
-    if (briefView) root.classList.add("brief-view");
     if (noteView) root.classList.add("capture-note-view");
     return () => {
-      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "brief-view", "capture-note-view");
+      root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView, briefView, noteView]);
+  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView, noteView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
   useEffect(() => {
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !promptView && !indicatorView && !briefView) {
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !promptView && !indicatorView) {
       document.documentElement.classList.remove("dark");
       return;
     }
@@ -474,7 +482,7 @@ export default function App() {
       if (detachMq) detachMq();
       root.classList.remove("dark");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, briefView, isTauri]);
+  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, indicatorView, isTauri]);
 
   useEffect(() => {
     if (!panelView || !isTauri) return;
@@ -591,6 +599,15 @@ export default function App() {
         }),
       );
       track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
+      /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
+         renders what the shell said rather than guessing from a failed ask. */
+      track(
+        await listenTauri<{ phase?: string }>("panel:resting", (p) => {
+          const phase = p?.phase ?? null;
+          if (isRestingPhase(phase)) setLiveResting(phase);
+        }),
+      );
+      track(await listenTauri("panel:ready", () => setLiveResting(null)));
       const pendingSettings = invokeTauriAsync("get_settings");
       pendingSettings?.then(
         (raw) => {
@@ -649,6 +666,40 @@ export default function App() {
     invokeTauriAsync("voice_ask_cancel");
   };
 
+  /* R4 of `bring-the-brain-back`: Retry is the panel's one way to ask again, so
+     it is where a dead link is met. With the resting banner up it asks the
+     shell for a fresh budget instead — an ask into a dead link can only be
+     refused again — and a refusal that does arrive ends the orbit in that
+     banner: the link's own refusal is not a model failure, so it must not
+     paint the error banner that sends a person auditing a key or a quota. */
+  const retryAsk = () => {
+    if (liveResting) {
+      /* Only the phase whose action is live: while a retry is still scheduled
+         the shell refuses the ask (`brain_restart` answers `brain is
+         running`), so the click is not sent to be dropped — the banner above
+         already says the core is coming back. */
+      if (liveResting === "stopped") invokeTauri("brain_restart");
+      return;
+    }
+    setLiveState("thinking");
+    const pending = invokeTauriAsync("session_ask", {
+      transcript: lastSpokenQuestionRef.current || "what is this?",
+      captureIds: liveCapture ? [liveCapture.id] : [],
+    });
+    pending?.catch((reason) => {
+      if (!isLinkRefusal(reason)) return;
+      /* No phase heard yet means this panel mounted after the budget was spent;
+         `stopped` is the phase whose action is live, and a revive asked for
+         while a retry is still scheduled is refused by the shell
+         (`brain_restart` answers `brain is running`) rather than spawning a
+         second sidecar, so the guess cannot cost a process. */
+      setLiveResting((prev) => prev ?? "stopped");
+      /* What the person was reading stays: the answer if there is one, and
+         otherwise the capture with the prompt to ask about it. */
+      setLiveState(liveAnswer.trim() ? "complete" : "ask");
+    });
+  };
+
   /* R9: the panel's stop control, the same stop ⌥⇧D performs. The answer is the
      state after the stop, so the band redraws from the shell, not from a guess. */
   const stopMeeting = () => {
@@ -699,10 +750,6 @@ export default function App() {
     return <MeetingPrompt preview={promptPreview} />;
   }
 
-  if (briefView) {
-    return <DailyBrief preview={briefPreview} />;
-  }
-
   if (indicatorView) {
     return <MeetingPill preview={indicatorPreview} now={indicatorNowParam} />;
   }
@@ -749,6 +796,11 @@ export default function App() {
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
+          resting={isTauri ? liveResting : panelViewResting}
+          /* R2: the click asks the shell for a fresh budget. `invokeTauri` is
+             the shell boundary itself, so the dev harness records the same
+             command the app sends instead of a stand-in. */
+          onRestartBrain={() => invokeTauri("brain_restart")}
           research={isTauri ? liveResearch : panelViewResearch.view}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
@@ -766,17 +818,7 @@ export default function App() {
                 }
               : undefined
           }
-          onRetry={
-            isTauri
-              ? () => {
-                  setLiveState("thinking");
-                  invokeTauriAsync("session_ask", {
-                    transcript: lastSpokenQuestionRef.current || "what is this?",
-                    captureIds: liveCapture ? [liveCapture.id] : [],
-                  })?.catch(() => undefined);
-                }
-              : undefined
-          }
+          onRetry={isTauri ? retryAsk : undefined}
           onInsert={
             isTauri
               ? (text) => {

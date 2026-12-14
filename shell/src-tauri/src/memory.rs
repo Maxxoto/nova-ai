@@ -301,14 +301,6 @@ impl MemoryStore {
         }
     }
 
-    /// The memory directory this store owns (`<app data>/memory`). A surface
-    /// that keeps something beside the store — the brief's per-day cache —
-    /// opens it the same way, instead of re-deriving the path and drifting
-    /// from this one.
-    pub fn root(&self) -> &Path {
-        &self.root
-    }
-
     /// Yesterday's digest as `refresh_digest` wrote it, or nothing when it has
     /// not been written yet. A missing file is an empty digest, not an error:
     /// a fresh profile has no day to summarise, and that is a quiet day.

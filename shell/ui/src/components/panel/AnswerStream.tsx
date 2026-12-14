@@ -117,6 +117,7 @@ export default function AnswerStream({
   onPttStop,
   onPttCancel,
   onRetry,
+  onRestartBrain,
 }: {
   state: PanelState;
   answer?: string;
@@ -130,6 +131,9 @@ export default function AnswerStream({
   onPttStop?: () => void;
   onPttCancel?: () => void;
   onRetry?: () => void;
+  /** R2 of `bring-the-brain-back`: the link's restart, handed to the banner
+   *  this stream paints so its action is live wherever the banner appears. */
+  onRestartBrain?: () => void;
 }) {
   const start = onPttStart ?? (() => undefined);
   const stop = onPttStop ?? (() => undefined);
@@ -138,7 +142,12 @@ export default function AnswerStream({
   if (state === "error") {
     return <PanelBanner kind="error" capture={capture} offline={net === "offline"} onAction={onRetry} />;
   }
-  if (state === "degraded") return <PanelBanner kind="degraded" />;
+  /* The design's `degraded` chip is the spent budget — the state `?state=`
+     paints in the gallery. The live link's phase arrives as `resting` below.
+     The action goes with it: a banner whose Restart is live but unhandled is a
+     click that does nothing. */
+  if (state === "degraded")
+    return <PanelBanner kind="degraded" phase="stopped" onAction={onRestartBrain} />;
 
   const context = capture ? (
     <ContextRow scope={capture.scope} width={capture.width} height={capture.height} />

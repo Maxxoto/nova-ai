@@ -160,7 +160,7 @@ pub fn place_panel(
 /// way; only y flips: the capture's bottom edge sits `capture_cg.1 +
 /// capture_cg.3` below the screen's CG top, which is `screen_ns.1 +
 /// screen_ns.3` in AppKit coords.
-fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
+pub(crate) fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
     (
         capture_cg.0,
         screen_ns.1 + screen_ns.3 + screen_cg.1 - capture_cg.1 - capture_cg.3,
@@ -251,18 +251,10 @@ const ESC_KEYCODE: i64 = 53; // kVK_Escape
 /// level (3); pop-up-menu level is what keeps the panel drawn above it.
 const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
 
-/// The level a floating surface is drawn at, from `DESIGN.md:410`'s hierarchy:
-/// `ptt-pill < daily-brief < panel < capture-overlay`. The panel keeps the
-/// pop-up-menu level it has always had; the brief sits one step below it, so a
-/// card opened under the panel cannot be painted over the answer it arrived
-/// beside. Every other label keeps the panel's level, which is what every
-/// surface had before this function existed.
-pub fn window_level(label: &str) -> isize {
-    if label == crate::brief::BRIEF_LABEL {
-        NS_POPUP_MENU_WINDOW_LEVEL - 1
-    } else {
-        NS_POPUP_MENU_WINDOW_LEVEL
-    }
+/// Whether a window with this label passes mouse events through to whatever
+/// is underneath. Only the annotation layer does; the panel keeps its clicks.
+pub(crate) fn ignores_mouse_events(label: &str) -> bool {
+    label == crate::annotations::ANNOTATION_LAYER_LABEL
 }
 
 /// One-time macOS window tuning: non-activating, visible on every space
@@ -285,7 +277,7 @@ pub fn apply_macos_panel_style(app: &AppHandle) {
                 | NS_COLL_FULLSCREEN_AUXILIARY
         ];
         let (): () = objc2::msg_send![&*ns_win, setHidesOnDeactivate: false];
-        let (): () = objc2::msg_send![&*ns_win, setLevel: window_level(PANEL_LABEL)];
+        let (): () = objc2::msg_send![&*ns_win, setLevel: NS_POPUP_MENU_WINDOW_LEVEL];
     }
 }
 
@@ -452,9 +444,18 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
         let ns_ref = &*ns_win;
         let result = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
             let (): () = objc2::msg_send![ns_ref, setCollectionBehavior: PANEL_BEHAVIOR];
-            let (): () = objc2::msg_send![ns_ref, setLevel: window_level(label)];
+            let (): () = objc2::msg_send![ns_ref, setLevel: NS_POPUP_MENU_WINDOW_LEVEL];
             let (): () = objc2::msg_send![ns_ref, setAlphaValue: 1.0f64];
-            let (): () = objc2::msg_send![ns_ref, setIgnoresMouseEvents: false];
+            let (): () = objc2::msg_send![
+                ns_ref,
+                setIgnoresMouseEvents: ignores_mouse_events(label)
+            ];
+            // The annotation layer is read-only: non-activating even if the
+            // user clicks on it, so the app underneath keeps the keyboard.
+            if ignores_mouse_events(label) {
+                let mask: usize = objc2::msg_send![ns_ref, styleMask];
+                let (): () = objc2::msg_send![ns_ref, setStyleMask: mask | NS_STYLE_NONACTIVATING];
+            }
             let (): () = objc2::msg_send![ns_ref, orderFrontRegardless];
             // Nudge the frame so the window server re-commits the window: after
             // repeated show/hide the compositor can stop drawing it (and stop
@@ -843,19 +844,6 @@ fn esc_tap_event(
     let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
     if keycode == ESC_KEYCODE {
         eprintln!("ruoxi: esc tap {ty:?} keycode={keycode} flags={flags:?}");
-    }
-    // The brief is the other surface that is read and then put away: Esc
-    // closes it in the same gesture it closes the panel with, and this tap is
-    // listen-only, so the app underneath still sees its own Esc.
-    if keycode == ESC_KEYCODE {
-        let brief_visible = app
-            .get_webview_window(crate::brief::BRIEF_LABEL)
-            .and_then(|win| win.is_visible().ok())
-            .unwrap_or(false);
-        if brief_visible {
-            eprintln!("ruoxi: esc -> brief hidden");
-            crate::brief::hide(app);
-        }
     }
     if keycode == ESC_KEYCODE && PANEL_VISIBLE.load(Ordering::Relaxed) {
         if crate::ask::is_active() {

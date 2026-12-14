@@ -12,7 +12,7 @@ depends: []
 # Say the day's brief on the first tray click
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#86](https://github.com/Maxxoto/nova-ai/pull/86) (2026-12-10); R2–R7 implemented and green on this branch; ready for review
+- **Status:** Retired — the tray line and card were removed on 2026-12-11 (see `### History`)
 - **Refs:** `docs/ruoxi_prd.md:99` (F-12, "Daily brief on tray click — Ambient
   value, zero prompting") · `docs/ruoxi_prd.md:153-158` (J6: "a one-line summary
   when I click the tray … so that I re-orient instantly") · `docs/DESIGN.md:275`
@@ -262,3 +262,9 @@ corrects the comment in the same change.
   requirement changed here — the status line still read "R5–R7 open" while they
   were implemented, and a reviewer reading it first would have looked for work
   that is already done.
+- 2026-12-11 — Retired on report: the day's brief was judged not useful, so its
+  only surface was removed — the tray's first line, the card window and the
+  `session.brief` method behind them. `brief.rs`, `DailyBrief.tsx`, the `brief`
+  capture group and the sidecar method are gone; the PRD and its evidence stay
+  as the record of what was built. R1–R7 are not withdrawn: they describe a
+  feature the app no longer ships.

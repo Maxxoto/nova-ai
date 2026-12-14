@@ -51,13 +51,6 @@
  *             has no capture store, so the group seeds one row and its stored
  *             frame through the same invoke boundary the viewer's test stubs;
  *             the viewer and its zoom are the shipping `CaptureViewer`.
- *   brief → ui-brief.png — the day's card the tray's first line opens: one
- *             greeting, one line about yesterday and three memory highlights,
- *             in the dawn theme and in the night theme
- *             (`docs/prd/daily-brief.md`, R7). The browser has no shell behind
- *             the window, so `?view=brief` draws the card from its query the way
- *             the design gallery does; the card, its tokens and its window are
- *             the shipping `DailyBrief` at `BRIEF_WINDOW`'s size.
  *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
  *             `Keep captures` window both off their defaults, so the two
  *             controls are legible beside the store's size and the `Delete
@@ -73,6 +66,14 @@
  *             shell owns the job, so the group supplies what it would report
  *             through the panel's dev-QA query parameters; the view, the step
  *             caption and the brief are the shipping `ResultPanel`.
+ *   resting → ui-resting-banner.png — the panel with the brain link down, in
+ *             both phases and both themes: the coming-back phase with its
+ *             action disabled, and the stopped phase with the live `Restart`,
+ *             each above the answer it must not take away
+ *             (`docs/prd/bring-the-brain-back.md`, R5). A browser has no child
+ *             process to kill, so the link is seeded through the panel's
+ *             dev-QA `?resting=` query; the banner and the panel are the
+ *             shipping components.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -954,6 +955,37 @@ const GROUPS = {
     ];
   },
 
+  /** The brain link's resting banner (R5 of `docs/prd/bring-the-brain-back.md`):
+   *  `panel:resting` says the core is down, and the panel carries it in both
+   *  phases — `restarting` while a retry is scheduled, `stopped` once the
+   *  budget is spent — above the answer that stays readable. The browser has
+   *  no child process to kill, so the dev-QA `?resting=` query seeds the link;
+   *  the banner, its words and its action are the shipping `PanelBanner`. */
+  async resting(browser, baseUrl) {
+    const panel = ({ colorScheme, phase }) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", resting: phase },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [comingDawn, stoppedDawn, comingNight, stoppedNight] = await Promise.all([
+      panel({ phase: "restarting", colorScheme: "light" }),
+      panel({ phase: "stopped", colorScheme: "light" }),
+      panel({ phase: "restarting", colorScheme: "dark" }),
+      panel({ phase: "stopped", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-resting-banner.png",
+        png: composeRows([[comingDawn, stoppedDawn], [comingNight, stoppedNight]]),
+      },
+    ];
+  },
+
   /** The language a transcript is taken in (R6 of `docs/prd/transcribe-my-language.md`):
    *  a Whisper model pinned to Indonesian, then Parakeet pinned to the same language —
    *  English only, and refused in the shell's own words — then that same refusal in
@@ -1096,32 +1128,6 @@ const GROUPS = {
     } finally {
       await page.close();
     }
-  },
-
-  /** The day's brief (`docs/prd/daily-brief.md`, R7): the card the tray's first
-   *  line opens — one greeting, one line about yesterday and three highlights
-   *  with their memory ids — in the dawn theme and in the night theme. The
-   *  viewport is `BRIEF_WINDOW` (400×248, `shell/src-tauri/src/brief.rs`), so
-   *  the tile is the window the shell raises, not a wider one that would leave
-   *  the card stretched. `?view=brief` fills the card from its query only when
-   *  there is no shell behind the window, which is exactly a browser. The card
-   *  is transparent over the desktop in the app, so each tile omits the page
-   *  background and lands on the composed sheet. */
-  async brief(browser, baseUrl) {
-    const size = { width: 400, height: 248 };
-    const card = (colorScheme) =>
-      shot(browser, {
-        baseUrl,
-        query: { view: "brief" },
-        selector: ".panel-surface",
-        colorScheme,
-        size,
-        transparent: true,
-      });
-
-    const [dawn, night] = await Promise.all([card("light"), card("dark")]);
-
-    return [{ name: "ui-brief.png", png: composeRows([[dawn, night]]) }];
   },
 };
 

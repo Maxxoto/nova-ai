@@ -222,3 +222,14 @@ and R5 land.
   beside the Settings vault row (`docs/evidence/2026-12-10/meeting-secretary/R9.md`).
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-14 — R2 and R3 corrected after the meeting stopped transcribing anything: every
+  session since 2026-12-11 held a 44-byte `audio.wav` and an empty `transcript.jsonl` while the
+  tray said it was recording. Two defects, one behind the other — `system_audio`'s copy of
+  ScreenCaptureKit's samples asked CoreMedia for an oversized `AudioBufferList` and was refused
+  with `-12737` for all 249 buffers five seconds of tap delivered, and `TimelineMixer::drain`
+  then waited forever on the side that delivered nothing, discarding the microphone too. The
+  copy now sizes the list from the size CoreMedia reports, a side that stays silent past two
+  seconds is written off with silence where it should have been (and the state says
+  `MicrophoneOnly`), and the held tail is released on stop. Reproduced and verified with
+  `cargo run --example meeting_probe`: 44 bytes and 0 lines before, 802080 bytes and a whisper
+  transcript of the captured call audio after (`fix/shell-meeting-hears-nothing`).

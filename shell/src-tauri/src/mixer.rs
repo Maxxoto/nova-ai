@@ -22,6 +22,34 @@ pub const KNEE: f32 = 0.6;
 /// full-scale microphone and a full-scale system stream sum without clipping.
 pub const CEILING: f32 = 0.98;
 
+/// How much one side may buffer while the other has delivered nothing before
+/// the timeline stops waiting for it: two seconds at 16 kHz.
+///
+/// A source that opened and then says nothing — a system-audio tap that is
+/// granted and never delivers, a device another app has taken — must not hold
+/// the other side hostage. Waiting on it forever is not patience, it is a
+/// meeting that records 44 bytes and transcribes nothing while both the tray
+/// and the panel report that it is recording.
+pub const STARVATION_SAMPLES: usize = 32_000;
+
+/// A block of the call whose peak is below this is the call not speaking: a
+/// voice is orders of magnitude above it, and a tap that is open without the
+/// permission behind it delivers exact zeros.
+pub const CALL_SPEAKING_PEAK: f32 = 0.001;
+
+/// How long the call may say nothing before the *state* stops claiming it:
+/// fifteen seconds at 16 kHz.
+///
+/// Longer than [`STARVATION_SAMPLES`] on purpose. That bound answers a mixing
+/// question — how long may one side hold the other — and two seconds is the
+/// right answer. This one answers a question a person reads on screen: is the
+/// call being heard at all, or is the permission missing. A conversational
+/// pause is neither, and using the mixing bound here made every ordinary pause
+/// flip the panel to "Microphone only — allow Screen Recording" and back,
+/// logging and calling `set_sources` on each flap (review, PR #137 review
+/// 11:25 UTC, finding 3).
+pub const CALL_QUIET_SAMPLES: usize = 240_000;
+
 /// Collapse `channels` interleaved channels into mono by averaging them.
 ///
 /// System audio arrives as stereo (ScreenCaptureKit's default) while the
@@ -111,6 +139,10 @@ pub struct TimelineMixer {
     microphone_cursor: f64,
     system_cursor: f64,
     emitted: usize,
+    /// Where in the timeline the call last said something audible. A meeting
+    /// that started before the other person joined hears them from the moment
+    /// they speak, so the write-off is read from this rather than remembered.
+    call_last_spoke: usize,
 }
 
 impl TimelineMixer {
@@ -125,6 +157,7 @@ impl TimelineMixer {
             microphone_cursor: 0.0,
             system_cursor: 0.0,
             emitted: 0,
+            call_last_spoke: 0,
         }
     }
 
@@ -141,8 +174,15 @@ impl TimelineMixer {
 
     /// One block of system audio as it came off the device: `frames.len() /
     /// channels` frames, interleaved.
+    ///
+    /// A block the call is actually speaking in ends the write-off: the tap was
+    /// quiet, it is not quiet now, and the state that says which sides a meeting
+    /// hears follows the audio rather than the moment the timeline gave up.
     pub fn push_system_audio(&mut self, frames: &[f32], channels: usize) {
         let mono = downmix(frames, channels);
+        if mono.iter().any(|sample| sample.abs() >= CALL_SPEAKING_PEAK) {
+            self.call_last_spoke = self.position();
+        }
         let resampled = resample(
             &mono,
             self.system_rate,
@@ -155,14 +195,29 @@ impl TimelineMixer {
     /// Every sample both sides have reached, as one 16 kHz mono block.
     ///
     /// Samples one side delivered beyond the other stay buffered until the
-    /// other catches up, so the timeline never advances on half a moment.
+    /// other catches up, so the timeline never advances on half a moment —
+    /// until one side has gone quiet for [`STARVATION_SAMPLES`], at which point
+    /// what the other side has is released with silence where the missing side
+    /// would have been. A source that never delivers costs its own audio, never
+    /// the whole meeting.
     pub fn drain(&mut self) -> Vec<f32> {
-        let len = self.microphone_ready.len().min(self.system_ready.len());
+        let (microphone_len, system_len) = (self.microphone_ready.len(), self.system_ready.len());
+        let len = match (microphone_len, system_len) {
+            (microphone, 0) if microphone > STARVATION_SAMPLES => microphone,
+            (0, system) if system > STARVATION_SAMPLES => system,
+            (microphone, system) => microphone.min(system),
+        };
         if len == 0 {
             return Vec::new();
         }
-        let microphone: Vec<f32> = self.microphone_ready.drain(..len).collect();
-        let system: Vec<f32> = self.system_ready.drain(..len).collect();
+        // One side may be shorter than `len` on the starved path; `mix` reads a
+        // side it does not have as silence, which is exactly the timeline the
+        // missing source owed us.
+        let microphone: Vec<f32> = self
+            .microphone_ready
+            .drain(..len.min(microphone_len))
+            .collect();
+        let system: Vec<f32> = self.system_ready.drain(..len.min(system_len)).collect();
         let mixed = mix(&microphone, &system);
         self.emitted += mixed.len();
         mixed
@@ -171,6 +226,51 @@ impl TimelineMixer {
     /// How many 16 kHz samples this timeline has emitted so far.
     pub fn emitted(&self) -> usize {
         self.emitted
+    }
+
+    /// Whether the call's side of this timeline is written off right now: the
+    /// microphone is being recorded and the other side has said nothing for
+    /// longer than the timeline waits.
+    ///
+    /// Read from where the call last spoke, not remembered, so a meeting that
+    /// started before the other person joined stops being written off the moment
+    /// they speak — and a tap that delivers nothing but silence is written off
+    /// the same way as one that delivers nothing at all.
+    pub fn gave_up_on_system(&self) -> bool {
+        self.has_been_quiet_for(STARVATION_SAMPLES)
+    }
+
+    /// Whether the call has said nothing for `quiet` samples of this timeline.
+    ///
+    /// One measure, two bounds: [`STARVATION_SAMPLES`] for the mixer's own wait
+    /// and [`CALL_QUIET_SAMPLES`] for what the state reports, so the panel is
+    /// not made to call an ordinary pause a missing permission.
+    pub fn has_been_quiet_for(&self, quiet: usize) -> bool {
+        self.position() > self.call_last_spoke + quiet
+    }
+
+    /// How far into the timeline this mixer has got: what it emitted plus what
+    /// it is holding, so a source's silence is measured in audio, not in calls.
+    fn position(&self) -> usize {
+        self.emitted + self.microphone_ready.len().max(self.system_ready.len())
+    }
+
+    /// Everything still buffered, released as one last block: the tail a
+    /// meeting owes the recorder when it stops between windows.
+    ///
+    /// A timeline that is waiting for a side keeps up to
+    /// [`STARVATION_SAMPLES`] back; a meeting that stops during that wait used
+    /// to drop the last seconds the person spoke, which is exactly the part
+    /// they will look for in the transcript.
+    pub fn release(&mut self) -> Vec<f32> {
+        if self.microphone_ready.is_empty() && self.system_ready.is_empty() {
+            return Vec::new();
+        }
+        let microphone = std::mem::take(&mut self.microphone_ready);
+        let system = std::mem::take(&mut self.system_ready);
+        let mixed = mix(&microphone, &system);
+        self.emitted += mixed.len();
+        mixed
     }
 }
 
@@ -324,6 +424,142 @@ mod tests {
         mixer.push_system_audio(&[0.0, 0.0], 1);
         assert_eq!(mixer.drain().len(), 2);
         assert_eq!(mixer.emitted(), 4);
+    }
+
+    #[test]
+    fn a_call_side_that_never_delivers_does_not_silence_the_meeting() {
+        // The reproduction, without Apple in the loop: ScreenCaptureKit's tap
+        // opened and then handed over nothing, which is what this Mac does since
+        // 2026-12-11 (every recording since is a 44-byte `audio.wav` and an
+        // empty transcript). The microphone kept delivering the whole time, and
+        // the timeline held all of it waiting for a side that never spoke.
+        let mut timeline = TimelineMixer::new(48_000, 48_000);
+        let mut released: Vec<f32> = Vec::new();
+        // 3 s of the room in 100 ms blocks, no system audio at all.
+        for _ in 0..30 {
+            timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+            released.extend(timeline.drain());
+        }
+
+        assert!(
+            timeline.gave_up_on_system(),
+            "a call side that delivers nothing must be written off"
+        );
+        assert!(
+            timeline.emitted() >= STARVATION_SAMPLES,
+            "the microphone must reach the recorder, emitted {}",
+            timeline.emitted()
+        );
+        // And what came out is the microphone, not the silence that replaced it:
+        // a timeline of zeros is still a meeting nobody can transcribe.
+        assert!(
+            energy(&released) > 0.0,
+            "the room must be audible in what the timeline released"
+        );
+        assert!(peak(&released) > 0.3, "peak {}", peak(&released));
+
+        // Half a second of waiting is not starvation: while the other side is
+        // still inside the bound the two streams stay block-aligned.
+        let mut patient = TimelineMixer::new(48_000, 48_000);
+        patient.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+        assert!(patient.drain().is_empty());
+        assert!(!patient.gave_up_on_system());
+    }
+
+    #[test]
+    fn a_stopped_meeting_releases_what_the_timeline_was_holding() {
+        // The other half of the wait: a meeting that ends while the timeline is
+        // still holding a block for the missing side must hand that block over,
+        // not take the last seconds of the call to disk with it.
+        let mut timeline = TimelineMixer::new(48_000, 48_000);
+        timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+        assert!(timeline.drain().is_empty(), "half a moment is still a wait");
+
+        let tail = timeline.release();
+        assert_eq!(tail.len(), 1_600, "the held block is one timeline block");
+        assert!(energy(&tail) > 0.0, "and it is the room, not silence");
+        assert_eq!(timeline.emitted(), 1_600);
+        assert!(
+            timeline.release().is_empty(),
+            "a second release has nothing left"
+        );
+    }
+
+    #[test]
+    fn a_call_that_speaks_again_is_no_longer_written_off() {
+        // The review's finding: a meeting started before the other person joined
+        // wrote the call off after two seconds and said `MicrophoneOnly` for the
+        // rest of it, even though their voice was captured and mixed from the
+        // moment they spoke.
+        let mut timeline = TimelineMixer::new(48_000, 48_000);
+        for _ in 0..30 {
+            timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+            let _ = timeline.drain();
+        }
+        assert!(timeline.gave_up_on_system(), "the tap said nothing");
+
+        // They join: one block of the call, and the write-off is over.
+        let call = tone(4_800, 220.0, 48_000, 0.3);
+        timeline.push_system_audio(&interleave(&call, &call), 2);
+        assert!(
+            !timeline.gave_up_on_system(),
+            "the call speaking again ends the write-off"
+        );
+
+        // A tap that is open without permission delivers zeros, and zeros are
+        // still not the call speaking.
+        for _ in 0..30 {
+            timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+            timeline.push_system_audio(&vec![0.0f32; 9_600], 2);
+            let _ = timeline.drain();
+        }
+        assert!(
+            timeline.gave_up_on_system(),
+            "silence from the tap does not count as the call speaking"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_pause_is_not_the_state_writing_the_call_off() {
+        // Review, PR #137 review 11:25 UTC, finding 3: the state reused the
+        // mixer's two-second starvation bound, so a normal pause between
+        // sentences flipped the panel to "Microphone only — allow Screen
+        // Recording" and back, logging and calling `set_sources` on each flap.
+        let mut timeline = TimelineMixer::new(48_000, 48_000);
+        // 50 blocks of 4,800 at the test's 48 kHz resample to 80,000 on the
+        // 16 kHz timeline: five seconds, a third of `CALL_QUIET_SAMPLES`, not on
+        // the bound. The production threshold is that count at 16 kHz, fifteen
+        // seconds (review 11:52 UTC, finding 4).
+        for _ in 0..50 {
+            timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+            let _ = timeline.drain();
+        }
+        assert!(
+            timeline.gave_up_on_system(),
+            "the mixer has stopped waiting for the call"
+        );
+        assert!(
+            !timeline.has_been_quiet_for(CALL_QUIET_SAMPLES),
+            "but five seconds of pause is not a missing permission"
+        );
+
+        // 20 s of nothing from the call is.
+        for _ in 0..150 {
+            timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+            let _ = timeline.drain();
+        }
+        assert!(
+            timeline.has_been_quiet_for(CALL_QUIET_SAMPLES),
+            "twenty seconds of silence is the call not being heard"
+        );
+
+        // Speech ends it at once: the audio is the fact, not an elapsed timer.
+        let call = tone(4_800, 220.0, 48_000, 0.3);
+        timeline.push_system_audio(&interleave(&call, &call), 2);
+        assert!(
+            !timeline.has_been_quiet_for(CALL_QUIET_SAMPLES),
+            "the call speaking again ends the quiet"
+        );
     }
 
     #[test]

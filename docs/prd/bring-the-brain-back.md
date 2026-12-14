@@ -163,37 +163,39 @@ while a generation is alive.
 
 ## 3. Requirements
 
-- [ ] R1 — When a sidecar generation ends, the shell shall announce the brain link as `resting`
+- [x] R1 — When a sidecar generation ends, the shell shall announce the brain link as `resting`
   with its phase — `restarting` while another attempt is still scheduled, `stopped` once the
   restart budget is spent — and shall announce it as `ready` when a generation has spawned, so
   the link's state is something the window is told and not something it guesses from a failed
   ask; the phase shall be a function of the restart counter alone, so both phases are a unit
-  test and neither depends on timing.
+  test and neither depends on timing. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R1.md
   - Serves: a dead assistant core that no surface can name.
   - Gate: `cd shell/src-tauri && cargo test --lib supervisor::tests::the_panel_hears_the_brain_leave_and_return` → `1 passed`
-- [ ] R2 — While the link is resting, the panel shall show the design's resting banner above
+- [x] R2 — While the link is resting, the panel shall show the design's resting banner above
   whatever answer is on screen — never in place of it — with each phase in its own words:
   "Ruoxi is resting — the assistant core is coming back." while it is restarting, and "Ruoxi is
   resting — the assistant core is not running." once it has stopped; the banner's action shall
   be present in both phases, disabled while restarting and live while stopped, and a click in
-  the stopped phase shall ask the shell to restart the brain.
+  the stopped phase shall ask the shell to restart the brain. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R2.md
   - Serves: a resting banner whose words are untrue and whose `Restart` button runs nothing.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/resting.spec.ts` → `2 passed`
-- [ ] R3 — When the panel asks for a restart after the budget is spent, the shell shall supervise
+- [x] R3 — When the panel asks for a restart after the budget is spent, the shell shall supervise
   again with a fresh restart budget and announce `ready` once a generation has spawned, without
   the app being relaunched and without spawning a second sidecar while one is alive — a request
   made while a generation is running shall be refused with a reason the caller can read, not
-  queued and not acted on.
+  queued and not acted on. · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R3.md
   - Serves: the only recovery being "quit and reopen the app", said in a tooltip.
   - Gate: `cd shell/src-tauri && cargo test --lib supervisor::tests::a_restart_after_giving_up_supervises_again` → `1 passed`
-- [ ] R4 — When an ask is refused because the link is down, the panel shall leave the thinking
+- [x] R4 — When an ask is refused because the link is down, the panel shall leave the thinking
   state into the resting banner instead of an endless orbit, and shall not show the model-error
   banner for a refusal the link itself made; Retry while the banner is up shall ask the shell to
   restart the brain rather than queue an ask into a dead link.
+  · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R4.md
   - Serves: a Retry that hangs the panel, and a dead process reported as a broken model.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/resting-ask.spec.ts` → `1 passed`
-- [ ] R5 — The PRD shall show the resting banner as it ships, in both phases, with the action
+- [x] R5 — The PRD shall show the resting banner as it ships, in both phases, with the action
   that is live in the second.
+  · evidence: docs/evidence/2026-12-11/bring-the-brain-back/R5.md
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-11/bring-the-brain-back/ui-resting-banner.png` → exit 0
 
@@ -252,3 +254,28 @@ image, with a `### History` line naming the date.
 ## 6. History
 
 - 2026-12-11 — PRD written, with RFC-0016 as its decision. No code.
+- 2026-12-11 — R1 ticked: the supervisor announces `panel:ready` and
+  `panel:resting {phase}` from `phase_for(restarts)`, a pure function of the
+  counter. Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R1.md`. The
+  give-up arm still returns; R3 keeps the supervisor listening.
+- 2026-12-11 — R2 ticked: the panel listens to those two events, renders the
+  banner above the answer in each phase's own words, and the action asks the
+  shell for `brain_restart` — the command R3 registers. The dev-QA harness seeds
+  the phase with `?resting=` because a browser has no child process to kill.
+  Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R2.md`.
+- 2026-12-11 — R3 ticked: `Revive` holds the restart counter and the click's
+  permit, `supervisor::run` waits on it in the `stopped` phase instead of
+  returning, and `brain_restart` answers `Err("brain is running")` unless the
+  budget is spent — so a revive pays for a fresh budget and a stray click
+  cannot spawn a second sidecar. Evidence:
+  `docs/evidence/2026-12-11/bring-the-brain-back/R3.md`.
+- 2026-12-11 — R4 ticked: Retry with the resting banner up sends
+  `brain_restart` instead of queueing an ask, and a `session_ask` the link
+  refused (`"brain offline"`, `brain.rs:52-58`) ends the orbit in that banner —
+  keeping the answer on screen and never painting the model-error banner.
+  Evidence: `docs/evidence/2026-12-11/bring-the-brain-back/R4.md`.
+- 2026-12-11 — R5 ticked: the `resting` capture group shoots the shipping panel
+  in both phases and both themes, and the image is committed at the path §4
+  embeds — `restarting` with the action disabled, `stopped` with `Restart` live,
+  each above the answer it keeps. Evidence:
+  `docs/evidence/2026-12-11/bring-the-brain-back/R5.md`.
