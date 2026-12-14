@@ -10,6 +10,14 @@
 //! 2 s overlap, silence skipped), appends every line it hears as it hears it,
 //! and closes the meeting as `user_stopped`.
 //!
+//! The model never runs on the capture's thread. A window is 10 s of audio and a
+//! decode is 0.2 s warm and much longer cold, while a block arrives every 100 ms;
+//! transcribing inline meant the seconds a decode took were seconds the capture
+//! queue dropped, which on a cold model was most of the first minute of a call.
+//! So the capture path cuts windows and hands them to a reader thread, and only
+//! what that thread heard is appended — the audio on disk is the call, and the
+//! transcript is what the model managed.
+//!
 //! Two rules make a stop safe. Nothing the transcriber already heard is held in
 //! memory waiting for the end, so a stop keeps the partial transcript instead of
 //! replacing it; and the audio captured since the last full window is handed to
@@ -24,7 +32,10 @@
 //! says one is on, which needs the audio tap that is still with the owner in
 //! `NEEDS-INPUT.md`. R8 of `docs/prd/meeting-secretary.md`.
 
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use serde::Serialize;
 
@@ -39,6 +50,13 @@ pub const OVERLAP_SECONDS: f32 = 2.0;
 pub const SILENCE_RMS: f32 = 240.0;
 /// A trailing window shorter than this is a click, not something to transcribe.
 pub const MIN_TAIL_SECONDS: f32 = 0.25;
+
+/// How many windows may wait for the model. At 10 s a window and a warm decode
+/// of a fraction of a second the queue is empty in a healthy meeting; it exists
+/// for the first window of a process (the model loads then) and for a slow one.
+/// Eight windows is 80 s of audio: past that the oldest window is dropped and
+/// said so, because the audio it came from is still on disk.
+pub const PENDING_WINDOWS: usize = 8;
 
 /// The key that stops a meeting: RFC-0011's dismiss shortcut, read as "stop
 /// the call" while one is recording. Its word in the tray is what tells a
@@ -160,10 +178,78 @@ pub struct MeetingState {
     pub sources: String,
 }
 
+/// One window the model has not read yet: where it sits in the call, and the
+/// samples it was cut from. The place travels with the window because the reader
+/// is not the capture: a window it reads seconds late is still timestamped where
+/// it was said.
+struct PendingWindow {
+    index: u64,
+    start: usize,
+    samples: Vec<f32>,
+}
+
+/// Reads windows on a thread of its own until the meeting stops, and answers
+/// every line it heard. The model seam moves here at the start, so nothing on
+/// the capture's thread ever blocks on a decode.
+///
+/// A window it cannot finish is one window: the loop takes the next, and the
+/// audio of the call is on disk either way.
+fn read_windows(
+    windows: Receiver<PendingWindow>,
+    heard: Sender<TranscriptLine>,
+    transcribe: Transcribe,
+    reading: Arc<AtomicUsize>,
+) {
+    let rate = f64::from(TARGET_RATE);
+    while let Ok(window) = windows.recv() {
+        // A model that panics on one window is one window missing from the
+        // transcript, not the end of the meeting's reader: the audio of the call
+        // is on disk and the next window is not that window's fault.
+        let answered =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (transcribe)(&window.samples)));
+        let text = match answered {
+            Ok(text) => text.trim().to_string(),
+            Err(_) => {
+                eprintln!(
+                    "ruoxi: meeting transcription panicked — this window is missing from the \
+                     transcript, its audio is still on disk"
+                );
+                String::new()
+            }
+        };
+        if !text.is_empty() {
+            let line = TranscriptLine {
+                index: window.index,
+                start: window.start as f64 / rate,
+                end: (window.start + window.samples.len()) as f64 / rate,
+                text,
+            };
+            // A meeting that stopped reading its lines is over: nothing left to
+            // hand them to.
+            let _ = heard.send(line);
+        }
+        // After the line is handed over, so a reader that has caught up is also
+        // a reader whose last line is in the channel.
+        reading.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 /// One meeting being recorded, and the audio not yet in a window.
 pub struct MeetingRecorder {
     session: MeetingSession,
-    transcribe: Transcribe,
+    /// Where the windows go, and the thread reading them. `None` once the
+    /// meeting stops handing windows over: the reader drains what it has and
+    /// ends.
+    windows: Option<SyncSender<PendingWindow>>,
+    worker: Option<JoinHandle<()>>,
+    /// The lines the reader has finished, in the order the call said them.
+    heard: Receiver<TranscriptLine>,
+    /// Windows handed to the reader and not read yet, so a stop — and a test —
+    /// can tell when the model has finished with the call.
+    reading: Arc<AtomicUsize>,
+    /// Windows the reader fell so far behind that one was dropped. The audio of
+    /// those seconds is still on disk; the transcript is not.
+    dropped: u64,
     /// Samples captured but not yet in a window, and where they start in the
     /// call (absolute sample index, so timestamps survive skipped windows).
     buffer: Vec<f32>,
@@ -202,9 +288,25 @@ impl MeetingRecorder {
             // opened, not the call it has not confirmed.
             sources: MeetingSources::MicrophoneOnly,
         };
+        // The reader is the meeting's model thread. A thread that cannot be
+        // spawned is a start that cannot transcribe, which is a meeting with no
+        // transcript at all — refuse it rather than record one silently.
+        let (window_tx, window_rx) = sync_channel::<PendingWindow>(PENDING_WINDOWS);
+        let (heard_tx, heard_rx) = channel::<TranscriptLine>();
+        let reading = Arc::new(AtomicUsize::new(0));
+        let reading_for_thread = Arc::clone(&reading);
+        let worker = std::thread::Builder::new()
+            .name("meeting-transcriber".to_string())
+            .spawn(move || read_windows(window_rx, heard_tx, transcribe, reading_for_thread))
+            .map_err(|e| format!("meeting transcriber: {e}"))?;
+
         Ok(Self {
             session,
-            transcribe,
+            windows: Some(window_tx),
+            worker: Some(worker),
+            heard: heard_rx,
+            reading,
+            dropped: 0,
             buffer: Vec::new(),
             window_start: 0,
             emitted: 0,
@@ -221,25 +323,27 @@ impl MeetingRecorder {
         self.session.id()
     }
 
-    /// Appends mixed timeline audio and returns every line it heard. A window
+    /// Appends mixed timeline audio, hands every full window to the reader, and
+    /// returns the lines the model has finished since the last push. A window
     /// the model hears nothing in is dropped; a window that is silence never
     /// reaches the model at all.
+    ///
+    /// The answer is what the reader has *finished*, not what this block said:
+    /// with a decode at a fraction of a second the line for a window comes back
+    /// a few pushes later, and the transcript file is as current as the model.
     pub fn push_audio(&mut self, samples: &[f32]) -> Result<Vec<TranscriptLine>> {
         self.session.append_audio(samples)?;
         self.buffer.extend_from_slice(samples);
 
-        let mut heard = Vec::new();
         while self.buffer.len() >= window_samples() {
             let window: Vec<f32> = self.buffer[..window_samples()].to_vec();
             let start = self.window_start;
             let step = step_samples();
             self.buffer.drain(..step);
             self.window_start += step;
-            if let Some(line) = self.hear(&window, start)? {
-                heard.push(line);
-            }
+            self.queue(&window, start);
         }
-        Ok(heard)
+        self.collect()
     }
 
     /// Stops the meeting because the user asked: the audio captured since the
@@ -253,7 +357,11 @@ impl MeetingRecorder {
     /// Closes the meeting with `reason`; `user_stopped` from the shortcut and
     /// the tray, `rule_ended` when the window stops being a meeting.
     pub fn stop_with(&mut self, reason: CloseReason, ended_ms: u64) -> Result<SessionRecord> {
-        self.flush_tail()?;
+        self.flush_tail();
+        // The transcript is as long as the model, not as long as the call: the
+        // stop waits for the windows it already handed over before it closes the
+        // session, so a line the model heard is on disk and counted.
+        self.finish_reading()?;
         let record = self.session.close(reason, ended_ms)?;
         self.indicator.active = false;
         self.indicator.ended_ms = Some(ended_ms);
@@ -261,41 +369,119 @@ impl MeetingRecorder {
         Ok(record)
     }
 
-    /// Transcribes the trailing partial window, so the seconds after the last
+    /// Hands the trailing partial window over, so the seconds after the last
     /// full window are kept. A tail shorter than a click is dropped.
-    fn flush_tail(&mut self) -> Result<Option<TranscriptLine>> {
+    fn flush_tail(&mut self) {
         if self.buffer.len() < min_tail_samples() {
             self.buffer.clear();
-            return Ok(None);
+            return;
         }
         let window = std::mem::take(&mut self.buffer);
         let start = self.window_start;
         self.window_start += window.len();
-        self.hear(&window, start)
+        self.queue(&window, start);
     }
 
-    /// One window through the model, appended if it said anything.
-    fn hear(&mut self, window: &[f32], start_sample: usize) -> Result<Option<TranscriptLine>> {
+    /// Hands one window to the reader, or drops it because the reader is a full
+    /// queue behind.
+    ///
+    /// The call's place in the timeline goes with the window, so the reader
+    /// never has to know what the capture's counters are. Silence is dropped
+    /// here rather than there: a room with nobody in it is not a window.
+    fn queue(&mut self, window: &[f32], start_sample: usize) {
         let index = self.emitted;
         self.emitted += 1;
         if rms(window) < SILENCE_RMS {
-            return Ok(None);
+            return;
         }
-        let text = (self.transcribe)(window).trim().to_string();
-        if text.is_empty() {
-            return Ok(None);
-        }
-        let rate = f64::from(TARGET_RATE);
-        let line = TranscriptLine {
-            index,
-            start: start_sample as f64 / rate,
-            end: (start_sample + window.len()) as f64 / rate,
-            text,
+        let Some(sender) = self.windows.as_ref() else {
+            return;
         };
-        self.session.append_transcript(&line)?;
-        self.chunks += 1;
-        self.indicator.transcript_chunks = self.chunks;
-        Ok(Some(line))
+        self.reading.fetch_add(1, Ordering::SeqCst);
+        let pending = PendingWindow {
+            index,
+            start: start_sample,
+            samples: window.to_vec(),
+        };
+        match sender.try_send(pending) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                self.reading.fetch_sub(1, Ordering::SeqCst);
+                self.dropped += 1;
+                if self.dropped == 1 {
+                    eprintln!(
+                        "ruoxi: meeting transcription is {PENDING_WINDOWS} windows behind — \
+                         this window is missing from the transcript, its audio is still on disk"
+                    );
+                }
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.reading.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    /// Takes every line the reader has finished, appends it, and answers it.
+    fn collect(&mut self) -> Result<Vec<TranscriptLine>> {
+        let mut heard = Vec::new();
+        while let Ok(line) = self.heard.try_recv() {
+            self.session.append_transcript(&line)?;
+            self.chunks += 1;
+            self.indicator.transcript_chunks = self.chunks;
+            heard.push(line);
+        }
+        Ok(heard)
+    }
+
+    /// Waits until the reader has finished every window the meeting handed it,
+    /// and answers the lines it has not answered yet.
+    ///
+    /// A test seam, not a product path: the model is a thread of its own, so a
+    /// case that asserts what reached the transcript has to wait for it the way
+    /// a stop does. The deadline names a case that hangs instead of letting the
+    /// harness time it out with nothing to read.
+    #[cfg(test)]
+    pub fn settle(&mut self) -> Vec<TranscriptLine> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut heard = Vec::new();
+        loop {
+            heard.extend(self.collect().expect("transcript lines"));
+            if self.reading.load(Ordering::SeqCst) == 0 {
+                // A line is handed over *before* its window is counted as read,
+                // so the last one is in the channel by the time this is zero —
+                // and this collect is the one that takes it.
+                heard.extend(self.collect().expect("transcript lines"));
+                return heard;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the meeting's reader did not finish in 10 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    /// Shuts the reader down and takes everything it heard: the last windows of
+    /// a meeting are read before the session closes, never after it.
+    fn finish_reading(&mut self) -> Result<()> {
+        // Dropping the sender is the only stop signal the reader needs: it ends
+        // when the channel is empty and closed.
+        self.windows = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.collect().map(|_| ())
+    }
+}
+
+impl Drop for MeetingRecorder {
+    fn drop(&mut self) {
+        // A recorder dropped without a stop (a start that was undone, a test)
+        // must not leave a thread reading windows of a meeting nobody owns.
+        self.windows = None;
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
     }
 }
 
@@ -536,7 +722,8 @@ mod tests {
 
         // A full window is heard while the call runs, so the transcript grows
         // long before anybody stops it.
-        let heard = recorder.push_audio(&tone(10.0)).expect("audio");
+        let mut heard = recorder.push_audio(&tone(10.0)).expect("audio");
+        heard.extend(recorder.settle());
         assert_eq!(heard.len(), 1, "the first window reached the model");
         assert_eq!(heard[0].index, 0);
         assert_eq!(heard[0].start, 0.0);
@@ -547,6 +734,7 @@ mod tests {
         // last window are transcribed instead of dropped.
         let tail = recorder.push_audio(&tone(4.0)).expect("audio");
         assert!(tail.is_empty(), "no window is full yet");
+        assert!(recorder.settle().is_empty(), "nothing more was said");
         let record = recorder.stop(1_700_000_015_000).expect("stop");
 
         assert_eq!(
@@ -611,7 +799,9 @@ mod tests {
             "the tooltip says how to stop it: {tooltip}"
         );
 
-        recorder.push_audio(&tone(10.0)).expect("audio");
+        let mut heard = recorder.push_audio(&tone(10.0)).expect("audio");
+        heard.extend(recorder.settle());
+        assert_eq!(heard.len(), 1, "one window was said");
         assert_eq!(
             recorder.indicator().transcript_chunks,
             1,
@@ -626,7 +816,8 @@ mod tests {
         let id = recorder.id().to_string();
 
         // 18 s of speech: windows at 0-10 s and 8-18 s.
-        let heard = recorder.push_audio(&tone(18.0)).expect("audio");
+        let mut heard = recorder.push_audio(&tone(18.0)).expect("audio");
+        heard.extend(recorder.settle());
         assert_eq!(heard.len(), 2, "two full windows");
         assert_eq!((heard[0].start, heard[0].end), (0.0, 10.0));
         assert_eq!((heard[1].start, heard[1].end), (8.0, 18.0));
@@ -638,6 +829,106 @@ mod tests {
     }
 
     #[test]
+    fn the_call_is_captured_while_the_model_is_still_reading() {
+        // The defect this removes: the model ran on the capture's thread, so a
+        // 16 s decode of a 10 s window was 16 s of the call that never reached
+        // the timeline — the audio file lost what the model was busy with. The
+        // model here cannot answer until the test says so, so a capture path
+        // that waits for it never comes back.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let mut recorder = MeetingRecorder::start(
+            dir.path(),
+            "Zoom Meeting",
+            "Standup",
+            1_700_000_000_000,
+            Box::new(move |window: &[f32]| {
+                // One window, one wait: the reader is inside the model for the
+                // whole of the capture below.
+                let _ = held
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .recv();
+                format!("heard {} samples", window.len())
+            }),
+        )
+        .expect("start");
+        let id = recorder.id().to_string();
+
+        // 40 s of the call, in the blocks a meeting delivers: 100 ms each.
+        let (back, captured) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            for _ in 0..400 {
+                recorder.push_audio(&tone(0.1)).expect("audio");
+            }
+            let elapsed = started.elapsed();
+            let _ = back.send((recorder, elapsed));
+        });
+        let (mut recorder, elapsed) = captured
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("the whole call is captured while the model is still reading it");
+        assert!(
+            elapsed < std::time::Duration::from_secs(5),
+            "40 s of call reached the recorder in {elapsed:?}"
+        );
+
+        // Let the model finish, then stop: the audio is the whole call and the
+        // transcript holds every window, even though the reader was behind.
+        drop(release);
+        let record = recorder.stop(1_700_000_040_000).expect("stop");
+        assert!(
+            (record.duration_seconds - 40.0).abs() < 0.01,
+            "the audio of the whole call is on disk: {}",
+            record.duration_seconds
+        );
+        // Four windows while the call ran and the 8 s tail on the way out.
+        assert_eq!(record.transcript_chunks, 5, "every window was heard");
+        assert_eq!(transcript(dir.path(), &id).len(), 5);
+    }
+
+    #[test]
+    fn a_model_that_panics_costs_one_window_not_the_meeting() {
+        // The reader is the only thread that runs the model, so a panic there
+        // used to be the end of the transcript with no error anywhere a person
+        // would see it. The call keeps recording and the next window is read.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&calls);
+        let mut recorder = MeetingRecorder::start(
+            dir.path(),
+            "Zoom Meeting",
+            "Standup",
+            1_700_000_000_000,
+            Box::new(move |window: &[f32]| {
+                if seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                    panic!("the model died on this window");
+                }
+                format!("read {} samples", window.len())
+            }),
+        )
+        .expect("start");
+        let id = recorder.id().to_string();
+
+        // Two windows: the first panics, the second is read.
+        recorder.push_audio(&tone(18.0)).expect("audio");
+        let heard = recorder.settle();
+        assert_eq!(heard.len(), 1, "the window after the panic was still read");
+        assert_eq!(heard[0].index, 1, "and it is the second window");
+
+        let record = recorder.stop(1_700_000_018_000).expect("stop");
+        assert!(
+            (record.duration_seconds - 18.0).abs() < 0.01,
+            "the call's audio is untouched: {}",
+            record.duration_seconds
+        );
+        // The window after the panic and the 2 s tail the stop hands over.
+        assert_eq!(record.transcript_chunks, 2, "the call kept being read");
+        assert_eq!(transcript(dir.path(), &id).len(), 2);
+    }
+
+    #[test]
     fn silence_never_reaches_the_model_and_a_silent_tail_is_not_transcribed() {
         let (transcribe, windows) = counting_model();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -645,8 +936,8 @@ mod tests {
             MeetingRecorder::start(dir.path(), "Zoom Meeting", "Standup", 1, transcribe)
                 .expect("start");
 
-        let heard = recorder.push_audio(&silence(20.0)).expect("audio");
-        assert!(heard.is_empty(), "room tone is not speech");
+        recorder.push_audio(&silence(20.0)).expect("audio");
+        assert!(recorder.settle().is_empty(), "room tone is not speech");
         assert_eq!(
             windows.load(Ordering::SeqCst),
             0,
@@ -671,8 +962,11 @@ mod tests {
         )
         .expect("start");
 
-        let heard = recorder.push_audio(&tone(10.0)).expect("audio");
-        assert!(heard.is_empty(), "an empty answer appends no line");
+        recorder.push_audio(&tone(10.0)).expect("audio");
+        assert!(
+            recorder.settle().is_empty(),
+            "an empty answer appends no line"
+        );
         assert_eq!(recorder.indicator().transcript_chunks, 0);
     }
 
