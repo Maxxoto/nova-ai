@@ -443,7 +443,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn system_audio_is_downmixed_before_it_is_mixed() {
         let stereo = [0.4, 0.2, -0.4, -0.2];
         let mono = downmix(&stereo, 2);
