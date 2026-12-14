@@ -215,11 +215,11 @@ producers, the worker seam, the note's window rules, and the one spelling of the
   drawing a context row for a capture that was not taken.
   - Serves: an answer that reads as if it saw a screen nobody let it see.
   - Gate: `cd shell/src-tauri && cargo test --lib ask::tests::a_paused_ask_keeps_its_words_and_loses_the_picture` → `1 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R4.md
-- [ ] R5 — While the switch is on, every route into `meeting_start` shall refuse before the
+- [x] R5 — While the switch is on, every route into `meeting_start` shall refuse before the
   microphone or the system-audio tap is opened, and shall return the switch's own words as the
   reason, which the tray already shows on its line.
   - Serves: a recording that starts while the app says captures are paused.
-  - Gate: `cd shell/src-tauri && cargo test --lib meeting_capture::tests::a_paused_meeting_is_refused_before_the_microphone` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_capture::tests::a_paused_meeting_is_refused_before_the_microphone` → `1 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R5.md
 - [ ] R6 — While the switch is on, the panel shall carry a persistent `captures paused` chip in
   its header and the same words in the mini mark's own state line, shall show it from the
   saved settings at first paint, and shall show or clear it from the `settings:changed` event
@@ -308,3 +308,7 @@ tray and no child process to refuse.
   `capture_ids` even when a capture was held before the flip. The shell emits
   `panel:capture_skipped` with the switch's own words and the panel draws
   `no capture — captures are paused` in place of the context row.
+- 2026-12-15 — R5 landed: `meeting_start` reads the saved capture switch at the gesture through
+  `meeting_gate` and returns `captures are paused` before `MeetingRecorder::start` or the
+  microphone/system-audio opener is reached, so every route into a meeting (the tray item and
+  the meeting prompt's Record answer) is refused in the same words the tray line shows.
