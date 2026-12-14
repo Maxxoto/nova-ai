@@ -582,14 +582,20 @@ pub fn ask_snapshot(enabled: bool) -> Option<Vec<Value>> {
     if !enabled {
         return None;
     }
-    with_shared(|live| {
+    let entries = with_shared(|live| {
         if live.closed().is_some() || live.is_empty() {
             return None;
         }
         let start = live.entries().len().saturating_sub(ASK_FRAME_LIMIT);
-        let entries: Vec<LiveEntry> = live.entries().iter().skip(start).cloned().collect();
-        Some(ask_frames(&entries))
-    })
+        Some(
+            live.entries()
+                .iter()
+                .skip(start)
+                .cloned()
+                .collect::<Vec<LiveEntry>>(),
+        )
+    })?;
+    Some(ask_frames(&entries))
 }
 
 /// Attaches a snapshot already taken by [`ask_snapshot`] to an ask payload

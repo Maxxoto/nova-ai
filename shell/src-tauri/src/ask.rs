@@ -1503,8 +1503,19 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x22))
         };
-        let paused_ask = unboxed_ask(&paused, "still paused?", &paused_source, None);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+        let paused_ask = unboxed_ask(&paused, "still paused?", &paused_source, Some(&store));
         assert!(paused_ask.params.get("live_context").is_none());
+        assert_eq!(
+            calls.get(),
+            1,
+            "a paused ask falls back to a fresh capture"
+        );
+        assert!(
+            paused_ask.capture.is_some(),
+            "the paused ask takes its own capture instead of held frames"
+        );
         crate::live_context::sync_settings(&settings);
 
         // A capture the person chose scopes the ask even while the buffer is
