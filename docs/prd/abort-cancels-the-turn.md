@@ -87,7 +87,7 @@ aborted turn appends nothing to the session history.
 ## Northstar
 
 - **Metric:** abort guarantees holding, out of 3 (no tool step after Esc, settle before the held LLM returns, no aborted turn in history)
-- **Command:** `uv run pytest -q tests/unit/test_sidecar.py -k "abort_stops_new_tool_steps or abort_settles_before_the_llm_returns or aborted_turn_leaves_no_history" --tb=no | grep -oE '[0-9]+ passed' | awk '{print $1}'` → one number on stdout, exit 0
+- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar.py::test_abort_stops_new_tool_steps tests/unit/test_sidecar.py::test_abort_settles_before_the_llm_returns tests/unit/test_sidecar.py::test_aborted_turn_leaves_no_history --tb=no); n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | awk '{print $1}'); echo "${n:-0}"; [ "${n:-0}" -ge 3 ]` → one number on stdout, exit 0 only when all three pass
 - **Target:** 3
 - **Last measured:** 3 — 2026-12-15
 
@@ -136,3 +136,4 @@ prints `GATE: PASS`.
   carries only turns the user kept.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — northstar added: all 3 abort guarantees hold, measured 3 against target 3.
+- 2026-12-15 — northstar command tightened after review: exact test node IDs instead of `-k` substrings, and the command exits non-zero unless all three pass.
