@@ -432,7 +432,9 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
                 }));
                 if let Err(e) = result {
                     eprintln!("ruoxi: {label} frame caught ObjC exception: {e:?}");
-                    return;
+                    // Fall through to the level/collection styling below: an
+                    // unframed sheet still needs to sit above fullscreen and
+                    // ignore mouse events instead of being left unstyled.
                 }
             } else {
                 let win_frame: objc2_foundation::NSRect = objc2::msg_send![&*ns_win, frame];
