@@ -801,7 +801,7 @@ export default function App() {
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
-          capture={isTauri ? liveCapture : panelViewCapture}
+          capture={isTauri ? liveCapture : panelViewPaused ? undefined : panelViewCapture}
           captureSkipped={isTauri ? liveCaptureSkipped : panelViewPaused ? "captures are paused" : undefined}
           paused={isTauri ? livePaused : panelViewPaused}
           hotkeyLabel={hotkeyLabel}

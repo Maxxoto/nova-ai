@@ -226,10 +226,10 @@ producers, the worker seam, the note's window rules, and the one spelling of the
   the window already reads, so a flip applies without a restart.
   - Serves: a paused state that is obvious nowhere but the tray glyph.
   - Gate: `cd shell/ui && pnpm exec playwright test e2e/paused.spec.ts` → `2 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R6.md
-- [ ] R7 — The PRD shall show the paused state as it ships: the panel's chip and the skipped
+- [x] R7 — The PRD shall show the paused state as it ships: the panel's chip and the skipped
   context line of an ask that was sent without a capture, beside the refusal note.
   - Serves: a review of a visible change nobody can see.
-  - Gate: `test -s docs/evidence/2026-12-11/honour-the-pause-switch/ui-captures-paused.png` → exit 0
+  - Gate: `test -s docs/evidence/2026-12-15/honour-the-pause-switch/ui-captures-paused.png` → exit 0 · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R7.md
 
 ### Baseline gate
 
@@ -240,7 +240,7 @@ R1–R5 and R7 name `cargo test --lib` themselves, which the repository gate als
 
 ## 4. Visual
 
-![The panel with its captures-paused chip and the skipped-context line of a paused ask, beside the one-line refusal note](docs/evidence/2026-12-11/honour-the-pause-switch/ui-captures-paused.png)
+![The panel with its captures-paused chip and the skipped-context line of a paused ask, beside the one-line refusal note](docs/evidence/2026-12-15/honour-the-pause-switch/ui-captures-paused.png)
 
 The shipping components in three states: the expanded panel with the chip in its header, the
 panel answering an ask it could not scope ("no capture — captures are paused" in place of the
@@ -251,14 +251,14 @@ a state a browser has no shell to produce:
 ```bash
 pnpm --dir shell/ui dev
 node shell/ui/scripts/capture-design-screens.mjs --only pause \
-  --out docs/evidence/2026-12-11/honour-the-pause-switch
+  --out docs/evidence/2026-12-15/honour-the-pause-switch
 ```
 
-The image does not exist yet, and that is the proposal's honest state: it is written by the run
-that implements R7, under its own `docs/evidence/<date>/` directory, because a picture of a
-chip this PRD has not built would be a mock. A run that lands R7 later moves R7's `Gate:` and
-this embed to its own dated path in the same commit that adds the image, with a `### History`
-line naming the date.
+The image was captured on 2026-12-15 from the view's own dev-QA state after R1–R6 landed. The
+`?pause=1` seed seeds the chip and drops the demo capture so the shipping `ResultPanel` draws
+the skipped-context line, and the note is the shipping `CaptureNote` with the shell's own
+refusal words. R7's `Gate:` and this embed moved to that dated path in the same commit that
+added the image.
 
 The behaviour behind the image is proved by R1–R6, because a browser has no capture switch, no
 tray and no child process to refuse.
@@ -317,3 +317,8 @@ tray and no child process to refuse.
   the same words in the mini mark's state line and tooltip; `?pause=1` seeds the paused state
   and skipped-context line for the screenshot harness. `e2e/paused.spec.ts` pins both the
   first-paint read and the no-restart flip.
+- 2026-12-15 — R7 landed: the `pause` capture group renders the shipping panel with its
+  `captures paused` chip and skipped-context line beside the shipping refusal note, and the
+  `?pause=1` seed stops supplying the demo capture so the skipped line is what the panel
+  draws; the image is committed under `docs/evidence/2026-12-15/honour-the-pause-switch/`
+  and R7's gate and embed moved to that dated path.
