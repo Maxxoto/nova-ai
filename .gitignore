@@ -240,3 +240,4 @@ shell/src-tauri/resources/brain/
 # and `shell/ui` is pnpm's (`pnpm-lock.yaml` lives there). Kept out so a stray
 # `yarn` invocation cannot add a second resolver to the tree.
 /yarn.lock
+**/node_modules/
