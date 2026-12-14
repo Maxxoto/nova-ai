@@ -81,7 +81,7 @@ answer, the returned answer is identical, and a genuinely invented id is still d
 ## Northstar
 
 - **Metric:** Count of the feature's three end-to-end citation guarantees that hold: a tool-found citation survives, the streamed answer equals the final answer, and an invented citation is removed
-- **Command:** `n=$(uv run pytest -q tests/unit/test_sidecar.py::test_tool_found_citation_survives tests/unit/test_sidecar.py::test_stream_matches_answer tests/unit/test_sidecar.py::test_invented_citation_is_stripped --disable-warnings | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$n" -eq 3` → one number on stdout, exit 0 only at the target
+- **Command:** `n=$(uv run pytest -q tests/unit/test_sidecar.py::test_tool_found_citation_survives tests/unit/test_sidecar.py::test_stream_matches_answer tests/unit/test_sidecar.py::test_invented_citation_is_stripped --disable-warnings | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' || true); n="${n:-0}"; echo "$n"; test "$n" -eq 3` → one number on stdout (even under `set -e`), exit 0 only when the count equals the target
 - **Target:** 3
 - **Last measured:** 3 — 2026-12-15
 
@@ -135,4 +135,5 @@ prints `GATE: PASS`.
   no production code — the pin is the deliverable, and the guard stayed a guard.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — northstar job: defined the metric as the three end-to-end citation guarantees (`tool_found_citation_survives`, `stream_matches_answer`, `invented_citation_is_stripped`), ran the command on this Mac and measured `3` against the target `3`.
-- 2026-12-15 — answered #143's review: the northstar command now selects those three tests by exact node id and exits 1 unless the count reaches the target. `## Northstar` stays unnumbered because `docs/templates/prd.md` defines it that way.
+- 2026-12-15 — answered #143's review: the northstar command now selects those three tests by exact node id and exits 1 unless the count equals the target. `## Northstar` stays unnumbered because `docs/templates/prd.md` defines it that way.
+- 2026-12-15 — answered #143's second review: added `|| true` inside the command substitution so a missing pytest summary still prints `0` and exits 1 under `set -e` instead of aborting before `echo`; ran the command end to end on this Mac (`3`, exit 0).
