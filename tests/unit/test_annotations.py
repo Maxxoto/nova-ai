@@ -152,3 +152,28 @@ def test_parses_the_draw_ops_from_the_scripted_answer() -> None:
     assert "<" not in json.dumps(ops) and ">" not in json.dumps(ops)
     answer = str(result["answer"])
     assert answer == "It is the slanted side, opposite the right angle."
+
+
+BAD_ANSWER = """\
+Here is the shape, with a few entries that cannot be trusted.
+
+```draw
+[
+  {"shape": "arrow", "start": [0.31, 0.42], "end": [0.55, 0.6],
+   "color": "red", "width": "medium", "ttl_ms": 6000},
+  {"shape": "arrow", "start": [1.25, 0.42], "end": [0.55, 0.6]},
+  {"shape": "triangle", "start": [0.1, 0.1], "end": [0.2, 0.2]},
+  {"shape": "line", "start": [0.1, 0.1]}
+]
+```"""
+
+
+def test_drops_an_op_outside_the_screen() -> None:
+    """R2: malformed, out-of-range and unknown ops are dropped and counted."""
+    drawn = parse_draw_ops(BAD_ANSWER)
+    assert [op.shape for op in drawn.ops] == ["arrow"]
+    assert drawn.dropped == 3
+
+    result = _scripted_ask([{"content": BAD_ANSWER, "tool_calls": []}])
+    assert [op["shape"] for op in result["draw_ops"]] == ["arrow"]
+    assert result["draw_ops_dropped"] == 3

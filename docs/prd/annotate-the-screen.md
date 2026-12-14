@@ -80,9 +80,10 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-15/annotate-the-screen/R1.md
   - Serves: the answer has no spatial channel.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k parses_the_draw_ops` → `1 passed`
-- [ ] R2 — When an op is malformed, out of the 0..1 range, or names a shape
+- [x] R2 — When an op is malformed, out of the 0..1 range, or names a shape
   outside the vocabulary, it shall be dropped and counted rather than drawn
   approximately.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R2.md
   - Serves: a stray op that lands on the wrong thing is worse than no op.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k drops_an_op_outside_the_screen` → `1 passed`
 - [ ] R3 — When the shell renders ops, it shall map normalised coordinates to the
@@ -141,3 +142,5 @@ app once R3 and R4 land.
   point.
 - 2026-12-15 — R1 landed on `feat/annotate-the-screen` re-cut from `stage`: the
   sidecar parses a closed `draw_ops` vocabulary and carries it beside the answer.
+- 2026-12-15 — R2 landed: malformed, out-of-range and unknown-shape ops are dropped
+  and reported as `draw_ops_dropped` on the ask result.
