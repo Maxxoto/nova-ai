@@ -8,8 +8,10 @@
 //! frame is a separate, user-initiated act (R5).
 
 use std::collections::VecDeque;
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::capture::WindowMeta;
 use crate::settings::Settings;
@@ -87,13 +89,19 @@ impl LiveContextSettings {
     /// comes from the window enumeration, which is whatever the app calls
     /// itself, and a list that missed a capital letter would be worse than none.
     pub fn is_off_listed(&self, app: &str) -> bool {
-        let app = app.trim();
-        !app.is_empty()
-            && self
-                .off_list
-                .iter()
-                .any(|listed| listed.eq_ignore_ascii_case(app))
+        off_list_matches(&self.off_list, app)
     }
+}
+
+/// The one off-list rule: trimmed, non-empty app names compared without case.
+/// Both the settings helper and the buffer's refusal read it, so the two
+/// cannot drift.
+fn off_list_matches(off_list: &[String], app: &str) -> bool {
+    let app = app.trim();
+    !app.is_empty()
+        && off_list
+            .iter()
+            .any(|listed| listed.trim().eq_ignore_ascii_case(app))
 }
 
 /// Why the buffer refused a frame (R3). Every refusal leaves what the buffer
@@ -313,7 +321,7 @@ impl LiveContext {
     /// The span the entries cover, when there are any.
     pub fn span_ms(&self) -> Option<u64> {
         match (self.entries.front(), self.entries.back()) {
-            (Some(oldest), Some(newest)) => Some(newest.at_ms() - oldest.at_ms()),
+            (Some(oldest), Some(newest)) => Some(newest.at_ms().saturating_sub(oldest.at_ms())),
             _ => None,
         }
     }
@@ -360,8 +368,9 @@ impl LiveContext {
         Ok(self.record(window, frame))
     }
 
-    /// Which door would refuse `window` right now, if any.
-    pub fn refusal(&self, window: &LiveWindow) -> Option<LiveSkip> {
+    /// The doors that close the pump before any window is looked at: the
+    /// switch, the pause and the two power states.
+    pub fn closed(&self) -> Option<LiveSkip> {
         if !self.enabled {
             return Some(LiveSkip::Off);
         }
@@ -374,10 +383,15 @@ impl LiveContext {
         if self.display_asleep {
             return Some(LiveSkip::DisplayAsleep);
         }
-        if self.off_list.iter().any(|app| {
-            let app = app.trim();
-            !app.is_empty() && app.eq_ignore_ascii_case(window.app.trim())
-        }) {
+        None
+    }
+
+    /// Which door would refuse `window` right now, if any.
+    pub fn refusal(&self, window: &LiveWindow) -> Option<LiveSkip> {
+        if let Some(skip) = self.closed() {
+            return Some(skip);
+        }
+        if off_list_matches(&self.off_list, &window.app) {
             return Some(LiveSkip::OffList);
         }
         None
@@ -412,6 +426,209 @@ impl LiveContext {
     pub fn clear(&mut self) {
         self.entries.clear();
     }
+}
+
+
+/// The newest frames an ask carries. The sidecar caps its own read at the same
+/// number; sending the whole buffer over stdio would be a video.
+pub const ASK_FRAME_LIMIT: usize = 5;
+
+/// What one turn of the pump did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum PumpOutcome {
+    Held(LiveMark),
+    Skipped(LiveSkip),
+    NoWindow,
+    CaptureFailed(String),
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// One turn of the pump: look at the frontmost window, ask the buffer whether
+/// that window may be watched, capture one frame of it and admit it (R1–R4).
+///
+/// The window list is read before the screen grab and the refusal is asked
+/// before either, so the switch off, a pause, a low-power Mac, a sleeping
+/// display or an off-list app costs no screenshot at all. The window list and
+/// the grab are arguments so a test drives deterministic frames without a
+/// screen.
+pub fn pump_once(
+    live: &mut LiveContext,
+    own_pid: u32,
+    at_ms: u64,
+    windows: impl FnOnce() -> Result<Vec<WindowMeta>, crate::capture::CaptureError>,
+    capture: impl FnOnce() -> Result<crate::capture::Captured, crate::capture::CaptureError>,
+) -> PumpOutcome {
+    if let Some(skip) = live.closed() {
+        return PumpOutcome::Skipped(skip);
+    }
+    let listed = match windows() {
+        Ok(listed) => listed,
+        Err(e) => return PumpOutcome::CaptureFailed(e.to_string()),
+    };
+    let Some(idx) = crate::capture::frontmost_candidate(&listed, own_pid) else {
+        return PumpOutcome::NoWindow;
+    };
+    let front = &listed[idx];
+    let listed_window = LiveWindow {
+        pid: front.pid,
+        app: front.app.clone(),
+        title: front.title.clone(),
+    };
+    if let Some(skip) = live.refusal(&listed_window) {
+        return PumpOutcome::Skipped(skip);
+    }
+    let captured = match capture() {
+        Ok(captured) => captured,
+        Err(e) => return PumpOutcome::CaptureFailed(e.to_string()),
+    };
+    // The captured window's own app and title are the truth if the frontmost
+    // changed between the listing and the grab.
+    let window = LiveWindow {
+        pid: captured.target_pid.unwrap_or(listed_window.pid),
+        app: captured.app.unwrap_or(listed_window.app),
+        title: captured.title.unwrap_or(listed_window.title),
+    };
+    let frame = LiveFrame {
+        png: captured.png,
+        w_px: captured.w_px,
+        h_px: captured.h_px,
+        at_ms,
+    };
+    match live.admit(&window, frame) {
+        Ok(_) => PumpOutcome::Held(live.mark()),
+        Err(skip) => PumpOutcome::Skipped(skip),
+    }
+}
+
+fn pump_tick(live: &mut LiveContext, own_pid: u32, at_ms: u64) -> PumpOutcome {
+    pump_once(
+        live,
+        own_pid,
+        at_ms,
+        crate::capture::windows,
+        || crate::capture::capture_window(own_pid),
+    )
+}
+
+static SHARED: OnceLock<Mutex<LiveContext>> = OnceLock::new();
+
+fn shared_live() -> &'static Mutex<LiveContext> {
+    SHARED.get_or_init(|| Mutex::new(LiveContext::new(DEFAULT_WINDOW_MS, DEFAULT_INTERVAL_MS)))
+}
+
+fn with_shared<T>(turn: impl FnOnce(&mut LiveContext) -> T) -> T {
+    let mut live = shared_live().lock().unwrap_or_else(|e| e.into_inner());
+    turn(&mut live)
+}
+
+/// Feeds the saved settings into the one buffer the app holds (R3).
+pub fn sync_settings(settings: &Settings) {
+    with_shared(|live| live.retune(settings));
+}
+
+/// Feeds the machine's power state into the one buffer the app holds (R4).
+pub fn sync_power(low_power: bool, display_asleep: bool) {
+    with_shared(|live| live.retune_power(low_power, display_asleep));
+}
+
+/// What the one buffer the app holds is doing right now (R3, R4).
+pub fn shared_mark() -> LiveMark {
+    with_shared(|live| live.mark())
+}
+
+pub fn has_frames() -> bool {
+    with_shared(|live| !live.is_empty())
+}
+
+pub fn shared_entries() -> Vec<LiveEntry> {
+    with_shared(|live| live.entries().iter().cloned().collect())
+}
+
+pub fn admit_shared(window: &LiveWindow, frame: LiveFrame) -> Result<Vec<LiveEntry>, LiveSkip> {
+    with_shared(|live| live.admit(window, frame))
+}
+
+/// Empties the buffer the app holds.
+pub fn clear_shared() {
+    with_shared(|live| live.clear());
+}
+
+/// The newest frames of a buffer, in the shape `session.ask`'s `live_context`
+/// field expects: `app`, `title`, `at_ms` and the PNG as base64.
+pub fn ask_frames(entries: &[LiveEntry]) -> Vec<Value> {
+    let start = entries.len().saturating_sub(ASK_FRAME_LIMIT);
+    entries[start..]
+        .iter()
+        .map(|entry| {
+            json!({
+                "app": entry.window.app,
+                "title": entry.window.title,
+                "at_ms": entry.frame.at_ms,
+                "image": crate::timeline::base64_encode(&entry.frame.png),
+            })
+        })
+        .collect()
+}
+
+/// Adds the held live frames to an ask payload that names no capture (R2).
+/// `enabled` is the person's switch, so a buffer paused or off never leaks
+/// into an ask. Returns whether it attached any.
+pub fn attach_to_ask(params: &mut Value, enabled: bool) -> bool {
+    if !enabled {
+        return false;
+    }
+    let capture_empty = params
+        .get("capture_ids")
+        .and_then(Value::as_array)
+        .map(|ids| ids.is_empty())
+        .unwrap_or(true);
+    if !capture_empty {
+        return false;
+    }
+    let entries = shared_entries();
+    if entries.is_empty() {
+        return false;
+    }
+    params["live_context"] = Value::Array(ask_frames(&entries));
+    true
+}
+
+fn power_state() -> (bool, bool) {
+    #[cfg(target_os = "macos")]
+    let asleep = core_graphics::display::CGDisplay::main().is_asleep();
+    #[cfg(not(target_os = "macos"))]
+    let asleep = false;
+    (crate::stt_backend::low_power_mode(), asleep)
+}
+
+/// Starts the live-context pump for the life of the process (R1–R4): one turn
+/// every `DEFAULT_INTERVAL_MS`, re-reading the person's settings and the
+/// machine's power state each time so a switch moved in Settings or a closed
+/// lid takes effect without a relaunch, and keeping the tray row truthful.
+pub fn spawn(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let own_pid = std::process::id();
+        loop {
+            let settings = crate::settings::load(&app);
+            let (low_power, display_asleep) = power_state();
+            let mark = with_shared(|live| {
+                live.retune(&settings);
+                live.retune_power(low_power, display_asleep);
+                if live.closed().is_none() {
+                    let _ = pump_tick(live, own_pid, now_ms());
+                }
+                live.mark()
+            });
+            crate::tray::refresh_live_line(&app, &mark);
+            std::thread::sleep(std::time::Duration::from_millis(DEFAULT_INTERVAL_MS));
+        }
+    });
 }
 
 #[cfg(test)]
@@ -650,4 +867,133 @@ mod tests {
         settings.normalize();
         assert_eq!(settings.window_secs, MAX_WINDOW_SECS);
     }
+    #[test]
+    fn the_pump_admits_the_frontmost_window_into_the_buffer() {
+        // PR #140 review finding 1: `admit` had no production caller, so an
+        // ask could never carry a frame. One pump turn looks at the frontmost
+        // window, asks the buffer whether it may be watched, grabs one frame
+        // and admits it.
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+
+        let meta = |pid, app: &str, title: &str, focused| crate::capture::WindowMeta {
+            pid,
+            app: app.to_string(),
+            title: title.to_string(),
+            minimized: false,
+            focused,
+            w: 800,
+            h: 600,
+        };
+        let listed = vec![
+            meta(7, "Mail", "Inbox", false),
+            meta(8, "Terminal", "make test", true),
+        ];
+        let grabbed = crate::capture::Captured {
+            scope: crate::capture_store::Scope::Window,
+            png: crate::capture::encode_png(&[10u8; 4 * 4 * 4], 4, 4).expect("png"),
+            w_px: 4,
+            h_px: 4,
+            scale: 1.0,
+            app: Some("Terminal".to_string()),
+            title: Some("make test".to_string()),
+            display_id: Some(1),
+            origin_x: 0.0,
+            origin_y: 0.0,
+            selection: None,
+            target_pid: Some(8),
+        };
+
+        let outcome = pump_once(&mut live, 99, 5_000, || Ok(listed), || Ok(grabbed));
+        assert_eq!(
+            outcome,
+            PumpOutcome::Held(LiveMark::Watch {
+                app: "Terminal".to_string(),
+                secs: 0
+            }),
+            "the pump puts the frontmost window's frame in the buffer"
+        );
+        assert_eq!(live.len(), 1);
+        assert_eq!(live.entries()[0].window.app, "Terminal");
+        assert_eq!(live.entries()[0].window.title, "make test");
+        assert_eq!(live.entries()[0].frame.at_ms, 5_000);
+
+        // Off-list: the window is refused before the screen is grabbed at all,
+        // so an app the person excluded is never even photographed.
+        let mut guarded = Settings::default();
+        guarded.live_context.enabled = true;
+        guarded.live_context.off_list = vec!["1Password".to_string()];
+        let mut live = LiveContext::from_settings(&guarded);
+        let listed = vec![meta(9, "1Password", "Vault", true)];
+        let grabs = std::cell::Cell::new(0);
+        let outcome = pump_once(
+            &mut live,
+            99,
+            7_000,
+            || Ok(listed),
+            || {
+                grabs.set(grabs.get() + 1);
+                Err(crate::capture::CaptureError::NoTarget)
+            },
+        );
+        assert_eq!(outcome, PumpOutcome::Skipped(LiveSkip::OffList));
+        assert_eq!(grabs.get(), 0, "an off-list app is not photographed");
+        assert!(live.is_empty());
+
+        // Off in settings: not even the window list is consulted.
+        let mut off = LiveContext::from_settings(&Settings::default());
+        let listed_calls = std::cell::Cell::new(0);
+        let outcome = pump_once(
+            &mut off,
+            99,
+            8_000,
+            || {
+                listed_calls.set(listed_calls.get() + 1);
+                Ok(Vec::new())
+            },
+            || Err(crate::capture::CaptureError::NoTarget),
+        );
+        assert_eq!(outcome, PumpOutcome::Skipped(LiveSkip::Off));
+        assert_eq!(listed_calls.get(), 0, "the switch off watches nothing");
+    }
+
+    #[test]
+    fn the_ask_carries_the_newest_frames_with_their_windows() {
+        // PR #140 review finding 1: the buffer's frames have to reach the
+        // `session.ask` payload as the sidecar's `LiveFrame` shape.
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+        for i in 0..7u64 {
+            let window = LiveWindow {
+                pid: 1,
+                app: format!("App{i}"),
+                title: "t".to_string(),
+            };
+            let frame = LiveFrame {
+                png: vec![0x89, b'P', b'N', b'G', i as u8],
+                w_px: 1,
+                h_px: 1,
+                at_ms: i * 2_000,
+            };
+            live.admit(&window, frame).expect("admitted");
+        }
+        let kept: Vec<LiveEntry> = live.entries().iter().cloned().collect();
+        let frames = ask_frames(&kept);
+        assert_eq!(
+            frames.len(),
+            ASK_FRAME_LIMIT,
+            "only the newest few frames travel over stdio"
+        );
+        assert_eq!(frames[0]["app"], "App2");
+        assert_eq!(frames[0]["title"], "t");
+        assert_eq!(frames[0]["at_ms"], 4_000);
+        assert_eq!(
+            frames[0]["image"],
+            crate::timeline::base64_encode(&[0x89, b'P', b'N', b'G', 2])
+        );
+        assert_eq!(frames.last().and_then(|f| f["at_ms"].as_u64()), Some(12_000));
+    }
+
 }

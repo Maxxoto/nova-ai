@@ -520,6 +520,7 @@ export default function App() {
             height: typeof p.height === "number" && p.height > 0 ? p.height : dim.height,
           });
           setLiveAnswer("");
+          setLiveRefs([]);
           setLiveContextRow("");
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
@@ -529,6 +530,7 @@ export default function App() {
       track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
+          setLiveRefs([]);
           setLiveContextRow("");
           setLiveResearch(null);
           setLiveTranscript("");

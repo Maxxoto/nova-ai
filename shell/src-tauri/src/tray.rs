@@ -9,7 +9,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
 
 use crate::capture_store::{self, ForgottenDay, LocalDay, Trimmed};
-use crate::live_context::{LiveContext, LiveMark};
+use crate::live_context::LiveMark;
 use crate::{hotkeys, settings};
 
 /// Binary units, the same ladder and labels the timeline's `formatBytes` uses
@@ -267,10 +267,11 @@ fn live_label(mark: &LiveMark) -> String {
 pub fn refresh_icon(app: &tauri::AppHandle) {
     let current = settings::load(app);
     apply_variant(app, state_variant(current.pause_captures));
-    // The row follows the same settings the icon does: the switch and
-    // `pause_captures` decide what the tray says about live context. A caller
-    // holding a running buffer passes its own mark instead (`refresh_live_line`).
-    let mark = LiveContext::from_settings(&current).mark();
+    // The row reads the one buffer the app holds, not a throwaway empty one:
+    // a running pump's Watch mark is the truth, and refreshing the icon must
+    // not clobber it back to Waiting (PR #140 review finding 2).
+    crate::live_context::sync_settings(&current);
+    let mark = crate::live_context::shared_mark();
     refresh_live_line(app, &mark);
 }
 
@@ -475,9 +476,12 @@ pub fn install(
     // Registered before the menu is built, so the first insert of the session
     // has a line to rewrite.
     let _ = FORGET_ITEM.set(forget_today.clone());
-    // R3: what the tray says about live context, read from the settings that
-    // just loaded — off on a fresh profile, paused under `pause_captures`.
-    let current_live = LiveContext::from_settings(&current).mark();
+    // R3: what the tray says about live context, read from the one buffer the
+    // app holds after the settings that just loaded were folded into it — off
+    // on a fresh profile, paused under `pause_captures`, and the window it is
+    // holding once the pump has filled it.
+    crate::live_context::sync_settings(&current);
+    let current_live = crate::live_context::shared_mark();
     // The tray is where "is it watching me?" is answered. A record line, not a
     // control — the switch is the person's, in settings — installed with the
     // state the settings describe and rewritten in place as it changes.
