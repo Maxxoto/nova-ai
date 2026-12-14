@@ -67,9 +67,10 @@ the memory store gains meeting notes and sessions as first-class sources.
   · evidence: docs/evidence/2026-12-15/live-companion/R1.md
   - Serves: "the last few minutes" has no path.
   - Gate: `cd shell/src-tauri && cargo test --lib ring_buffer_drops_the_oldest_frame` → `1 passed`
-- [ ] R2 — When the user asks without capturing anything, the answer shall be
+- [x] R2 — When the user asks without capturing anything, the answer shall be
   grounded in that buffer and say which window and how many seconds of it the
   answer used.
+  · evidence: docs/evidence/2026-12-15/live-companion/R2.md
   - Serves: a question the user should not have to set up.
   - Gate: `uv run pytest -q tests/unit/test_live_context.py -k answers_from_the_buffer_with_its_source` → `1 passed`
 - [ ] R3 — While live context is on, the tray shall show it, `pause_captures`
@@ -125,3 +126,4 @@ lands.
   be aimed.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
 - 2026-12-15 — R1 landed on a branch re-cut from stage: `live_context.rs` holds the bounded ring buffer (`LiveContext`, `LiveWindow`, `LiveFrame`, `LiveEntry`) with `LiveContextSettings` off by default and clamped to 5–600 s, proven by `ring_buffer_drops_the_oldest_frame` and the repository gate.
+- 2026-12-15 — R2 landed: `session.ask` carries `live_context` frames (base64 PNGs with per-frame window and timestamp), the sidecar attaches the newest five within the 1568 px vision budget, marks them untrusted in the prompt, and prefixes the answer with `Live context: <window>, last <n> s.`, proven by `answers_from_the_buffer_with_its_source` and the repository gate.
