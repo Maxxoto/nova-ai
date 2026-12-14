@@ -407,6 +407,12 @@ pub struct WatchedAsk {
 
 static WATCH_SLOT: Mutex<Option<WatchedAsk>> = Mutex::new(None);
 
+/// Serializes every test that touches the process-global capture or watch
+/// slots, so a watcher test and an ask test cannot start from each other's
+/// half-finished state.
+#[cfg(test)]
+pub(crate) static WATCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 fn watch_slot() -> std::sync::MutexGuard<'static, Option<WatchedAsk>> {
     // A poisoned lock still owns a usable slot; recover instead of panicking.
     WATCH_SLOT.lock().unwrap_or_else(|e| e.into_inner())
@@ -749,7 +755,7 @@ mod tests {
 
     /// The statics are process-global; serialize the tests that touch the
     /// capture slot or the ask phase.
-    static LOCK: Mutex<()> = Mutex::new(());
+    use super::WATCH_TEST_LOCK as LOCK;
 
     fn record(scope: &str, w_px: i64, h_px: i64) -> CaptureRecord {
         CaptureRecord {

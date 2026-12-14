@@ -9,6 +9,7 @@
 //! the capture, and every tick it refused is counted with its reason.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -626,6 +627,112 @@ impl Watcher {
     }
 }
 
+/// The one active watch, if any. The PRD watches one window at a time, so a
+/// second start is refused rather than replacing a watch whose frames a
+/// question may still be reading.
+static ACTIVE_WATCH: Mutex<Option<Watcher>> = Mutex::new(None);
+
+fn active_watch_slot() -> std::sync::MutexGuard<'static, Option<Watcher>> {
+    // A poisoned lock still owns a usable slot; recover instead of panicking.
+    ACTIVE_WATCH.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a stop took away: the window it was watching, how many buffered
+/// frames were dropped, and the stats the watch kept until it stopped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoppedWatch {
+    pub target: WatchTarget,
+    pub dropped_frames: usize,
+    pub stats: WatchStats,
+}
+
+/// Starts watching one nominated window with the person's settings. Refuses a
+/// second watch while one is active: watching is one window at a time, and a
+/// silent replacement would lose the buffer under the running question.
+pub fn start_watch(target: WatchTarget, settings: &WatchSettings) -> Result<(), String> {
+    let mut slot = active_watch_slot();
+    if slot.is_some() {
+        return Err("a window is already being watched".to_string());
+    }
+    *slot = Some(Watcher::from_settings(target, settings));
+    Ok(())
+}
+
+/// Whether a window is being watched right now — the state the tray mark and
+/// the stop control read before they show anything.
+pub fn is_watching() -> bool {
+    active_watch_slot().is_some()
+}
+
+/// The window being watched, for the tray mark and the stop control.
+pub fn watching_target() -> Option<WatchTarget> {
+    active_watch_slot()
+        .as_ref()
+        .map(|watcher| watcher.target().clone())
+}
+
+/// Drives one tick of the active watch, if there is one. A captured frame is
+/// published to the ask slot so the hotkey question reads the newest buffer;
+/// a stopped watch returns `None` and stops ticking.
+pub fn step_active<F>(now_ms: u64, capture: F) -> Option<Step>
+where
+    F: FnOnce(&WatchTarget) -> Result<WatchedFrame, CaptureError>,
+{
+    let mut slot = active_watch_slot();
+    let watcher = slot.as_mut()?;
+    let step = watcher.step(now_ms, capture);
+    if matches!(step, Step::Captured(_)) {
+        crate::ask::set_watch(watcher.target().clone(), watcher.buffer().snapshot());
+    }
+    Some(step)
+}
+
+/// Stops the active watch (R6): releases the watch from the slot, drops every
+/// buffered frame, and clears the ask slot so nothing can answer from a watch
+/// that is over. No capture record is written anywhere on this path — a
+/// buffered frame is memory until the person explicitly saves one.
+pub fn stop_watch() -> Option<StoppedWatch> {
+    let mut watcher = { active_watch_slot().take()? };
+    let dropped_frames = watcher.buffer().len();
+    watcher.drop_frames();
+    crate::ask::clear_watch();
+    Some(StoppedWatch {
+        target: watcher.target().clone(),
+        dropped_frames,
+        stats: watcher.stats(),
+    })
+}
+
+/// Starts a watch and puts its mark and stop control on the tray. The single
+/// entry point a shell caller uses, so the visible state cannot be skipped.
+pub fn start_watching(
+    app: &tauri::AppHandle,
+    target: WatchTarget,
+    settings: &WatchSettings,
+) -> Result<(), String> {
+    start_watch(target, settings)?;
+    crate::tray::refresh_watch_lines(app);
+    Ok(())
+}
+
+/// Stops the watch from the tray or a caller, then refreshes the tray lines so
+/// the mark and stop control go away with the buffer.
+pub fn stop_watching(app: &tauri::AppHandle) -> Option<StoppedWatch> {
+    let stopped = stop_watch();
+    crate::tray::refresh_watch_lines(app);
+    stopped
+}
+
+/// The tray's watch mark and stop-control state: while a window is watched the
+/// mark names it and the stop control is live; with nothing watched the line
+/// says so plainly and the stop control is disabled.
+pub fn watch_tray_lines(target: Option<&WatchTarget>) -> (String, bool) {
+    match target {
+        Some(target) => (format!("Watching — {}", target.label()), true),
+        None => ("Not Watching".to_string(), false),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -824,5 +931,72 @@ mod tests {
             opened.borrow().last().map(String::as_str),
             Some("http://guides.example/start")
         );
+    }
+
+    #[test]
+    fn stopping_the_watch_drops_the_buffer() {
+        use crate::capture_store::{local_day, local_utc_offset_secs, now_ms, CaptureStore};
+
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = stop_watch();
+        let target = nominated();
+        let settings = WatchSettings::default();
+        start_watch(target.clone(), &settings).expect("a watch starts on the nominated window");
+        assert!(is_watching());
+        assert_eq!(watching_target().as_ref(), Some(&target));
+
+        let (mark, stop_enabled) = watch_tray_lines(watching_target().as_ref());
+        assert!(stop_enabled, "the stop control is live while watching");
+        assert!(
+            mark.contains("League of Legends") && mark.contains("Game"),
+            "the tray mark names the watched window: {mark}"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("store");
+        let day = local_day(now_ms(), local_utc_offset_secs());
+        assert_eq!(store.count_local_day(&day).expect("count"), 0);
+
+        for tick in 0..=5u64 {
+            match step_active(tick * 2_000, |_| Ok(frame(1920, 1080))) {
+                Some(Step::Captured(_)) => {}
+                other => panic!("expected a captured frame, got {other:?}"),
+            }
+        }
+        let held = crate::ask::current_watch().expect("the watch publishes its frames");
+        assert_eq!(
+            held.frames.len(),
+            WATCH_BUFFER_FRAMES,
+            "the buffer filled and wrapped in memory"
+        );
+        assert_eq!(
+            store.count_local_day(&day).expect("count"),
+            0,
+            "buffering frames writes no capture row to the store"
+        );
+        assert!(
+            std::fs::read_dir(dir.path().join("captures"))
+                .expect("captures dir")
+                .next()
+                .is_none(),
+            "no frame reached the capture store before the user saved one"
+        );
+
+        let stopped = stop_watch().expect("the active watch stops");
+        assert_eq!(stopped.target, target);
+        assert_eq!(stopped.dropped_frames, WATCH_BUFFER_FRAMES);
+        assert!(!is_watching(), "stopping releases the watch");
+        assert!(watching_target().is_none());
+        assert!(
+            crate::ask::current_watch().is_none(),
+            "stopping drops the buffer the next ask would have read"
+        );
+        let (mark, stop_enabled) = watch_tray_lines(None);
+        assert_eq!(mark, "Not Watching");
+        assert!(!stop_enabled, "the stop control is gone once nothing is watched");
+        assert_eq!(store.count_local_day(&day).expect("count"), 0);
+        assert!(stop_watch().is_none(), "a second stop does nothing");
     }
 }
