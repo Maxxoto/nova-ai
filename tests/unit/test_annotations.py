@@ -188,3 +188,30 @@ def test_drops_an_op_outside_the_screen() -> None:
     result = _scripted_ask([{"content": BAD_ANSWER, "tool_calls": []}])
     assert [op["shape"] for op in result["draw_ops"]] == ["arrow"]
     assert result["draw_ops_dropped"] == 3
+
+
+def test_an_omitted_style_is_left_off_the_wire() -> None:
+    """No choice is absent, while an explicit default is the model's choice."""
+    omitted = parse_draw_ops(
+        '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]}]\n```'
+    )
+    payload = omitted.ops[0].to_payload()
+    assert "color" not in payload
+    assert "width" not in payload
+    assert "ttl_ms" not in payload
+
+    explicit = parse_draw_ops(
+        '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2], '
+        '"color": "red", "width": "medium", "ttl_ms": 6000}]\n```'
+    )
+    chosen = explicit.ops[0].to_payload()
+    assert chosen["color"] == "red"
+    assert chosen["width"] == "medium"
+    assert chosen["ttl_ms"] == 6000
+
+
+def test_strips_each_draw_block_by_its_own_span() -> None:
+    block = '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]}]\n```'
+    drawn = parse_draw_ops(f"first\n\n{block}\n\nbetween\n\n{block}\n\nlast")
+    assert drawn.text == "first\n\nbetween\n\nlast"
+    assert len(drawn.ops) == 2

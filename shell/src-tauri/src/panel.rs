@@ -257,6 +257,17 @@ pub(crate) fn ignores_mouse_events(label: &str) -> bool {
     label == crate::annotations::ANNOTATION_LAYER_LABEL
 }
 
+/// Whether the window belongs on the display the capture came from rather than
+/// the display under the cursor.
+fn prefers_capture_display(label: &str) -> bool {
+    label == "panel" || label == crate::annotations::ANNOTATION_LAYER_LABEL
+}
+
+/// Whether the window is a sheet covering the whole chosen display.
+fn covers_display(label: &str) -> bool {
+    label == crate::annotations::ANNOTATION_LAYER_LABEL
+}
+
 /// One-time macOS window tuning: non-activating, visible on every space
 /// incl. fullscreen, excluded from the window cycle.
 pub fn apply_macos_panel_style(app: &AppHandle) {
@@ -367,10 +378,10 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
                 return;
             }
         }
-        // Placement: the panel prefers the display the capture came from; the
-        // overlay follows the cursor. Both fall back to the cursor's display,
-        // then the primary.
-        let prefer_capture = label == "panel";
+        // Placement: the panel and the annotation layer prefer the display the
+        // capture came from; the overlay follows the cursor. All fall back to
+        // the cursor's display, then the primary.
+        let prefer_capture = prefers_capture_display(label);
         let capture = crate::ask::current_capture();
         let capture_display = capture
             .as_ref()
@@ -396,47 +407,78 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
             })
             .or_else(|| screens.iter().next());
         if let Some(screen) = chosen {
-            let win_frame: objc2_foundation::NSRect = objc2::msg_send![&*ns_win, frame];
-            let visible = screen.visibleFrame();
-            let vis: Rect = (
-                visible.origin.x,
-                visible.origin.y,
-                visible.size.width,
-                visible.size.height,
-            );
-            // The panel places itself per settings + capture rect; the
-            // overlay must keep landing exactly on its monitor, which the
-            // centred fallback does for a monitor-sized window.
-            let (capture_rect, placement, anchor, custom) = if label == "panel" {
-                let number = screen_number(&screen);
-                let ns_frame = screen.frame();
-                let capture_rect = capture_rect_ns(
-                    capture.as_ref(),
-                    number,
-                    (ns_frame.origin.x, ns_frame.origin.y, ns_frame.size.width, ns_frame.size.height),
-                );
-                let (placement, anchor, custom) = placement_prefs(&win.app_handle());
-                (capture_rect, placement, anchor, custom)
-            } else if label == crate::meeting_notice::INDICATOR_LABEL {
-                // The pill is a state, not an answer: it belongs at the top of
-                // the screen, where a person glances for it, instead of over
-                // the middle of the work it is reporting on.
-                (None, "fixed".to_string(), "tc".to_string(), None)
+            if covers_display(label) {
+                // The annotation layer is a full-display transparent sheet: it
+                // takes the chosen display's whole frame, not the visible area
+                // (menu bar included) and not a centred panel rect. This is the
+                // re-show path too, so a later capture on another display moves
+                // the existing window instead of leaving it where it was built.
+                let frame = screen.frame();
+                let result = objc2::exception::catch(std::panic::AssertUnwindSafe(|| {
+                    let (): () = objc2::msg_send![
+                        &*ns_win,
+                        setContentSize: objc2_foundation::NSSize::new(
+                            frame.size.width,
+                            frame.size.height
+                        )
+                    ];
+                    let (): () = objc2::msg_send![
+                        &*ns_win,
+                        setFrameOrigin: objc2_foundation::NSPoint::new(
+                            frame.origin.x,
+                            frame.origin.y
+                        )
+                    ];
+                }));
+                if let Err(e) = result {
+                    eprintln!("ruoxi: {label} frame caught ObjC exception: {e:?}");
+                    // Fall through to the level/collection styling below: an
+                    // unframed sheet still needs to sit above fullscreen and
+                    // ignore mouse events instead of being left unstyled.
+                }
             } else {
-                (None, String::new(), String::new(), None)
-            };
-            let (x, y) = place_panel(
-                vis,
-                (win_frame.size.width, win_frame.size.height),
-                capture_rect,
-                &placement,
-                &anchor,
-                custom,
-            );
-            let (): () = objc2::msg_send![
-                &*ns_win,
-                setFrameOrigin: objc2_foundation::NSPoint::new(x, y)
-            ];
+                let win_frame: objc2_foundation::NSRect = objc2::msg_send![&*ns_win, frame];
+                let visible = screen.visibleFrame();
+                let vis: Rect = (
+                    visible.origin.x,
+                    visible.origin.y,
+                    visible.size.width,
+                    visible.size.height,
+                );
+                // The panel places itself per settings + capture rect; the
+                // overlay must keep landing exactly on its monitor, which the
+                // centred fallback does for a monitor-sized window.
+                let (capture_rect, placement, anchor, custom) = if label == "panel" {
+                    let number = screen_number(&screen);
+                    let ns_frame = screen.frame();
+                    let capture_rect = capture_rect_ns(
+                        capture.as_ref(),
+                        number,
+                        (ns_frame.origin.x, ns_frame.origin.y, ns_frame.size.width, ns_frame.size.height),
+                    );
+                    let (placement, anchor, custom) = placement_prefs(&win.app_handle());
+                    (capture_rect, placement, anchor, custom)
+                } else if label == crate::meeting_notice::INDICATOR_LABEL {
+                    // The pill is a state, not an answer: it belongs at the top of
+                    // the screen, where a person glances for it, instead of over
+                    // the middle of the work it is reporting on.
+                    (None, "fixed".to_string(), "tc".to_string(), None)
+                } else {
+                    (None, String::new(), String::new(), None)
+                };
+                let (x, y) = place_panel(
+                    vis,
+                    (win_frame.size.width, win_frame.size.height),
+                    capture_rect,
+                    &placement,
+                    &anchor,
+                    custom,
+                );
+                let (): () = objc2::msg_send![
+                    &*ns_win,
+                    setFrameOrigin: objc2_foundation::NSPoint::new(x, y)
+                ];
+            }
         }
 
         let ns_ref = &*ns_win;
@@ -996,6 +1038,17 @@ mod tests {
     const VIS: Rect = (0.0, 0.0, 1920.0, 1080.0);
     const WIN: (f64, f64) = (PANEL_W, PANEL_H);
     const CENTRED: (f64, f64) = (748.0, 300.0);
+
+    #[test]
+    fn annotation_layer_uses_the_capture_display_and_covers_it() {
+        assert!(prefers_capture_display("panel"));
+        assert!(prefers_capture_display(
+            crate::annotations::ANNOTATION_LAYER_LABEL
+        ));
+        assert!(!prefers_capture_display("overlay"));
+        assert!(covers_display(crate::annotations::ANNOTATION_LAYER_LABEL));
+        assert!(!covers_display("panel"));
+    }
 
     #[test]
     fn fixed_anchor_grid_covers_all_nine_cells() {

@@ -43,6 +43,7 @@ pub mod tts_backend;
 pub mod tts_flash;
 pub mod tts_voice;
 pub mod voice;
+pub mod watcher;
 
 #[cfg(target_os = "macos")]
 pub mod ptt;
@@ -88,6 +89,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
+            watcher::open_guide_link,
             settings::set_settings,
             settings::set_vault_path,
             settings::show_settings,

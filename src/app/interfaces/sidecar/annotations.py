@@ -133,8 +133,13 @@ class DrawOp(BaseModel):
         return self
 
     def to_payload(self) -> dict[str, object]:
-        """The JSON the shell receives: this shape's fields, and nothing else."""
-        return self.model_dump(mode="json", exclude_none=True)
+        """The JSON the shell receives: this shape's fields, and nothing else.
+
+        Fields the model omitted are left off the wire rather than filled with
+        the defaults, so the shell can tell an explicit ``red`` from no colour
+        and apply the user's configured style only to the latter.
+        """
+        return self.model_dump(mode="json", exclude_none=True, exclude_unset=True)
 
 
 @dataclass(frozen=True)
@@ -157,9 +162,11 @@ def parse_draw_ops(answer: str) -> ParsedDraw:
     """
     ops: list[DrawOp] = []
     dropped = 0
-    prose = answer
-    for match in list(_FENCE.finditer(answer)):
-        prose = prose.replace(match.group(0), "")
+    prose_parts: list[str] = []
+    cursor = 0
+    for match in _FENCE.finditer(answer):
+        prose_parts.append(answer[cursor : match.start()])
+        cursor = match.end()
         try:
             body = json.loads(match.group(1))
         except (json.JSONDecodeError, TypeError):
@@ -176,6 +183,8 @@ def parse_draw_ops(answer: str) -> ParsedDraw:
                 ops.append(DrawOp.model_validate(item))
             except ValidationError:
                 dropped += 1
+    prose_parts.append(answer[cursor:])
+    prose = "".join(prose_parts)
     # A truncated answer can end mid-block. The complete blocks are gone; a
     # remaining opening fence is a partial draw block, not prose, so strip it
     # and count it like any other refused block instead of printing raw JSON.

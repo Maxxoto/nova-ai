@@ -32,6 +32,11 @@ pub const TRIM_ITEM_ID: &str = "last_trim";
 pub const FORGET_ITEM_ID: &str = "forget_today";
 /// The meeting control's id: the one line that starts and stops a call.
 pub const MEETING_ITEM_ID: &str = "meeting_toggle";
+/// The coach watch mark and its stop control (R6 of `coach-the-game`): the
+/// mark names the watched window, and the stop control is live only while a
+/// watch is running.
+pub const WATCH_MARK_ITEM_ID: &str = "coach_watch_mark";
+pub const WATCH_STOP_ITEM_ID: &str = "coach_watch_stop";
 
 /// The installed last-trim item, kept so [`note_trim`] can rewrite its words
 /// without rebuilding the menu. The item's own text is the record — there is no
@@ -44,6 +49,10 @@ static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceL
 /// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
 /// call records. Rewritten in place by [`refresh_meeting_line`].
 static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+/// The watch mark's line, rewritten in place as a watch starts and stops.
+static WATCH_MARK_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+/// The watch stop control, enabled only while a window is watched.
+static WATCH_STOP_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 
 /// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
 /// Kept free of Tauri so the words are testable on their own.
@@ -322,6 +331,29 @@ pub fn refresh_meeting_line(app: &tauri::AppHandle) {
     });
 }
 
+/// Rewrites the tray's watch mark and stop control from the watcher's own
+/// state: while a watch runs the mark names its window and the stop control is
+/// live; stopped, the mark says so and the control is disabled. Called by the
+/// watch lifecycle and by the tray's stop click, so the visible state never
+/// disagrees with whether a stream is actually running.
+pub fn refresh_watch_lines(app: &tauri::AppHandle) {
+    let target = crate::watcher::watching_target();
+    let (mark, stop_enabled) = crate::watcher::watch_tray_lines(target.as_ref());
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        if let Some(item) = WATCH_MARK_ITEM.get() {
+            if let Err(e) = item.set_text(mark) {
+                eprintln!("ruoxi: watch mark text failed: {e}");
+            }
+        }
+        if let Some(item) = WATCH_STOP_ITEM.get() {
+            if let Err(e) = item.set_enabled(stop_enabled) {
+                eprintln!("ruoxi: watch stop state failed: {e}");
+            }
+        }
+    });
+}
+
 /// Writes the meeting line for a match the user's own switches are holding back
 /// (R4): the line names the meeting and which of the two stopped it, and the
 /// tooltip says the same, so a prompt that never appeared is still stated
@@ -397,6 +429,23 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    // R6: a watch is visible while it runs and can be stopped from here.
+    let watch_mark = MenuItem::with_id(
+        app,
+        WATCH_MARK_ITEM_ID,
+        "Not Watching",
+        false,
+        None::<&str>,
+    )?;
+    let _ = WATCH_MARK_ITEM.set(watch_mark.clone());
+    let watch_stop = MenuItem::with_id(
+        app,
+        WATCH_STOP_ITEM_ID,
+        "Stop Watching",
+        false,
+        None::<&str>,
+    )?;
+    let _ = WATCH_STOP_ITEM.set(watch_stop.clone());
     // RFC-0003:133's notice: a disabled line installed with the empty report,
     // rewritten in place by `note_trim`. Disabled because it is a record, not a
     // control — there is nothing for a click on it to do.
@@ -438,6 +487,8 @@ pub fn install(
             &capture_region,
             &capture_window,
             &capture_fullscreen,
+            &watch_mark,
+            &watch_stop,
             &last_trim,
             &meeting,
             &forget_today,
@@ -469,6 +520,9 @@ pub fn install(
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),
+            WATCH_STOP_ITEM_ID => {
+                let _ = crate::watcher::stop_watching(app);
+            }
             MEETING_ITEM_ID => {
                 if crate::meeting_recorder::is_recording() {
                     if let Err(e) = crate::meeting_capture::meeting_stop(app.clone(), None) {
