@@ -313,6 +313,7 @@ export default function App() {
   const [liveCaptureSkipped, setLiveCaptureSkipped] = useState<string | null>(null);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
+  const [livePaused, setLivePaused] = useState(false);
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
   /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
@@ -399,6 +400,10 @@ export default function App() {
   const rawResting = params.get("resting");
   const panelViewResting: RestingPhase | null = isRestingPhase(rawResting) ? rawResting : null;
   const panelViewNet: NetState = isNetState(rawNet) ? rawNet : "local_only";
+  /* Dev QA (`?pause=1`): the browser harness has no tray switch, so the paused
+     state — the header chip and a skipped-capture context line — is seeded in
+     the same way the other window-only states are. */
+  const panelViewPaused = params.get("pause") === "1";
   const panelViewCapture: CaptureInfo = (() => {
     const rawScope = params.get("scope");
     const scope = rawScope !== null ? readScope(rawScope) : DEMO_CAPTURE.scope;
@@ -611,16 +616,21 @@ export default function App() {
       const pendingSettings = invokeTauriAsync("get_settings");
       pendingSettings?.then(
         (raw) => {
-          const record = raw && typeof raw === "object" ? (raw as { offline?: unknown; ptt_hotkey?: unknown }) : {};
+          const record =
+            raw && typeof raw === "object"
+              ? (raw as { offline?: unknown; ptt_hotkey?: unknown; pause_captures?: unknown })
+              : {};
           setLiveNet(netFromOffline(Boolean(record.offline)));
           setHotkeyLabel(formatHotkey(record.ptt_hotkey));
+          setLivePaused(Boolean(record.pause_captures));
         },
         () => undefined,
       );
       track(
-        await listenTauri<{ offline?: boolean }>("settings:changed", (s) =>
-          setLiveNet(netFromOffline(Boolean(s?.offline))),
-        ),
+        await listenTauri<{ offline?: boolean; pause_captures?: boolean }>("settings:changed", (s) => {
+          setLiveNet(netFromOffline(Boolean(s?.offline)));
+          setLivePaused(Boolean(s?.pause_captures));
+        }),
       );
       track(
         await listenTauri<{ mode?: string }>("panel:mode", (p) => {
@@ -767,6 +777,7 @@ export default function App() {
       return (
         <MiniMark
           state={isTauri ? liveState : panelViewState}
+          paused={isTauri ? livePaused : panelViewPaused}
           onOpen={() => setPanelMode("panel")}
           reducedMotion={reducedMotion}
         />
@@ -791,7 +802,8 @@ export default function App() {
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
-          captureSkipped={isTauri ? liveCaptureSkipped : undefined}
+          captureSkipped={isTauri ? liveCaptureSkipped : panelViewPaused ? "captures are paused" : undefined}
+          paused={isTauri ? livePaused : panelViewPaused}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}

@@ -18,15 +18,26 @@ const LABELS: Record<PanelState, string> = {
   degraded: "Resting",
 };
 
+function PauseGlyph() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className="h-[9px] w-[9px]">
+      <rect x="7" y="5" width="3.5" height="14" rx="1" fill="currentColor" />
+      <rect x="13.5" y="5" width="3.5" height="14" rx="1" fill="currentColor" />
+    </svg>
+  );
+}
+
 export default function PanelHeader({
   state,
   net,
   inflight,
+  paused = false,
   onCollapse,
 }: {
   state: PanelState;
   net: NetState;
   inflight?: boolean;
+  paused?: boolean;
   onCollapse?: () => void;
 }) {
   return (
@@ -42,6 +53,16 @@ export default function PanelHeader({
   >
       <Orb state={state} size={22} />
       <span className="min-w-0 truncate font-ui text-[13px] font-semibold text-foreground">{LABELS[state]}</span>
+      {paused ? (
+        <span
+          role="status"
+          data-captures-paused="true"
+          className="panel-paused-chip inline-flex flex-none items-center gap-1 rounded-pill border border-border bg-card px-1.5 py-0.5 font-ui text-[10px] font-medium leading-[1.3] text-muted-foreground"
+        >
+          <PauseGlyph />
+          <span>captures paused</span>
+        </span>
+      ) : null}
       <span className="min-w-2 flex-1" />
       <CloudIndicator net={net} inflight={inflight} />
       {onCollapse ? (

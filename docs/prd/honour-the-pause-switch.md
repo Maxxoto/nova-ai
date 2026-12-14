@@ -220,12 +220,12 @@ producers, the worker seam, the note's window rules, and the one spelling of the
   reason, which the tray already shows on its line.
   - Serves: a recording that starts while the app says captures are paused.
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_capture::tests::a_paused_meeting_is_refused_before_the_microphone` → `1 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R5.md
-- [ ] R6 — While the switch is on, the panel shall carry a persistent `captures paused` chip in
+- [x] R6 — While the switch is on, the panel shall carry a persistent `captures paused` chip in
   its header and the same words in the mini mark's own state line, shall show it from the
   saved settings at first paint, and shall show or clear it from the `settings:changed` event
   the window already reads, so a flip applies without a restart.
   - Serves: a paused state that is obvious nowhere but the tray glyph.
-  - Gate: `cd shell/ui && pnpm exec playwright test e2e/paused.spec.ts` → `2 passed`
+  - Gate: `cd shell/ui && pnpm exec playwright test e2e/paused.spec.ts` → `2 passed` · evidence: docs/evidence/2026-12-15/honour-the-pause-switch/R6.md
 - [ ] R7 — The PRD shall show the paused state as it ships: the panel's chip and the skipped
   context line of an ask that was sent without a capture, beside the refusal note.
   - Serves: a review of a visible change nobody can see.
@@ -312,3 +312,8 @@ tray and no child process to refuse.
   `meeting_gate` and returns `captures are paused` before `MeetingRecorder::start` or the
   microphone/system-audio opener is reached, so every route into a meeting (the tray item and
   the meeting prompt's Record answer) is refused in the same words the tray line shows.
+- 2026-12-15 — R6 landed: the panel reads `pause_captures` from `get_settings` and its
+  `settings:changed` listener, painting a persistent `captures paused` chip in the header and
+  the same words in the mini mark's state line and tooltip; `?pause=1` seeds the paused state
+  and skipped-context line for the screenshot harness. `e2e/paused.spec.ts` pins both the
+  first-paint read and the no-restart flip.

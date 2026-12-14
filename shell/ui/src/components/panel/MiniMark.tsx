@@ -23,15 +23,19 @@ const WORD: Record<PanelState, string> = {
 
 export default function MiniMark({
   state,
+  paused = false,
   onOpen,
   reducedMotion = false,
 }: {
   state: PanelState;
+  paused?: boolean;
   onOpen: () => void;
   reducedMotion?: boolean;
 }) {
   const canonical = canonicalStateOf(state);
-  const word = WORD[state];
+  /* The mini disc cannot hold a chip at 44 px, so the pause takes the state
+     line and the tooltip — the same words the panel header shows. */
+  const word = paused ? "captures paused" : WORD[state];
   const answered = canonical === "answered";
   const title = `Ruoxi · ${word}${answered ? " — open to read" : ""}`;
 
@@ -45,6 +49,8 @@ export default function MiniMark({
       tabIndex={0}
       data-state={canonical}
       data-phase={state}
+      data-state-line={word}
+      data-paused={paused ? "true" : "false"}
       data-icon="circle"
       data-tauri-drag-region
       onMouseDown={() => {
