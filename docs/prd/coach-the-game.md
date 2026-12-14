@@ -97,7 +97,7 @@ focused" serves both.
   · evidence: docs/evidence/2026-12-15/coach-the-game/R6.md
   - Serves: an invisible watcher is a spy.
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_the_watch_drops_the_buffer` → `1 passed`
-- [ ] R7 — The PRD shall show the HUD over a watched window.
+- [ ] R7 — The PRD shall show the HUD over a watched window. (blocked: no requirement owns painting the HUD, and no capture backdrop is permitted; owner decisions recorded in `~/.orca/automations/nova-ai-loop/NEEDS-INPUT.md` under 2026-12-10)
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/coach-the-game/ui-hud.png` → exit 0
 
@@ -155,3 +155,4 @@ R4 lands.
   writing a capture record (`shell/src-tauri/src/watcher.rs`,
   `shell/src-tauri/src/tray.rs`). Evidence:
   `docs/evidence/2026-12-15/coach-the-game/R6.md`.
+- 2026-12-15 — R7 marked blocked on the unanswered owner decisions from 2026-12-10: R4 shipped the answer-mode choice and R5 the guide-link opener, but nothing in `shell/ui/` paints the HUD (no `hud`/`HUD` in `shell/ui/src`, `shell/ui/scripts` or `shell/ui/index.html`), and the only desktop is the owner's live session. A run may not invent the painter requirement or commit the owner's desktop, so R7 waits; R1–R6 are done and gated. Ask in `NEEDS-INPUT.md`.
