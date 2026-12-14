@@ -114,7 +114,7 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-15/annotate-the-screen/R7.md
   - Serves: the audio and the drawing disagreeing.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_speak_in_draw_order` → `1 passed`
-- [ ] R8 — The PRD shall show an annotation over a real window.
+- [ ] R8 — The PRD shall show an annotation over a real window. (blocked: no requirement owns painting the six shapes; owner decision recorded in `~/.orca/automations/nova-ai-loop/NEEDS-INPUT.md` under 2026-12-10 and 2026-12-15)
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/annotate-the-screen/ui-annotation.png` → exit 0
 
@@ -165,3 +165,7 @@ app once R3 and R4 land.
   `annotations::speech_for` builds the speech plan — the explanation, then every label in
   the order its op is drawn, with an op the layer refuses left unsaid — which the existing
   read-aloud path speaks.
+- 2026-12-15 — R8 marked blocked on the owner's painter decision: R3–R7 landed the
+  geometry, window, style, lifetime and speech, but no requirement owns painting the six
+  shapes and a run may not invent one. The display is unlocked now (the earlier lock-screen
+  blocker is gone); the missing painter is the only blocker. Ask in `NEEDS-INPUT.md`.
