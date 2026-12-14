@@ -40,6 +40,13 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   live-context → ui-live-context.png — the panel answering from the live
+ *             buffer: its context row naming the window and the seconds used
+ *             (`Terminal — last 40 s`) in place of the capture chip, in the
+ *             dawn theme and in the night theme (`docs/prd/live-companion.md`,
+ *             R7). The browser has no live buffer, so the row comes from the
+ *             panel's dev-QA `?live_context=` query; the row and the panel are
+ *             the shipping `ContextRow` and `ResultPanel`.
  *   default-scope → ui-default-scope.png — the result panel's context row for
  *             both values of Settings' Default capture scope: the active
  *             window, then the whole screen
@@ -1037,6 +1044,27 @@ const GROUPS = {
     });
 
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** The result panel answering from live context (`docs/prd/live-companion.md`,
+   *  R7): the context row says which window and how many seconds the answer
+   *  used — `Terminal — last 40 s` — instead of the capture row and chip, in
+   *  the dawn theme above its night-theme twin. `?live_context=` is the panel's
+   *  dev-QA seeding; in the app the row comes from `panel:complete`'s
+   *  live_source and a browser has no live buffer. */
+  async "live-context"(browser, baseUrl) {
+    const panel = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", live_context: "Terminal — last 40 s" },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [dawn, night] = await Promise.all([panel("light"), panel("dark")]);
+
+    return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
   },
 
   /** The result panel's context row for both values of the Default capture

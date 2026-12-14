@@ -95,9 +95,10 @@ the memory store gains meeting notes and sessions as first-class sources.
   - Serves: an answer whose provenance is invisible.
   - Gate: `cd shell/src-tauri && cargo test --lib panel_context_row_names_live_context` → `1 passed`
   · evidence: docs/evidence/2026-12-15/live-companion/R6.md
-- [ ] R7 — The PRD shall show the panel answering from live context.
+- [x] R7 — The PRD shall show the panel answering from live context.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/live-companion/ui-live-context.png` → exit 0
+  · evidence: docs/evidence/2026-12-15/live-companion/R7.md
 
 ### Baseline gate
 
@@ -135,3 +136,4 @@ lands.
 - 2026-12-15 — R4 landed: `LiveContext::retune_power` feeds low-power and display-sleep state into the buffer; either stops admission with `LiveSkip::{LowPower, DisplayAsleep}` and the tray row says which, while waking resumes over the entries already held, proven by `live_context_stops_under_low_power`, `the_live_row_says_what_the_tray_is_holding` and the repository gate.
 - 2026-12-15 — R5 landed: a live-context answer is not a record until the user saves it. The sidecar hands back `live_source` (`window`, `seconds`, `refs` — one `live:<app>@<at_ms>` per frame it read) and never writes the frames anywhere; `log_episodic` leaves a screen-derived turn out of the episodic store; and the panel's Save button records those refs as the note's `source_refs`, so a saved answer says which frames it came from, proven by `nothing_is_remembered_unless_asked`, the supervisor tests and the repository gate.
 - 2026-12-15 — R6 landed: a live-context answer names its source in the panel's context row. `panel::live_context_row` formats `<window> — last <seconds> s`; the supervisor keeps `live_source.window` and `live_source.seconds` and sends the formatted `context_row` on `panel:complete`; the panel renders it in place of the capture row and capture chip, proven by `panel_context_row_names_live_context`, the UI type-check and the repository gate.
+- 2026-12-15 — R7 landed: the panel answering from live context is shown. The evidence image (`docs/evidence/2026-12-10/live-companion/ui-live-context.png`) is the shipping panel in the dawn and night themes, its context row reading `Terminal — last 40 s` in place of the capture chip, rendered by the real Vite build through the capture generator's new `live-context` group and the panel's `?live_context=` dev-QA seeding; proven by the image gate and the repository gate.

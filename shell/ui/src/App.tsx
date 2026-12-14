@@ -385,6 +385,12 @@ export default function App() {
       }
     : undefined;
   const panelViewMeetingNow = meetingNowParam ? parseDimension(meetingNowParam, Date.now()) : undefined;
+  /* Dev QA (`?live_context=Terminal — last 40 s`): the browser harness has no
+     live buffer or `panel:complete` event, so the context row R6 renders is
+     seeded here. */
+  const rawLiveContext = params.get("live_context");
+  const panelViewLiveContextRow =
+    rawLiveContext && rawLiveContext.trim() ? rawLiveContext : undefined;
   const vaultParam = params.get("vault");
   const rawStep = params.get("step");
   const onboardingStep: RitualStep = parseRitualStep(rawStep);
@@ -776,7 +782,7 @@ export default function App() {
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
           liveRefs={isTauri ? liveRefs : undefined}
-          liveContextRow={isTauri ? liveContextRow : undefined}
+          liveContextRow={isTauri ? liveContextRow : panelViewLiveContextRow}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
