@@ -84,6 +84,13 @@ aborted turn appends nothing to the session history.
 | Skip only the history write (R3 alone) | Stops the stale context but still pays for the two LLM calls and the tool step the user cancelled |
 | Let the loop finish and reconcile afterwards | "No new steps start" is the contract; a compensating pass cannot un-burn tokens or undo a tool effect |
 
+## Northstar
+
+- **Metric:** abort guarantees holding, out of 3 (no tool step after Esc, settle before the held LLM returns, no aborted turn in history)
+- **Command:** `uv run pytest -q tests/unit/test_sidecar.py -k "abort_stops_new_tool_steps or abort_settles_before_the_llm_returns or aborted_turn_leaves_no_history" --tb=no | grep -oE '[0-9]+ passed' | awk '{print $1}'` → one number on stdout, exit 0
+- **Target:** 3
+- **Last measured:** 3 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When `session.abort` arrives while a turn is running, no new tool step shall start
@@ -128,3 +135,4 @@ prints `GATE: PASS`.
   that streamed before Esc reached the task is not kept, and the next ask's episodic block
   carries only turns the user kept.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: all 3 abort guarantees hold, measured 3 against target 3.
