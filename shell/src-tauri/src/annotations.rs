@@ -59,17 +59,19 @@ pub const LABEL_ASCENT: f64 = 14.0;
 /// Breathing room kept between a label baseline and the display edge.
 pub const LABEL_PADDING: f64 = 4.0;
 
-/// The colour token the sidecar's parser fills in when the model does not
-/// choose one (`annotations.py` `DrawOp.color`). It is therefore also the
-/// token that means "no choice", which is what R5's configured colour replaces.
+/// The default colour token for a fresh profile. It is not a marker for "no
+/// choice": the parser omits an unset field from the wire, so the shell tells
+/// an explicit `red` from no colour at all.
 pub const DEFAULT_COLOR_TOKEN: &str = "red";
 
-/// The width token the parser fills in — `DrawOp.width` in `annotations.py`.
+/// The width token a fresh profile uses — `DEFAULT_WIDTH_TOKEN` in
+/// `annotations.py`; an unset width is omitted from the wire too.
 pub const DEFAULT_WIDTH_TOKEN: &str = "medium";
 
-/// The lifetime the parser fills in, and the same bounds it enforces: a copy
-/// of `annotations.py`'s `DEFAULT_TTL_MS` / `MIN_TTL_MS` / `MAX_TTL_MS`, so the
-/// shell's settings can never ask for a lifetime the sidecar refuses.
+/// The lifetime a fresh profile uses, and the same bounds the parser enforces:
+/// a copy of `annotations.py`'s `DEFAULT_TTL_MS` / `MIN_TTL_MS` /
+/// `MAX_TTL_MS`, so the shell's settings can never ask for a lifetime the
+/// sidecar refuses.
 pub const DEFAULT_TTL_MS: u64 = 6000;
 pub const MIN_TTL_MS: u64 = 500;
 pub const MAX_TTL_MS: u64 = 30_000;
@@ -233,34 +235,21 @@ impl AnnotationSettings {
     }
 
     /// The style one op is drawn in: the person's colour, width and lifetime
-    /// where the op carries the parser's default token, the model's own choice
-    /// where it named a token other than the default, and the default palette
-    /// entry for a token the palette cannot resolve.
+    /// when the model omitted the field, the model's own choice when it set one
+    /// (including an explicit `red`/`medium`/`6000`), and the configured entry
+    /// for a token the palette cannot resolve.
     pub fn resolve(&self, op: &DrawOp) -> ResolvedStyle {
-        let colour_token = if op.color == DEFAULT_COLOR_TOKEN {
-            &self.color
-        } else {
-            &op.color
-        };
+        let colour_token = op.color.as_deref().unwrap_or(&self.color);
         let color = palette_color(colour_token)
             .or_else(|| palette_color(&self.color))
             .unwrap_or(PALETTE[0].1);
 
-        let width_token = if op.width == DEFAULT_WIDTH_TOKEN {
-            &self.width
-        } else {
-            &op.width
-        };
+        let width_token = op.width.as_deref().unwrap_or(&self.width);
         let width_pt = stroke_width_pt(width_token)
             .or_else(|| stroke_width_pt(&self.width))
             .unwrap_or(STROKE_WIDTHS[1].1);
 
-        let ttl_ms = if op.ttl_ms == DEFAULT_TTL_MS {
-            self.ttl_ms
-        } else {
-            op.ttl_ms
-        }
-        .clamp(MIN_TTL_MS, MAX_TTL_MS);
+        let ttl_ms = op.ttl_ms.unwrap_or(self.ttl_ms).clamp(MIN_TTL_MS, MAX_TTL_MS);
 
         ResolvedStyle {
             color,
@@ -276,12 +265,14 @@ impl AnnotationSettings {
 #[derive(Debug, Clone, Deserialize, PartialEq)]
 pub struct DrawOp {
     pub shape: String,
-    #[serde(default = "default_color")]
-    pub color: String,
-    #[serde(default = "default_width")]
-    pub width: String,
-    #[serde(default = "default_ttl_ms")]
-    pub ttl_ms: u64,
+    /// Absent when the model made no choice; `None` lets R5's configured style
+    /// apply, while an explicit token (even the default one) is honoured.
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub width: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
     #[serde(default)]
     pub start: Option<NormalisedPoint>,
     #[serde(default)]
@@ -697,8 +688,9 @@ mod tests {
             screen_ns: (100.0, 100.0, 1440.0, 900.0),
         };
         // The capture is 100pt over, 100pt down, 200×300pt in CG top-left
-        // coordinates. Through the panel's flip its bottom edge is 400pt below
-        // the screen's CG top, so AppKit y is 500.
+        // coordinates. Its bottom edge is 300pt below the screen's CG top (the
+        // screen itself starts at CG y=100); through the panel's flip that
+        // edge lands at AppKit y 700.
         let capture_cg = (100.0, 100.0, 200.0, 300.0);
 
         let arrow = op(serde_json::json!({
@@ -917,11 +909,12 @@ mod tests {
             }
         );
 
-        // A token the model did choose is honoured as asked.
+        // A token the model did choose is honoured as asked — including an
+        // explicit default red, which the wire keeps distinct from omission.
         let chosen = DrawOp {
-            color: "blue".to_string(),
-            width: "thin".to_string(),
-            ttl_ms: 4_000,
+            color: Some("blue".to_string()),
+            width: Some("thin".to_string()),
+            ttl_ms: Some(4_000),
             ..default_op.clone()
         };
         assert_eq!(
@@ -943,13 +936,23 @@ mod tests {
             }
         );
 
+        let explicit_red = DrawOp {
+            color: Some("red".to_string()),
+            ..default_op.clone()
+        };
+        assert_eq!(
+            style.resolve(&explicit_red).color,
+            palette_color("red").unwrap(),
+            "an explicit red is the model's choice, not an omitted colour"
+        );
+
         // A stale sidecar's unknown token is the configured style, not a
         // drawing the layer cannot paint, and an out-of-bounds lifetime is
         // clamped to the bound the parser would have enforced.
         let stale = DrawOp {
-            color: "magenta".to_string(),
-            width: "fat".to_string(),
-            ttl_ms: 1,
+            color: Some("magenta".to_string()),
+            width: Some("fat".to_string()),
+            ttl_ms: Some(1),
             ..default_op
         };
         assert_eq!(
