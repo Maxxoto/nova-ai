@@ -92,6 +92,10 @@ plan.
   default; another surface opts in with `visual: true`. The image is embedded in
   `## Visual` from `docs/`, and a requirement's `Gate:` asserts the file, so the change is
   shown and not described. `prd-check` refuses a visual PRD that has neither.
+- Every PRD carries a `## Northstar`: one number that says the feature is usable, the
+  command that prints it, the target that makes it worth having, and when it was last
+  measured. A feature is finished when that number is measured and clears its target, not
+  when its boxes are ticked. `prd-check` refuses a proposal without it.
 - No version numbers. Use `### History` bullets.
 - One feature per document. If the solution needs "and also", split the file.
 

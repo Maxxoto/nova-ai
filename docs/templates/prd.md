@@ -32,6 +32,21 @@ relitigate a decision it cannot see.
 | --- | --- |
 | <alternative> | <reason> |
 
+## Northstar
+
+The one number that says this feature is usable and worth having. A feature without one is
+a set of ticked boxes, not a result: the loop defines this section for every built feature,
+measures it, and refines the feature until the number reaches its target.
+
+- **Metric:** <the number, and what it counts>
+- **Command:** `<a command that prints it on this Mac>` → one number on stdout, exit 0
+- **Target:** <the value that makes the feature worth having>
+- **Last measured:** <value> — <YYYY-MM-DD>
+
+The command is the proof: it runs on this Mac, uses what the feature already has, and prints
+one number. Raising the target is the owner's decision; a run never moves it to meet a
+measurement it failed to move.
+
 ## 3. Requirements
 
 Each requirement is one independently verifiable unit. The checkbox form is what the loop
