@@ -71,6 +71,13 @@ byte-identical, so trimming can never edit a fact it did not have to drop.
 | Tell the model "ignore incomplete lines" | An instruction the model may ignore, in exchange for the cap it cannot verify |
 | Trim in the Rust digest generator instead | The generator does not know the ask path's budget, and `memory.digest` is also read by surfaces with a different cap |
 
+## Northstar
+
+- **Metric:** Count of the feature's three prompt guarantees that hold: a capped digest ends on a whole fact line, dropped facts are named in a truncation marker, and a fitting digest is returned byte-identical
+- **Command:** `n=$(uv run pytest -q tests/unit/test_sidecar.py::test_digest_ends_at_a_line_boundary tests/unit/test_sidecar.py::test_digest_marks_what_it_dropped tests/unit/test_sidecar.py::test_digest_under_cap_unchanged --disable-warnings | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$n" -eq 3` → one number on stdout, exit 0 only at the target
+- **Target:** 3
+- **Last measured:** 3 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When the digest is longer than the cap, the injected block shall end on a complete
@@ -120,3 +127,4 @@ prints `GATE: PASS`.
   exactly 1600 characters as byte-identical, and fails against a trimmer that marks a digest
   it did not have to touch. No production code changed; the pin is the deliverable.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar job: defined the metric as the three prompt guarantees (`digest_ends_at_a_line_boundary`, `digest_marks_what_it_dropped`, `digest_under_cap_unchanged`), ran the command on this Mac and measured `3` against the target `3`.
