@@ -67,8 +67,9 @@ pub const PENDING_WINDOWS: usize = 8;
 /// two seconds, so a loaded machine can lose more than the tail of one window —
 /// and a model that hangs — not panics, hangs, which `catch_unwind` cannot catch
 /// — would otherwise hold the record forever (review, PR #136 finding 1, and
-/// PR #137 finding 4 for the wording). What is left is the audio, which is
-/// complete, and a log line saying how many windows are missing.
+/// PR #137 review 11:25 UTC, finding 4 for the bound). What is left is the
+/// audio, which is complete, and a log line counting the windows still being
+/// read, which is what it prints (review 11:52 UTC, finding 3).
 pub const STOP_WAIT: Duration = Duration::from_secs(2);
 
 /// The key that stops a meeting: RFC-0011's dismiss shortcut, read as "stop
@@ -1014,10 +1015,11 @@ mod tests {
 
     #[test]
     fn a_meeting_starts_microphone_only_until_a_tap_answers() {
-        // Review, PR #137 finding 1: the capture no longer calls `set_sources`
-        // for a meeting whose tap never opened — its first report is the one it
-        // already holds — so the recorder's own start value is what the panel
-        // says for the whole meeting. It has to be the honest one.
+        // Review, PR #137 review 11:25 UTC, finding 1: the capture no longer
+        // calls `set_sources` for a meeting whose tap never opened — its first
+        // report is the one it already holds — so the recorder's own start
+        // value is what the panel says for the whole meeting. It has to be the
+        // honest one.
         let dir = tempfile::tempdir().expect("tempdir");
         let recorder = MeetingRecorder::start(
             dir.path(),
@@ -1042,11 +1044,12 @@ mod tests {
 
     #[test]
     fn a_window_waiting_in_the_queue_counts_as_being_read() {
-        // Review, PR #137 finding 2: `finish_reading`'s bound rests on one
-        // invariant — a window is counted as being read *before* it is handed
-        // over and given back only after its line is. If that ever stops
-        // holding, the loop can see zero with windows still queued and join the
-        // reader with no bound, which is the hang this pull request removes.
+        // Review, PR #137 review 11:25 UTC, finding 2: `finish_reading`'s bound
+        // rests on one invariant — a window is counted as being read *before*
+        // it is handed over and given back only after its line is. If that ever
+        // stops holding, the loop can see zero with windows still queued and
+        // join the reader with no bound, which is the hang this pull request
+        // removes.
         let dir = tempfile::tempdir().expect("tempdir");
         let (release, held) = std::sync::mpsc::channel::<()>();
         let held = Mutex::new(held);

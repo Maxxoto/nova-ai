@@ -46,7 +46,8 @@ pub const CALL_SPEAKING_PEAK: f32 = 0.001;
 /// call being heard at all, or is the permission missing. A conversational
 /// pause is neither, and using the mixing bound here made every ordinary pause
 /// flip the panel to "Microphone only — allow Screen Recording" and back,
-/// logging and calling `set_sources` on each flap (review, PR #137 finding 3).
+/// logging and calling `set_sources` on each flap (review, PR #137 review
+/// 11:25 UTC, finding 3).
 pub const CALL_QUIET_SAMPLES: usize = 240_000;
 
 /// Collapse `channels` interleaved channels into mono by averaging them.
@@ -520,13 +521,15 @@ mod tests {
 
     #[test]
     fn an_ordinary_pause_is_not_the_state_writing_the_call_off() {
-        // Review, PR #137 finding 3: the state reused the mixer's two-second
-        // starvation bound, so a normal pause between sentences flipped the
-        // panel to "Microphone only — allow Screen Recording" and back, logging
-        // and calling `set_sources` on each flap.
+        // Review, PR #137 review 11:25 UTC, finding 3: the state reused the
+        // mixer's two-second starvation bound, so a normal pause between
+        // sentences flipped the panel to "Microphone only — allow Screen
+        // Recording" and back, logging and calling `set_sources` on each flap.
         let mut timeline = TimelineMixer::new(48_000, 48_000);
-        // 5 s of the room with the call silent: a pause, not a missing
-        // permission.
+        // 50 blocks of 4,800 at the test's 48 kHz resample to 80,000 on the
+        // 16 kHz timeline: five seconds, a third of `CALL_QUIET_SAMPLES`, not on
+        // the bound. The production threshold is that count at 16 kHz, fifteen
+        // seconds (review 11:52 UTC, finding 4).
         for _ in 0..50 {
             timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
             let _ = timeline.drain();

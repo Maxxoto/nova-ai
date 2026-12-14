@@ -63,7 +63,7 @@ impl MeetingAudio {
     /// A different question from [`Self::gave_up_on_system`], and a longer
     /// bound: that one is how long the mixer waits, this one is what a person
     /// reads on the panel. A conversational pause is not a missing permission
-    /// (review, PR #137 finding 3).
+    /// (review, PR #137 review 11:25 UTC, finding 3).
     pub fn call_has_gone_quiet(&self) -> bool {
         !self.silent_system && self.timeline.has_been_quiet_for(crate::mixer::CALL_QUIET_SAMPLES)
     }
@@ -237,8 +237,11 @@ mod tests {
 
     #[test]
     fn a_pause_between_sentences_is_not_the_state_writing_the_call_off() {
-        // Review, PR #137 finding 3: five seconds of the room alone is an
-        // ordinary pause, and the state must keep saying both sides through it.
+        // Review, PR #137 review 11:25 UTC, finding 3: five seconds of the room
+        // alone is an ordinary pause, and the state must keep saying both sides
+        // through it. 50 blocks of 4,800 at this test's 48 kHz resample to
+        // 80,000 on the 16 kHz timeline — five seconds, a third of
+        // `CALL_QUIET_SAMPLES`, not on the bound (review 11:52 UTC, finding 4).
         let mut audio = MeetingAudio::new(48_000, 48_000);
         for _ in 0..50 {
             let _ = audio.push_microphone(&tone(4_800, 1_000.0, 48_000));

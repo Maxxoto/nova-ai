@@ -269,10 +269,13 @@ fn open_inputs(
 /// again, and then it is both sides again — the state follows the audio rather
 /// than the moment the timeline gave up (review, PR #135 finding 1).
 fn sources_for(hears_system_audio: bool, written_off: bool) -> MeetingSources {
-    if hears_system_audio && !written_off {
-        MeetingSources::MicrophoneAndCallAudio
-    } else {
+    if written_off {
         MeetingSources::MicrophoneOnly
+    } else {
+        // The same decision `meeting_start` reports when the tap answers, so the
+        // forwarder's seed is what the shell already holds and the first block
+        // never has to correct it (review 11:52 UTC, finding 2).
+        MeetingSources::from_hears_system_audio(hears_system_audio)
     }
 }
 
@@ -295,10 +298,13 @@ fn forward(
     stream: cpal::Stream,
 ) {
     // What the shell was last told, so a transition is reported once and a
-    // steady state is not re-reported every block. The recorder already starts
-    // at `MicrophoneOnly`, and `open_inputs` logs a tap that would not open, so
-    // a meeting that never gets a tap has both its state and its line without
-    // this block telling it again (review, PR #137 finding 1).
+    // steady state is not re-reported every block. The seed is the state
+    // `meeting_start` already reported through `set_sources` once the tap
+    // answered — it reports `from_hears_system_audio` before the panel is shown
+    // — so a granted tap reads both sides from the first block instead of
+    // waiting for a quiet-then-speak transition (review 11:52 UTC, finding 1).
+    // A meeting that never gets a tap is `MicrophoneOnly` both here and there,
+    // and `open_inputs` logged the refusal.
     let tap_heard = timeline.hears_system_audio();
     let mut reported = sources_for(tap_heard, false);
     while !stopped.load(Ordering::SeqCst) {
@@ -622,6 +628,24 @@ mod tests {
             MeetingSources::MicrophoneOnly,
             "and it cannot become a call by being quiet"
         );
+    }
+
+    #[test]
+    fn the_first_block_agrees_with_what_the_start_told_the_shell() {
+        // Review 11:52 UTC, finding 2: `meeting_start` reports
+        // `from_hears_system_audio(tap_heard)` through `set_sources` before the
+        // panel is shown, and the forwarder seeds `reported` with
+        // `sources_for(tap_heard, false)`. If those two disagree the first block
+        // reports nothing and the panel keeps the recorder's start value —
+        // `MicrophoneOnly` — while the call is plainly audible. They are one
+        // decision, so they cannot disagree.
+        for tap_heard in [false, true] {
+            assert_eq!(
+                sources_for(tap_heard, false),
+                MeetingSources::from_hears_system_audio(tap_heard),
+                "the seed is the state the start already reported"
+            );
+        }
     }
 
     #[test]
