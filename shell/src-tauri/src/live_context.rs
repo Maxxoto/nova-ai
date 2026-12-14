@@ -428,7 +428,6 @@ impl LiveContext {
     }
 }
 
-
 /// The newest frames an ask carries. The sidecar caps its own read at the same
 /// number; sending the whole buffer over stdio would be a video.
 pub const ASK_FRAME_LIMIT: usize = 5;
@@ -471,14 +470,8 @@ pub fn pump_once(
         Ok(listed) => listed,
         Err(e) => return PumpOutcome::CaptureFailed(e.to_string()),
     };
-    let Some(idx) = crate::capture::frontmost_candidate(&listed, own_pid) else {
+    let Some(listed_window) = front_window(own_pid, &listed) else {
         return PumpOutcome::NoWindow;
-    };
-    let front = &listed[idx];
-    let listed_window = LiveWindow {
-        pid: front.pid,
-        app: front.app.clone(),
-        title: front.title.clone(),
     };
     if let Some(skip) = live.refusal(&listed_window) {
         return PumpOutcome::Skipped(skip);
@@ -487,8 +480,30 @@ pub fn pump_once(
         Ok(captured) => captured,
         Err(e) => return PumpOutcome::CaptureFailed(e.to_string()),
     };
-    // The captured window's own app and title are the truth if the frontmost
-    // changed between the listing and the grab.
+    let (window, frame) = frame_from_capture(captured, listed_window, at_ms);
+    match live.admit(&window, frame) {
+        Ok(_) => PumpOutcome::Held(live.mark()),
+        Err(skip) => PumpOutcome::Skipped(skip),
+    }
+}
+
+fn front_window(own_pid: u32, listed: &[WindowMeta]) -> Option<LiveWindow> {
+    let idx = crate::capture::frontmost_candidate(listed, own_pid)?;
+    let front = &listed[idx];
+    Some(LiveWindow {
+        pid: front.pid,
+        app: front.app.clone(),
+        title: front.title.clone(),
+    })
+}
+
+/// The captured window's own app and title are the truth if the frontmost
+/// changed between the listing and the grab.
+fn frame_from_capture(
+    captured: crate::capture::Captured,
+    listed_window: LiveWindow,
+    at_ms: u64,
+) -> (LiveWindow, LiveFrame) {
     let window = LiveWindow {
         pid: captured.target_pid.unwrap_or(listed_window.pid),
         app: captured.app.unwrap_or(listed_window.app),
@@ -500,20 +515,7 @@ pub fn pump_once(
         h_px: captured.h_px,
         at_ms,
     };
-    match live.admit(&window, frame) {
-        Ok(_) => PumpOutcome::Held(live.mark()),
-        Err(skip) => PumpOutcome::Skipped(skip),
-    }
-}
-
-fn pump_tick(live: &mut LiveContext, own_pid: u32, at_ms: u64) -> PumpOutcome {
-    pump_once(
-        live,
-        own_pid,
-        at_ms,
-        crate::capture::windows,
-        || crate::capture::capture_window(own_pid),
-    )
+    (window, frame)
 }
 
 static SHARED: OnceLock<Mutex<LiveContext>> = OnceLock::new();
@@ -532,22 +534,9 @@ pub fn sync_settings(settings: &Settings) {
     with_shared(|live| live.retune(settings));
 }
 
-/// Feeds the machine's power state into the one buffer the app holds (R4).
-pub fn sync_power(low_power: bool, display_asleep: bool) {
-    with_shared(|live| live.retune_power(low_power, display_asleep));
-}
-
 /// What the one buffer the app holds is doing right now (R3, R4).
 pub fn shared_mark() -> LiveMark {
     with_shared(|live| live.mark())
-}
-
-pub fn has_frames() -> bool {
-    with_shared(|live| !live.is_empty())
-}
-
-pub fn shared_entries() -> Vec<LiveEntry> {
-    with_shared(|live| live.entries().iter().cloned().collect())
 }
 
 pub fn admit_shared(window: &LiveWindow, frame: LiveFrame) -> Result<Vec<LiveEntry>, LiveSkip> {
@@ -576,35 +565,103 @@ pub fn ask_frames(entries: &[LiveEntry]) -> Vec<Value> {
         .collect()
 }
 
-/// Adds the held live frames to an ask payload that names no capture (R2).
-/// `enabled` is the person's switch, so a buffer paused or off never leaks
-/// into an ask. Returns whether it attached any.
-pub fn attach_to_ask(params: &mut Value, enabled: bool) -> bool {
-    if !enabled {
-        return false;
-    }
-    let capture_empty = params
+fn ask_names_no_capture(params: &Value) -> bool {
+    params
         .get("capture_ids")
         .and_then(Value::as_array)
         .map(|ids| ids.is_empty())
-        .unwrap_or(true);
-    if !capture_empty {
+        .unwrap_or(true)
+}
+
+/// The newest live frames an ask may carry right now, or `None` when the
+/// buffer is off, paused, low-power, display-asleep, or holds nothing. The
+/// state check and the copy of the newest `ASK_FRAME_LIMIT` frames happen under
+/// one lock, so a pump turn cannot change the answer halfway (PR #140 review
+/// findings 1, 5, 8).
+pub fn ask_snapshot(enabled: bool) -> Option<Vec<Value>> {
+    if !enabled {
+        return None;
+    }
+    with_shared(|live| {
+        if live.closed().is_some() || live.is_empty() {
+            return None;
+        }
+        let start = live.entries().len().saturating_sub(ASK_FRAME_LIMIT);
+        let entries: Vec<LiveEntry> = live.entries().iter().skip(start).cloned().collect();
+        Some(ask_frames(&entries))
+    })
+}
+
+/// Attaches a snapshot already taken by [`ask_snapshot`] to an ask payload
+/// that names no capture (R2).
+pub fn attach_frames(params: &mut Value, frames: Vec<Value>) -> bool {
+    if !ask_names_no_capture(params) {
         return false;
     }
-    let entries = shared_entries();
-    if entries.is_empty() {
-        return false;
-    }
-    params["live_context"] = Value::Array(ask_frames(&entries));
+    params["live_context"] = Value::Array(frames);
     true
+}
+
+/// Adds the held live frames to an ask payload that names no capture (R2).
+/// `enabled` is the person's switch, and [`ask_snapshot`] checks the buffer's
+/// own doors (off, paused, low power, display asleep) under the same lock, so
+/// a paused or off buffer never leaks into an ask. Returns whether it attached
+/// any.
+pub fn attach_to_ask(params: &mut Value, enabled: bool) -> bool {
+    if !ask_names_no_capture(params) {
+        return false;
+    }
+    match ask_snapshot(enabled) {
+        Some(frames) => {
+            params["live_context"] = Value::Array(frames);
+            true
+        }
+        None => false,
+    }
 }
 
 fn power_state() -> (bool, bool) {
     #[cfg(target_os = "macos")]
     let asleep = core_graphics::display::CGDisplay::main().is_asleep();
+    // macOS is the shipped target; elsewhere the display-asleep door stays
+    // open while off, pause and low power are still enforced.
     #[cfg(not(target_os = "macos"))]
     let asleep = false;
     (crate::stt_backend::low_power_mode(), asleep)
+}
+
+/// One pump turn against the shared buffer. The buffer lock is held only to
+/// fold settings/power in, to check the off-list, and to admit: window
+/// enumeration and the screen grab run outside it, so an ask or tray read
+/// never waits on a grab (PR #140 review finding 4).
+fn pump_shared_turn(
+    settings: &Settings,
+    low_power: bool,
+    display_asleep: bool,
+    own_pid: u32,
+    at_ms: u64,
+) -> LiveMark {
+    let open = with_shared(|live| {
+        live.retune(settings);
+        live.retune_power(low_power, display_asleep);
+        live.closed().is_none()
+    });
+    if open {
+        if let Ok(listed) = crate::capture::windows() {
+            if let Some(listed_window) = front_window(own_pid, &listed) {
+                let allowed = with_shared(|live| live.refusal(&listed_window).is_none());
+                if allowed {
+                    if let Ok(captured) = crate::capture::capture_window(own_pid) {
+                        let (window, frame) = frame_from_capture(captured, listed_window, at_ms);
+                        with_shared(|live| {
+                            let _ = live.admit(&window, frame);
+                        });
+                    }
+                }
+            }
+        }
+    }
+    shared_mark()
 }
 
 /// Starts the live-context pump for the life of the process (R1–R4): one turn
@@ -617,14 +674,7 @@ pub fn spawn(app: tauri::AppHandle) {
         loop {
             let settings = crate::settings::load(&app);
             let (low_power, display_asleep) = power_state();
-            let mark = with_shared(|live| {
-                live.retune(&settings);
-                live.retune_power(low_power, display_asleep);
-                if live.closed().is_none() {
-                    let _ = pump_tick(live, own_pid, now_ms());
-                }
-                live.mark()
-            });
+            let mark = pump_shared_turn(&settings, low_power, display_asleep, own_pid, now_ms());
             crate::tray::refresh_live_line(&app, &mark);
             std::thread::sleep(std::time::Duration::from_millis(DEFAULT_INTERVAL_MS));
         }

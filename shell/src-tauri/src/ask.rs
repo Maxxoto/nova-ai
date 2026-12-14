@@ -319,8 +319,17 @@ fn unboxed_ask(
     // capture there would also write a row to the capture store the person did
     // not ask for, which is exactly what R5 forbids.
     let user_held = current_capture().is_some_and(|capture| capture.held_by_user);
-    let live_ready =
-        !user_held && settings.live_context.enabled && crate::live_context::has_frames();
+    // Decide whether the buffer answers and snapshot its newest frames under
+    // one lock read, so the pump cannot change the answer between the two
+    // checks (PR #140 review finding 5). A buffer that is off, paused or
+    // power-closed yields None and never leaks stale frames into an ask
+    // (finding 1); a capture the person chose always wins (finding 3).
+    let live_frames = if user_held {
+        None
+    } else {
+        crate::live_context::ask_snapshot(settings.live_context.enabled)
+    };
+    let live_ready = live_frames.is_some();
     let capture = if live_ready {
         drop_stale_capture();
         None
@@ -339,7 +348,9 @@ fn unboxed_ask(
     let mut params = with_answer_length(ask_params(transcript), &settings.answer_length);
     // R2: an ask that names no capture travels with the held live buffer, so
     // the sidecar can ground the answer in what the person was looking at.
-    crate::live_context::attach_to_ask(&mut params, settings.live_context.enabled);
+    if let Some(frames) = live_frames {
+        crate::live_context::attach_frames(&mut params, frames);
+    }
     UnboxedAsk { params, capture }
 }
 
@@ -1475,6 +1486,50 @@ mod tests {
             "a capture-scoped ask is not given live context"
         );
         assert!(scoped.get("live_context").is_none());
+
+        // Pause captures stops the feed; the held frames stay in the buffer
+        // for later, but an ask while paused must not read them (finding 1).
+        let mut paused = settings.clone();
+        paused.pause_captures = true;
+        crate::live_context::sync_settings(&paused);
+        let mut paused_params = json!({ "transcript": "still paused?", "capture_ids": [] });
+        assert!(
+            !crate::live_context::attach_to_ask(&mut paused_params, true),
+            "a paused buffer does not leak frames into an ask"
+        );
+        assert!(paused_params.get("live_context").is_none());
+        let calls = std::cell::Cell::new(0);
+        let paused_source = |scope: crate::capture_store::Scope| {
+            calls.set(calls.get() + 1);
+            Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x22))
+        };
+        let paused_ask = unboxed_ask(&paused, "still paused?", &paused_source, None);
+        assert!(paused_ask.params.get("live_context").is_none());
+        crate::live_context::sync_settings(&settings);
+
+        // A capture the person chose scopes the ask even while the buffer is
+        // full: the real user-held path, not only a hand-built capture_ids
+        // (finding 3).
+        *capture_slot() = Some(CurrentCapture {
+            id: "cap_chosen".to_string(),
+            scope: "window".to_string(),
+            width: 4,
+            height: 4,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            scale: 1.0,
+            display_id: "1".to_string(),
+            target_pid: None,
+            held_by_user: true,
+        });
+        let chosen_ask = unboxed_ask(&settings, "what about this?", &source, None);
+        assert!(chosen_ask.capture.is_none());
+        assert_eq!(chosen_ask.params["capture_ids"], json!(["cap_chosen"]));
+        assert!(
+            chosen_ask.params.get("live_context").is_none(),
+            "a capture the person chose is not mixed with live frames"
+        );
+        clear_current_capture();
 
         crate::live_context::clear_shared();
         crate::live_context::sync_settings(&crate::settings::Settings::default());
