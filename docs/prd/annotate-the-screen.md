@@ -98,9 +98,10 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-15/annotate-the-screen/R4.md
   - Serves: `README.md:48` "never takes keyboard focus from what you are doing".
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_layer_is_click_through` → `1 passed`
-- [ ] R5 — The annotation colour (default red), stroke width and lifetime shall be
+- [x] R5 — The annotation colour (default red), stroke width and lifetime shall be
   settings, round-tripped through `Settings`, with the colour chosen from a fixed
   palette so the tokens in R1 map to real values.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R5.md
   - Serves: a line the user cannot see against their own editor theme.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_style_round_trips_through_settings` → `1 passed`
 - [ ] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
@@ -151,3 +152,7 @@ app once R3 and R4 land.
   baselines clamped inside the display bounds.
 - 2026-12-15 — R4 landed: the annotation layer window is click-through, joins
   full-screen Spaces through the panel's show path, and never takes keyboard focus.
+- 2026-12-15 — R5 landed: `annotation` on `Settings` carries colour, stroke width and
+  lifetime; the fixed palette maps R1's five colour tokens to real values, the three width
+  tokens to 1.5/3.0/5.5 pt, and `AnnotationSettings::resolve` applies the person's style
+  to an op carrying the parser's defaults.
