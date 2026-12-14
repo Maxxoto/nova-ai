@@ -200,6 +200,25 @@ mod tests {
     }
 
     #[test]
+    fn the_call_speaking_again_ends_the_write_off() {
+        // The timeline writes the call off after two seconds of nothing; the
+        // other person joining ends that, and the state says both sides again.
+        let mut audio = MeetingAudio::new(48_000, 48_000);
+        for _ in 0..30 {
+            let _ = audio.push_microphone(&tone(4_800, 1_000.0, 48_000));
+        }
+        assert!(audio.gave_up_on_system(), "the call said nothing");
+
+        let call = tone(4_800, 2_000.0, 48_000);
+        let _ = audio.push_system(&interleave(&call, &call), 2);
+        assert!(
+            !audio.gave_up_on_system(),
+            "the call speaking again ends the write-off"
+        );
+        assert!(audio.hears_system_audio(), "and the tap is still open");
+    }
+
+    #[test]
     fn microphone_only_still_emits_the_room() {
         // The refused-tap path (R3) must still record: the recorder reads the
         // microphone, at the timeline's rate, with no tap at all.

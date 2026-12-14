@@ -36,6 +36,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
@@ -57,6 +58,16 @@ pub const MIN_TAIL_SECONDS: f32 = 0.25;
 /// Eight windows is 80 s of audio: past that the oldest window is dropped and
 /// said so, because the audio it came from is still on disk.
 pub const PENDING_WINDOWS: usize = 8;
+
+/// How long a stop waits for the reader before it closes the meeting without the
+/// windows still queued.
+///
+/// A warm window finishes well inside this, so an ordinary stop keeps its tail;
+/// a model that hangs — not panics, hangs, which `catch_unwind` cannot catch —
+/// would otherwise hold the record forever, and a slow one would make every stop
+/// wait out the whole queue (review, PR #136 finding 1). What is left is the
+/// audio, which is complete, and a log line saying which windows are missing.
+pub const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The key that stops a meeting: RFC-0011's dismiss shortcut, read as "stop
 /// the call" while one is recording. Its word in the tray is what tells a
@@ -461,12 +472,35 @@ impl MeetingRecorder {
         }
     }
 
-    /// Shuts the reader down and takes everything it heard: the last windows of
-    /// a meeting are read before the session closes, never after it.
+    /// Shuts the reader down and takes everything it heard, for at most
+    /// [`STOP_WAIT`]: the last windows of a meeting are read before the session
+    /// closes, never after it.
+    ///
+    /// The wait is bounded because the reader runs a model that can hang, and a
+    /// meeting's record must not be held by a decode that never answers. A reader
+    /// still working when the bound passes is left to finish on its own — it
+    /// never touches the session, so a line it produces after the close is
+    /// dropped with the channel instead of written into a closed meeting.
     fn finish_reading(&mut self) -> Result<()> {
         // Dropping the sender is the only stop signal the reader needs: it ends
         // when the channel is empty and closed.
         self.windows = None;
+        let deadline = Instant::now() + STOP_WAIT;
+        while self.reading.load(Ordering::SeqCst) > 0 {
+            if Instant::now() >= deadline {
+                let left = self.reading.load(Ordering::SeqCst);
+                eprintln!(
+                    "ruoxi: meeting stopped with {left} window(s) still being read — \
+                     their audio is on disk, they are not in the transcript"
+                );
+                // Let the reader finish on its own; it owns nothing of the
+                // session, so closing under it is safe.
+                self.worker = None;
+                return self.collect().map(|_| ());
+            }
+            self.collect()?;
+            std::thread::sleep(Duration::from_millis(2));
+        }
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -477,11 +511,10 @@ impl MeetingRecorder {
 impl Drop for MeetingRecorder {
     fn drop(&mut self) {
         // A recorder dropped without a stop (a start that was undone, a test)
-        // must not leave a thread reading windows of a meeting nobody owns.
+        // lets its reader go rather than waiting for it: the thread owns nothing
+        // of the session, and a drop is not the place to wait on a model.
         self.windows = None;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
-        }
+        self.worker = None;
     }
 }
 
@@ -926,6 +959,55 @@ mod tests {
         // The window after the panic and the 2 s tail the stop hands over.
         assert_eq!(record.transcript_chunks, 2, "the call kept being read");
         assert_eq!(transcript(dir.path(), &id).len(), 2);
+    }
+
+    #[test]
+    fn a_stop_does_not_wait_for_a_model_that_never_answers() {
+        // Review, PR #136 finding 1: the stop joined the reader with no bound, so
+        // a decode that hangs — not panics — held the meeting's record forever,
+        // and a slow model made every stop wait out the whole queue.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = Mutex::new(held);
+        let mut recorder = MeetingRecorder::start(
+            dir.path(),
+            "Zoom Meeting",
+            "Standup",
+            1_700_000_000_000,
+            Box::new(move |_: &[f32]| {
+                // Never answers until the test lets it.
+                let _ = held.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                "read".to_string()
+            }),
+        )
+        .expect("start");
+
+        recorder.push_audio(&tone(10.0)).expect("audio");
+        let started = Instant::now();
+        let record = recorder.stop(1_700_000_010_000).expect("stop");
+        let waited = started.elapsed();
+
+        assert!(
+            waited < STOP_WAIT + Duration::from_millis(500),
+            "a stop waited {waited:?} for a model that never answers"
+        );
+        assert_eq!(
+            record.status,
+            crate::meeting_session::SessionStatus::Closed,
+            "the meeting still closes"
+        );
+        assert_eq!(
+            record.transcript_chunks, 0,
+            "the window was still being read when the bound passed"
+        );
+        assert!(
+            (record.duration_seconds - 10.0).abs() < 0.01,
+            "and its audio is on disk: {}",
+            record.duration_seconds
+        );
+
+        // Let the abandoned reader finish so it does not outlive the test.
+        drop(release);
     }
 
     #[test]
