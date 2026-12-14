@@ -1,6 +1,6 @@
-//! Watching one nominated window instead of shooting it (R1 of
-//! `docs/prd/coach-the-game.md`): the frame budget and the record of what it
-//! threw away.
+//! Watching one nominated window instead of shooting it (R1-R2 of
+//! `docs/prd/coach-the-game.md`): the frame budget, the focus backoff and the
+//! record of what it threw away.
 //!
 //! A `screencapture`-style one-shot is aimed by a person and costs a drag; a
 //! watch is aimed once, by naming a window, and then ticks on its own. What
@@ -118,12 +118,16 @@ impl WatchTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DropReason {
     Budget,
+    /// The nominated window is not frontmost (unfocused or minimised), so the
+    /// watcher backs off instead of capturing a window the person is not on.
+    Inactive,
 }
 
 impl DropReason {
     pub fn as_str(self) -> &'static str {
         match self {
             DropReason::Budget => "budget",
+            DropReason::Inactive => "inactive",
         }
     }
 }
@@ -175,6 +179,11 @@ pub struct Watcher {
     target: WatchTarget,
     budget: FrameBudget,
     last_capture_ms: Option<u64>,
+    /// Whether the nominated window was last observed frontmost. A watcher
+    /// starts active so a caller that has not observed a window yet (R1's
+    /// budget-only path) still ticks; once observed, only focused and
+    /// minimised=false resumes it.
+    active: bool,
     stats: WatchStats,
 }
 
@@ -184,6 +193,7 @@ impl Watcher {
             target,
             budget,
             last_capture_ms: None,
+            active: true,
             stats: WatchStats::default(),
         }
     }
@@ -205,6 +215,15 @@ impl Watcher {
         self.stats.clone()
     }
 
+    /// Record where the nominated window is now. A window that is unfocused or
+    /// minimised is not frontmost: the watcher stops capturing on the next
+    /// tick and only resumes when a later observation says it is frontmost
+    /// again. `now_ms` keeps ticking while it idles, and every refused tick is
+    /// counted as [`DropReason::Inactive`].
+    pub fn observe(&mut self, window: &WindowMeta) {
+        self.active = window.pid == self.target.pid && window.focused && !window.minimized;
+    }
+
     /// The tick at `now_ms`: take a frame through `capture` when the budget
     /// admits one, otherwise record the refusal with its reason.
     ///
@@ -215,6 +234,11 @@ impl Watcher {
     where
         F: FnOnce(&WatchTarget) -> Result<WatchedFrame, CaptureError>,
     {
+        if !self.active {
+            *self.stats.dropped.entry(DropReason::Inactive).or_insert(0) += 1;
+            return Step::Dropped(DropReason::Inactive);
+        }
+
         if !self.budget.allows(self.last_capture_ms, now_ms) {
             *self.stats.dropped.entry(DropReason::Budget).or_insert(0) += 1;
             return Step::Dropped(DropReason::Budget);
@@ -255,6 +279,64 @@ mod tests {
             h_px: h,
             at_ms: 0,
         }
+    }
+
+    #[test]
+    fn watcher_idles_when_the_window_loses_focus() {
+        let mut watcher = Watcher::new(nominated(), FrameBudget::new(DEFAULT_FRAME_INTERVAL_MS));
+        let taken = Cell::new(0u32);
+        let mut window = WindowMeta {
+            pid: 4321,
+            app: "League of Legends".to_string(),
+            title: "Game".to_string(),
+            minimized: false,
+            focused: true,
+            w: 1920,
+            h: 1080,
+        };
+        let capture = |_target: &WatchTarget| {
+            taken.set(taken.get() + 1);
+            Ok(frame(1920, 1080))
+        };
+
+        watcher.observe(&window);
+        assert!(matches!(watcher.step(0, capture), Step::Captured(_)));
+        assert_eq!(taken.get(), 1);
+
+        window.focused = false;
+        watcher.observe(&window);
+        for tick in 1..=3u64 {
+            match watcher.step(tick * 2_000, capture) {
+                Step::Dropped(DropReason::Inactive) => {}
+                other => panic!("an unfocused window must idle, got {other:?}"),
+            }
+        }
+        assert_eq!(
+            taken.get(),
+            1,
+            "the capture closure must not run while the watched window is unfocused"
+        );
+        assert_eq!(watcher.stats().dropped_for(DropReason::Inactive), 3);
+        assert_eq!(watcher.stats().dropped_for(DropReason::Budget), 0);
+
+        window.focused = true;
+        window.minimized = true;
+        watcher.observe(&window);
+        match watcher.step(8_000, capture) {
+            Step::Dropped(DropReason::Inactive) => {}
+            other => panic!("a minimised window must idle too, got {other:?}"),
+        }
+        assert_eq!(taken.get(), 1);
+        assert_eq!(watcher.stats().dropped_for(DropReason::Inactive), 4);
+
+        window.minimized = false;
+        watcher.observe(&window);
+        assert!(
+            matches!(watcher.step(10_000, capture), Step::Captured(_)),
+            "the watch resumes once the nominated window is frontmost again"
+        );
+        assert_eq!(taken.get(), 2);
+        assert_eq!(watcher.stats().captured, 2);
     }
 
     #[test]
