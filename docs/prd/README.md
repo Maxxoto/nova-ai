@@ -95,7 +95,10 @@ plan.
 - Every PRD carries a `## Northstar`: one number that says the feature is usable, the
   command that prints it, the target that makes it worth having, and when it was last
   measured. A feature is finished when that number is measured and clears its target, not
-  when its boxes are ticked. `prd-check` refuses a proposal without it.
+  when its boxes are ticked. The loop's `prd-check` (harness-side, in
+  `~/.orca/automations/nova-ai-loop/features.py`, not a script in this repository) refuses
+  a new proposal without the section. That applies to new proposals now: PRDs written
+  before the rule are backfilled by the loop's `northstar` job, one built feature per run.
 - No version numbers. Use `### History` bullets.
 - One feature per document. If the solution needs "and also", split the file.
 
