@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { PAUSED_WORDS } from "../src/components/panel/paused";
 
 /**
  * The paused state in the window (R6 of `docs/prd/honour-the-pause-switch.md`).
@@ -132,17 +133,17 @@ test("a new ask clears the skipped-capture line left by an earlier paused ask", 
   await page.goto("/?view=panel");
   await waitForSettingsListener(page);
 
-  await emit(page, "panel:capture_skipped", { reason: "captures are paused" });
+  await emit(page, "panel:capture_skipped", { reason: PAUSED_WORDS });
   const skipped = page.locator(".panel-surface .ctx-skipped");
-  await expect(skipped).toContainText("no capture — captures are paused");
+  await expect(skipped).toContainText(`no capture — ${PAUSED_WORDS}`);
 
   // A new push-to-talk ask starts listening: the stale line must go before any
   // new capture or skip arrives, so a failed grab cannot keep painting it.
   await emit(page, "panel:listening", {});
   await expect(skipped).toHaveCount(0);
 
-  await emit(page, "panel:capture_skipped", { reason: "captures are paused" });
-  await expect(skipped).toContainText("no capture — captures are paused");
+  await emit(page, "panel:capture_skipped", { reason: PAUSED_WORDS });
+  await expect(skipped).toContainText(`no capture — ${PAUSED_WORDS}`);
   await emit(page, "panel:transcribing", {});
   await expect(skipped).toHaveCount(0);
 });

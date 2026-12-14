@@ -288,9 +288,10 @@ pub fn overlay_cancel(app: tauri::AppHandle) {
 }
 
 /// What a refused region open or commit does besides returning the words: raise
-/// the one note naming the switch, and (for a commit) dismiss the overlay and
-/// forget the target so the next drag starts clean. The callbacks are values so
-/// a test observes all three without a window server (RFC-0017 §4.2, R2).
+/// the one note carrying the refusal's words, and (for a commit) dismiss the
+/// overlay and forget the target so the next drag starts clean. The callbacks
+/// are values so a test observes all three without a window server
+/// (RFC-0017 §4.2, R2).
 fn on_refusal(
     refusal: crate::capture::CaptureRefusal,
     note: &dyn Fn(crate::capture::CaptureRefusal),

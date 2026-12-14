@@ -521,225 +521,351 @@ mod tests {
         assert_eq!(CaptureRefusal::Paused.words(), PAUSED_WORDS);
     }
 
-    /// RFC-0017 §4.2: the token is worth only the guard that keeps the next
-    /// producer asking for it. Every function that can take a bitmap must carry
-    /// `&Admitted` in its signature, and every `capture_image()` call must sit
-    /// inside such a function, so a capture route added without the gate fails
-    /// here instead of shipping. This is the test that outlives this PRD's own
-    /// author.
-    #[test]
-    fn no_producer_takes_a_bitmap_without_the_gate() {
-        struct Function<'a> {
-            name: &'a str,
-            signature: &'a str,
-            body: &'a str,
-            start: usize,
-            end: usize,
-        }
+    struct Function<'a> {
+        name: &'a str,
+        signature: &'a str,
+        body: &'a str,
+        start: usize,
+        end: usize,
+    }
 
-        /// The name a `fn` line declares, after the visibility and modifiers.
-        fn declaration(line: &str) -> Option<&str> {
-            let mut rest = line.trim_start();
-            for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe ", "const "] {
-                if let Some(r) = rest.strip_prefix(prefix) {
-                    rest = r;
+    /// The name a `fn` line declares, after the visibility and modifiers.
+    fn declaration(line: &str) -> Option<&str> {
+        let mut rest = line.trim_start();
+        for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe ", "const "] {
+            if let Some(r) = rest.strip_prefix(prefix) {
+                rest = r;
+            }
+        }
+        let rest = rest.strip_prefix("fn ")?;
+        let name = &rest[..rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len())];
+        if name.is_empty() {
+            None
+        } else {
+            Some(name)
+        }
+    }
+
+    /// End of a body starting at its opening `{`, skipping comments, string
+    /// and char literals, and raw strings so a brace there cannot truncate
+    /// the span and hide a later producer.
+    fn body_end(source: &str, open: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        let mut i = open;
+        let mut depth = 0usize;
+        let mut block_comment = 0usize;
+        while i < bytes.len() {
+            if block_comment > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    block_comment += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    block_comment -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                continue;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                block_comment = 1;
+                i += 2;
+                continue;
+            }
+            // Raw string: `r"..."`, `r#"..."#`, and the `br`/`cr` forms.
+            let raw_at = if bytes[i] == b'r' {
+                Some(i + 1)
+            } else if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(mut j) = raw_at {
+                let mut hashes = 0usize;
+                while bytes.get(j) == Some(&b'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'"') {
+                    i = j + 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'"' {
+                            let mut tail = i + 1;
+                            let mut seen = 0usize;
+                            while seen < hashes && bytes.get(tail) == Some(&b'#') {
+                                seen += 1;
+                                tail += 1;
+                            }
+                            if seen == hashes {
+                                i = tail;
+                                break;
+                            }
+                        }
+                        i += 1;
+                    }
+                    continue;
                 }
             }
-            let rest = rest.strip_prefix("fn ")?;
-            let name = &rest[..rest
-                .find(|c: char| !(c.is_alphanumeric() || c == '_'))
-                .unwrap_or(rest.len())];
-            if name.is_empty() {
-                None
-            } else {
-                Some(name)
+            if bytes[i] == b'"' {
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
             }
+            if bytes[i] == b'\'' {
+                // A lifetime (`'a`, `'static`) is not a char literal.
+                let mut after = source[i + 1..].chars();
+                let char_like = match after.next() {
+                    Some('\\') => true,
+                    Some(_) => after.next() == Some('\''),
+                    None => false,
+                };
+                i += 1;
+                if char_like {
+                    while i < bytes.len() {
+                        if bytes[i] == b'\\' {
+                            i += 2;
+                            continue;
+                        }
+                        if bytes[i] == b'\'' {
+                            i += 1;
+                            break;
+                        }
+                        i += 1;
+                    }
+                }
+                continue;
+            }
+            match bytes[i] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
         }
+        None
+    }
 
-        /// End of a body starting at its opening `{`, skipping comments, string
-        /// and char literals, and raw strings so a brace there cannot truncate
-        /// the span and hide a later producer.
-        fn body_end(source: &str, open: usize) -> Option<usize> {
-            let bytes = source.as_bytes();
-            let mut i = open;
-            let mut depth = 0usize;
-            let mut block_comment = 0usize;
-            while i < bytes.len() {
-                if block_comment > 0 {
+    /// Byte positions that are Rust code: comments and string/char literals
+    /// are `false`, so a guard never mistakes prose or data for an attribute.
+    fn code_mask(source: &str) -> Vec<bool> {
+        let bytes = source.as_bytes();
+        let mut code = vec![true; bytes.len()];
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+                let start = i;
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                code[start..i].fill(false);
+                continue;
+            }
+            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                let start = i;
+                let mut depth = 1usize;
+                i += 2;
+                while i < bytes.len() && depth > 0 {
                     if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                        block_comment += 1;
+                        depth += 1;
                         i += 2;
                     } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                        block_comment -= 1;
+                        depth -= 1;
                         i += 2;
                     } else {
                         i += 1;
                     }
-                    continue;
                 }
-                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                    while i < bytes.len() && bytes[i] != b'\n' {
+                code[start..i.min(bytes.len())].fill(false);
+                continue;
+            }
+            let raw_at = if bytes[i] == b'r' {
+                Some(i + 1)
+            } else if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
+                Some(i + 2)
+            } else {
+                None
+            };
+            if let Some(mut j) = raw_at {
+                let mut hashes = 0usize;
+                while bytes.get(j) == Some(&b'#') {
+                    hashes += 1;
+                    j += 1;
+                }
+                if bytes.get(j) == Some(&b'"') {
+                    let start = i;
+                    i = j + 1;
+                    while i < bytes.len() {
+                        if bytes[i] == b'"' {
+                            let mut tail = i + 1;
+                            let mut seen = 0usize;
+                            while seen < hashes && bytes.get(tail) == Some(&b'#') {
+                                seen += 1;
+                                tail += 1;
+                            }
+                            if seen == hashes {
+                                i = tail;
+                                break;
+                            }
+                        }
                         i += 1;
                     }
+                    code[start..i.min(bytes.len())].fill(false);
                     continue;
                 }
-                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    block_comment = 1;
-                    i += 2;
-                    continue;
-                }
-                // Raw string: `r"..."`, `r#"..."#`, and the `br`/`cr` forms.
-                let raw_at = if bytes[i] == b'r' {
-                    Some(i + 1)
-                } else if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
-                    Some(i + 2)
-                } else {
-                    None
-                };
-                if let Some(mut j) = raw_at {
-                    let mut hashes = 0usize;
-                    while bytes.get(j) == Some(&b'#') {
-                        hashes += 1;
-                        j += 1;
-                    }
-                    if bytes.get(j) == Some(&b'"') {
-                        i = j + 1;
-                        while i < bytes.len() {
-                            if bytes[i] == b'"' {
-                                let mut tail = i + 1;
-                                let mut seen = 0usize;
-                                while seen < hashes && bytes.get(tail) == Some(&b'#') {
-                                    seen += 1;
-                                    tail += 1;
-                                }
-                                if seen == hashes {
-                                    i = tail;
-                                    break;
-                                }
-                            }
-                            i += 1;
-                        }
+            }
+            if bytes[i] == b'"' {
+                let start = i;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'\\' {
+                        i += 2;
                         continue;
                     }
+                    if bytes[i] == b'"' {
+                        i += 1;
+                        break;
+                    }
+                    i += 1;
                 }
-                if bytes[i] == b'"' {
+                code[start..i.min(bytes.len())].fill(false);
+                continue;
+            }
+            if bytes[i] == b'\'' {
+                let mut after = source[i + 1..].chars();
+                let char_like = match after.next() {
+                    Some('\\') => true,
+                    Some(_) => after.next() == Some('\''),
+                    None => false,
+                };
+                if char_like {
+                    let start = i;
                     i += 1;
                     while i < bytes.len() {
                         if bytes[i] == b'\\' {
                             i += 2;
                             continue;
                         }
-                        if bytes[i] == b'"' {
+                        if bytes[i] == b'\'' {
                             i += 1;
                             break;
                         }
                         i += 1;
                     }
+                    code[start..i.min(bytes.len())].fill(false);
                     continue;
                 }
-                if bytes[i] == b'\'' {
-                    // A lifetime (`'a`, `'static`) is not a char literal.
-                    let mut after = source[i + 1..].chars();
-                    let char_like = match after.next() {
-                        Some('\\') => true,
-                        Some(_) => after.next() == Some('\''),
-                        None => false,
-                    };
-                    i += 1;
-                    if char_like {
-                        while i < bytes.len() {
-                            if bytes[i] == b'\\' {
-                                i += 2;
-                                continue;
-                            }
-                            if bytes[i] == b'\'' {
-                                i += 1;
-                                break;
-                            }
-                            i += 1;
-                        }
-                    }
-                    continue;
-                }
-                match bytes[i] {
-                    b'{' => depth += 1,
-                    b'}' => {
-                        depth = depth.saturating_sub(1);
-                        if depth == 0 {
-                            return Some(i + 1);
-                        }
-                    }
-                    _ => {}
-                }
-                i += 1;
             }
-            None
+            i += 1;
         }
+        code
+    }
 
-        /// Production source with every `#[cfg(test)]` item removed, so test
-        /// helpers and `mod tests` never count as capture producers.
-        fn without_cfg_test(source: &str) -> String {
-            let mut kept = String::new();
-            let mut at = 0usize;
-            while let Some(rel) = source[at..].find("#[cfg(test)]") {
-                let start = at + rel;
-                kept.push_str(&source[at..start]);
-                let after = start + "#[cfg(test)]".len();
-                let rest = &source[after..];
-                let brace = rest.find('{');
-                let semi = rest.find(';');
-                match (brace, semi) {
-                    (Some(b), Some(s)) if s < b => at = after + s + 1,
-                    (Some(b), _) => {
-                        let open = after + b;
-                        at = body_end(source, open).unwrap_or(source.len());
-                    }
-                    (None, Some(s)) => at = after + s + 1,
-                    (None, None) => at = source.len(),
-                }
+    /// Production source with every `#[cfg(test)]` item removed, so test
+    /// helpers and `mod tests` never count as capture producers. Only a real
+    /// attribute in code is stripped; the same text in a comment or a string
+    /// is left alone so a stray mention cannot hide live code.
+    fn without_cfg_test(source: &str) -> String {
+        let code = code_mask(source);
+        let mut kept = String::new();
+        let mut at = 0usize;
+        while let Some(rel) = source[at..].find("#[cfg(test)]") {
+            let start = at + rel;
+            let end = start + "#[cfg(test)]".len();
+            if !code.get(start).copied().unwrap_or(false) {
+                kept.push_str(&source[at..end]);
+                at = end;
+                continue;
             }
-            kept.push_str(&source[at..]);
-            kept
-        }
-
-        /// Every function in `source` with the byte span of its body. Depth is
-        /// counted from the brace that opens the body and never inferred from
-        /// indentation, so `pub(crate) fn`, `async fn` and a nested declaration
-        /// are all just functions here.
-        fn functions(source: &str) -> Vec<Function<'_>> {
-            let mut out = Vec::new();
-            let mut offset = 0;
-            while offset < source.len() {
-                let line_end = source[offset..]
-                    .find('\n')
-                    .map(|i| offset + i + 1)
-                    .unwrap_or(source.len());
-                if let Some(name) = declaration(&source[offset..line_end]) {
-                    let open = offset + source[offset..].find('{').unwrap_or(0);
-                    let signature = &source[offset..open];
-                    // A `;` before the brace is a declaration, not a body.
-                    if !signature.contains(';') {
-                        if let Some(end) = body_end(source, open) {
-                            out.push(Function {
-                                name,
-                                signature,
-                                body: &source[open..end],
-                                start: offset,
-                                end,
-                            });
-                            offset = end;
-                            continue;
+            kept.push_str(&source[at..start]);
+            let mut open = None;
+            let mut semi = None;
+            let mut j = end;
+            while j < source.len() {
+                if code[j] {
+                    match source.as_bytes()[j] {
+                        b'{' => {
+                            open = Some(j);
+                            break;
                         }
+                        b';' => {
+                            semi = Some(j);
+                            break;
+                        }
+                        _ => {}
                     }
                 }
-                offset = line_end;
+                j += 1;
             }
-            out
+            match (open, semi) {
+                (Some(o), _) => at = body_end(source, o).unwrap_or(source.len()),
+                (None, Some(s)) => at = s + 1,
+                (None, None) => at = source.len(),
+            }
         }
+        kept.push_str(&source[at..]);
+        kept
+    }
 
-        // The brace walker must not let braces in strings, chars or comments
-        // cut a span short: a synthetic producer with all three still resolves
-        // to its whole body and the function after it.
+    /// Every function in `source` with the byte span of its body. Depth is
+    /// counted from the brace that opens the body and never inferred from
+    /// indentation, so `pub(crate) fn`, `async fn` and a nested declaration
+    /// are all just functions here.
+    fn functions(source: &str) -> Vec<Function<'_>> {
+        let mut out = Vec::new();
+        let mut offset = 0;
+        while offset < source.len() {
+            let line_end = source[offset..]
+                .find('\n')
+                .map(|i| offset + i + 1)
+                .unwrap_or(source.len());
+            if let Some(name) = declaration(&source[offset..line_end]) {
+                let open = offset + source[offset..].find('{').unwrap_or(0);
+                let signature = &source[offset..open];
+                // A `;` before the brace is a declaration, not a body.
+                if !signature.contains(';') {
+                    if let Some(end) = body_end(source, open) {
+                        out.push(Function {
+                            name,
+                            signature,
+                            body: &source[open..end],
+                            start: offset,
+                            end,
+                        });
+                        offset = end;
+                        continue;
+                    }
+                }
+            }
+            offset = line_end;
+        }
+        out
+    }
+
+    #[test]
+    fn the_brace_walker_ignores_braces_in_literals_and_comments() {
         let synthetic = r##"
 fn takes_bitmap(&Admitted) -> Result<Captured, String> {
     let s = "}";
@@ -751,11 +877,53 @@ fn takes_bitmap(&Admitted) -> Result<Captured, String> {
 }
 fn later() { format!("{}", 1); }
 "##;
-        let synthetic_spans = functions(synthetic);
-        assert_eq!(synthetic_spans.len(), 2, "braces in literals and comments");
-        assert!(synthetic_spans[0].body.contains("r#\"}\"#"));
-        assert_eq!(synthetic_spans[1].name, "later");
+        let spans = functions(synthetic);
+        assert_eq!(spans.len(), 2, "braces in literals and comments");
+        assert!(spans[0].body.contains("r#\"}\"#"));
+        assert_eq!(spans[1].name, "later");
+    }
 
+    #[test]
+    fn without_cfg_test_ignores_comment_and_string_mentions() {
+        let source = r##"
+// #[cfg(test)]
+/// #[cfg(test)] doc prose
+/* #[cfg(test)] */
+const NOTE: &str = "#[cfg(test)]";
+fn live() { capture_image(); }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { capture_image(); }
+}
+"##;
+        let production = without_cfg_test(source);
+        assert!(production.contains("fn live()"));
+        assert!(production.contains("const NOTE"));
+        assert!(!production.contains("mod tests"));
+        assert!(!production.contains("fn t()"));
+    }
+
+    #[test]
+    fn the_window_copy_matches_the_paused_words() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ui/src/components/panel/paused.ts");
+        let source = std::fs::read_to_string(&path).expect("read paused.ts");
+        let line = format!("export const PAUSED_WORDS = \"{PAUSED_WORDS}\";");
+        assert!(
+            source.contains(&line),
+            "shell/ui/src/components/panel/paused.ts drifted from capture::PAUSED_WORDS"
+        );
+    }
+
+    /// RFC-0017 §4.2: the token is worth only the guard that keeps the next
+    /// producer asking for it. Every function that can take a bitmap must carry
+    /// `&Admitted` in its signature, and every `capture_image()` call must sit
+    /// inside such a function, so a capture route added without the gate fails
+    /// here instead of shipping. This is the test that outlives this PRD's own
+    /// author.
+    #[test]
+    fn no_producer_takes_a_bitmap_without_the_gate() {
         fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
             for entry in std::fs::read_dir(dir).expect("src dir").flatten() {
                 let path = entry.path();

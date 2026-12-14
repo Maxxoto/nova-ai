@@ -74,7 +74,11 @@ export default function ReadyStep({ pttHotkey, offline }: { pttHotkey: string; o
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => invokeTauriAsync("start_region_capture")} className={SECONDARY_BUTTON}>
+        <button
+          type="button"
+          onClick={() => invokeTauriAsync("start_region_capture")?.catch(() => undefined)}
+          className={SECONDARY_BUTTON}
+        >
           Open capture
         </button>
         <ArrowButton onClick={() => invokeTauriAsync("show_settings")}>Settings</ArrowButton>
