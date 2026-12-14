@@ -418,7 +418,14 @@ async fn stream_ask(
                         serde_json::json!({ "step": step, "of": of, "tool": tool }),
                     );
                 }
-                AskSignal::Complete { answer, draw_ops } => {
+                AskSignal::Complete {
+                    answer,
+                    draw_ops,
+                    dropped,
+                } => {
+                    if dropped > 0 {
+                        eprintln!("ruoxi: annotations dropped {dropped} op(s)");
+                    }
                     emit(app, "panel:complete", serde_json::json!({ "answer": answer }));
                     // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
                     // is handed the drawing too, so a label is named in the order
@@ -582,6 +589,9 @@ enum AskSignal {
     Complete {
         answer: String,
         draw_ops: Vec<crate::annotations::DrawOp>,
+        /// Ops the sidecar refused this turn (R2) — counted and surfaced in
+        /// the log rather than left at the process boundary.
+        dropped: u64,
     },
     /// The job stopped because the user asked it to — `ErrorCode::ABORTED`,
     /// `-32000` — which is not a failure: what it already found is kept.
@@ -612,9 +622,14 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                         .collect()
                 })
                 .unwrap_or_default();
+            let dropped = result
+                .get("draw_ops_dropped")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             return AskSignal::Complete {
                 answer: answer.to_string(),
                 draw_ops,
+                dropped,
             };
         }
         if value.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) {
@@ -1092,16 +1107,23 @@ mod tests {
             AskSignal::Complete {
                 answer: "done".to_string(),
                 draw_ops: Vec::new(),
+                dropped: 0,
             }
         );
         // R7: the answer's drawing arrives with it, in the order the sidecar
         // emitted it, and an op that does not deserialize costs the drawing and
         // not the answer.
-        let drawn = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"here","draw_ops":[{"shape":"arrow","start":[0.1,0.2],"end":[0.8,0.9]},{"shape":"label","at":[0.5,0.5],"text":"hypotenuse"},{"nonsense":true}]}}"#;
-        let AskSignal::Complete { answer, draw_ops } = classify_ask_line(drawn, 7) else {
+        let drawn = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"here","draw_ops":[{"shape":"arrow","start":[0.1,0.2],"end":[0.8,0.9]},{"shape":"label","at":[0.5,0.5],"text":"hypotenuse"},{"nonsense":true}],"draw_ops_dropped":3}}"#;
+        let AskSignal::Complete {
+            answer,
+            draw_ops,
+            dropped,
+        } = classify_ask_line(drawn, 7)
+        else {
             panic!("a result is a complete answer");
         };
         assert_eq!(answer, "here");
+        assert_eq!(dropped, 3);
         assert_eq!(draw_ops.len(), 2);
         assert_eq!(draw_ops[0].shape, "arrow");
         assert_eq!(draw_ops[1].text.as_deref(), Some("hypotenuse"));

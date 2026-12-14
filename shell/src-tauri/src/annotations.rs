@@ -234,8 +234,8 @@ impl AnnotationSettings {
 
     /// The style one op is drawn in: the person's colour, width and lifetime
     /// where the op carries the parser's default token, the model's own choice
-    /// where it named one, and the default palette entry for a token the
-    /// palette cannot resolve.
+    /// where it named a token other than the default, and the default palette
+    /// entry for a token the palette cannot resolve.
     pub fn resolve(&self, op: &DrawOp) -> ResolvedStyle {
         let colour_token = if op.color == DEFAULT_COLOR_TOKEN {
             &self.color
@@ -535,9 +535,31 @@ pub fn clear_layer(app: &tauri::AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds (or raises) the annotation layer window on the display under the
-/// cursor. It is transparent, above full-screen apps, click-through and never
-/// focused — `LayerWindow` is the single description the builder reads.
+fn parse_display_id(raw: &str) -> Option<u32> {
+    raw.trim().parse::<u32>().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn capture_monitor() -> Result<xcap::Monitor, String> {
+    let wanted = crate::ask::CURRENT_CAPTURE
+        .lock()
+        .ok()
+        .and_then(|slot| slot.as_ref().and_then(|c| parse_display_id(&c.display_id)));
+    if let Some(id) = wanted {
+        if let Ok(monitors) = xcap::Monitor::all() {
+            if let Some(monitor) = monitors.into_iter().find(|m| m.id().ok() == Some(id)) {
+                return Ok(monitor);
+            }
+        }
+    }
+    let (cx, cy) = crate::capture::cursor_point();
+    xcap::Monitor::from_point(cx, cy).map_err(|e| format!("annotations: no display: {e}"))
+}
+
+/// Builds (or raises) the annotation layer window on the display the capture
+/// came from, or the cursor's display when no capture is held. It is
+/// transparent, above full-screen apps, click-through and never focused —
+/// `LayerWindow` is the single description the builder reads.
 #[cfg(target_os = "macos")]
 pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -547,9 +569,10 @@ pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
         return Ok(());
     }
 
-    let (cx, cy) = crate::capture::cursor_point();
-    let monitor = xcap::Monitor::from_point(cx, cy)
-        .map_err(|e| format!("annotations: no display: {e}"))?;
+    // R3: the layer belongs on the display the capture came from, not
+    // whichever display the pointer happens to be on now. Fall back to the
+    // cursor display when no capture is held (or its id is not a display).
+    let monitor = capture_monitor()?;
     let x = monitor.x().map_err(|e| e.to_string())? as f64;
     let y = monitor.y().map_err(|e| e.to_string())? as f64;
     let w = monitor.width().map_err(|e| e.to_string())? as f64;
@@ -1109,5 +1132,15 @@ mod tests {
         );
         // And nothing at all to say is silence, not an empty utterance.
         assert_eq!(speech_for(true, "", &[arrow]), None);
+    }
+
+    #[test]
+    fn capture_display_id_selects_the_capture_monitor() {
+        // R3: the layer follows the capture's display; an absent or malformed
+        // id falls back to the cursor display.
+        assert_eq!(parse_display_id("1"), Some(1));
+        assert_eq!(parse_display_id(" 2 "), Some(2));
+        assert_eq!(parse_display_id(""), None);
+        assert_eq!(parse_display_id("display-1"), None);
     }
 }

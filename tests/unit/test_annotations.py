@@ -137,8 +137,9 @@ def test_parses_the_draw_ops_from_the_scripted_answer() -> None:
     # Normalised 0..1 coordinates, not pixels: every number is on the capture.
     assert arrow["start"] == [0.31, 0.42] and arrow["end"] == [0.55, 0.6]
     assert label["at"] == [0.55, 0.6] and label["text"] == "hypotenuse"
+    for point in (arrow["start"], arrow["end"], label["at"]):
+        assert all(0.0 <= value <= 1.0 for value in point)
     for op in ops:
-        assert 0.0 <= op["start"][0] <= 1.0 if "start" in op else True
         assert set(op) <= {
             "shape", "color", "width", "ttl_ms",
             "start", "end", "center", "radius", "at", "text",
@@ -166,6 +167,16 @@ Here is the shape, with a few entries that cannot be trusted.
   {"shape": "line", "start": [0.1, 0.1]}
 ]
 ```"""
+
+
+def test_strips_a_truncated_draw_block_from_the_prose() -> None:
+    """A cut-off block is data too: it must not print raw JSON in the panel."""
+    truncated = 'The arrow points here.\n\n```draw\n[{"shape": "arrow", "start": [0.1,'
+    drawn = parse_draw_ops(truncated)
+    assert drawn.text == "The arrow points here."
+    assert drawn.ops == ()
+    assert drawn.dropped == 1
+    assert "```" not in drawn.text and "shape" not in drawn.text
 
 
 def test_drops_an_op_outside_the_screen() -> None:

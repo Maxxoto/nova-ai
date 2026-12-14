@@ -79,6 +79,12 @@ _GEOMETRY: dict[str, tuple[str, ...]] = {
 _ALL_GEOMETRY = ("start", "end", "center", "radius", "at", "text")
 
 _FENCE = re.compile(r"```[ \t]*(?:draw|draw_ops)[ \t]*\r?\n(.*?)```", re.DOTALL | re.IGNORECASE)
+#: An opening draw fence with no closing fence: a truncated answer. The partial
+#: JSON is data that never became an op, so it must not stay in the prose either.
+_OPEN_FENCE = re.compile(
+    r"```[ \t]*(?:draw|draw_ops)[ \t]*(?:\r?\n.*)?\Z",
+    re.DOTALL | re.IGNORECASE,
+)
 
 
 class DrawOp(BaseModel):
@@ -170,6 +176,13 @@ def parse_draw_ops(answer: str) -> ParsedDraw:
                 ops.append(DrawOp.model_validate(item))
             except ValidationError:
                 dropped += 1
+    # A truncated answer can end mid-block. The complete blocks are gone; a
+    # remaining opening fence is a partial draw block, not prose, so strip it
+    # and count it like any other refused block instead of printing raw JSON.
+    truncated = _OPEN_FENCE.search(prose)
+    if truncated is not None:
+        prose = prose[: truncated.start()]
+        dropped += 1
     prose = re.sub(r"\n{3,}", "\n\n", prose).strip()
     return ParsedDraw(text=prose, ops=tuple(ops), dropped=dropped)
 
