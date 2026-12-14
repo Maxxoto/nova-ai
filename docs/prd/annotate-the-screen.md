@@ -109,8 +109,9 @@ second label for it, a shape renderer, and an op schema the model can produce.
   · evidence: docs/evidence/2026-12-15/annotate-the-screen/R6.md
   - Serves: a permanent scrawl over the user's screen.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_expire_after_their_ttl` → `1 passed`
-- [ ] R7 — While drawing, the explanation shall be spoken through the existing
+- [x] R7 — While drawing, the explanation shall be spoken through the existing
   read-aloud path when it is on, in the same order the ops appear.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R7.md
   - Serves: the audio and the drawing disagreeing.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_speak_in_draw_order` → `1 passed`
 - [ ] R8 — The PRD shall show an annotation over a real window.
@@ -160,3 +161,7 @@ app once R3 and R4 land.
 - 2026-12-15 — R6 landed: ops fade over the final 300 ms of their lifetime and are removed
   at the deadline; the layer reports cleared when the last op is gone, and ⌥⇧D clears the
   layer immediately.
+- 2026-12-15 — R7 landed: the completed answer carries its `draw_ops` to the shell, and
+  `annotations::speech_for` builds the speech plan — the explanation, then every label in
+  the order its op is drawn, with an op the layer refuses left unsaid — which the existing
+  read-aloud path speaks.
