@@ -37,6 +37,18 @@ pub const STARVATION_SAMPLES: usize = 32_000;
 /// permission behind it delivers exact zeros.
 pub const CALL_SPEAKING_PEAK: f32 = 0.001;
 
+/// How long the call may say nothing before the *state* stops claiming it:
+/// fifteen seconds at 16 kHz.
+///
+/// Longer than [`STARVATION_SAMPLES`] on purpose. That bound answers a mixing
+/// question — how long may one side hold the other — and two seconds is the
+/// right answer. This one answers a question a person reads on screen: is the
+/// call being heard at all, or is the permission missing. A conversational
+/// pause is neither, and using the mixing bound here made every ordinary pause
+/// flip the panel to "Microphone only — allow Screen Recording" and back,
+/// logging and calling `set_sources` on each flap (review, PR #137 finding 3).
+pub const CALL_QUIET_SAMPLES: usize = 240_000;
+
 /// Collapse `channels` interleaved channels into mono by averaging them.
 ///
 /// System audio arrives as stereo (ScreenCaptureKit's default) while the
@@ -224,7 +236,16 @@ impl TimelineMixer {
     /// they speak — and a tap that delivers nothing but silence is written off
     /// the same way as one that delivers nothing at all.
     pub fn gave_up_on_system(&self) -> bool {
-        self.position() > self.call_last_spoke + STARVATION_SAMPLES
+        self.has_been_quiet_for(STARVATION_SAMPLES)
+    }
+
+    /// Whether the call has said nothing for `quiet` samples of this timeline.
+    ///
+    /// One measure, two bounds: [`STARVATION_SAMPLES`] for the mixer's own wait
+    /// and [`CALL_QUIET_SAMPLES`] for what the state reports, so the panel is
+    /// not made to call an ordinary pause a missing permission.
+    pub fn has_been_quiet_for(&self, quiet: usize) -> bool {
+        self.position() > self.call_last_spoke + quiet
     }
 
     /// How far into the timeline this mixer has got: what it emitted plus what
@@ -494,6 +515,47 @@ mod tests {
         assert!(
             timeline.gave_up_on_system(),
             "silence from the tap does not count as the call speaking"
+        );
+    }
+
+    #[test]
+    fn an_ordinary_pause_is_not_the_state_writing_the_call_off() {
+        // Review, PR #137 finding 3: the state reused the mixer's two-second
+        // starvation bound, so a normal pause between sentences flipped the
+        // panel to "Microphone only — allow Screen Recording" and back, logging
+        // and calling `set_sources` on each flap.
+        let mut timeline = TimelineMixer::new(48_000, 48_000);
+        // 5 s of the room with the call silent: a pause, not a missing
+        // permission.
+        for _ in 0..50 {
+            timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+            let _ = timeline.drain();
+        }
+        assert!(
+            timeline.gave_up_on_system(),
+            "the mixer has stopped waiting for the call"
+        );
+        assert!(
+            !timeline.has_been_quiet_for(CALL_QUIET_SAMPLES),
+            "but five seconds of pause is not a missing permission"
+        );
+
+        // 20 s of nothing from the call is.
+        for _ in 0..150 {
+            timeline.push_microphone(&tone(4_800, 440.0, 48_000, 0.4));
+            let _ = timeline.drain();
+        }
+        assert!(
+            timeline.has_been_quiet_for(CALL_QUIET_SAMPLES),
+            "twenty seconds of silence is the call not being heard"
+        );
+
+        // Speech ends it at once: the audio is the fact, not an elapsed timer.
+        let call = tone(4_800, 220.0, 48_000, 0.3);
+        timeline.push_system_audio(&interleave(&call, &call), 2);
+        assert!(
+            !timeline.has_been_quiet_for(CALL_QUIET_SAMPLES),
+            "the call speaking again ends the quiet"
         );
     }
 

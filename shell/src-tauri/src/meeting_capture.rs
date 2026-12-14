@@ -262,7 +262,7 @@ fn open_inputs(
 
 /// Which sides the state should say a meeting hears, from the two facts the
 /// capture can prove: the tap opened, and the timeline is not currently waiting
-/// on a call that has said nothing.
+/// on a call that has said nothing for long enough to mean it.
 ///
 /// A tap that never opened is the microphone alone for the whole meeting. A tap
 /// that opened and went quiet is the microphone alone until the call speaks
@@ -295,9 +295,12 @@ fn forward(
     stream: cpal::Stream,
 ) {
     // What the shell was last told, so a transition is reported once and a
-    // steady state is not re-reported every block.
-    let hears_system_audio = timeline.hears_system_audio();
-    let mut reported = sources_for(hears_system_audio, false);
+    // steady state is not re-reported every block. The recorder already starts
+    // at `MicrophoneOnly`, and `open_inputs` logs a tap that would not open, so
+    // a meeting that never gets a tap has both its state and its line without
+    // this block telling it again (review, PR #137 finding 1).
+    let tap_heard = timeline.hears_system_audio();
+    let mut reported = sources_for(tap_heard, false);
     while !stopped.load(Ordering::SeqCst) {
         // Everything the call has handed us since the last block. Its blocks are
         // already mono at the tap's rate.
@@ -325,10 +328,10 @@ fn forward(
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
         // The tap opened and the other side has said nothing for longer than the
-        // timeline waits (a granted tap that delivers nothing, a call route this
+        // state waits (a granted tap that delivers nothing, a call route this
         // Mac cannot hear), or it spoke again after such a spell. Either way the
         // state follows the audio instead of claiming a call it never heard.
-        let sources = sources_for(hears_system_audio, timeline.gave_up_on_system());
+        let sources = sources_for(tap_heard, timeline.call_has_gone_quiet());
         if sources != reported {
             reported = sources;
             match sources {

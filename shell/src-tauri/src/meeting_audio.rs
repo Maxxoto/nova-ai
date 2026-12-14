@@ -57,6 +57,17 @@ impl MeetingAudio {
         !self.silent_system && self.timeline.gave_up_on_system()
     }
 
+    /// Whether the call has said nothing long enough that the state should stop
+    /// claiming it.
+    ///
+    /// A different question from [`Self::gave_up_on_system`], and a longer
+    /// bound: that one is how long the mixer waits, this one is what a person
+    /// reads on the panel. A conversational pause is not a missing permission
+    /// (review, PR #137 finding 3).
+    pub fn call_has_gone_quiet(&self) -> bool {
+        !self.silent_system && self.timeline.has_been_quiet_for(crate::mixer::CALL_QUIET_SAMPLES)
+    }
+
     /// One block of mono microphone samples at the device rate; returns every
     /// mixed block the timeline can now hand the recorder.
     pub fn push_microphone(&mut self, samples: &[f32]) -> Vec<f32> {
@@ -204,10 +215,12 @@ mod tests {
         // The timeline writes the call off after two seconds of nothing; the
         // other person joining ends that, and the state says both sides again.
         let mut audio = MeetingAudio::new(48_000, 48_000);
-        for _ in 0..30 {
+        // 20 s of the room, the call silent: past the state's quiet bound.
+        for _ in 0..200 {
             let _ = audio.push_microphone(&tone(4_800, 1_000.0, 48_000));
         }
         assert!(audio.gave_up_on_system(), "the call said nothing");
+        assert!(audio.call_has_gone_quiet(), "long enough for the state to say so");
 
         let call = tone(4_800, 2_000.0, 48_000);
         let _ = audio.push_system(&interleave(&call, &call), 2);
@@ -215,7 +228,22 @@ mod tests {
             !audio.gave_up_on_system(),
             "the call speaking again ends the write-off"
         );
+        assert!(
+            !audio.call_has_gone_quiet(),
+            "and the state says both sides again"
+        );
         assert!(audio.hears_system_audio(), "and the tap is still open");
+    }
+
+    #[test]
+    fn a_pause_between_sentences_is_not_the_state_writing_the_call_off() {
+        // Review, PR #137 finding 3: five seconds of the room alone is an
+        // ordinary pause, and the state must keep saying both sides through it.
+        let mut audio = MeetingAudio::new(48_000, 48_000);
+        for _ in 0..50 {
+            let _ = audio.push_microphone(&tone(4_800, 1_000.0, 48_000));
+        }
+        assert!(!audio.call_has_gone_quiet(), "a pause is not a permission");
     }
 
     #[test]
