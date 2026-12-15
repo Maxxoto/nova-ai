@@ -77,6 +77,13 @@ Make detection produce a decision and recording produce a visible state:
 | Prompt on every window focus change | A meeting has many windows (Meet tab, notes, chat). A prompt per focus change becomes a modal nag and trains the user to dismiss without reading. |
 | Record silently, notify in the tray after the fact | The tray notice is already there and it was not enough, which is the observation this PRD starts from. |
 
+## Northstar
+
+- **Metric:** Count of the feature's seven guarantees that hold: a match offers a prompt and starts nothing, the indicator names the meeting, counts and stops, **Not now** is remembered per rule for the session, no offer is raised while paused or offline, the pill's **Stop** keeps the partial transcript, neither notice window takes focus, and both windows reach the shipping app — the four notice commands registered in the invoke handler, the watcher started at setup, and the image that shows them in the tree
+- **Command:** `n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in meeting_notice::tests::a_match_offers_a_prompt_and_starts_nothing meeting_notice::tests::the_indicator_names_counts_and_stops meeting_notice::tests::not_now_is_remembered_per_rule_for_the_session meeting_notice::tests::no_offer_while_paused_or_offline meeting_notice::tests::indicator_stop_keeps_the_partial_transcript meeting_notice::tests::the_notice_windows_never_take_focus; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; h="$(awk '/generate_handler!\[/{f=1} f{print} f&&/^[[:space:]]*\]\)/{exit}' shell/src-tauri/src/lib.rs)"; if printf '%s\n' "$h" | grep -q 'meeting_notice::meeting_prompt_state' && printf '%s\n' "$h" | grep -q 'meeting_notice::meeting_prompt_answer' && printf '%s\n' "$h" | grep -q 'meeting_notice::meeting_indicator_state' && printf '%s\n' "$h" | grep -q 'meeting_notice::meeting_indicator_stop' && grep -q 'meeting_notice::watch(app.handle().clone());' shell/src-tauri/src/lib.rs && test -s docs/evidence/2026-12-10/notice-a-meeting/ui-meeting-notice.png; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 7` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts, the wiring leg reads the four commands inside the `generate_handler!` block and the watcher at setup, and the image leg is the one R7 ships)
+- **Target:** 7
+- **Last measured:** 7 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When the window rules match a meeting and no meeting is recording,
@@ -178,3 +185,7 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   composes them into `ui-meeting-notice.png` beside R7's evidence.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar: the feature's seven guarantees are its one number — six
+  `cargo test --lib` legs and one wiring leg (the four notice commands in the invoke
+  handler, the watcher at setup, R7's image) — measured 7 of 7 against a target of 7,
+  so the record now says how anyone can tell this feature is still worth having.
