@@ -409,8 +409,8 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
         if let Some(screen) = chosen {
             if covers_display(label) {
                 // The annotation layer is a full-display transparent sheet: it
-                // takes the chosen display's whole frame, not the visible area
-                // (menu bar included) and not a centred panel rect. This is the
+                // takes the chosen display's whole frame (menu bar included),
+                // not the visible area and not a centred panel rect. This is the
                 // re-show path too, so a later capture on another display moves
                 // the existing window instead of leaving it where it was built.
                 let frame = screen.frame();

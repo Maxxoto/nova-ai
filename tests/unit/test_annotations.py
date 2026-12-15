@@ -196,9 +196,11 @@ def test_an_omitted_style_is_left_off_the_wire() -> None:
         '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]}]\n```'
     )
     payload = omitted.ops[0].to_payload()
-    assert "color" not in payload
-    assert "width" not in payload
-    assert "ttl_ms" not in payload
+    assert payload == {
+        "shape": "arrow",
+        "start": [0.1, 0.1],
+        "end": [0.2, 0.2],
+    }
 
     explicit = parse_draw_ops(
         '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2], '
