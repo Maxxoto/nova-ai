@@ -698,7 +698,9 @@ mod tests {
     /// Production source with every `#[cfg(test)]` item removed, so test
     /// helpers and `mod tests` never count as capture producers. Only a real
     /// attribute in code is stripped; the same text in a comment or a string
-    /// is left alone so a stray mention cannot hide live code.
+    /// is left alone so a stray mention cannot hide live code. Only the exact
+    /// `#[cfg(test)]` spelling is matched: `#[cfg(all(test, ...))]` stays in
+    /// the production copy and trips the guard loudly, never hides code.
     fn without_cfg_test(source: &str) -> String {
         let code = code_mask(source);
         let mut kept = String::new();
