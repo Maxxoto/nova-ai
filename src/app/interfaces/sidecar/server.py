@@ -829,6 +829,7 @@ class SidecarServer:
                 }
             )
         live = self._live_frames(params.live_context)
+        found_image = False
         records: list[dict[str, object]] = []
         for capture_id in params.capture_ids:
             record = await self._lookup_capture_record(capture_id)
@@ -839,6 +840,7 @@ class SidecarServer:
             # never rewritten (``capture_image.for_model`` does the resample).
             image = capture_image_for_model(path) if path else None
             if image is not None:
+                found_image = True
                 encoded = base64.b64encode(image).decode("ascii")
                 content.append(
                     {
@@ -851,6 +853,7 @@ class SidecarServer:
         for frame in live:
             image = self._live_frame_image(frame)
             if image is not None:
+                found_image = True
                 encoded = base64.b64encode(image).decode("ascii")
                 content.append(
                     {
@@ -868,10 +871,10 @@ class SidecarServer:
         # to call the companion "concise" while the switch went unread, so the
         # model read two claims and obeyed the fixed one.
         system = system + "\n\n" + _ANSWER_LENGTH_LINES[params.length]
-        # The drawing channel is advertised to every answer except a rewrite:
-        # that one is text written back over a selection, so an op block there
-        # would land in the user's own words.
-        if not rewrite:
+        # The drawing channel is advertised only when an image is attached, and
+        # never for a rewrite: a rewrite is text written back over a selection,
+        # and draw ops without a capture have no screen to point at.
+        if not rewrite and found_image:
             system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
