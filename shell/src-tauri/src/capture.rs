@@ -714,15 +714,18 @@ mod tests {
             kept.push_str(&source[at..start]);
             let mut open = None;
             let mut semi = None;
+            let mut depth = 0usize;
             let mut j = end;
             while j < source.len() {
                 if code[j] {
                     match source.as_bytes()[j] {
-                        b'{' => {
+                        b'(' | b'[' => depth += 1,
+                        b')' | b']' => depth = depth.saturating_sub(1),
+                        b'{' if depth == 0 => {
                             open = Some(j);
                             break;
                         }
-                        b';' => {
+                        b';' if depth == 0 => {
                             semi = Some(j);
                             break;
                         }
@@ -836,6 +839,21 @@ mod tests {
         assert!(production.contains("const NOTE"));
         assert!(!production.contains("mod tests"));
         assert!(!production.contains("fn t()"));
+    }
+
+    #[test]
+    fn without_cfg_test_strips_test_items_with_array_typed_parameters() {
+        let source = r#"
+#[cfg(test)]
+fn helper(buf: [u8; 4]) {
+    let _ = buf;
+}
+fn live() { capture_image(); }
+"#;
+        let production = without_cfg_test(source);
+        assert!(!production.contains("fn helper"));
+        assert!(!production.contains("let _ = buf"));
+        assert!(production.contains("fn live()"));
     }
 
     #[test]
