@@ -37,7 +37,7 @@ ran=$?
 # leg open.
 passed() {
   local name="$1"
-  if printf '%s\n' "$out" | grep -F '✓' | grep -qF "$name"; then
+  if printf '%s\n' "$out" | grep -F '✓' | grep -F "$name" >/dev/null; then
     return 0
   fi
   printf 'set-the-store-policy northstar leg test not passing: %s\n' "$name" >&2
