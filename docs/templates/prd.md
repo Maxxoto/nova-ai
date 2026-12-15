@@ -32,6 +32,27 @@ relitigate a decision it cannot see.
 | --- | --- |
 | <alternative> | <reason> |
 
+## Northstar
+
+The one number that says this feature is usable and worth having. A feature without one is
+a set of ticked boxes, not a result. The PRD's author — the person filing a hand proposal
+or the loop writing one — drafts this section with the proposal; the loop's `northstar`
+job backfills only built PRDs written before the rule, and its `measure` job measures and
+refines the feature until the number reaches its target.
+
+- **Metric:** <the number, and what it counts>
+- **Command:** `<a command that prints it on this Mac>` → one number on stdout, exit 0
+- **Target:** <the value that makes the feature worth having>
+- **Last measured:** <value> — <YYYY-MM-DD>, or `not yet measured` when no baseline can
+  run yet
+
+The command is the proof: it runs on this Mac, uses what the feature already has, and prints
+one number. For a proposal whose feature is not built yet, name the command that will print
+the number once it exists, and use a baseline measurement of the current system for
+`Last measured` when one can run; when no baseline can run yet, write `not yet measured` and
+the loop's first `measure` run records the value. Raising the target
+is the owner's decision; a run never moves it to meet a measurement it failed to move.
+
 ## 3. Requirements
 
 Each requirement is one independently verifiable unit. The checkbox form is what the loop

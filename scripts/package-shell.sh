@@ -38,6 +38,8 @@ case "${1:-}" in
   ""|--bundle)
     check
     cd shell/src-tauri
+    # No feature flags: the crate's defaults include `metal`, so the bundle
+    # carries the GPU path (RFC-0012 §4.2).
     npx --yes @tauri-apps/cli@2 build --config tauri.bundle.conf.json
     ;;
   *)

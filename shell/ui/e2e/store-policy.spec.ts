@@ -1,0 +1,251 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * Local-store policy harness (PRD `set-the-store-policy`).
+ *
+ * The Settings window is a browser surface with no Rust behind it in this
+ * harness, so the shell's answers are stubbed where it asks for them:
+ * `window.__TAURI_INTERNALS__.invoke`. `get_settings` answers the profile the
+ * shell would load and `capture_store_stats` the summary the Rust store would
+ * compute, so the row under test is the shipping `SettingsWindow` showing the
+ * numbers the shell would hand it. The page is the production build
+ * `vite preview` serves.
+ */
+
+type Profile = { quota_gb?: number } & Record<string, unknown>;
+type Stats = { count: number; bytes: number; oldest_ms: number | null };
+
+const GIB = 1024 ** 3;
+
+type Call = { cmd: string; args?: Record<string, unknown> };
+
+/**
+ * Serve `settings` and `stats` through the shell's invoke boundary, and keep
+ * every call the window makes on `window.__calls` so a test can read back what
+ * was written to `set_settings` — the write path R2 and R3 must go through.
+ */
+async function openSettings(page: Page, settings: Profile, stats: Stats): Promise<void> {
+  await page.addInitScript(
+    ({ settings, stats }: { settings: Profile; stats: Stats }) => {
+      const calls: Call[] = [];
+      (window as unknown as Record<string, unknown>).__calls = calls;
+      (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+        invoke: async (cmd: string, args?: Record<string, unknown>) => {
+          calls.push({ cmd, args });
+          if (cmd === "get_settings") return settings;
+          if (cmd === "capture_store_stats") return stats;
+          if (cmd === "list_displays") {
+            return [{ id: "1", name: "Built-in", width: 1512, height: 982, scale: 2, primary: true }];
+          }
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { settings, stats },
+  );
+  await page.goto("/?view=settings");
+}
+
+/** The saved profiles the window wrote — one entry per `set_settings` call. */
+async function settingsWrites(page: Page): Promise<Record<string, unknown>[]> {
+  return await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__calls as Call[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => (call.args?.settings ?? {}) as Record<string, unknown>),
+  );
+}
+
+/** The `Local store` row's help line — the sentence R1 extends. */
+function localStoreHelp(page: Page) {
+  return page.locator("#privacy p").filter({ hasText: "encrypted at rest" }).first();
+}
+
+test("shows the cap the store trims to beside the bytes it holds", async ({ page }) => {
+  await openSettings(page, { quota_gb: 5 }, { count: 2, bytes: 2 * GIB, oldest_ms: null });
+
+  // R1: the bytes and the ceiling in one sentence, every other clause intact.
+  await expect(localStoreHelp(page)).toContainText(
+    "2.0 GB of 5.0 GB across 2 captures · encrypted at rest.",
+  );
+  const privacy = page.locator("#privacy");
+  await expect(privacy.getByRole("button", { name: /Review captures/ })).toBeVisible();
+  await expect(privacy.getByRole("button", { name: /Delete all/ })).toBeVisible();
+});
+
+test("draws the saved cap, not the default one", async ({ page }) => {
+  await openSettings(page, { quota_gb: 2.5 }, { count: 3, bytes: 1.5 * GIB, oldest_ms: null });
+  await expect(localStoreHelp(page)).toContainText(
+    "1.5 GB of 2.5 GB across 3 captures · encrypted at rest.",
+  );
+});
+
+test("draws the default cap for a profile that carries none", async ({ page }) => {
+  await openSettings(page, {}, { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null });
+  await expect(localStoreHelp(page)).toContainText(
+    "512.0 MB of 5.0 GB across 1 capture · encrypted at rest.",
+  );
+});
+
+test("persists the cap through set_settings", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, theme: "night", panel_open_as: "panel" },
+    { count: 2, bytes: 2 * GIB, oldest_ms: null },
+  );
+
+  const cap = page.getByLabel("Storage cap in GB");
+  await expect(cap).toHaveValue("5");
+  await cap.fill("0.5");
+  await page.getByRole("button", { name: "Save cap" }).click();
+
+  // R2: the whole profile goes over IPC, so fields this row never renders survive.
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  const [saved] = await settingsWrites(page);
+  expect(saved.quota_gb).toBe(0.5);
+  expect(saved.theme).toBe("night");
+  expect(saved.panel_open_as).toBe("panel");
+
+  // The row shows the saved cap beside the bytes, unrounded.
+  await expect(localStoreHelp(page)).toContainText("of 512.0 MB across 2 captures · encrypted at rest.");
+  await expect(cap).toHaveValue("0.5");
+});
+
+test("refuses the caps normalize rewrites", async ({ page }) => {
+  await openSettings(page, { quota_gb: 5 }, { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null });
+
+  const cap = page.getByLabel("Storage cap in GB");
+  const refusal = page.locator("#privacy [role='alert']");
+  const save = page.getByRole("button", { name: "Save cap" });
+
+  // R2: exactly what `settings.rs`'s `normalize` rewrites is refused, and the
+  // saved cap is left alone — nothing is written for any of the four.
+  for (const bad of ["0", "-2", "NaN", "Infinity"]) {
+    await cap.fill(bad);
+    await save.click();
+    await expect(refusal).toBeVisible();
+    await expect(refusal).toContainText("above 0 GB");
+    expect(await settingsWrites(page)).toHaveLength(0);
+    await expect(localStoreHelp(page)).toContainText("of 5.0 GB");
+  }
+
+  // A positive finite value is kept as typed, not rounded up or replaced.
+  await cap.fill("0.5");
+  await save.click();
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].quota_gb).toBe(0.5);
+  await expect(refusal).toHaveCount(0);
+  await expect(localStoreHelp(page)).toContainText("of 512.0 MB");
+});
+
+test("refuses a cap the store cannot hold", async ({ page }) => {
+  await openSettings(page, { quota_gb: 5 }, { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null });
+
+  const cap = page.getByLabel("Storage cap in GB");
+  const refusal = page.locator("#privacy [role='alert']");
+  const save = page.getByRole("button", { name: "Save cap" });
+
+  // R2, review finding 3: `quota_bytes()` casts `quota_gb * GIB` to a `u64`
+  // (`settings.rs:357`), which saturates at `u64::MAX`. A cap above that is
+  // stored as typed and trimmed to a different number — and renders as
+  // `Infinity TB` — so it is refused instead of saved.
+  await cap.fill("1e300");
+  await save.click();
+  await expect(refusal).toBeVisible();
+  await expect(refusal).toContainText("up to 17179869184 GB");
+  expect(await settingsWrites(page)).toHaveLength(0);
+  await expect(localStoreHelp(page)).toContainText("of 5.0 GB");
+
+  // The largest value the store reads back exactly is still accepted.
+  await cap.fill(String(2 ** 34));
+  await save.click();
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].quota_gb).toBe(2 ** 34);
+  await expect(refusal).toHaveCount(0);
+});
+
+test("persists the window through set_settings", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, theme: "night", panel_open_as: "panel" },
+    { count: 2, bytes: 2 * GIB, oldest_ms: null },
+  );
+
+  const window = page.getByLabel("Keep captures");
+  // A profile that carries no `retention_days` keeps everything, the same way
+  // the shell's `Option<u32>` reads an absent key.
+  await expect(window).toHaveValue("forever");
+
+  await window.selectOption("30");
+
+  // R3: the whole profile goes over IPC, and the picked window is the value
+  // saved — not the one the row displayed before.
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  const [saved] = await settingsWrites(page);
+  expect(saved.retention_days).toBe(30);
+  expect(saved.theme).toBe("night");
+  expect(saved.panel_open_as).toBe("panel");
+  await expect(window).toHaveValue("30");
+
+  // Forever is `null` over IPC, which `settings.rs` stores as the key's absence.
+  await window.selectOption("forever");
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(2);
+  const writes = await settingsWrites(page);
+  expect(writes[1].retention_days).toBe(null);
+  await expect(window).toHaveValue("forever");
+});
+
+test("shows a window outside the list", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, retention_days: 14 },
+    { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null },
+  );
+
+  const window = page.getByLabel("Keep captures");
+  // R3: a hand-edited window renders as its own day count and is offered as a
+  // choice, so the row neither hides it nor snaps it to a listed one.
+  await expect(window).toHaveValue("14");
+  expect(await window.locator("option").allTextContents()).toEqual([
+    "Forever",
+    "7 days",
+    "14 days",
+    "30 days",
+    "90 days",
+  ]);
+
+  // Replacing it with a listed window drops the out-of-list entry: the row
+  // shows the window the person picked, and nothing else.
+  await window.selectOption("90");
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].retention_days).toBe(90);
+  expect(await window.locator("option").allTextContents()).toEqual([
+    "Forever",
+    "7 days",
+    "30 days",
+    "90 days",
+  ]);
+});
+
+test("shows the zero window without offering it", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, retention_days: 0 },
+    { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null },
+  );
+
+  const window = page.getByLabel("Keep captures");
+  // R3: a stored `0` is what the trim reads — the cutoff is `now` — so the row
+  // shows it and lets it be replaced, but never lists it as a new choice.
+  await expect(window).toHaveValue("0");
+  const zero = window.locator('option[value="0"]');
+  await expect(zero).toHaveText("0 days");
+  await expect(zero).toHaveAttribute("disabled", "");
+
+  await window.selectOption("7");
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  expect((await settingsWrites(page))[0].retention_days).toBe(7);
+  await expect(window.locator('option[value="0"]')).toHaveCount(0);
+});

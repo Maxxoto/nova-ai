@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import {
   SAMPLE_ROWS,
@@ -12,9 +12,13 @@ import {
   localDayKey,
   normalizeCaptureRows,
   normalizeCaptureStats,
+  sameDayRows,
   sampleStats,
 } from "./format";
 import type { CaptureRow, CaptureStats } from "./format";
+import CaptureViewer from "./CaptureViewer";
+import ConfirmDelete from "./ConfirmDelete";
+import { CARD_BUTTON, FOCUS_RING, GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
 
 /* ── wire commands (backend contract; every call is guarded by tauri.ts) ── */
 const LOAD_LIMIT = 1000;
@@ -25,15 +29,6 @@ const THUMB_MAX_PX = 480;
 /* Cards mounted at once. A thousand captures in the DOM took seconds to lay
    out; the rest arrive on request. */
 const RENDER_STEP = 60;
-
-/** Focus-visible ring per DESIGN.md — 2px primary, offset 2. */
-const FOCUS_RING =
-  "focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring";
-
-const SECONDARY_BUTTON = `inline-flex h-8 items-center justify-center whitespace-nowrap rounded border border-border bg-card px-3 font-ui text-[13px] font-semibold text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-muted ${FOCUS_RING}`;
-const GHOST_BUTTON_SM = `inline-flex h-8 items-center justify-center rounded px-3 font-ui text-[13px] font-semibold text-muted-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-muted hover:text-foreground ${FOCUS_RING}`;
-const DANGER_BUTTON = `inline-flex h-8 items-center justify-center rounded border border-destructive bg-card px-3 font-ui text-[13px] font-semibold text-destructive transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:bg-destructive/10 disabled:cursor-default disabled:border-border disabled:text-muted-foreground disabled:opacity-70 ${FOCUS_RING}`;
-const CARD_BUTTON = `${SECONDARY_BUTTON} hover:border-primary`;
 
 type Mode = "loading" | "ready" | "demo" | "fallback" | "error";
 
@@ -137,40 +132,59 @@ function StatsRow({
   );
 }
 
-function CaptureCard({ row, thumb, sample }: { row: CaptureRow; thumb?: string; sample: boolean }) {
+function CaptureCard({
+  row,
+  thumb,
+  sample,
+  onOpen,
+}: {
+  row: CaptureRow;
+  thumb?: string;
+  sample: boolean;
+  onOpen: (row: CaptureRow) => void;
+}) {
   const title = row.window_title?.trim() || row.app?.trim() || "Untitled capture";
   const scopeLine = `${formatScope(row.scope)}${row.app ? ` · ${row.app}` : ""}`;
   return (
     <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-primary">
-      <div className="relative grid h-[112px] place-items-center border-b border-border bg-muted">
-        {thumb ? (
-          <img
-            src={thumb}
-            alt={`Thumbnail of capture ${row.capture_id}`}
-            className="h-full w-full object-cover"
-          />
-        ) : (
-          <span className="px-3 text-center font-mono text-[11px] leading-[1.5] text-muted-foreground">
-            {sample ? "sample · no pixels" : "no preview"}
+      <button
+        type="button"
+        data-capture-id={row.capture_id}
+        onClick={() => onOpen(row)}
+        title="Open at full size"
+        aria-label={`Open capture ${row.capture_id} at full size`}
+        className={`flex flex-1 flex-col text-left ${FOCUS_RING}`}
+      >
+        <div className="relative grid h-[112px] place-items-center border-b border-border bg-muted">
+          {thumb ? (
+            <img
+              src={thumb}
+              alt={`Thumbnail of capture ${row.capture_id}`}
+              className="h-full w-full object-cover"
+            />
+          ) : (
+            <span className="px-3 text-center font-mono text-[11px] leading-[1.5] text-muted-foreground">
+              {sample ? "sample · no pixels" : "no preview"}
+            </span>
+          )}
+          {sample ? (
+            <span className="absolute left-2 top-2 rounded-pill border border-border bg-card px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-muted-foreground">
+              sample
+            </span>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-2 p-3">
+          <span className="font-ui text-[13px] font-semibold leading-[1.4] text-foreground">{title}</span>
+          <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
+            <span className="truncate">{row.capture_id}</span>
+            <span className="flex-none tabular-nums">{formatClock(row.ts_ms)}</span>
           </span>
-        )}
-        {sample ? (
-          <span className="absolute left-2 top-2 rounded-pill border border-border bg-card px-2 py-0.5 font-mono text-[10px] font-medium uppercase tracking-[0.06em] text-muted-foreground">
-            sample
+          <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
+            <span className="truncate">{scopeLine}</span>
+            <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
           </span>
-        ) : null}
-      </div>
-      <div className="flex flex-col gap-2 p-3">
-        <span className="font-ui text-[13px] font-semibold leading-[1.4] text-foreground">{title}</span>
-        <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
-          <span className="truncate">{row.capture_id}</span>
-          <span className="flex-none tabular-nums">{formatClock(row.ts_ms)}</span>
-        </span>
-        <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
-          <span className="truncate">{scopeLine}</span>
-          <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
-        </span>
-      </div>
+        </div>
+      </button>
     </article>
   );
 }
@@ -180,72 +194,6 @@ function EmptyCard({ title, body }: { title: string; body: string }) {
     <div className="flex flex-col items-center gap-2 rounded-lg border border-dashed border-border bg-card px-5 py-10 text-center">
       <p className="font-ui text-[14px] font-semibold leading-[1.4] text-foreground">{title}</p>
       <p className="max-w-[56ch] font-ui text-[13px] leading-[1.45] text-muted-foreground">{body}</p>
-    </div>
-  );
-}
-
-function ConfirmDeleteDialog({
-  count,
-  onCancel,
-  onConfirm,
-}: {
-  count: number;
-  onCancel: () => void;
-  onConfirm: () => void;
-}) {
-  const [typed, setTyped] = useState("");
-  const inputId = useId();
-  const titleId = useId();
-  const canDelete = typed === "DELETE";
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onCancel]);
-
-  return (
-    <div className="fixed inset-0 z-50 grid place-items-center p-6">
-      <div aria-hidden="true" className="absolute inset-0 bg-foreground/40" onClick={onCancel} />
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="relative w-[440px] max-w-full rounded-lg border border-border bg-card p-6 shadow-e3"
-      >
-        <h3 id={titleId} className="font-ui text-[17px] font-semibold leading-[1.3] text-foreground">
-          {count === 0 ? "Delete all captures?" : `Delete all ${count} capture${count === 1 ? "" : "s"}?`}
-        </h3>
-        <p className="mt-2 font-ui text-[13px] leading-[1.45] text-muted-foreground">
-          This removes every stored capture from this Mac. It cannot be undone, and nothing is recoverable from a
-          server. Type <span className="font-mono font-medium text-foreground">DELETE</span> to confirm.
-        </p>
-        <div className="mt-4 flex flex-col gap-1.5">
-          <label htmlFor={inputId} className="font-ui text-[13px] text-muted-foreground">
-            Confirmation
-          </label>
-          <input
-            id={inputId}
-            value={typed}
-            autoFocus
-            spellCheck={false}
-            autoComplete="off"
-            placeholder="DELETE"
-            onChange={(event) => setTyped(event.target.value)}
-            className={`rounded border border-border bg-card px-3 py-2 font-mono text-[13px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
-          />
-        </div>
-        <div className="mt-5 flex justify-end gap-2">
-          <button type="button" onClick={onCancel} className={GHOST_BUTTON_SM}>
-            Cancel
-          </button>
-          <button type="button" disabled={!canDelete} onClick={onConfirm} className={DANGER_BUTTON}>
-            Delete all
-          </button>
-        </div>
-      </div>
     </div>
   );
 }
@@ -266,6 +214,7 @@ export default function TimelineView({
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
+  const [viewing, setViewing] = useState<CaptureRow | null>(null);
   const [shown, setShown] = useState(RENDER_STEP);
   /* Paging: the store answers pages, and a page shorter than it asked for is
      the store saying there is nothing older left. */
@@ -339,6 +288,9 @@ export default function TimelineView({
 
   const visible = useMemo(() => filtered.slice(0, shown), [filtered, shown]);
   const groups = useMemo(() => groupByDay(visible), [visible]);
+  /* The day the open viewer walks. Taken from every matching row, not the
+     rendered slice: the viewer may step past the cards mounted so far. */
+  const viewingDay = useMemo(() => (viewing ? sameDayRows(filtered, viewing) : []), [filtered, viewing]);
 
   /* Thumbnails: only the newest THUMB_LIMIT matching cards ever fetch pixels;
      the rest keep the placeholder, and the line below says so plainly. */
@@ -515,7 +467,13 @@ export default function TimelineView({
                 </h2>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 md:grid-cols-3">
                   {group.rows.map((row) => (
-                    <CaptureCard key={row.capture_id} row={row} thumb={thumbs[row.capture_id]} sample={demo} />
+                    <CaptureCard
+                      key={row.capture_id}
+                      row={row}
+                      thumb={thumbs[row.capture_id]}
+                      sample={demo}
+                      onOpen={setViewing}
+                    />
                   ))}
                 </div>
               </section>
@@ -569,10 +527,33 @@ export default function TimelineView({
       </section>
 
       {confirmOpen ? (
-        <ConfirmDeleteDialog
-          count={stats?.count ?? rows.length}
+        <ConfirmDelete
+          title={
+            (stats?.count ?? rows.length) === 0
+              ? "Delete all captures?"
+              : `Delete all ${stats?.count ?? rows.length} capture${(stats?.count ?? rows.length) === 1 ? "" : "s"}?`
+          }
+          body="This removes every stored capture from this Mac. It cannot be undone, and nothing is recoverable from a server."
+          confirmLabel="Delete all"
           onCancel={() => setConfirmOpen(false)}
           onConfirm={handleConfirmDelete}
+        />
+      ) : null}
+
+      {viewing ? (
+        <CaptureViewer
+          row={viewing}
+          day={viewingDay}
+          onShow={setViewing}
+          onClose={() => setViewing(null)}
+          onDeleted={(row) => {
+            /* The viewer deleted the frame it was showing: drop that card so
+               the list matches the store, and say what happened rather than
+               leave a hole nobody explained. */
+            setViewing(null);
+            setRows((prev) => prev.filter((candidate) => candidate.capture_id !== row.capture_id));
+            setNotice("Capture deleted from this Mac. Nothing left the machine.");
+          }}
         />
       ) : null}
     </div>

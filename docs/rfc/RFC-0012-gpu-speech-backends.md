@@ -221,3 +221,9 @@ an accident.
   verdict is re-opened in RFC-0013.
 - 2026-12-10 — written from the observed backend enumeration on an M4 Pro and
   the build flags in `vendor/whisper-rs-sys/build.rs`.
+- 2026-12-11 — the `metal` feature became a default feature (owner decision):
+  every build carries the GPU path, so `stt_backend = "metal"` needs no second
+  build. §4.2's switch and §4.5's rollback are unchanged — `default = []` in
+  `Cargo.toml` returns the CPU-only build — and no verdict changed: `auto` reads
+  one per engine family, so the build change makes Whisper run Metal where its
+  recorded verdict already said so, and leaves Parakeet on the CPU.

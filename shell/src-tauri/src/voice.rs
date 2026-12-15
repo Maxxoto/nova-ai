@@ -233,8 +233,22 @@ fn transcribe_with_settings(
     samples: &[f32],
     stt: &settings::SttSettings,
 ) -> Result<Utterance, String> {
-    let decision = crate::stt_backend::decide_for_engine_with_flash(&stt.backend, &stt.flash_attn);
+    let decision = decision_for_path(path, &stt.backend, &stt.flash_attn);
     transcribe_with_backend(path, samples, decision, stt.language())
+}
+
+/// The decision for one model file: the family is resolved from the catalog
+/// **before** the decision is taken, so `auto` reads the verdict recorded for
+/// the engine that will actually run — Whisper's matrix says Metal, Parakeet's
+/// says the CPU (PRD `stt-flash-attention` R1, RFC-0013 §4.3.5). Reading the
+/// family once here is also what keeps the uncatalogued fallback line to one
+/// per transcription (review, PR #79 finding 7).
+fn decision_for_path(
+    path: &std::path::Path,
+    backend: &str,
+    flash: &str,
+) -> crate::stt_backend::Decision {
+    crate::stt_backend::decide_for_engine_with_flash(backend, flash, family_for_path(path))
 }
 
 /// Loader owner for a model file, resolved from the catalog by file name.
@@ -249,7 +263,15 @@ fn entry_for_path(path: &std::path::Path) -> Option<&'static crate::models::SttM
         .find(|m| m.file == name)
 }
 
-fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
+/// The engine family a model file belongs to, resolved from the catalog by
+/// file name (ggml's on-disk magic is shared by whisper and parakeet), with an
+/// uncatalogued file taking the whisper route and saying so.
+///
+/// Public because the family is now an input to the backend decision (PRD
+/// `stt-flash-attention` R1): `examples/stt_bench.rs` resolves it through this
+/// function, so a measurement reads the same catalog the app does instead of
+/// re-deriving a family from a file name.
+pub fn family_for_path(path: &std::path::Path) -> crate::models::ModelFamily {
     match entry_for_path(path).map(|m| m.family) {
         Some(family) => family,
         None => {
@@ -329,9 +351,9 @@ fn ensure_family_language_served(
 /// ≥1.9, every other STT family goes through the whisper loader.
 pub fn transcribe_with(path: &std::path::Path, samples: &[f32]) -> Result<String, String> {
     // No profile here (the examples call this directly), so the engine makes
-    // the `auto` decision: the build, the recorded verdict, Low Power Mode —
-    // and the model detects the language, as it did before R2.
-    let decision = crate::stt_backend::decide_for_engine("auto");
+    // the `auto` decision: the build, the family's recorded verdict, Low Power
+    // Mode — and the model detects the language, as it did before R2.
+    let decision = crate::stt_backend::decide_for_engine("auto", family_for_path(path));
     transcribe_with_backend(
         path,
         samples,
@@ -468,6 +490,14 @@ pub fn rms(samples: &[f32]) -> f32 {
 /// load is where ggml enumerates its devices and prints `no GPU found` (PRD
 /// R4): the enumeration is never on the log without the line that explains
 /// the backend that produced it.
+///
+/// **The caller owes this function a `decision` built from
+/// [`family_for_path`] of the same `path`**, the same precondition
+/// [`transcribe_with_flash_attn`] states: `decision.family` is trusted for the
+/// language refusal and for the loader, so a decision taken for another
+/// family silently runs that family's language check and loader against this
+/// file (review, PR #113 finding 4 of the second round). The app's callers
+/// reach it through [`transcribe_with_settings`] → `decision_for_path`.
 pub fn transcribe_with_backend(
     path: &std::path::Path,
     samples: &[f32],
@@ -492,7 +522,17 @@ pub fn transcribe_with_backend(
 ///
 /// Parakeet takes no such parameter — its own library builds its graph — so a
 /// flash request against one says so on the log and transcribes on the path
-/// it always does.
+/// it always does. The family comes in on the decision, so the loader and the
+/// verdict describe the same engine and the catalog is read once.
+///
+/// **The caller owes this function a `decision` built from
+/// [`family_for_path`] of the same `path`.** `decision.family` is trusted for
+/// the language refusal and for the loader, so a decision taken for a
+/// different family silently runs that family's language check and its loader
+/// against this file (review, PR #113 finding 2). The app's callers reach it
+/// through [`transcribe_with_settings`] → `decision_for_path`, and
+/// `the_settings_path_reads_the_family_from_the_model_it_was_handed` pins that
+/// seam.
 pub fn transcribe_with_flash_attn(
     path: &std::path::Path,
     samples: &[f32],
@@ -503,7 +543,7 @@ pub fn transcribe_with_flash_attn(
     // R3: the language is checked against the model before the model is
     // touched, so a pair that cannot work transcribes nothing instead of
     // producing a confident transcript in the wrong language.
-    let family = family_for_path(path);
+    let family = decision.family;
     ensure_family_language_served(path, family, language)?;
     eprintln!("{}", decision.line());
     let backend = decision.backend;
@@ -636,6 +676,26 @@ fn transcribe_whisper(
 /// scattered through the file resolution.
 pub(crate) const DEFAULT_MODEL_ID: &str = "whisper-base-q5";
 
+/// The sentence Settings prints when a speech row is unusable, and the one a
+/// damaged file gets too (R3 `verify-the-model-checksum`): the person is told
+/// what they already understand and can act on — Settings → Voice input — while
+/// the log carries the diagnosis that sentence leaves out.
+const NO_VOICE_MODEL: &str = "no voice model downloaded — Settings → Voice input";
+
+/// The line a refusal leaves in the log: the digest the row publishes beside the
+/// digest the file on disk actually has. Only the pair tells a file that arrived
+/// wrong from one a person never downloaded, which is the difference between
+/// re-downloading and looking for a bug in whisper.
+///
+/// `label` names the artifact the caller refused — the file for a speech row,
+/// the row and its file for a voice asset — because both load paths
+/// (`voice.rs` R3, `tts.rs` R4) refuse with this one sentence.
+pub(crate) fn model_digest_refusal(label: &str, expected: &str, actual: &str) -> String {
+    format!(
+        "{label} is not the bytes its row publishes: expected sha256 {expected}, on disk {actual} — the engine stays closed"
+    )
+}
+
 /// The file a recording resolves to, from the profile's `stt.model` and the
 /// directory the downloads land in. Split out of `resolve_model_path` so the
 /// rule is a unit test rather than a claim about an app handle (R3
@@ -645,9 +705,33 @@ pub(crate) const DEFAULT_MODEL_ID: &str = "whisper-base-q5";
 ///
 /// The missing-file refusal is here too, so "the row is selected" and "the
 /// row is on disk" are answered by one function (R4).
+///
+/// Existence is not the last word (R3 `verify-the-model-checksum`): the bytes
+/// that exist must be the row's, because a file cut short by a full disk, left
+/// half-written by a killed process, or dropped in by hand through RFC-0004
+/// §4.3's import path passes `is_file()` and reaches whisper, where the only
+/// symptom is a failed or invented transcript.
 pub(crate) fn resolve_model_path_in(
     models_dir: &std::path::Path,
     selected: &str,
+) -> Result<std::path::PathBuf, String> {
+    resolve_verified_model_path(models_dir, selected, &crate::models::file_sha256, &|line| {
+        eprintln!("ruoxi: {line}")
+    })
+}
+
+/// The same resolution, with the two effects a test cannot reach injected: the
+/// hash of the file and the line a refusal leaves in the log. `resolve_model_path_in`
+/// passes the real ones, so the rule a recording runs is the rule this tests.
+///
+/// A file that cannot be read to hash it is refused like a mismatch: nothing
+/// that was not checked reaches the engine, and the log says which of the two
+/// happened.
+pub(crate) fn resolve_verified_model_path(
+    models_dir: &std::path::Path,
+    selected: &str,
+    digest_of: &dyn Fn(&std::path::Path) -> Result<String, String>,
+    log: &dyn Fn(&str),
 ) -> Result<std::path::PathBuf, String> {
     let id = if selected.is_empty() {
         DEFAULT_MODEL_ID
@@ -659,9 +743,22 @@ pub(crate) fn resolve_model_path_in(
         .ok_or_else(|| format!("unknown stt model: {id}"))?;
     let path = models_dir.join(entry.file);
     if !path.is_file() {
-        return Err("no voice model downloaded — Settings → Voice input".to_string());
+        return Err(NO_VOICE_MODEL.to_string());
     }
-    Ok(path)
+    match digest_of(&path) {
+        Ok(actual) if actual == entry.sha256 => Ok(path),
+        Ok(actual) => {
+            log(&model_digest_refusal(entry.file, entry.sha256, &actual));
+            Err(NO_VOICE_MODEL.to_string())
+        }
+        Err(e) => {
+            log(&format!(
+                "{} could not be read to verify it ({e}) — the engine stays closed",
+                entry.file
+            ));
+            Err(NO_VOICE_MODEL.to_string())
+        }
+    }
 }
 
 pub(crate) fn resolve_model_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -725,7 +822,8 @@ mod tests {
 
         // The refusal is the whole transcription path, not just a message: a
         // refused pair returns before the loader, so nothing is transcribed.
-        let decision = crate::stt_backend::decide_for_engine("auto");
+        let decision =
+            crate::stt_backend::decide_for_engine("auto", family_for_path(parakeet));
         let refused = transcribe_with_backend(
             parakeet,
             &[0.0, 0.1, 0.0, -0.1],
@@ -754,11 +852,15 @@ mod tests {
         // carries no setting, so unlike that test it needs no second marker
         // (review, PR #80 finding 5).
         const CHILD_OF: &str = "RUOXI_STT_INIT_LINE_CHILD_OF";
-        let decision = crate::stt_backend::decide_for_engine("auto");
+        let path = std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin");
+        // The family is resolved where production resolves it — before the
+        // decision, once per transcription — so a file the catalog does not
+        // know names the loader it fell back to once (review, PR #79 finding 7).
+        let decision = crate::stt_backend::decide_for_engine("auto", family_for_path(path));
 
         if std::env::var_os(CHILD_OF).is_some() {
             let result = transcribe_with_backend(
-                std::path::Path::new("/nonexistent/nova-ai-there-is-no-model.bin"),
+                path,
                 &[0.0, 0.1, 0.0, -0.1],
                 decision,
                 crate::stt_language::SttLanguage::Auto,
@@ -816,11 +918,12 @@ mod tests {
     #[test]
     fn flash_attention_is_reported_as_whisper_only() {
         const CHILD_OF: &str = "RUOXI_STT_FLASH_CHILD_OF";
-        let decision = crate::stt_backend::decide_for_engine("auto");
+        let path = std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin");
+        let decision = crate::stt_backend::decide_for_engine("auto", family_for_path(path));
 
         if std::env::var_os(CHILD_OF).is_some() {
             let err = transcribe_with_flash_attn(
-                std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin"),
+                path,
                 &[0.0, 0.1, 0.0, -0.1],
                 decision,
                 true,
@@ -1011,6 +1114,68 @@ mod tests {
         );
     }
 
+    /// The settings path — `transcribe_with_settings` → `decision_for_path` —
+    /// resolves the family from the file a profile asked for, so a Parakeet
+    /// profile can never be served the Whisper verdict (review, PR #113
+    /// finding 1). The refusal is the observation: a Whisper family accepts
+    /// Indonesian and fails later at the load, so a refusal that names Parakeet
+    /// is only possible if the family came from the catalog rather than from a
+    /// literal in the caller.
+    ///
+    /// This pins behaviour that is already correct; it is a regression pin, not
+    /// the red test of a new requirement. Passing `ModelFamily::Whisper` to
+    /// `decide_for_engine_with_flash` inside `decision_for_path` makes it fail
+    /// with an `engine-load-failed` where the refusal is expected.
+    #[test]
+    fn the_settings_path_reads_the_family_from_the_model_it_was_handed() {
+        use crate::models::ModelFamily;
+        use crate::settings::Settings;
+
+        let parakeet = std::path::Path::new("ggml-parakeet-tdt-0.6b-v2-q5_0.bin");
+        let whisper = std::path::Path::new("ggml-small-q5_1.bin");
+
+        // The seam itself: the family the settings path takes is the one the
+        // path names, and the decision is the one the entry point takes for
+        // that family — not a decision taken for a fixed family.
+        for (path, family) in [
+            (parakeet, ModelFamily::Parakeet),
+            (whisper, ModelFamily::Whisper),
+        ] {
+            let decision = decision_for_path(path, "auto", "off");
+            assert_eq!(
+                decision.family, family,
+                "the settings path must read {family:?} off {path:?}"
+            );
+            assert_eq!(
+                decision,
+                crate::stt_backend::decide_for_engine_with_flash(
+                    "auto",
+                    "off",
+                    family_for_path(path)
+                ),
+                "the settings path must take the decision for the family its path names"
+            );
+        }
+
+        // And through the entry point a profile reaches: an Indonesian ask
+        // against a Parakeet model is refused by name, before any model is
+        // touched.
+        let stt = crate::settings::SttSettings {
+            language: "id".to_string(),
+            ..Settings::default().stt
+        };
+        let refusal = transcribe_with_settings(parakeet, &[0.0, 0.1, 0.0, -0.1], &stt)
+            .expect_err("parakeet cannot transcribe Indonesian");
+        assert!(
+            refusal.contains("Parakeet") && refusal.contains("cannot transcribe"),
+            "the settings path refused the pair by naming the family its path resolved: {refusal}"
+        );
+        assert!(
+            !refusal.contains("engine-load-failed"),
+            "the pair must be refused before the loader runs: {refusal}"
+        );
+    }
+
     #[test]
     fn family_routing_follows_the_catalog_not_the_shared_ggml_magic() {
         use crate::models::ModelFamily;
@@ -1065,12 +1230,14 @@ mod tests {
         out
     }
 
-    /// R2: the Metal engine is reachable through exactly one feature and the
-    /// default build does not turn it on. A build with the GPU in it is a
-    /// decision (`--features metal`), never something a plain `cargo build`
-    /// acquires by accident.
+    /// R2: the Metal engine is reachable through exactly one feature, and that
+    /// feature is on by default (owner decision, 2026-12-11): every build
+    /// carries the GPU path, so `stt_backend = "metal"` needs no second build.
+    /// `--no-default-features` still produces the CPU-only engine the app
+    /// shipped before, and `auto` still reads the recorded verdict rather than
+    /// the build.
     #[test]
-    fn the_metal_engine_is_one_feature_and_off_by_default() {
+    fn the_metal_engine_is_one_feature_and_on_by_default() {
         let entries = feature_entries(include_str!("../Cargo.toml"));
 
         let metal: Vec<_> = entries
@@ -1088,13 +1255,14 @@ mod tests {
             "`metal` must reach the speech engine it enables, got `{value}`"
         );
 
-        let default = entries.iter().find(|(key, _)| key == "default");
-        if let Some((_, value)) = default {
-            assert!(
-                !value.contains("metal"),
-                "the default build must stay the CPU/BLAS one, got `default = {value}`"
-            );
-        }
+        let (_, default_value) = entries
+            .iter()
+            .find(|(key, _)| key == "default")
+            .expect("the crate declares a default feature set");
+        assert!(
+            default_value.contains("metal"),
+            "the default build carries the GPU path, got `default = {default_value}`"
+        );
     }
 
     /// R2: the Metal build links `ggml-metal` statically with its kernels
@@ -1262,6 +1430,80 @@ mod tests {
         assert_eq!(language_name(9_999), None, "an id off the table is not one either");
     }
 
+    /// Writing the take is opt-in and has one documented name. `RUOXI_S5_RECORD`
+    /// keeps working — the S5 harness shipped with it — but it is the alias, not
+    /// a second concept, and an empty value is off rather than a directory.
+    #[test]
+    fn the_corpus_dir_is_opt_in_and_prefers_the_documented_name() {
+        assert_eq!(corpus_dir_from(|_| None), None, "nothing set writes nothing");
+
+        let alias = corpus_dir_from(|name| {
+            (name == "RUOXI_S5_RECORD").then(|| "/tmp/old".to_string())
+        });
+        assert_eq!(
+            alias.as_deref(),
+            Some("/tmp/old"),
+            "the name the S5 harness documented still works"
+        );
+
+        let both = corpus_dir_from(|name| {
+            Some(match name {
+                "RUOXI_STT_CORPUS_DIR" => "/tmp/new",
+                _ => "/tmp/old",
+            }
+            .to_string())
+        });
+        assert_eq!(
+            both.as_deref(),
+            Some("/tmp/new"),
+            "the documented name wins over the alias"
+        );
+
+        assert_eq!(
+            corpus_dir_from(|_| Some("   ".to_string())),
+            None,
+            "an empty value is off, not a directory named spaces"
+        );
+    }
+
+    /// A dumped take must be something the bench can read back: 16 kHz mono
+    /// 16-bit PCM under an `utt-` name, which is what `stt_bench --audio`
+    /// parses. A file that only looks like a WAV would make the next
+    /// investigation start with a broken repro.
+    #[test]
+    fn a_written_take_is_a_wav_the_bench_can_read_back() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let samples: Vec<f32> = (0..1_600).map(|i| (i as f32 * 0.01).sin() * 0.5).collect();
+        let path = write_corpus_wav(dir.path().to_str().expect("utf-8 path"), &samples)
+            .expect("a take is written");
+        let bytes = std::fs::read(&path).expect("read back");
+
+        assert_eq!(&bytes[0..4], b"RIFF");
+        assert_eq!(&bytes[8..12], b"WAVE");
+        assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 1, "PCM");
+        assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 1, "mono");
+        assert_eq!(
+            u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
+            TARGET_RATE,
+            "the rate the engine is handed, not the device's"
+        );
+        assert_eq!(u16::from_le_bytes([bytes[34], bytes[35]]), 16, "16-bit");
+        let data_len = u32::from_le_bytes([bytes[40], bytes[41], bytes[42], bytes[43]]);
+        assert_eq!(data_len, samples.len() as u32 * 2, "two bytes per sample");
+        assert_eq!(
+            bytes.len() as u32,
+            44 + data_len,
+            "the header and the data are the whole file"
+        );
+        assert!(
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("utt-") && name.ends_with(".wav")),
+            "the name s5_bench and the harness glob for: {}",
+            path.display()
+        );
+    }
+
     /// The audio-level signal that was missing: the engine's score says the
     /// words are wrong, and only the level says whether the microphone was the
     /// reason. `SPEECH_RMS` is the same floor the hands-free stop rule uses, so
@@ -1283,8 +1525,29 @@ mod tests {
     }
 }
 
-/// S5 corpus hook: dump a PTT utterance as 16-bit PCM WAV under `dir`.
-/// Enabled only when RUOXI_S5_RECORD points at a directory.
+/// The directory a take is written to, if the operator asked for one.
+///
+/// `RUOXI_STT_CORPUS_DIR` is the name to use; `RUOXI_S5_RECORD` is the hook the
+/// S5 harness shipped with and still works, so a recipe written against it does
+/// not break. Reading is passed in as a lookup rather than done with
+/// `std::env::var` here, so the order is testable without mutating a
+/// process-global that every other test shares.
+pub fn corpus_dir_from(lookup: impl Fn(&str) -> Option<String>) -> Option<String> {
+    lookup("RUOXI_STT_CORPUS_DIR")
+        .or_else(|| lookup("RUOXI_S5_RECORD"))
+        .filter(|dir| !dir.trim().is_empty())
+}
+
+/// [`corpus_dir_from`] against this process's environment.
+pub fn corpus_dir() -> Option<String> {
+    corpus_dir_from(|name| std::env::var(name).ok())
+}
+
+/// S5 corpus hook: dump a PTT utterance as 16-bit PCM WAV under `dir`, at the
+/// 16 kHz the engine is handed — the same samples, not a re-recording — so a
+/// bad transcript can be re-run with another model, another backend or flash
+/// attention off. Enabled by [`corpus_dir`], never by default: it is the raw
+/// microphone audio.
 pub fn write_corpus_wav(dir: &str, samples: &[f32]) -> Result<std::path::PathBuf, String> {
     let dir = std::path::Path::new(dir);
     std::fs::create_dir_all(dir).map_err(|e| format!("corpus dir: {e}"))?;
@@ -1494,6 +1757,24 @@ mod auto_stop_tests {
 mod model_tests {
     use super::*;
 
+    /// The row a file name belongs to, and the digest it publishes. The
+    /// selection tests below are about *which* row is chosen, not about the
+    /// bytes, so they pass this instead of the real hash: a placeholder stands
+    /// in for a 60–574 MB download. R3's own test below hashes the bytes with
+    /// the function production uses.
+    fn catalogue_digest(path: &std::path::Path) -> Result<String, String> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::models::CATALOG
+            .iter()
+            .chain(crate::models::TTS_CATALOG.iter())
+            .find(|row| row.file == name)
+            .map(|row| row.sha256.to_string())
+            .ok_or_else(|| format!("no row names {name}"))
+    }
+
     /// R3 (`offer-whisper-large-v3-turbo`): a better row is not a default. With no
     /// `stt.model` chosen, a recording still resolves the RFC-0004 §4.2 bring-up
     /// model — `whisper-base-q5` — so the catalogue can grow a 574 MB row without
@@ -1516,8 +1797,13 @@ mod model_tests {
                 .expect("a placeholder for every catalogued speech model");
         }
 
-        let resolved = crate::voice::resolve_model_path_in(dir.path(), "")
-            .expect("an empty stt.model resolves the base model");
+        let resolved = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            "",
+            &catalogue_digest,
+            &|_| {},
+        )
+        .expect("an empty stt.model resolves the base model");
 
         assert_eq!(
             resolved,
@@ -1546,19 +1832,86 @@ mod model_tests {
         let on_disk = dir.path().join(LARGE);
         std::fs::write(&on_disk, b"placeholder").expect("a placeholder for the large row");
 
-        let resolved = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
-            .expect("the selected large row resolves its own file under the models directory");
+        let resolved = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            "whisper-large-v3-turbo-q5",
+            &catalogue_digest,
+            &|_| {},
+        )
+        .expect("the selected large row resolves its own file under the models directory");
         assert_eq!(
             resolved, on_disk,
             "the selected row resolves the file the catalogue names for it"
         );
 
         std::fs::remove_file(&on_disk).expect("remove the placeholder");
-        let refused = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
-            .expect_err("a selected row with no file on disk refuses");
+        let refused = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            "whisper-large-v3-turbo-q5",
+            &catalogue_digest,
+            &|_| {},
+        )
+        .expect_err("a selected row with no file on disk refuses");
         assert_eq!(
             refused, "no voice model downloaded — Settings → Voice input",
             "the refusal is the message Settings shows, not an unknown-model error"
+        );
+    }
+
+    /// R3 (`verify-the-model-checksum`): a speech file that exists but is not
+    /// the bytes its row publishes is refused before whisper is opened, the
+    /// refusal logs the digest the row publishes beside the one on disk, and the
+    /// person sees the sentence Settings already prints instead of a failed or
+    /// invented transcript.
+    ///
+    /// The fixture exists and starts with the header of a real whisper file,
+    /// which is the case `is_file()` cannot see: a transfer cut short by a full
+    /// disk, a process killed before the rename, or a same-length impostor from
+    /// a mirror all pass an existence check and reach the engine. The real
+    /// `file_sha256` is passed, not a stub, so the digest compared is the one
+    /// read from the bytes on disk.
+    #[test]
+    fn a_corrupted_model_refuses_before_the_engine_opens() {
+        use std::cell::RefCell;
+
+        let row = crate::models::catalog_entry("whisper-base-q5")
+            .expect("the base row is in the catalogue");
+        let dir = tempfile::tempdir().expect("a temp models directory");
+        let path = dir.path().join(row.file);
+        std::fs::write(
+            &path,
+            b"ggml: the header of a model, and not the rest of it",
+        )
+        .expect("write a speech file whose bytes are not the row's");
+
+        let lines: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let refusal = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            row.id,
+            &crate::models::file_sha256,
+            &|line| lines.borrow_mut().push(line.to_string()),
+        )
+        .expect_err("a file that is not the row's bytes is refused before the engine opens");
+
+        assert_eq!(
+            refusal, "no voice model downloaded — Settings → Voice input",
+            "the person sees the sentence Settings prints, not an engine error"
+        );
+        let arrived = crate::models::file_sha256(&path).expect("hash what is on disk");
+        assert_ne!(
+            arrived, row.sha256,
+            "the fixture's digest must not be the one the row publishes"
+        );
+        let logged = lines.borrow();
+        let line = logged
+            .iter()
+            .find(|line| line.contains(row.sha256))
+            .unwrap_or_else(|| {
+                panic!("the refusal logs the expected digest, so the cause is diagnosable: {logged:?}")
+            });
+        assert!(
+            line.contains(&arrived),
+            "the same line names the digest on disk, expected beside actual: {line}"
         );
     }
 }

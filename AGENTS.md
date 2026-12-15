@@ -120,7 +120,7 @@ command carries the identity it needs:
 
 | Command | Account | Use it for |
 | --- | --- | --- |
-| `gh` | whatever `gh auth switch` last selected (here: `dani-tyrads`, the work account) | nothing in this repository |
+| `gh` | whatever `gh auth switch` last selected | nothing in this repository |
 | `gh-personal …` | `Maxxoto` | the pull request, its body, its review request and repo settings |
 | `gh-ruoxi …` | `nova-ruoxi` | reading and writing a review as the reviewer |
 | `git-as <account> …` | that account, over HTTPS | `git-as Maxxoto push …` |

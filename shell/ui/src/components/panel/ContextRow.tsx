@@ -6,15 +6,11 @@ export const SCOPE_LABELS: Record<CaptureScope, string> = {
   screen: "Whole screen",
 };
 
-export default function ContextRow({
-  scope,
-  width,
-  height,
-}: {
-  scope: CaptureScope;
-  width: number;
-  height: number;
-}) {
+type ContextRowProps =
+  | { scope: CaptureScope; width: number; height: number }
+  | { live: string };
+
+export default function ContextRow(props: ContextRowProps) {
   return (
     <div className="ctx">
       <svg
@@ -27,10 +23,16 @@ export default function ContextRow({
       >
         <path d="M4 8V5h3M20 8V5h-3M4 16v3h3M20 16v3h-3" />
       </svg>
-      <span className="ctx-label">Context · {SCOPE_LABELS[scope]}</span>
-      <span className="ctx-dim">
-        {width} × {height} px
-      </span>
+      {"live" in props ? (
+        <span className="ctx-label">{props.live}</span>
+      ) : (
+        <>
+          <span className="ctx-label">Context · {SCOPE_LABELS[props.scope]}</span>
+          <span className="ctx-dim">
+            {props.width} × {props.height} px
+          </span>
+        </>
+      )}
     </div>
   );
 }

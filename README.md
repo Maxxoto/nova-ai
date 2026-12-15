@@ -146,11 +146,14 @@ Two more details matter for continuous use:
   quiet follows. A take that never hears speech stops at 8 s. Any take stops at
   30 s. The threshold is an RMS of 0.015, measured on the resampled stream.
 - **A measured backend, not a belief.** `stt_backend` accepts `auto`, `metal` or
-  `blas`. `auto` resolves once, at engine start, from three inputs: whether this
-  build compiled the Metal feature, the verdict recorded from the benchmark, and
-  whether Low Power Mode is on. Until a benchmark verdict exists, `auto` stays on
-  the CPU path, which is what the app has always shipped. `examples/stt_bench.rs`
-  produces that verdict with real-time factor, percentiles and resident memory.
+  `blas`. Every build compiles the Metal path (the crate's default feature), so
+  `stt_backend = "metal"` needs no special build; `--no-default-features` makes a
+  CPU-only one. `auto` resolves once, at engine start, from three inputs: whether
+  this build compiled the Metal feature, the verdict recorded from the benchmark,
+  and whether Low Power Mode is on. The verdict is per engine family — Whisper's
+  measurement prefers Metal, Parakeet's the CPU — so `auto` runs Metal for
+  Whisper and BLAS for Parakeet. `examples/stt_bench.rs` produces that verdict
+  with real-time factor, percentiles and resident memory.
 
 Model files download on first use, with a size shown before the download starts,
 a progress event, and the sha256 of what arrived written beside the file. They land

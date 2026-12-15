@@ -4,7 +4,10 @@ import { defineConfig } from "@playwright/test";
 // build through `vite preview`, then reads real computed animation styles, so
 // the assertions in `e2e/` match the artifact the shell actually ships.
 export default defineConfig({
-  testDir: "./e2e",
+  testDir: ".",
+  /* Two specs, two jobs: `e2e/` holds the motion harness and `tests/` holds a
+     PRD requirement's own test, named by its `Gate:` line. */
+  testMatch: ["e2e/**/*.spec.ts", "tests/**/*.spec.ts"],
   outputDir: "e2e/.artifacts",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,

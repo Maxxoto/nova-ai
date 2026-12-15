@@ -68,6 +68,19 @@ type Settings = {
   ping_interval_secs: number;
   /** R5 — the Obsidian vault a meeting note is written into; `null` = none. */
   vault_path: string | null;
+  /**
+   * RFC-0009 §5 `quota_gb` — the soft cap on the capture store, in GiB. The
+   * store trims to it; `null`/invalid values read as the 5 GiB default, exactly
+   * what `settings.rs`'s `normalize` does.
+   */
+  quota_gb: number;
+  /**
+   * RFC-0009 §5 `retention_days` — how many days the store keeps a capture
+   * before trimming it; `null` keeps everything. An absent key reads as `null`,
+   * the same way `settings.rs`'s `Option<u32>` does, and nothing normalises the
+   * stored number, so a hand-edited value is shown as it is.
+   */
+  retention_days: number | null;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -88,6 +101,8 @@ const DEFAULT_SETTINGS: Settings = {
   sidecar_args: ["-m", "app.interfaces.sidecar"],
   ping_interval_secs: 5,
   vault_path: null,
+  quota_gb: 5,
+  retention_days: null,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -388,6 +403,25 @@ function normalizeSettings(raw: unknown): Settings {
       typeof record.vault_path === "string" && record.vault_path.trim().length > 0
         ? record.vault_path
         : null,
+    /* Mirrors `settings.rs`'s `normalize`: a non-finite or non-positive cap is
+       rewritten to the default, so the row must show the value the store will
+       actually trim to, not the one the file happened to carry. */
+    quota_gb:
+      typeof record.quota_gb === "number" &&
+      Number.isFinite(record.quota_gb) &&
+      record.quota_gb > 0
+        ? record.quota_gb
+        : DEFAULT_SETTINGS.quota_gb,
+    /* Nothing normalises the window (`settings.rs` guards only `quota_gb`), so
+       this reads the stored number back unchanged — `0` and a value outside the
+       list included — and only a non-number, a non-integer (`14.5`) or a
+       negative reads as `Forever`. */
+    retention_days:
+      typeof record.retention_days === "number" &&
+      Number.isInteger(record.retention_days) &&
+      record.retention_days >= 0
+        ? record.retention_days
+        : null,
   };
 }
 
@@ -427,10 +461,76 @@ function formatBytes(bytes: number): string {
   return `${exponent === 0 ? String(value) : value.toFixed(1)} ${units[exponent]}`;
 }
 
-function storeSummary(stats: CaptureStats): string {
+const GIB_BYTES = 1024 ** 3;
+
+function storeSummary(stats: CaptureStats, quotaGb: number): string {
   if (stats.count === 0) return "No captures yet.";
   const captures = `${stats.count} capture${stats.count === 1 ? "" : "s"}`;
-  return `${formatBytes(stats.bytes)} across ${captures} · encrypted at rest.`;
+  return `${formatBytes(stats.bytes)} of ${formatBytes(quotaGb * GIB_BYTES)} across ${captures} · encrypted at rest.`;
+}
+
+/**
+ * R2 — why a typed cap cannot be saved, or `null` when it can.
+ * `settings.rs`'s `normalize` rewrites exactly the values this refuses —
+ * `!is_finite() || <= 0.0`, i.e. `0`, a negative, `NaN` and `Infinity` — to the
+ * 5 GiB default (`shell/src-tauri/src/settings.rs:323-325`). Saving one would
+ * look accepted in the row and be replaced on the next load, so the row says
+ * why instead. A positive finite value, `0.5` included, is kept as typed.
+ *
+ * A cap the store cannot honour is refused the same way: `quota_bytes()` casts
+ * `quota_gb * GIB` to a `u64` (`settings.rs:357`), and that cast saturates at
+ * `u64::MAX` — 2^64 bytes, i.e. `MAX_QUOTA_GB` GiB. A larger value is stored as
+ * typed and trimmed to a different number, and a large enough one renders the
+ * size line as `Infinity TB`.
+ */
+const MAX_QUOTA_GB = 2 ** 64 / GIB_BYTES;
+
+function capProblem(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) return "Enter a size in GB.";
+  const value = Number(trimmed);
+  if (!Number.isFinite(value) || value <= 0) {
+    return `Enter a size above 0 GB. The store replaces 0, a negative, NaN and Infinity with ${DEFAULT_SETTINGS.quota_gb} GB, so this cap was not saved.`;
+  }
+  if (value > MAX_QUOTA_GB) {
+    return `Enter a size up to ${MAX_QUOTA_GB} GB. The store counts its bytes in a 64-bit integer, so a larger cap would trim to ${MAX_QUOTA_GB} GB instead of what was typed.`;
+  }
+  return null;
+}
+
+/** R3 — the windows the `Keep captures` list offers, in days. */
+const RETENTION_CHOICES = [7, 30, 90] as const;
+
+/**
+ * R3 — the `Keep captures` options: `Forever`, the listed windows, and the
+ * stored window when it is not one of them, in day order. A stored window
+ * outside the list is shown as its own day count, so the row never snaps it to
+ * a listed one. A stored `0` is shown too, and disabled: it is what the trim
+ * reads — the cutoff is `now` (`capture_store.rs:744-751`) — so it can be seen
+ * and replaced, but never newly picked.
+ */
+function retentionOptions(stored: number | null): {
+  value: string;
+  label: string;
+  disabled: boolean;
+}[] {
+  const days = new Set<number>(RETENTION_CHOICES);
+  if (stored !== null) days.add(stored);
+  return [
+    { value: "forever", label: "Forever", disabled: false },
+    ...[...days]
+      .sort((left, right) => left - right)
+      .map((count) => ({
+        value: String(count),
+        label: `${count} day${count === 1 ? "" : "s"}`,
+        disabled: count === 0,
+      })),
+  ];
+}
+
+/** R3 — what the list shows for a stored window: `Forever` or its day count. */
+function retentionValue(stored: number | null): string {
+  return stored === null ? "forever" : String(stored);
 }
 
 function applyThemeClass(theme: Theme) {
@@ -883,6 +983,30 @@ export default function SettingsWindow({
     setSettings(next);
   };
 
+  /* R2 — the cap field's draft while it is being typed, and the reason a
+     refused value was not saved. `null` means "show the saved cap". */
+  const [capDraft, setCapDraft] = useState<string | null>(null);
+  const [capNote, setCapNote] = useState<string | null>(null);
+
+  const commitCap = () => {
+    const raw = capDraft ?? String(settingsRef.current.quota_gb);
+    const problem = capProblem(raw);
+    if (problem) {
+      setCapNote(problem);
+      return;
+    }
+    setCapNote(null);
+    setCapDraft(null);
+    setField({ quota_gb: Number(raw.trim()) });
+  };
+
+  /* R3 — the `Keep captures` window. Picking one persists `retention_days`
+     through `set_settings`, with `Forever` sent as `null` so the shell stores
+     the key's absence (`settings.rs:268-269`). */
+  const commitRetention = (value: string) => {
+    setField({ retention_days: value === "forever" ? null : Number(value) });
+  };
+
   const refreshStats = () => {
     const pending = invokeTauriAsync("capture_store_stats");
     if (!pending) {
@@ -1062,7 +1186,8 @@ export default function SettingsWindow({
     invokeTauriAsync("show_onboarding")?.catch(() => undefined);
   };
 
-  const storeHelp = stats === null ? "Reading the local store…" : storeSummary(stats);
+  const storeHelp =
+    stats === null ? "Reading the local store…" : storeSummary(stats, settings.quota_gb);
   const pttHotkey = hotkeyKeycaps(settings.ptt_hotkey).join("");
 
   return (
@@ -1118,12 +1243,65 @@ export default function SettingsWindow({
                     </button>
                   </>
                 ) : null}
+                {capNote ? (
+                  <>
+                    {" "}
+                    <span role="alert" className="mt-1 block text-destructive">
+                      {capNote}
+                    </span>
+                  </>
+                ) : null}
               </>
             }
             side={
-              <button type="button" onClick={() => setConfirmOpen(true)} className={DANGER_BUTTON}>
-                Delete all…
-              </button>
+              <>
+                <div className="flex items-center gap-1">
+                  <input
+                    aria-label="Storage cap in GB"
+                    inputMode="decimal"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={capDraft ?? String(settings.quota_gb)}
+                    onChange={(event) => {
+                      setCapDraft(event.target.value);
+                      setCapNote(null);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        commitCap();
+                      }
+                    }}
+                    className={`h-7 w-16 rounded-sm border border-border bg-card px-2 text-right font-mono text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+                  />
+                  <span aria-hidden="true" className="font-ui text-[11px] text-muted-foreground">
+                    GB
+                  </span>
+                </div>
+                <button type="button" onClick={commitCap} className={CHANGE_BUTTON}>
+                  Save cap
+                </button>
+                <div className="flex items-center gap-1">
+                  <span aria-hidden="true" className="font-ui text-[11px] text-muted-foreground">
+                    Keep
+                  </span>
+                  <select
+                    aria-label="Keep captures"
+                    value={retentionValue(settings.retention_days)}
+                    onChange={(event) => commitRetention(event.target.value)}
+                    className={`h-7 rounded-sm border border-border bg-card px-1 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+                  >
+                    {retentionOptions(settings.retention_days).map((option) => (
+                      <option key={option.value} value={option.value} disabled={option.disabled}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button type="button" onClick={() => setConfirmOpen(true)} className={DANGER_BUTTON}>
+                  Delete all…
+                </button>
+              </>
             }
           />
           <Row
@@ -1334,21 +1512,21 @@ export default function SettingsWindow({
           <div className="flex flex-wrap gap-3" role="group" aria-label="Theme">
             <ThemeSwatch
               selected={settings.theme === "dawn"}
-              label="Dawn sky"
+              label="Light Mode"
               caption="Cool paper canvas, dawn-blue accent"
               preview={DAWN_PREVIEW}
               onSelect={() => setField({ theme: "dawn" })}
             />
             <ThemeSwatch
               selected={settings.theme === "night"}
-              label="Night before dawn"
+              label="Dark Mode"
               caption="Deep night-blue, brighter blue accent"
               preview={NIGHT_PREVIEW}
               onSelect={() => setField({ theme: "night" })}
             />
             <ThemeSwatch
               selected={settings.theme === "system"}
-              label="Follow the system"
+              label="Follow System Settings"
               caption="Switches with macOS appearance"
               preview={SYSTEM_PREVIEW}
               onSelect={() => setField({ theme: "system" })}
@@ -1357,13 +1535,6 @@ export default function SettingsWindow({
           <p className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
             Ruoxi follows the system by default.
           </p>
-        </div>
-        <div className="flex flex-col">
-          <Row
-            label="Reduce motion"
-            help="Follows the system setting."
-            side={<Tag>{reducedMotion ? "Reduce" : "System"}</Tag>}
-          />
         </div>
       </Section>
 
