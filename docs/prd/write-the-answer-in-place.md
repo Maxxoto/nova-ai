@@ -89,6 +89,13 @@ The research note ranks three alternatives and rejects them for this iteration
 - **Target:** 9
 - **Last measured:** 9 — 2026-12-15
 
+## Northstar
+
+- **Metric:** Count of the feature's nine guarantees that hold: the captured pid survives the record, the write targets the captured pid and not the frontmost app, Accessibility falls back to clipboard and restores it, a selection is replaced in place, secure input refuses insertion, undo restores the replaced text, without Accessibility the primary action is Copy, an insertion records capture target and method, and an insertion leaves focus unchanged
+- **Command:** `out=$(cd shell/src-tauri && cargo test --lib -- --exact capture_store::tests::target_pid_survives_the_capture_record insert::tests::insert_targets_the_captured_pid_not_the_frontmost_app insert::tests::insert_falls_back_to_clipboard_and_restores_it insert::tests::transform_replaces_the_selected_range_only insert::tests::insertion_refuses_secure_input insert::tests::undo_restores_the_replaced_text insert::tests::without_accessibility_the_primary_action_is_copy insert::tests::insertion_records_capture_target_and_method insert::tests::insertion_does_not_activate_the_panel 2>/dev/null) || st=$?; st=${st:-0}; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -n1); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 9` → one number on stdout, exit 0 only at the target
+- **Target:** 9
+- **Last measured:** 9 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When a capture is taken, the record shall carry the captured window's
@@ -247,6 +254,7 @@ runs `cd shell/ui && pnpm build`.
   refusal for text that landed. A session that cannot report its focus restores
   nothing on a guess.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: all 9 write-path guarantees hold, measured 9 against target 9.
 - 2026-12-11 — the `<kbd>⌘⏎</kbd>` chord was withdrawn from the panel. The window is
   ordered front without becoming key and never takes keyboard focus (`README.md:45-48`), so
   the webview's `keydown` listener never ran in the app; the chord only existed in the
