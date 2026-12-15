@@ -215,3 +215,11 @@ def test_strips_each_draw_block_by_its_own_span() -> None:
     drawn = parse_draw_ops(f"first\n\n{block}\n\nbetween\n\n{block}\n\nlast")
     assert drawn.text == "first\n\nbetween\n\nlast"
     assert len(drawn.ops) == 2
+
+
+def test_keeps_an_unfenced_echo_of_a_draw_block_in_the_prose() -> None:
+    payload = '[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]}]'
+    block = f"```draw\n{payload}\n```"
+    drawn = parse_draw_ops(f"Answer: {payload}\n\n{block}")
+    assert drawn.text == f"Answer: {payload}"
+    assert len(drawn.ops) == 1

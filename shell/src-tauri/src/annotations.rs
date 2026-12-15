@@ -687,10 +687,10 @@ mod tests {
             screen_cg: (100.0, 100.0, 1440.0, 900.0),
             screen_ns: (100.0, 100.0, 1440.0, 900.0),
         };
-        // The capture is 100pt over, 100pt down, 200×300pt in CG top-left
-        // coordinates. Its bottom edge is 300pt below the screen's CG top (the
-        // screen itself starts at CG y=100); through the panel's flip that
-        // edge lands at AppKit y 700.
+        // The capture sits at the display's top-left corner (CG 100,100) and
+        // is 200×300pt. Its bottom edge is 300pt below the screen's CG top
+        // (the screen itself starts at CG y=100); through the panel's flip
+        // that edge lands at AppKit y 700.
         let capture_cg = (100.0, 100.0, 200.0, 300.0);
 
         let arrow = op(serde_json::json!({
