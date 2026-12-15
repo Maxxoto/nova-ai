@@ -69,15 +69,21 @@ new command for the stored file unchanged, which is the same bytes on disk that
 
 ## Northstar
 
-- **Metric:** Count of the feature's six shipped guarantees that hold: the stored frame is
-  served byte for byte and a path outside the store is refused, the viewer opens at fit and
-  steps 1×–8× with a double-click reset, ← and → walk the captures of the same day and Esc
-  closes over an unmoved Timeline, the row's metadata is shown with Reveal in Finder wired to
-  the confined file, delete goes through the shared typed-DELETE guard and closes the viewer,
-  and the shipped screenshot exists
-- **Command:** `(n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'zoom-a-capture northstar: cargo test --list failed, so no rust leg ran\n' >&2; t(){ printf '%s\n' "$list" | grep -qx "$1: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$1" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; }; if t timeline::tests::capture_original_serves_the_stored_bytes_and_refuses_escape; then n=$((n+1)); else printf 'zoom-a-capture northstar leg failed: stored bytes served and escape refused\n' >&2; fi; if grep -qF 'invokeTauriAsync("capture_original", { captureId: row.capture_id })' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'export const ZOOM_MIN = 1;' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'export const ZOOM_MAX = 8;' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'onDoubleClick={resetZoom}' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'test("zoom steps and resets"' shell/ui/tests/zoom.spec.ts; then n=$((n+1)); else printf 'zoom-a-capture northstar leg failed: fit, 1x-8x zoom and reset\n' >&2; fi; if grep -qF 'stepWithin(day, row.capture_id, event.key === "ArrowRight" ? 1 : -1)' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'if (event.key === "Escape")' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'sameDayRows(filtered, viewing)' shell/ui/src/components/timeline/TimelineView.tsx && grep -qF 'test("arrow keys move within the day"' shell/ui/tests/zoom.spec.ts; then n=$((n+1)); else printf 'zoom-a-capture northstar leg failed: arrows walk day, Esc closes\n' >&2; fi; if t timeline::tests::timeline_row_carries_what_the_viewer_shows && grep -qF 'data-capture-metadata="true"' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'invokeTauriAsync("capture_reveal", { captureId: row.capture_id })' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'test("shows the row metadata and offers reveal"' shell/ui/tests/zoom.spec.ts; then n=$((n+1)); else printf 'zoom-a-capture northstar leg failed: metadata row and Reveal in Finder\n' >&2; fi; if t capture_store::tests::delete_one_forgets_only_the_named_capture && grep -qF 'import ConfirmDelete from "./ConfirmDelete";' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'invokeTauriAsync("capture_delete", { captureId: row.capture_id })' shell/ui/src/components/timeline/CaptureViewer.tsx && grep -qF 'test("delete from the viewer runs the same confirm"' shell/ui/tests/zoom.spec.ts; then n=$((n+1)); else printf 'zoom-a-capture northstar leg failed: delete through typed confirm and close\n' >&2; fi; if test -s docs/evidence/2026-12-10/zoom-a-capture/ui-viewer.png; then n=$((n+1)); else printf 'zoom-a-capture northstar leg failed: ui-viewer.png\n' >&2; fi; echo "$n"; test "$n" -eq 6)` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output; the three UI legs read the shipping `CaptureViewer.tsx`, `TimelineView.tsx` and `zoom.spec.ts` at the lines that do the work because a browser leg needs `pnpm install` and the worktree carries no `node_modules`; a failed leg is named on stderr, and a `--list` failure is named once)
+- **Metric:** Count of the feature's six shipped checks that hold: five behavioural guarantees
+  — the stored frame is served byte for byte and a path outside the store is refused, the
+  viewer opens at fit and steps 1×–8× with a double-click reset, ← and → walk the captures of
+  the same day and Esc closes over an unmoved Timeline, the row's metadata is shown with
+  Reveal in Finder wired to the confined file, delete goes through the shared typed-DELETE
+  guard and closes the viewer — plus the committed visual proof referenced by this PRD
+- **Command:** `bash scripts/northstar/zoom-a-capture.sh` → one number on stdout, exit 0 only
+  at the target (anchors itself to the repo root and prints `0` with a non-zero status if it
+  cannot find it; runs each Rust test by exact name from `cargo test --lib -- --list` and
+  executes all four `shell/ui/tests/zoom.spec.ts` Playwright tests against the production
+  build, installing `shell/ui` dependencies offline from the pnpm store when a fresh worktree
+  has no `node_modules`; the visual leg requires the screenshot file and its markdown
+  reference in this PRD; a failed leg names itself and includes its diagnostics on stderr)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-15
+- **Last measured:** 6 — 2026-12-16
 
 ## 3. Requirements
 
@@ -165,3 +171,8 @@ Captured from the shipping UI once R1 and R2 land.
   bytes and confinement, fit/1×–8×/reset, day arrows and Esc, metadata and Reveal, typed
   delete and close, screenshot); ran the command on this Mac and measured `6` against the
   target `6`.
+- 2026-12-16 — review feedback: the northstar command is now
+  `scripts/northstar/zoom-a-capture.sh`, which executes all four `zoom.spec.ts` Playwright
+  tests and both required Rust commands, keeps diagnostics on stderr, and leaves the PRD and
+  evidence pointing at one committed script; the metric wording names five behavioural
+  guarantees plus the committed visual proof; re-measured `6` against target `6`.
