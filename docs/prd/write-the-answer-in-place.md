@@ -253,3 +253,8 @@ runs `cd shell/ui && pnpm build`.
   browser harness. The primary-action button keeps R2/R7's write-or-copy path, and the hint
   and the dead listener are gone. R2's trigger is now the button, not the chord.
 - 2026-12-15 — northstar job: defined the metric as the nine write-in-place guarantees, one named test each, ran the command on this Mac and measured `9` against the target `9`.
+- 2026-12-15 — the duplicate northstar this branch added was removed: `#157`'s squash had
+  already carried the measured section into `stage`, so the branch's own section stood back
+  to back with it under a second `## Northstar` heading. One section survives — the one whose
+  command `docs/evidence/2026-12-15/write-the-answer-in-place/northstar.md` records — and
+  this bullet is what the removal leaves in the record.
