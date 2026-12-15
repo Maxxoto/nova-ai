@@ -9,7 +9,7 @@
 # Exits 0 only at the target (5). Each leg runs its exact named test and
 # requires it to appear in the test list and report `1 passed; 0 failed`; a
 # failed leg is named on stderr with its cargo output, and a `--list` failure
-# is named once.
+# stops before any leg runs, named once with cargo's own stderr.
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)" || {
@@ -21,22 +21,25 @@ cd "$root" || {
   exit 1
 }
 
-list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)"
+list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)"
 listed=$?
+if [ "$listed" -ne 0 ]; then
+  printf 'verify-the-model-checksum northstar: cargo test --list failed (exit %s), so no rust leg ran\n%s\n' \
+    "$listed" "$list" >&2
+  echo 0
+  exit 1
+fi
 
 n=0
 
 passes() {
   local name="$1"
-  if [ "$listed" -ne 0 ]; then
-    return 1
-  fi
   if ! printf '%s\n' "$list" | grep -qx "$name: test"; then
     printf 'verify-the-model-checksum northstar leg test missing: %s\n' "$name" >&2
     return 1
   fi
   local out rc
-  out="$(cd shell/src-tauri && cargo test --lib --quiet "$name" 2>&1)"
+  out="$(cd shell/src-tauri && cargo test --lib --quiet -- --exact "$name" 2>&1)"
   rc=$?
   if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
     return 0
@@ -79,10 +82,6 @@ if passes tts::tests::a_corrupted_voice_model_refuses_before_the_engine_opens; t
   n=$((n + 1))
 else
   printf 'verify-the-model-checksum northstar leg failed: corrupted Kokoro model or voicepack refused\n' >&2
-fi
-
-if [ "$listed" -ne 0 ]; then
-  printf 'verify-the-model-checksum northstar: cargo test --list failed (exit %s), so no rust leg ran\n' "$listed" >&2
 fi
 
 echo "$n"

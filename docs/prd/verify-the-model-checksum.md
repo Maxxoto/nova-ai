@@ -177,9 +177,11 @@ satisfied.
 - **Command:** `bash scripts/northstar/verify-the-model-checksum.sh` → one
   number on stdout, exit 0 only at the target (anchors itself to the repo root,
   prints `0` with a non-zero status when it cannot find it, runs the five named
-  Rust tests from `cargo test --lib -- --list`, counts a leg only when that
-  exact test reports `1 passed; 0 failed`, names a failed leg with its cargo
-  output on stderr, and names a `--list` failure once)
+  Rust tests from `cargo test --lib -- --list`, runs each with `--exact` so a
+  substring match cannot inflate a leg, counts a leg only when that exact test
+  reports `1 passed; 0 failed`, names a failed leg with its cargo output on
+  stderr, and stops with one `--list` report (including cargo's stderr) when the
+  list itself fails)
 - **Target:** 5
 - **Last measured:** 5 — 2026-12-16
 
@@ -302,3 +304,7 @@ that gate already.
   refusal, R4's Kokoro refusal) measured 5/5 with
   `bash scripts/northstar/verify-the-model-checksum.sh`, each leg requiring the
   exact named test to pass.
+- 2026-12-16 — PR review answered: the harness passes `--exact` to every cargo
+  leg, folds cargo's stderr into the single `--list` failure report, and stops
+  before the five legs when `--list` itself fails; the Northstar section stays
+  between Solution and Requirements like every other PRD.
