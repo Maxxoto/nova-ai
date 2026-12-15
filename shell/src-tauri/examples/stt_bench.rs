@@ -137,6 +137,7 @@ fn parse(mut argv: impl Iterator<Item = String>) -> Result<Option<Args>, String>
 /// honour is an error here, never a mislabelled number — the app may fall back
 /// on a Mac without the feature, a measurement may not.
 fn resolve_backend(
+    model: &std::path::Path,
     choice: Choice,
     flash_attn: bool,
 ) -> Result<(nova_shell::stt_backend::Decision, String), String> {
@@ -148,9 +149,13 @@ fn resolve_backend(
     // The arm forces both halves through the same resolver the app uses, so a
     // measurement cannot label a run with a graph it did not build: `--flash-attn`
     // reaches the decision, and the decision is what the print and the engine read.
+    // The family is resolved from the model through the app's own catalog, so
+    // `--backend auto` reads the verdict the app would read for that engine
+    // (PRD `stt-flash-attention` R1) instead of one arm pretending to be both.
     let decision = nova_shell::stt_backend::decide_for_engine_with_flash(
         requested,
         if flash_attn { "on" } else { "off" },
+        voice::family_for_path(model),
     );
     if choice == Choice::Metal
         && decision.backend != nova_shell::stt_backend::SttBackend::Metal
@@ -170,7 +175,7 @@ fn run(args: &Args) -> Result<(), String> {
     if !args.model.is_file() {
         return Err(format!("model not found: {}", args.model.display()));
     }
-    let (decision, reason) = resolve_backend(args.backend, args.flash_attn)?;
+    let (decision, reason) = resolve_backend(&args.model, args.backend, args.flash_attn)?;
 
     let samples = read_wav_mono_16k(&args.audio)?;
     let audio_ms = samples.len() as f64 * 1000.0 / f64::from(nova_shell::stt_bench::TARGET_RATE);

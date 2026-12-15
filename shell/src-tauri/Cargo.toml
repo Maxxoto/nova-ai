@@ -58,9 +58,11 @@ kokoro-micro = { path = "vendor/kokoro-micro" }
 
 [features]
 # Compile the speech engine (whisper.cpp + parakeet, via the vendored
-# whisper-rs-sys) against Metal instead of the CPU/BLAS path. Off by default:
-# the CPU path is the shipping one, and PRD gpu-speech-backend R5/R7 decide from
-# a measurement whether `auto` may choose this build at runtime (RFC-0012 §
-# 4.2, §4.5). One feature, and `cargo build` without it still compiles the
-# CPU/BLAS engine the app has always shipped.
+# whisper-rs-sys) against Metal instead of the CPU/BLAS path. On by default
+# (owner decision, 2026-12-11): every build carries the GPU path, so
+# `stt_backend = "metal"` needs no separate build. The CPU-only build is
+# `--no-default-features`. Compiling Metal does not change the backend `auto`
+# picks: that is still the recorded verdict for the engine family that will run
+# (RFC-0012 §4.2, RFC-0013 §4.3.5).
+default = ["metal"]
 metal = ["whisper-rs/metal"]

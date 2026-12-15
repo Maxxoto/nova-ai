@@ -322,14 +322,29 @@ mod platform {
     /// copy has to happen before it is released. The stream was asked for one
     /// channel, so the buffers are concatenated: if Apple ever answers with two,
     /// the caller's downmix still sees both.
+    ///
+    /// The list has to be the size CoreMedia asks for, **exactly**. Too small and
+    /// it cannot be written; on this Mac too *large* is refused the same way —
+    /// `-12737`, `kCMSampleBufferError_ArrayTooSmall`, for a 152-byte row against
+    /// the 24 bytes the call needed. The refused call still reports that number,
+    /// which is the whole point of the two calls below: ask with a row bigger
+    /// than any answer, then copy in a row of exactly the size it asked for.
+    /// Reading a fixed oversized row instead read nothing at all, forever, and
+    /// said nothing about it: the tap opened, `hears_system_audio` answered yes,
+    /// no block ever reached the timeline, and the meeting recorded 44 bytes of
+    /// WAV header with an empty transcript (reproduced 2026-12-14 by
+    /// `examples/meeting_probe.rs`).
     unsafe fn audio_samples(sample: &CMSampleBuffer) -> Vec<f32> {
+        // One `AudioBufferList` already holds the header and its first buffer, so
+        // this is the floor a usable answer sits at, not "room for one more".
         let header = std::mem::size_of::<AudioBufferList>();
-        // Room for the header plus a handful of buffers, which is what a mono or
-        // stereo answer needs; the size the call reports is the final word.
-        let mut storage = vec![0u8; header + std::mem::size_of::<AudioBuffer>() * 8];
+        // A row with room for the header plus a handful of buffers: what a mono
+        // or stereo answer needs, and enough to learn the exact size when it is
+        // refused.
         let mut needed: usize = 0;
+        let mut storage = vec![0u8; header + std::mem::size_of::<AudioBuffer>() * 8];
         let mut block: *mut CMBlockBuffer = std::ptr::null_mut();
-        let status = sample.audio_buffer_list_with_retained_block_buffer(
+        let mut status = sample.audio_buffer_list_with_retained_block_buffer(
             &mut needed,
             storage.as_mut_ptr() as *mut AudioBufferList,
             storage.len(),
@@ -338,13 +353,21 @@ mod platform {
             0,
             &mut block,
         );
+        // A refused call may still have retained the block buffer; hold it for
+        // this scope so it is released rather than leaked.
+        let mut held =
+            NonNull::new(block).map(|block| unsafe { Retained::from_raw(block.as_ptr()) });
         if status != 0 {
-            return Vec::new();
-        }
-        if needed > storage.len() {
-            storage.resize(needed, 0);
-            let retry = sample.audio_buffer_list_with_retained_block_buffer(
-                &mut needed,
+            // The number the refusal carried is the size to copy into. Without
+            // room for at least one buffer there is no audio to read.
+            if needed < header {
+                return Vec::new();
+            }
+            storage = vec![0u8; needed];
+            let mut written: usize = 0;
+            let mut block: *mut CMBlockBuffer = std::ptr::null_mut();
+            status = sample.audio_buffer_list_with_retained_block_buffer(
+                &mut written,
                 storage.as_mut_ptr() as *mut AudioBufferList,
                 storage.len(),
                 None,
@@ -352,13 +375,16 @@ mod platform {
                 0,
                 &mut block,
             );
-            if retry != 0 {
+            let block =
+                NonNull::new(block).map(|block| unsafe { Retained::from_raw(block.as_ptr()) });
+            held = block.or(held);
+            if status != 0 {
                 return Vec::new();
             }
         }
         // The call retained the block buffer that owns the samples: hold it for
         // the copy, and let it go the moment the samples are ours.
-        let _block = NonNull::new(block).map(|block| unsafe { Retained::from_raw(block.as_ptr()) });
+        let _block = held;
 
         let list = &*(storage.as_ptr() as *const AudioBufferList);
         let first = std::ptr::addr_of!(list.mBuffers) as *const AudioBuffer;
@@ -373,10 +399,7 @@ mod platform {
             if buffer.mNumberChannels <= 1 {
                 samples.extend_from_slice(data);
             } else {
-                samples.extend(crate::mixer::downmix(
-                    data,
-                    buffer.mNumberChannels as usize,
-                ));
+                samples.extend(crate::mixer::downmix(data, buffer.mNumberChannels as usize));
             }
         }
         samples

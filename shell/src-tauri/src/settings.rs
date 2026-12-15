@@ -115,7 +115,16 @@ fn default_tts() -> TtsSettings {
         model: String::new(),
         rate: default_tts_rate(),
         backend: default_tts_backend(),
+        flash_attn: default_tts_flash_attn(),
+        language: default_tts_language(),
     }
+}
+
+/// The language a fresh profile speaks (RFC-0014 §4.6): the only one whose
+/// voices are in the pack, taken from the enum so the store and the picker
+/// cannot name two different values.
+fn default_tts_language() -> String {
+    crate::tts_voice::TtsLanguage::En.name().to_string()
 }
 
 /// The device a fresh profile speaks on (RFC-0014 §4.2): the one
@@ -123,6 +132,13 @@ fn default_tts() -> TtsSettings {
 /// engine's default cannot drift apart.
 fn default_tts_backend() -> String {
     crate::tts_backend::DEFAULT_TTS_BACKEND.name().to_string()
+}
+
+/// The fused-attention policy a fresh profile runs under (RFC-0014 §4.2): the
+/// one `tts_backend::DEFAULT_FLASH_ATTN` names, so the settings default and the
+/// engine's default cannot drift apart.
+fn default_tts_flash_attn() -> String {
+    crate::tts_backend::DEFAULT_FLASH_ATTN.name().to_string()
 }
 
 /// Speaking rate multiplier (1.0× = the engine's normal pace).
@@ -201,6 +217,19 @@ pub struct TtsSettings {
     /// rather than a load that cannot deserialize.
     #[serde(default = "default_tts_backend")]
     pub backend: String,
+    /// `tts.flash_attn` (RFC-0014 §4.4, §5): `on` or `off`, resolved once at
+    /// engine load by `tts_backend::resolve_flash_attn` into ONNX Runtime's
+    /// process-wide fused-attention policy. Raw string for the same reason
+    /// `backend` is: a value this build does not name is a typo to repair, not
+    /// a profile that cannot be read.
+    #[serde(default = "default_tts_flash_attn")]
+    pub flash_attn: String,
+    /// `tts.language` (RFC-0014 §4.6, §5): the closed set of languages the app
+    /// can speak, `en` today. Raw string for the same reason `backend` is, and
+    /// the language the voice default is read from, so a profile cannot hold an
+    /// English voice under a language whose voices are not in the pack.
+    #[serde(default = "default_tts_language")]
+    pub language: String,
 }
 
 /// Non-secret LLM config; the API key lives in the macOS Keychain and is
@@ -268,6 +297,17 @@ pub struct Settings {
     pub tts: TtsSettings,
     #[serde(default = "default_llm")]
     pub llm: LlmSettings,
+    /// What the person has been looking at (R1 of `docs/prd/live-companion.md`):
+    /// the rolling window of recent frames, off until they turn it on. Absent
+    /// from an older `settings.json` reads as off, with a 60 s window.
+    #[serde(default)]
+    pub live_context: crate::live_context::LiveContextSettings,
+    /// How the answer's drawings are painted — colour, stroke width and
+    /// lifetime (R5 of `docs/prd/annotate-the-screen.md`). Absent from an
+    /// older `settings.json` reads as the built-in defaults: red, medium,
+    /// six seconds.
+    #[serde(default)]
+    pub annotation: crate::annotations::AnnotationSettings,
     /// RFC-0009 §5 `retention_days`: how many days a capture is kept before the
     /// store trims it. `None` keeps everything (RFC-0003 §4.7's "auto-delete
     /// window" is the opt-in part); absent from an older `settings.json` reads
@@ -283,6 +323,11 @@ pub struct Settings {
     /// validated — never re-derived from a relative string at write time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_path: Option<PathBuf>,
+    /// research-assistant R1: a Brave Search key is on file in the Keychain. The
+    /// key itself is never in this file — only the fact that the Settings row
+    /// should read "stored in Keychain" on the next launch.
+    #[serde(default)]
+    pub search_key_set: bool,
 }
 
 impl Settings {
@@ -316,17 +361,38 @@ impl Settings {
         if !matches!(self.tts.backend.as_str(), "metal" | "cpu") {
             self.tts.backend = default_tts_backend();
         }
+        // R6 (kokoro-one-voice): the flash-attention key is the other half of
+        // the rollback §4.5 promises, so it is repaired here for the same
+        // reason `backend` is — the profile keeps a value the engine can read,
+        // and `off` survives as a choice rather than being mistaken for the
+        // default. An unreadable value never reaches the engine.
+        if !matches!(self.tts.flash_attn.as_str(), "on" | "off") {
+            self.tts.flash_attn = default_tts_flash_attn();
+        }
+        // R7 (kokoro-one-voice): the language is the closed set RFC-0014 §4.6
+        // defines, and the voice default is read from it. Interpreting the
+        // string and writing its name back normalises the value in one place,
+        // the way `stt_language` already does, so a value from a newer build
+        // cannot select a language whose voices are not in the pack.
+        let language = crate::tts_voice::TtsLanguage::from_setting(&self.tts.language);
+        self.tts.language = language.name().to_string();
         // R2 (kokoro-one-voice): a profile that still carries a macOS voice
         // name (`Tingting`) would reach Kokoro as `Voice not found` on every
-        // read-aloud. There is one voice vocabulary now, so anything that is
-        // not a Kokoro id becomes the default English voice, and one line says
-        // what was replaced (RFC-0014 §5). The `engine` key beside it is
-        // dropped at deserialization by R1, so it cannot select a second engine.
-        if !self.tts.voice.is_empty() && !crate::tts_voice::is_kokoro_id(&self.tts.voice) {
+        // read-aloud. There is one voice vocabulary now, so a voice the
+        // catalogue does not name becomes the language default, and one line
+        // says what was replaced (RFC-0014 §4.6, §5). R7 narrowed this from
+        // "a Kokoro-shaped id" to "an id the catalogue offers": `af_sarah`
+        // is real and is not on the list, so it is replaced with a reason
+        // rather than a different voice appearing one day with no explanation.
+        // A `+`-joined mix is not a catalogue entry but is a voice the engine
+        // parses, so it stays a choice (R2's own test). The `engine` key beside
+        // it is dropped at deserialization by R1, so it cannot select a second
+        // engine.
+        if !self.tts.voice.is_empty() && !crate::tts_voice::is_offered(&self.tts.voice) {
             let replaced = std::mem::take(&mut self.tts.voice);
-            self.tts.voice = crate::tts_voice::DEFAULT_VOICE.to_string();
+            self.tts.voice = crate::tts_voice::default_voice(language).to_string();
             eprintln!(
-                "ruoxi: tts voice {replaced} -> {} (not a kokoro voice id)",
+                "ruoxi: tts voice {replaced} -> {} (not in the catalogue)",
                 self.tts.voice
             );
         }
@@ -350,6 +416,8 @@ impl Settings {
         if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
             self.quota_gb = default_quota_gb();
         }
+        self.live_context.normalize();
+        self.annotation.normalize();
     }
 
     /// The soft cap the capture store trims to, in bytes.
@@ -399,9 +467,12 @@ impl Default for Settings {
             stt: default_stt(),
             tts: default_tts(),
             llm: default_llm(),
+            live_context: crate::live_context::LiveContextSettings::default(),
+            annotation: crate::annotations::AnnotationSettings::default(),
             retention_days: None,
             quota_gb: default_quota_gb(),
             vault_path: None,
+            search_key_set: false,
         }
     }
 }
@@ -438,24 +509,76 @@ fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 
 pub fn load(app: &tauri::AppHandle) -> Settings {
-    let mut settings = match settings_path(app) {
-        Ok(path) => match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-            Err(_) => Settings::default(),
-        },
+    match settings_path(app) {
+        Ok(path) => read_path(&path),
+        Err(_) => Settings::default(),
+    }
+}
+
+/// The profile as the file holds it, normalized — the read half of the seam a
+/// test drives, so the write rule below is proved without a live app handle.
+fn read_path(path: &Path) -> Settings {
+    let mut settings = match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
         Err(_) => Settings::default(),
     };
     settings.normalize();
     settings
 }
 
-pub fn save(app: &tauri::AppHandle, settings: &Settings) -> Result<(), String> {
+/// One write lock for the whole profile (PR #120 review, finding 3).
+///
+/// Every writer used to read the profile, change one field and write the whole
+/// struct back, so a value another writer saved between the read and the write
+/// was overwritten with the pre-change copy: a voice saved while a device
+/// rebuild ran could put the old `backend` and `flash_attn` back. `save` takes
+/// this lock so two writes cannot interleave, and [`update`] takes it across
+/// its read as well, so a writer's snapshot cannot predate a write that has
+/// already landed. Writers that hold a value across an `await` keep doing that
+/// outside the lock and call [`update`] once they know what to write.
+static PROFILE_WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn write_lock() -> std::sync::MutexGuard<'static, ()> {
+    // A poisoned lock still owns a usable profile file; recover instead of
+    // panicking in the middle of a save.
+    PROFILE_WRITE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads the profile, applies `change` to it and writes it back under the one
+/// write lock, so a writer never saves a snapshot it read before another
+/// writer's write landed (PR #120 review, finding 3). `change` returns whatever
+/// the caller needs — usually a field of the settings it just saved — and runs
+/// while the lock is held, so it must not await or call back into `update`.
+///
+/// There is deliberately no whole-struct `save` any more: a caller holding a
+/// `Settings` it read earlier is exactly the lost update this lock exists to
+/// stop, so a writer has to say which fields it owns.
+pub fn update<T>(
+    app: &tauri::AppHandle,
+    change: impl FnOnce(&mut Settings) -> T,
+) -> Result<T, String> {
     let path = settings_path(app)?;
+    update_path(&path, change)
+}
+
+fn update_path<T>(
+    path: &Path,
+    change: impl FnOnce(&mut Settings) -> T,
+) -> Result<T, String> {
+    let _writing = write_lock();
+    let mut settings = read_path(path);
+    let out = change(&mut settings);
+    write_path(path, &settings)?;
+    Ok(out)
+}
+
+/// The write half of the seam. Callers hold [`PROFILE_WRITE`] already.
+fn write_path(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create data dir: {e}"))?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("write settings: {e}"))
+    fs::write(path, text).map_err(|e| format!("write settings: {e}"))
 }
 
 #[tauri::command]
@@ -470,12 +593,15 @@ pub fn get_settings(app: tauri::AppHandle) -> Result<Settings, String> {
 /// sends) clears the vault.
 #[tauri::command]
 pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Settings, String> {
-    let mut settings = load(&app);
-    settings.vault_path = match path.as_deref().map(str::trim) {
+    // Validated before the write, so a refused folder never reaches the file.
+    let validated = match path.as_deref().map(str::trim) {
         Some(picked) if !picked.is_empty() => Some(validate_vault_path(Path::new(picked))?),
         _ => None,
     };
-    save(&app, &settings)?;
+    let settings = update(&app, |settings| {
+        settings.vault_path = validated;
+        settings.clone()
+    })?;
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     Ok(settings)
@@ -489,10 +615,16 @@ fn placement_changed(old: &Settings, new: &Settings) -> bool {
 
 #[tauri::command]
 pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
-    // Read the previous values BEFORE the save overwrites them — the
-    // placement comparison below needs the pre-change state.
-    let previous = load(&app);
-    save(&app, &settings)?;
+    // The whole profile is replaced in one locked write, and the pre-change
+    // copy comes back from the same locked read the replacement was made on —
+    // the placement comparison below needs it, and a save that read the file
+    // before another writer's write would put its values back (PR #120 review,
+    // finding 3).
+    let previous = update(&app, |current| {
+        let previous = current.clone();
+        *current = settings.clone();
+        previous
+    })?;
     // The switch takes effect now, not at the next launch. A failure comes
     // back to the caller that saved instead of being logged and dropped: the
     // person who flipped the switch is the one who can act on it.
@@ -562,10 +694,8 @@ pub fn hide_onboarding(app: tauri::AppHandle) {
     use tauri::Manager;
     // Completing the ritual is what clears the first-run gate; a quit part
     // way through leaves it set, so the next launch opens the ritual again.
-    let mut settings = load(&app);
-    if settings.needs_onboarding {
-        settings.needs_onboarding = false;
-        if let Err(e) = save(&app, &settings) {
+    if load(&app).needs_onboarding {
+        if let Err(e) = update(&app, |settings| settings.needs_onboarding = false) {
             eprintln!("ruoxi: failed to persist onboarding completion: {e}");
         }
     }
@@ -716,6 +846,14 @@ mod tests {
             settings.vault_path, None,
             "a fresh profile has no vault until the person picks one"
         );
+        assert!(
+            !settings.live_context.enabled,
+            "live context is opt-in: a fresh profile keeps no recent context"
+        );
+        assert_eq!(
+            settings.live_context.window_secs, 60,
+            "the recent-context window is one minute until the person changes it"
+        );
     }
 
     #[test]
@@ -805,6 +943,8 @@ mod tests {
                 model: "kokoro-onnx-int8".to_string(),
                 rate: 1.2,
                 backend: "cpu".to_string(),
+                flash_attn: "off".to_string(),
+                language: "en".to_string(),
             },
             llm: LlmSettings {
                 base_url: "https://api.example.com/v1".to_string(),
@@ -812,9 +952,20 @@ mod tests {
                 vision_model: "vision-test".to_string(),
                 api_key_set: true,
             },
+            live_context: crate::live_context::LiveContextSettings {
+                enabled: true,
+                window_secs: 90,
+                off_list: vec!["1Password".to_string()],
+            },
+            annotation: crate::annotations::AnnotationSettings {
+                color: "amber".to_string(),
+                width: "thick".to_string(),
+                ttl_ms: 9_000,
+            },
             retention_days: Some(14),
             quota_gb: 2.5,
             vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
+            search_key_set: true,
         };
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();
@@ -844,6 +995,15 @@ mod tests {
         assert_eq!(back.llm.base_url, "https://api.example.com/v1");
         assert_eq!(back.llm.model, "gpt-test");
         assert!(back.llm.api_key_set);
+        assert_eq!(
+            back.live_context,
+            crate::live_context::LiveContextSettings {
+                enabled: true,
+                window_secs: 90,
+                off_list: vec!["1Password".to_string()],
+            },
+            "the live-context switch, window and off-list survive the round-trip"
+        );
         assert_eq!(back.retention_days, Some(14));
         assert_eq!(back.quota_bytes(), 2_684_354_560);
         assert_eq!(
@@ -951,6 +1111,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 9.0,
                 backend: "gpu".to_string(),
+                flash_attn: "maybe".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -971,6 +1132,17 @@ mod tests {
             invalid.tts.backend, "metal",
             "an unreadable device falls back to the RFC's default, never to a third mode"
         );
+        assert_eq!(
+            invalid.tts.flash_attn, "on",
+            "an unreadable flash policy falls back to the RFC's default, so no third policy reaches the engine"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&invalid.tts.backend, &invalid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Metal, flash: crate::tts_backend::FlashAttn::On, .. }
+            ),
+            "normalize leaves the two keys in the state the engine resolves: metal + on"
+        );
 
         let mut valid = Settings {
             answer_length: "normal".to_string(),
@@ -985,6 +1157,7 @@ mod tests {
             tts: TtsSettings {
                 rate: 1.4,
                 backend: "cpu".to_string(),
+                flash_attn: "off".to_string(),
                 ..Settings::default().tts
             },
             ..Settings::default()
@@ -1003,6 +1176,17 @@ mod tests {
         assert_eq!(
             valid.tts.backend, "cpu",
             "the CPU escape hatch survives normalize — it is a choice, not a typo"
+        );
+        assert_eq!(
+            valid.tts.flash_attn, "off",
+            "the flash-attention rollback survives normalize — it is a choice, not a typo"
+        );
+        assert!(
+            matches!(
+                crate::tts_backend::resolve(&valid.tts.backend, &valid.tts.flash_attn),
+                crate::tts_backend::Decision { backend: crate::tts_backend::TtsBackend::Cpu, flash: crate::tts_backend::FlashAttn::Off, .. }
+            ),
+            "a profile that chose cpu and off resolves to exactly that, with no rebuild"
         );
 
         // A dragged position is a first-class placement: normalize must keep
@@ -1147,14 +1331,20 @@ mod tests {
                 "the dropped engine key must not round-trip: {written}"
             );
 
-            // A Kokoro id survives normalize, even one the ten-voice catalogue
-            // (R7) does not offer yet — R2 rejects the *shape*, not the set.
-            let mut kokoro = Settings::default();
-            kokoro.tts.voice = "zf_xiaoni".to_string();
-            kokoro.normalize();
+            // A Kokoro id the catalogue does not offer is replaced on load
+            // (R7): `af_sarah` is real, is not one of the ten, and would
+            // otherwise sit in the file as a voice no picker can show.
+            let mut unlisted = Settings::default();
+            unlisted.tts.voice = "af_sarah".to_string();
+            unlisted.tts.language = "zh".to_string();
+            unlisted.normalize();
             assert_eq!(
-                kokoro.tts.voice, "zf_xiaoni",
-                "a real Kokoro id is a choice, not a macOS name"
+                unlisted.tts.voice, "af_heart",
+                "a voice outside the catalogue becomes the language default"
+            );
+            assert_eq!(
+                unlisted.tts.language, "en",
+                "a language this build does not serve reads as the only one it does"
             );
 
             // A mix the engine parses (`+` parts, `.` weights) is a voice the
@@ -1291,5 +1481,181 @@ mod tests {
         let error = validate_vault_path(Path::new("Obsidian/Brain"))
             .expect_err("a relative path is not a vault");
         assert!(error.contains("absolute"), "got {error:?}");
+    }
+
+    /// PR #120 review, finding 3: the lost-update fix in that pull request
+    /// covered the two rebuild commands, so a short writer — a voice or a rate
+    /// save — could still read the profile, lose the race to a rebuild's write,
+    /// and put the old `backend` back. The read and the write are one step now,
+    /// taken under one lock, so a value that landed after a reader's read
+    /// survives that reader's write.
+    #[test]
+    fn a_write_that_lands_after_a_reader_read_is_kept() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let mut seed = Settings::default();
+        seed.tts.backend = "cpu".to_string();
+        write_path(&path, &seed).expect("seed the profile");
+
+        // The shape the finding named: a short writer reads, a device rebuild
+        // lands, and only then does the short writer write.
+        let stale = read_path(&path);
+        update_path(&path, |settings| settings.tts.backend = "metal".to_string())
+            .expect("the rebuild lands");
+        update_path(&path, |settings| settings.tts.rate = 1.25).expect("the rate save");
+
+        let after = read_path(&path);
+        assert_eq!(
+            after.tts.backend, "metal",
+            "the rebuild's backend survives the save that read the profile before it"
+        );
+        assert_eq!(after.tts.rate, 1.25, "and the rate save is written");
+        assert_eq!(
+            stale.tts.backend, "cpu",
+            "the snapshot the old shape would have written is the lost update"
+        );
+    }
+
+    /// The other half of finding 3: only one function may open the profile for
+    /// writing, so a writer added later cannot carry the whole-struct snapshot
+    /// back in. `fs::write` appears once, in `write_path`, and the whole-struct
+    /// `save` that every writer used is gone.
+    #[test]
+    fn the_profile_is_written_through_one_locked_path() {
+        let source = include_str!("settings.rs");
+        // The tests below write files of their own; only the module's own body
+        // is the profile writer.
+        let production = &source[..source.find("#[cfg(test)]").expect("a tests module")];
+
+        /// The offset of the one declaration of a top-level `fn`, found only
+        /// after refusing to guess between two matches: `find` answers with the
+        /// first occurrence, so a prose comment that spells the signature out
+        /// could otherwise stand in for the declaration.
+        fn declared_once(production: &str, decl: &str) -> usize {
+            let found = production.matches(decl).count();
+            assert_eq!(
+                found, 1,
+                "{decl} is declared exactly once in the production region (found {found})"
+            );
+            production.find(decl).expect("the declaration exists")
+        }
+
+        /// The byte span of a top-level `fn`, from its declaration line to the
+        /// column-zero `}` that closes it — the same brace assumption the
+        /// `write_path` body slice above already makes.
+        fn function_span(production: &str, decl: &str) -> (usize, usize) {
+            let start = declared_once(production, decl);
+            let end = production[start..]
+                .find("\n}\n")
+                .map(|i| start + i + 1)
+                .expect("a top-level fn closes with a column-zero brace");
+            (start, end)
+        }
+
+        assert_eq!(
+            production.matches("fs::write(").count(),
+            1,
+            "one write path, under the profile lock"
+        );
+        let write_path = declared_once(production, "fn write_path(");
+        let body = &production[write_path..];
+        let body = &body[..body.find("\n}\n").expect("write_path closes")];
+        assert!(
+            body.contains("fs::write("),
+            "the only file write is write_path's, which every caller reaches under the lock"
+        );
+        // PR #125 review, finding 1: the comment on the search flag promises the
+        // lock covers *any* other settings write, which is only true if no
+        // module can bypass `update`. That holds by visibility rather than by the
+        // list below: the profile's path and both halves of the seam are private,
+        // so from outside this module `update` is the only write entry there is,
+        // and it takes the lock. Pin the visibility, or the promise is a comment.
+        for helper in [
+            "fn settings_path(",
+            "fn read_path(",
+            "fn update_path<T>(",
+            "fn write_path(",
+        ] {
+            let at = declared_once(production, helper);
+            let start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            let end = production[at..]
+                .find('\n')
+                .map(|i| at + i)
+                .unwrap_or(production.len());
+            let line = &production[start..end];
+            assert!(
+                !line.contains("pub"),
+                "{helper} stays module-private, so no other module holds the profile path"
+            );
+        }
+        declared_once(production, "pub fn update<T>(");
+        // Privacy alone does not keep the lock on the write. Both halves of the
+        // seam are private, but a `pub fn` added to this same module could call
+        // `write_path` directly and skip the lock in `update_path`, and every
+        // assertion above would still pass. Pin the reach instead: each half is
+        // called from inside the body of the function that takes the lock, and
+        // from nowhere else.
+        //
+        // The body span is what makes "nowhere else" true. Attributing a call to
+        // the nearest preceding `fn ` line misses every other declaration form
+        // (`pub(crate) fn`, `async fn`, an indented `fn`), so a bypass declared
+        // below `update_path` would have been credited to it; requiring the call
+        // to fall inside `update_path`'s own body catches that. The lock is part
+        // of the pin, not of the message: `update_path` has to hold a write lock
+        // guard for its callers to be writing under one.
+        //
+        // The scan is literal, deliberately. A comment or string that spells a
+        // helper's name fails here rather than passing unnoticed, and a change of
+        // call form — `update_path::<T>(`, `let w = write_path;`, a new
+        // declaration form for the owner — trips the vacuity assert below with
+        // the count it saw instead of rotting into a green pass.
+        for (helper, owner, lock) in [
+            ("write_path(", "fn update_path<T>(", Some("write_lock()")),
+            // `update` holds no guard of its own: it is the public entry, and the
+            // lock it promises is the one `update_path` takes for it.
+            ("update_path(", "pub fn update<T>(", None),
+        ] {
+            let (owner_at, owner_end) = function_span(production, owner);
+            let body = &production[owner_at..owner_end];
+            if let Some(lock) = lock {
+                assert!(
+                    body.contains(lock),
+                    "{owner} takes the profile lock ({lock}) before it writes"
+                );
+            }
+            let mut calls = 0;
+            for (at, _) in production.match_indices(helper) {
+                if production[..at].trim_end().ends_with("fn") {
+                    continue; // the declaration, not a call
+                }
+                calls += 1;
+                assert!(
+                    owner_at < at && at < owner_end,
+                    "{helper} is called only from inside {owner}'s body, which holds the \
+                     profile lock (call at byte {at}, body {owner_at}..{owner_end})"
+                );
+            }
+            assert!(
+                calls > 0,
+                "{owner} still calls {helper}, so this pin can fail (found {calls} calls)"
+            );
+        }
+        for (module, text) in [
+            ("tts.rs", include_str!("tts.rs")),
+            ("llm.rs", include_str!("llm.rs")),
+            ("models.rs", include_str!("models.rs")),
+            ("panel.rs", include_str!("panel.rs")),
+            ("tray.rs", include_str!("tray.rs")),
+            ("search.rs", include_str!("search.rs")),
+        ] {
+            assert!(
+                !text.contains("settings::save("),
+                "{module} writes the profile through update, never a snapshot of its own"
+            );
+            assert!(
+                !text.contains("serde_json::to_string_pretty"),
+                "{module} does not encode the profile itself"
+            );
+        }
     }
 }

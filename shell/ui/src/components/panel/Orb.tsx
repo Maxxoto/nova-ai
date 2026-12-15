@@ -1,6 +1,6 @@
 import type { PanelState } from "./types";
 
-const RESTING_STATES: PanelState[] = ["idle", "ask", "complete"];
+const RESTING_STATES: PanelState[] = ["idle", "ask", "complete", "aborted"];
 
 function motionClass(state: PanelState): string {
   if (RESTING_STATES.includes(state)) return " orb-breathe";

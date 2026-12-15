@@ -1288,6 +1288,9 @@ mod tests {
         recorder
             .push_audio(&tone(10.0))
             .expect("ten seconds of audio");
+        // The model is a thread of its own, so the window is heard once the
+        // reader has finished it — the same wait a stop makes before closing.
+        recorder.settle();
         assert_eq!(
             recorder.indicator().transcript_chunks,
             1,

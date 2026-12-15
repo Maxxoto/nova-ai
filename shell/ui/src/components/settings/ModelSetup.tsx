@@ -3,7 +3,9 @@ import {
   gbValue,
   LlmConfigPanel,
   LlmRow,
+  SearchRow,
   SttRow,
+  TtsEngineRows,
   TtsRow,
   useModelSetup,
 } from "../models/ModelRows";
@@ -28,6 +30,7 @@ export function ModelsSection({
       <div className="flex flex-col">
         <SttRow setup={setup} />
         <TtsRow setup={setup} help={ttsHelp} />
+        <TtsEngineRows setup={setup} />
         {setup.testError ? (
           <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="status">
             {setup.testError}
@@ -55,6 +58,8 @@ export function ModelsSection({
           }
         />
         <LlmRow setup={setup} />
+        {/* research-assistant R1: the search key lives beside the model key. */}
+        <SearchRow setup={setup} />
         <Row
           label="On-device models"
           help={setup.storeLine}

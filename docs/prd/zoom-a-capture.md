@@ -12,7 +12,7 @@ depends: []
 # Zoom a capture
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2–R6 open
+- **Status:** Complete — R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72) (2026-12-10); R2–R6 landed on `feat/zoom-a-capture`
 - **Refs:** `shell/ui/src/components/timeline/TimelineView.tsx:317` (`thumbTargets` —
   the newest 12 cards get a **480 px thumbnail**, and that is the largest image
   the window ever shows) · `:306-313` (a row is a card, not a control: the only
@@ -67,6 +67,24 @@ new command for the stored file unchanged, which is the same bytes on disk that
 | Render the selection yourself on top of the image | The mark is baked into the stored pixels (`region_marked_png`). Drawing it again would show two rectangles that can disagree. |
 | Scroll-to-zoom a full-size image inside the card | A 2560 px image inside a 480 px card is a thumbnail with a scrollbar; the card keeps the crop-and-draw the timeline needs. |
 
+## Northstar
+
+- **Metric:** Count of the feature's six shipped checks that hold: five behavioural guarantees
+  — the stored frame is served byte for byte and a path outside the store is refused, the
+  viewer opens at fit and steps 1×–8× with a double-click reset, ← and → walk the captures of
+  the same day and Esc closes over an unmoved Timeline, the row's metadata is shown with
+  Reveal in Finder wired to the confined file, delete goes through the shared typed-DELETE
+  guard and closes the viewer — plus the committed visual proof referenced by this PRD
+- **Command:** `bash scripts/northstar/zoom-a-capture.sh` → one number on stdout, exit 0 only
+  at the target (anchors itself to the repo root and prints `0` with a non-zero status if it
+  cannot find it; runs each Rust test by exact name from `cargo test --lib -- --list` and
+  executes all four `shell/ui/tests/zoom.spec.ts` Playwright tests against the production
+  build, installing `shell/ui` dependencies offline from the pnpm store when a fresh worktree
+  has no `node_modules`; the visual leg requires the screenshot file and its markdown
+  reference in this PRD; a failed leg names itself and includes its diagnostics on stderr)
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-16
+
 ## 3. Requirements
 
 - [x] R1 — When a Timeline card is clicked, the viewer shall show the **stored
@@ -75,28 +93,28 @@ new command for the stored file unchanged, which is the same bytes on disk that
   docs/evidence/2026-12-10/zoom-a-capture/R1.md
   - Serves: a 5.3× downscale being the only view the app offers.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_original_serves_the_stored_bytes_and_refuses_escape` → `1 passed`
-- [ ] R2 — When the viewer opens, the image shall fit the window; ⌘+ / ⌘− /
+- [x] R2 — When the viewer opens, the image shall fit the window; ⌘+ / ⌘− /
   scroll / pinch shall step the zoom, the range shall be 1×–8×, and a
-  double-click shall reset to fit.
+  double-click shall reset to fit. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R2.md
   - Serves: no way to look closely at what was captured.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "zoom steps and resets"` → `1 passed`
-- [ ] R3 — While the viewer is open, ← and → shall move to the previous and next
+- [x] R3 — While the viewer is open, ← and → shall move to the previous and next
   capture **of the same day**, wrapping at the ends, and Esc shall close it
-  without changing the Timeline's scroll position.
+  without changing the Timeline's scroll position. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R3.md
   - Serves: checking what was captured around the one you opened.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "arrow keys move within the day"` → `1 passed`
-- [ ] R4 — While the viewer is open, it shall show the row's metadata — app,
+- [x] R4 — While the viewer is open, it shall show the row's metadata — app,
   window title, scope, local time, pixel size and bytes — and shall offer Reveal
-  in Finder for the stored file.
+  in Finder for the stored file. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R4.md
   - Serves: a picture with no provenance.
   - Gate: `cd shell/src-tauri && cargo test --lib timeline_row_carries_what_the_viewer_shows` → `1 passed`
-- [ ] R5 — The viewer shall delete the capture it is showing through the same
-  type-DELETE confirmation as the Timeline, and shall close itself afterwards.
+- [x] R5 — The viewer shall delete the capture it is showing through the same
+  type-DELETE confirmation as the Timeline, and shall close itself afterwards. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R5.md
   - Serves: a destructive action reachable from a new surface without the guard
     the old one had.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "delete from the viewer runs the same confirm"` → `1 passed`
-- [ ] R6 — The PRD shall show the viewer open on a region capture, at fit and at
-  4×.
+- [x] R6 — The PRD shall show the viewer open on a region capture, at fit and at
+  4×. · evidence: docs/evidence/2026-12-11/zoom-a-capture/R6.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/zoom-a-capture/ui-viewer.png` → exit 0
 
@@ -134,3 +152,27 @@ Captured from the shipping UI once R1 and R2 land.
 - 2026-12-10 — R1 landed: `capture_original` serves the stored file byte for
   byte and refuses a record whose path leaves the store.
 - 2026-12-10 — status set to `In progress`: R1 merged in [#72](https://github.com/Maxxoto/nova-ai/pull/72), the rest open.
+- 2026-12-11 — R6 landed: `capture-design-screens.mjs` gained a `viewer` group
+  and the PRD's image shows the viewer at fit and at 4× on a marked region
+  capture. Every requirement is checked.
+- 2026-12-11 — R5 landed: the Timeline's type-DELETE dialog became one shared component,
+  the viewer deletes the frame it shows through it, and a new `capture_delete` removes one
+  capture (image, sidecar, index row, cached thumbnails) and sweeps the memory refs that
+  cited it.
+- 2026-12-11 — R2 landed: a card opens the stored bytes at fit and steps 1×–8×.
+- 2026-12-11 — R3 landed: ← and → walk the captures of the day the viewer was
+  opened on, wrapping at both ends, and Esc closes it over an unmoved Timeline.
+- 2026-12-11 — R2 landed: a card opens the viewer, the frame fits the window, ⌘+ / ⌘− / scroll /
+  pinch step 1×–8× and a double-click resets to fit.
+- 2026-12-11 — R4 landed: the viewer prints the row's app, window title, scope, local
+  day and time, pixel size and bytes, and offers Reveal in Finder for the stored file
+  through `capture_reveal` — the same confined path the viewer reads.
+- 2026-12-15 — northstar job: the metric counts the six shipped viewer guarantees (stored
+  bytes and confinement, fit/1×–8×/reset, day arrows and Esc, metadata and Reveal, typed
+  delete and close, screenshot); ran the command on this Mac and measured `6` against the
+  target `6`.
+- 2026-12-16 — review feedback: the northstar command is now
+  `scripts/northstar/zoom-a-capture.sh`, which executes all four `zoom.spec.ts` Playwright
+  tests and both required Rust commands, keeps diagnostics on stderr, and leaves the PRD and
+  evidence pointing at one committed script; the metric wording names five behavioural
+  guarantees plus the committed visual proof; re-measured `6` against target `6`.

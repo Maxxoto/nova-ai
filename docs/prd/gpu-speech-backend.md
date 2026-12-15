@@ -67,6 +67,13 @@ this PRD asks for a defensible number, not for Metal.
 | Ask the user to choose in Settings | A person cannot answer "Metal or BLAS" without the numbers either. The knob ships as a setting value; a UI row is a later PRD if the measurement shows a person should ever care. |
 | Leave it alone and document the log line | The line is honest but the app still cannot tell whether GPU work would help an hour-long meeting. Documentation is not a measurement. |
 
+## Northstar
+
+- **Metric:** Real-time factor (p50) of transcribing the committed 3.219 s push-to-talk clip on the shipping default build with `--backend auto`, the default Whisper model (`ggml-base-q5_1.bin`) and the recorded verdict — lower is faster, 1.0 is real time
+- **Command:** `root=$(git rev-parse --show-toplevel) && cd "$root" && out=$(cd shell/src-tauri && cargo run --release --quiet --example stt_bench -- --audio fixtures/stt/ptt.wav --model "$HOME/Library/Application Support/com.ruoxi.shell/models/ggml-base-q5_1.bin" --backend auto --runs 5 2>/dev/null) && rtf=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: rtf p50=\([0-9.]*\).*/\1/p' | head -n1) && echo "$rtf" && test -n "$rtf" && awk "BEGIN{exit !($rtf <= 0.25)}"` → one number on stdout, exit 0 only when the value clears the target (anchors itself to the repo root; runs the app's own `auto` resolver on the default Metal-enabled build so the number measures the path `auto` actually selects)
+- **Target:** ≤ 0.25 RTF p50 (RFC-0004 §4.6's ≤ 800 ms p50 budget for this 3.219 s clip, expressed as real-time factor)
+- **Last measured:** 0.061 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — A benchmark binary shall report, for one audio file, the backend it
@@ -173,3 +180,10 @@ shipped.
   usable for measurement. Flipping `auto` back is one line of source
   (`docs/evidence/2026-12-10/gpu-speech-backend/R7.md`).
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-11 — the crate's default feature set now includes `metal` (owner
+  decision): every build carries the GPU path and `--no-default-features` is the
+  CPU-only build. No verdict changes: `auto` still reads the recorded verdict for
+  the family that will run, so the default build now runs Whisper on Metal and
+  keeps Parakeet on the CPU. This supersedes R2's "without changing the default
+  build" clause; R3's resolution and R7's verdict are unchanged.
+- 2026-12-15 — northstar job: defined the metric as the real-time factor p50 of `stt_bench --backend auto` on the committed 3.219 s push-to-talk clip with the shipping default Whisper model and recorded verdict, ran it on this Mac (`backend=metal`, `wall p50=207 ms`) and measured `0.061` against the target `0.25`.
