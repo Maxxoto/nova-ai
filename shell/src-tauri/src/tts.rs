@@ -245,25 +245,90 @@ pub fn tts_stop() {
     stop_speaking();
 }
 
+/// The sentence Settings prints when the voice assets cannot be used, and the
+/// one a damaged file gets too (R4 `verify-the-model-checksum`): the person is
+/// told what they can act on — Settings → Voice output — while the log carries
+/// the diagnosis that sentence leaves out.
+const KOKORO_MISSING: &str = "Kokoro not downloaded — Settings → Voice output";
+
 /// The model and voicepack files this profile speaks from, or why it cannot.
 /// Shared by the engine load and the graph census, so the settings row and the
 /// session describe the same artifact.
 fn kokoro_paths(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
     let settings = crate::settings::load(app);
     let dir = crate::models::models_dir(app)?;
-    let model_id = if settings.tts.model.is_empty() {
+    resolve_kokoro_paths_in(
+        &dir,
+        &settings.tts.model,
+        &crate::models::file_sha256,
+        &|line| eprintln!("ruoxi: {line}"),
+    )
+}
+
+/// The same resolution, with the two effects a test cannot reach injected: the
+/// hash of a file and the line a refusal leaves in the log. `kokoro_paths`
+/// passes the real ones, so the rule a synthesis session runs is the rule this
+/// tests.
+///
+/// Existence is not the last word (R4 `verify-the-model-checksum`, RFC-0004
+/// §4.3 "checksum-verified on load"): each of the two files the session opens
+/// must hash to the digest its catalogue row publishes, because a file cut
+/// short by a full disk, left half-written by a killed process, or dropped into
+/// `models/` by hand through §4.3's import path passes `is_file()` and is handed
+/// to `TtsEngine::with_paths`, where the only symptom is a voice that fails to
+/// load or speaks another model's weights.
+///
+/// It is a pure function beside the path it guards, the way
+/// `voice::resolve_model_path_in` is (R4): the test needs no app handle and no
+/// 325 MB download, which is why the rule can be pinned at all.
+pub(crate) fn resolve_kokoro_paths_in(
+    models_dir: &std::path::Path,
+    model_setting: &str,
+    digest_of: &dyn Fn(&std::path::Path) -> Result<String, String>,
+    log: &dyn Fn(&str),
+) -> Result<(std::path::PathBuf, std::path::PathBuf), String> {
+    let model_id = if model_setting.is_empty() {
         crate::models::KOKORO_DEFAULT_ID
     } else {
-        settings.tts.model.as_str()
+        model_setting
     };
-    let model_file = crate::models::any_entry(model_id)
+    let model = crate::models::any_entry(model_id)
         .filter(|m| m.kind == crate::models::ModelKind::TtsModel)
-        .ok_or_else(|| format!("unknown kokoro model: {model_id}"))?
-        .file;
-    let voices_file = crate::models::any_entry(crate::models::KOKORO_VOICES_ID)
-        .ok_or("kokoro voicepacks missing from catalog")?
-        .file;
-    Ok((dir.join(model_file), dir.join(voices_file)))
+        .ok_or_else(|| format!("unknown kokoro model: {model_id}"))?;
+    let voices = crate::models::any_entry(crate::models::KOKORO_VOICES_ID)
+        .ok_or("kokoro voicepacks missing from catalog")?;
+
+    let mut resolved = Vec::with_capacity(2);
+    for entry in [model, voices] {
+        let path = models_dir.join(entry.file);
+        if !path.is_file() {
+            return Err(KOKORO_MISSING.to_string());
+        }
+        match digest_of(&path) {
+            Ok(actual) if actual == entry.sha256 => resolved.push(path),
+            Ok(actual) => {
+                log(&crate::voice::model_digest_refusal(
+                    &format!("{} ({})", entry.id, entry.file),
+                    entry.sha256,
+                    &actual,
+                ));
+                return Err(KOKORO_MISSING.to_string());
+            }
+            // A file that cannot be read to hash it is refused like a
+            // mismatch: nothing unchecked reaches the engine, and the log says
+            // which of the two happened.
+            Err(e) => {
+                log(&format!(
+                    "{} ({}) could not be read to verify it ({e}) — the engine stays closed",
+                    entry.id, entry.file
+                ));
+                return Err(KOKORO_MISSING.to_string());
+            }
+        }
+    }
+    let voices_path = resolved.pop().expect("the voicepack is the second file");
+    let model_path = resolved.pop().expect("the model is the first file");
+    Ok((model_path, voices_path))
 }
 
 /// Loads (and caches) the Kokoro engine from the app-data models. Present
@@ -279,9 +344,6 @@ async fn kokoro_engine(app: &tauri::AppHandle) -> Result<&'static kokoro_micro::
     let _rebuilding = crate::tts_backend::rebuild_gate().await;
     let settings = crate::settings::load(app);
     let (model_path, voices_path) = kokoro_paths(app)?;
-    if !model_path.is_file() || !voices_path.is_file() {
-        return Err("Kokoro not downloaded — Settings → Voice output".to_string());
-    }
     // R3 (kokoro-one-voice): the device is a setting, resolved here and asked
     // for by name. `metal` requests CoreML explicitly rather than leaving the
     // choice to the engine's `auto`, which this crate resolves to the CPU.
@@ -415,10 +477,10 @@ pub struct TtsFlash {
 
 #[tauri::command]
 pub async fn tts_flash(app: tauri::AppHandle) -> Result<TtsFlash, String> {
-    let (model_path, voices_path) = kokoro_paths(&app)?;
-    if !model_path.is_file() || !voices_path.is_file() {
-        return Err("Kokoro not downloaded — Settings → Voice output".to_string());
-    }
+    // The pair is resolved together because the session opens both, so the
+    // voicepack is verified with the model even though the census reads only
+    // the model's graph (R4).
+    let (model_path, _voices_path) = kokoro_paths(&app)?;
     let nodes = match cached_fused(&model_path) {
         Some(nodes) => nodes,
         None => {
@@ -643,6 +705,136 @@ mod tests {
                  while it was queued would be resolved against a stale policy"
             );
         }
+    }
+
+    /// R4 (`verify-the-model-checksum`): a Kokoro model or voicepack that
+    /// exists but is not the bytes its row publishes is refused before the
+    /// engine is opened, the refusal names the damaged row and logs the digest
+    /// its row publishes beside the one on disk, and the person sees the
+    /// sentence Settings already prints instead of a voice that speaks someone
+    /// else's model or fails to load.
+    ///
+    /// The fixture is a pair of files at the catalogue's own names holding
+    /// bytes that are not the rows' — the case `is_file()` cannot see: a
+    /// transfer cut short by a full disk, a process killed before the rename,
+    /// or a same-length impostor from a mirror all pass an existence check and
+    /// are handed to `TtsEngine::with_paths`. Each half is damaged in turn, so
+    /// neither the model row nor the voicepack row can be the one that is
+    /// silently unchecked.
+    #[test]
+    fn a_corrupted_voice_model_refuses_before_the_engine_opens() {
+        use std::cell::RefCell;
+
+        let model_row = crate::models::any_entry(crate::models::KOKORO_DEFAULT_ID)
+            .expect("the default kokoro model is in the catalogue");
+        let voices_row = crate::models::any_entry(crate::models::KOKORO_VOICES_ID)
+            .expect("the kokoro voicepacks are in the catalogue");
+
+        let dir = tempfile::tempdir().expect("a temp models directory");
+        let model_path = dir.path().join(model_row.file);
+        let voices_path = dir.path().join(voices_row.file);
+        std::fs::write(&model_path, b"onnx: the head of a model, and not the rest of it")
+            .expect("write a model file whose bytes are not its row's");
+        std::fs::write(&voices_path, b"voices: a pack that is not the row's bytes")
+            .expect("write a voicepack whose bytes are not its row's");
+
+        // The control: the same two files are accepted when each is the digest
+        // its row publishes, so a rule that refuses everything cannot pass.
+        let accepted = resolve_kokoro_paths_in(dir.path(), "", &|path| catalogue_digest(path), &|_| {})
+            .expect("a pair whose digests are the rows' resolves");
+        assert_eq!(accepted, (model_path.clone(), voices_path.clone()));
+
+        for damaged in [model_row, voices_row] {
+            let lines: RefCell<Vec<String>> = RefCell::new(Vec::new());
+            let damaged_file = damaged.file;
+            // Every row's published digest except the damaged row's, which is
+            // hashed from the bytes on disk with the function production uses,
+            // so the healthy half is not what refuses this fixture.
+            let digest_of = |path: &std::path::Path| -> Result<String, String> {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if name == damaged_file {
+                    crate::models::file_sha256(path)
+                } else {
+                    catalogue_digest(path)
+                }
+            };
+
+            let refused = resolve_kokoro_paths_in(dir.path(), "", &digest_of, &|line| {
+                lines.borrow_mut().push(line.to_string())
+            })
+            .expect_err("a file that is not the row's bytes is refused before the engine opens");
+
+            assert_eq!(
+                refused, "Kokoro not downloaded — Settings → Voice output",
+                "the person sees the sentence Settings prints, not an engine error"
+            );
+            let arrived = crate::models::file_sha256(&dir.path().join(damaged.file))
+                .expect("hash what is on disk");
+            assert_ne!(
+                arrived, damaged.sha256,
+                "the fixture's digest must not be the one the row publishes"
+            );
+            let logged = lines.borrow();
+            let line = logged
+                .iter()
+                .find(|line| line.contains(damaged.sha256))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "the refusal logs the digest {} publishes, so the cause is diagnosable: {logged:?}",
+                        damaged.id
+                    )
+                });
+            assert!(
+                line.contains(&arrived),
+                "the same line names the digest on disk, expected beside actual: {line}"
+            );
+            assert!(
+                line.contains(damaged.id),
+                "the line names the damaged row, so the log says which artifact to replace: {line}"
+            );
+        }
+
+        // The rule is only worth its name if the engine is opened after it: the
+        // load path resolves the pair first and hands the result to
+        // `TtsEngine::on_device`, so an `Err` above is a session that is not
+        // built rather than one that is built and complained about afterwards.
+        let source = include_str!("tts.rs");
+        let start = source
+            .find("async fn kokoro_engine")
+            .expect("kokoro_engine is still the load path");
+        let body = &source[start..];
+        let body = &body[..body
+            .find("fn report_backend")
+            .expect("the body of kokoro_engine has no end marker")];
+        let resolved_at = body
+            .find("kokoro_paths(app)?")
+            .expect("kokoro_engine resolves its files through kokoro_paths");
+        let engine_at = body
+            .find("TtsEngine::on_device")
+            .expect("kokoro_engine no longer opens the engine");
+        assert!(
+            resolved_at < engine_at,
+            "kokoro_engine opens the engine before it verifies the files"
+        );
+    }
+
+    /// The digest a row publishes for the file it names — a placeholder for the
+    /// 28–325 MB download the catalogue describes, so a resolution test is
+    /// about *which* files are accepted, not about the bytes.
+    fn catalogue_digest(path: &std::path::Path) -> Result<String, String> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::models::CATALOG
+            .iter()
+            .chain(crate::models::TTS_CATALOG.iter())
+            .find(|row| row.file == name)
+            .map(|row| row.sha256.to_string())
+            .ok_or_else(|| format!("no row names {name}"))
     }
 
     #[test]

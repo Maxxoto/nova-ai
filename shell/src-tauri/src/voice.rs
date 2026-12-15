@@ -676,6 +676,26 @@ fn transcribe_whisper(
 /// scattered through the file resolution.
 pub(crate) const DEFAULT_MODEL_ID: &str = "whisper-base-q5";
 
+/// The sentence Settings prints when a speech row is unusable, and the one a
+/// damaged file gets too (R3 `verify-the-model-checksum`): the person is told
+/// what they already understand and can act on — Settings → Voice input — while
+/// the log carries the diagnosis that sentence leaves out.
+const NO_VOICE_MODEL: &str = "no voice model downloaded — Settings → Voice input";
+
+/// The line a refusal leaves in the log: the digest the row publishes beside the
+/// digest the file on disk actually has. Only the pair tells a file that arrived
+/// wrong from one a person never downloaded, which is the difference between
+/// re-downloading and looking for a bug in whisper.
+///
+/// `label` names the artifact the caller refused — the file for a speech row,
+/// the row and its file for a voice asset — because both load paths
+/// (`voice.rs` R3, `tts.rs` R4) refuse with this one sentence.
+pub(crate) fn model_digest_refusal(label: &str, expected: &str, actual: &str) -> String {
+    format!(
+        "{label} is not the bytes its row publishes: expected sha256 {expected}, on disk {actual} — the engine stays closed"
+    )
+}
+
 /// The file a recording resolves to, from the profile's `stt.model` and the
 /// directory the downloads land in. Split out of `resolve_model_path` so the
 /// rule is a unit test rather than a claim about an app handle (R3
@@ -685,9 +705,33 @@ pub(crate) const DEFAULT_MODEL_ID: &str = "whisper-base-q5";
 ///
 /// The missing-file refusal is here too, so "the row is selected" and "the
 /// row is on disk" are answered by one function (R4).
+///
+/// Existence is not the last word (R3 `verify-the-model-checksum`): the bytes
+/// that exist must be the row's, because a file cut short by a full disk, left
+/// half-written by a killed process, or dropped in by hand through RFC-0004
+/// §4.3's import path passes `is_file()` and reaches whisper, where the only
+/// symptom is a failed or invented transcript.
 pub(crate) fn resolve_model_path_in(
     models_dir: &std::path::Path,
     selected: &str,
+) -> Result<std::path::PathBuf, String> {
+    resolve_verified_model_path(models_dir, selected, &crate::models::file_sha256, &|line| {
+        eprintln!("ruoxi: {line}")
+    })
+}
+
+/// The same resolution, with the two effects a test cannot reach injected: the
+/// hash of the file and the line a refusal leaves in the log. `resolve_model_path_in`
+/// passes the real ones, so the rule a recording runs is the rule this tests.
+///
+/// A file that cannot be read to hash it is refused like a mismatch: nothing
+/// that was not checked reaches the engine, and the log says which of the two
+/// happened.
+pub(crate) fn resolve_verified_model_path(
+    models_dir: &std::path::Path,
+    selected: &str,
+    digest_of: &dyn Fn(&std::path::Path) -> Result<String, String>,
+    log: &dyn Fn(&str),
 ) -> Result<std::path::PathBuf, String> {
     let id = if selected.is_empty() {
         DEFAULT_MODEL_ID
@@ -699,9 +743,22 @@ pub(crate) fn resolve_model_path_in(
         .ok_or_else(|| format!("unknown stt model: {id}"))?;
     let path = models_dir.join(entry.file);
     if !path.is_file() {
-        return Err("no voice model downloaded — Settings → Voice input".to_string());
+        return Err(NO_VOICE_MODEL.to_string());
     }
-    Ok(path)
+    match digest_of(&path) {
+        Ok(actual) if actual == entry.sha256 => Ok(path),
+        Ok(actual) => {
+            log(&model_digest_refusal(entry.file, entry.sha256, &actual));
+            Err(NO_VOICE_MODEL.to_string())
+        }
+        Err(e) => {
+            log(&format!(
+                "{} could not be read to verify it ({e}) — the engine stays closed",
+                entry.file
+            ));
+            Err(NO_VOICE_MODEL.to_string())
+        }
+    }
 }
 
 pub(crate) fn resolve_model_path(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -1700,6 +1757,24 @@ mod auto_stop_tests {
 mod model_tests {
     use super::*;
 
+    /// The row a file name belongs to, and the digest it publishes. The
+    /// selection tests below are about *which* row is chosen, not about the
+    /// bytes, so they pass this instead of the real hash: a placeholder stands
+    /// in for a 60–574 MB download. R3's own test below hashes the bytes with
+    /// the function production uses.
+    fn catalogue_digest(path: &std::path::Path) -> Result<String, String> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        crate::models::CATALOG
+            .iter()
+            .chain(crate::models::TTS_CATALOG.iter())
+            .find(|row| row.file == name)
+            .map(|row| row.sha256.to_string())
+            .ok_or_else(|| format!("no row names {name}"))
+    }
+
     /// R3 (`offer-whisper-large-v3-turbo`): a better row is not a default. With no
     /// `stt.model` chosen, a recording still resolves the RFC-0004 §4.2 bring-up
     /// model — `whisper-base-q5` — so the catalogue can grow a 574 MB row without
@@ -1722,8 +1797,13 @@ mod model_tests {
                 .expect("a placeholder for every catalogued speech model");
         }
 
-        let resolved = crate::voice::resolve_model_path_in(dir.path(), "")
-            .expect("an empty stt.model resolves the base model");
+        let resolved = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            "",
+            &catalogue_digest,
+            &|_| {},
+        )
+        .expect("an empty stt.model resolves the base model");
 
         assert_eq!(
             resolved,
@@ -1752,19 +1832,86 @@ mod model_tests {
         let on_disk = dir.path().join(LARGE);
         std::fs::write(&on_disk, b"placeholder").expect("a placeholder for the large row");
 
-        let resolved = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
-            .expect("the selected large row resolves its own file under the models directory");
+        let resolved = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            "whisper-large-v3-turbo-q5",
+            &catalogue_digest,
+            &|_| {},
+        )
+        .expect("the selected large row resolves its own file under the models directory");
         assert_eq!(
             resolved, on_disk,
             "the selected row resolves the file the catalogue names for it"
         );
 
         std::fs::remove_file(&on_disk).expect("remove the placeholder");
-        let refused = crate::voice::resolve_model_path_in(dir.path(), "whisper-large-v3-turbo-q5")
-            .expect_err("a selected row with no file on disk refuses");
+        let refused = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            "whisper-large-v3-turbo-q5",
+            &catalogue_digest,
+            &|_| {},
+        )
+        .expect_err("a selected row with no file on disk refuses");
         assert_eq!(
             refused, "no voice model downloaded — Settings → Voice input",
             "the refusal is the message Settings shows, not an unknown-model error"
+        );
+    }
+
+    /// R3 (`verify-the-model-checksum`): a speech file that exists but is not
+    /// the bytes its row publishes is refused before whisper is opened, the
+    /// refusal logs the digest the row publishes beside the one on disk, and the
+    /// person sees the sentence Settings already prints instead of a failed or
+    /// invented transcript.
+    ///
+    /// The fixture exists and starts with the header of a real whisper file,
+    /// which is the case `is_file()` cannot see: a transfer cut short by a full
+    /// disk, a process killed before the rename, or a same-length impostor from
+    /// a mirror all pass an existence check and reach the engine. The real
+    /// `file_sha256` is passed, not a stub, so the digest compared is the one
+    /// read from the bytes on disk.
+    #[test]
+    fn a_corrupted_model_refuses_before_the_engine_opens() {
+        use std::cell::RefCell;
+
+        let row = crate::models::catalog_entry("whisper-base-q5")
+            .expect("the base row is in the catalogue");
+        let dir = tempfile::tempdir().expect("a temp models directory");
+        let path = dir.path().join(row.file);
+        std::fs::write(
+            &path,
+            b"ggml: the header of a model, and not the rest of it",
+        )
+        .expect("write a speech file whose bytes are not the row's");
+
+        let lines: RefCell<Vec<String>> = RefCell::new(Vec::new());
+        let refusal = crate::voice::resolve_verified_model_path(
+            dir.path(),
+            row.id,
+            &crate::models::file_sha256,
+            &|line| lines.borrow_mut().push(line.to_string()),
+        )
+        .expect_err("a file that is not the row's bytes is refused before the engine opens");
+
+        assert_eq!(
+            refusal, "no voice model downloaded — Settings → Voice input",
+            "the person sees the sentence Settings prints, not an engine error"
+        );
+        let arrived = crate::models::file_sha256(&path).expect("hash what is on disk");
+        assert_ne!(
+            arrived, row.sha256,
+            "the fixture's digest must not be the one the row publishes"
+        );
+        let logged = lines.borrow();
+        let line = logged
+            .iter()
+            .find(|line| line.contains(row.sha256))
+            .unwrap_or_else(|| {
+                panic!("the refusal logs the expected digest, so the cause is diagnosable: {logged:?}")
+            });
+        assert!(
+            line.contains(&arrived),
+            "the same line names the digest on disk, expected beside actual: {line}"
         );
     }
 }

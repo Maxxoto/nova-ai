@@ -180,14 +180,14 @@ satisfied.
     where upstream publishes none), because the gate can prove a digest is
     well formed but not that it is the right one.
   · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R1.md
-- [ ] R2 — When a download finishes, the app shall compare the bytes it wrote
+- [x] R2 — When a download finishes, the app shall compare the bytes it wrote
   with the row's published digest before the file becomes the model, and a
   mismatch shall leave no model file behind, remove the part file and report on
   the `model:error` channel it already uses.
   - Serves: a download that is served to the engine without ever being checked.
   - Gate: `cd shell/src-tauri && cargo test --lib models::tests::a_download_that_mismatches_its_digest_is_discarded -- --exact` → `1 passed`
-  · evidence: docs/evidence/<YYYY-MM-DD>/verify-the-model-checksum/R2.md
-- [ ] R3 — When a speech file exists but its bytes do not match its row's
+  · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R2.md
+- [x] R3 — When a speech file exists but its bytes do not match its row's
   published digest, resolving the model for a recording shall refuse — the
   engine is not opened, the refusal logs the row's expected digest beside the
   file's actual digest (the module already `eprintln!`s), and the person sees
@@ -197,8 +197,8 @@ satisfied.
     only symptom is a failed or wrong transcript with no way to tell why, and
     the log gives the diagnosis the sentence cannot.
   - Gate: `cd shell/src-tauri && cargo test --lib voice::model_tests::a_corrupted_model_refuses_before_the_engine_opens -- --exact` → `1 passed`
-  · evidence: docs/evidence/<YYYY-MM-DD>/verify-the-model-checksum/R3.md
-- [ ] R4 — When a Kokoro model or voicepack file exists but its bytes do not
+  · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R3.md
+- [x] R4 — When a Kokoro model or voicepack file exists but its bytes do not
   match its row's published digest, loading the synthesis engine shall refuse —
   the engine is not opened, the refusal names the damaged row and logs the
   expected digest beside the actual one, and the person sees Settings' existing
@@ -209,7 +209,7 @@ satisfied.
     both files before handing their paths to
     `kokoro_micro::TtsEngine::with_paths`.
   - Gate: `cd shell/src-tauri && cargo test --lib tts::tests::a_corrupted_voice_model_refuses_before_the_engine_opens -- --exact` → `1 passed`
-  · evidence: docs/evidence/<YYYY-MM-DD>/verify-the-model-checksum/R4.md
+  · evidence: docs/evidence/2026-12-11/verify-the-model-checksum/R4.md
 
 ### Baseline gate
 
@@ -257,3 +257,26 @@ that gate already.
   bytes its URL serves, and the gate is green. `fetch_to` sends
   `Accept: application/octet-stream` so the asset-id URL answers with the file
   rather than the asset's JSON.
+- 2026-12-11 — R2 ticked: the rename that makes a part file the model is now
+  `accept_download`, which compares the streamed digest with the row's before
+  renaming; a mismatch removes the part file and returns the message `download`
+  already emits on `model:error`, so neither the final file nor the `.sha256`
+  sidecar nor `model:done` exists for bytes that were refused. The accepting half
+  is pinned beside the refusing one.
+- 2026-12-11 — R3 ticked: `voice::resolve_model_path_in` now resolves through
+  `resolve_verified_model_path`, which compares the file's digest with the row's
+  before returning a path, logs expected beside actual, and refuses with the
+  sentence Settings already prints; a file it cannot read is refused the same
+  way. `models::file_sha256` streams instead of reading the whole file, so
+  verifying a 574 MB row costs no 574 MB allocation. How often the bytes are
+  re-hashed stays RFC-0004's open decision; this run verifies on every resolve.
+- 2026-12-11 — R4 ticked: `tts::resolve_kokoro_paths_in` resolves the Kokoro
+  model and voicepack from the profile and the catalogue, then compares each
+  file's digest with the one its row publishes before `kokoro_engine` can hand a
+  path to the engine; a mismatch logs the row id, its file and the expected
+  digest beside the actual one, and refuses with the sentence Settings already
+  prints. The two duplicated `is_file()` guards (`kokoro_engine`, `tts_flash`)
+  moved into that rule, so the census and the session describe the same
+  artifact. `voice::model_digest_refusal` now labels the artifact it refuses, so
+  the sentence is one implementation on both load paths. Every box is ticked;
+  this feature is published for review.

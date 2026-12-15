@@ -301,6 +301,13 @@ impl MemoryStore {
         }
     }
 
+    /// Yesterday's digest as `refresh_digest` wrote it, or nothing when it has
+    /// not been written yet. A missing file is an empty digest, not an error:
+    /// a fresh profile has no day to summarise, and that is a quiet day.
+    pub fn digest(&self) -> String {
+        std::fs::read_to_string(self.root.join("digest").join("MEMORY.md")).unwrap_or_default()
+    }
+
     /// Writes the entry file, inserts the index row, refreshes the digest.
     /// The index is the mirror of the file — one writer (this process), no
     /// triggers needed.
@@ -1122,9 +1129,7 @@ impl MemoryRouter {
     }
 
     fn digest(&self) -> Result<serde_json::Value, String> {
-        let path = self.store.root.join("digest").join("MEMORY.md");
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        Ok(serde_json::json!({ "digest": text }))
+        Ok(serde_json::json!({ "digest": self.store.digest() }))
     }
 
     fn lookup(&self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1137,11 +1142,68 @@ impl MemoryRouter {
             None => Err(format!("memory {id} not found")),
         }
     }
+
+    /// RFC-0008:65 `memory.save`: a note the brain wrote, with its provenance.
+    ///
+    /// The research job lands its brief here (research-assistant R7): the body is
+    /// the brief as streamed, `source_refs` are the pages the job actually read,
+    /// and an identical note returns the existing id instead of a copy
+    /// (RFC-0011 D1). Only the semantic store is writable — episodic entries are
+    /// the app's own diary and never agent-written (RFC-0006).
+    fn save(&self, params: &serde_json::Value) -> Result<serde_json::Value, String> {
+        let body = params
+            .get("body")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|b| !b.is_empty())
+            .ok_or("memory.save requires a non-empty string body")?;
+        let title = params
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        // A `## Findings` heading is not a title: only a top-level `# ` heading
+        // makes the note already named, so a brief keeps the question above it.
+        let body = if body.starts_with("# ") || title.is_empty() {
+            body.to_string()
+        } else {
+            format!("# {title}\n\n{body}")
+        };
+        if let Some(existing) = self.store.find_identical(&body)? {
+            return Ok(serde_json::json!({ "id": existing, "created": false }));
+        }
+        let origin = params
+            .get("origin")
+            .and_then(|v| v.as_str())
+            .unwrap_or("agent");
+        let mut entry = MemoryEntry::new(MemoryType::Semantic, body);
+        entry.tags = string_list(params.get("tags"));
+        entry.source_refs = string_list(params.get("source_refs"));
+        entry.origin = origin.to_string();
+        self.store.write(&entry)?;
+        Ok(serde_json::json!({ "id": entry.id, "created": true }))
+    }
+}
+
+/// A JSON array of strings, ignoring anything that is not one.
+fn string_list(value: Option<&serde_json::Value>) -> Vec<String> {
+    value
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 impl RequestRouter for MemoryRouter {
     fn handles(&self, method: &str) -> bool {
-        matches!(method, "memory.search" | "memory.lookup" | "memory.digest")
+        matches!(
+            method,
+            "memory.search" | "memory.lookup" | "memory.digest" | "memory.save"
+        )
     }
 
     fn route(&self, method: &str, params: &serde_json::Value) -> Result<serde_json::Value, String> {
@@ -1149,6 +1211,7 @@ impl RequestRouter for MemoryRouter {
             "memory.search" => self.search(params),
             "memory.lookup" => self.lookup(params),
             "memory.digest" => self.digest(),
+            "memory.save" => self.save(params),
             other => Err(format!("unknown method: {other}")),
         }
     }
@@ -1172,6 +1235,43 @@ mod tests {
         let parsed =
             MemoryEntry::from_markdown(&entry.to_markdown(), Path::new("x.md")).expect("parse");
         assert_eq!(entry, parsed);
+    }
+
+    #[test]
+    fn save_route_keeps_its_sources_as_provenance() {
+        let router = MemoryRouter::new(std::sync::Arc::new(temp_store("save-route")));
+        let params = serde_json::json!({
+            "title": "How did adoption change this year?",
+            "body": "## Findings\n- Adoption grew 40% — https://example.org/report",
+            "tags": ["research"],
+            "source_refs": ["https://example.org/report"],
+            "origin": "research",
+        });
+        let saved = router
+            .route("memory.save", &params)
+            .expect("a brief is saved");
+        assert_eq!(saved["created"], serde_json::json!(true));
+        let id = saved["id"].as_str().expect("an id");
+        let entry = router
+            .store
+            .lookup(id)
+            .expect("lookup")
+            .expect("the note that was written");
+        assert_eq!(entry.kind, MemoryType::Semantic);
+        assert_eq!(entry.source_refs, vec!["https://example.org/report"]);
+        assert_eq!(entry.origin, "research");
+        assert!(
+            entry.body.starts_with("# How did adoption change this year?"),
+            "the question is the note's title, saw {:?}",
+            entry.body
+        );
+
+        // RFC-0011 D1: the same brief is already kept, so it is not copied.
+        let again = router
+            .route("memory.save", &serde_json::json!({ "body": entry.body }))
+            .expect("an identical save answers");
+        assert_eq!(again["id"], saved["id"]);
+        assert_eq!(again["created"], serde_json::json!(false));
     }
 
     #[test]

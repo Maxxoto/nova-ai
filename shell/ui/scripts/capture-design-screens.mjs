@@ -40,6 +40,13 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   live-context → ui-live-context.png — the panel answering from the live
+ *             buffer: its context row naming the window and the seconds used
+ *             (`Terminal — last 40 s`) in place of the capture chip, in the
+ *             dawn theme and in the night theme (`docs/prd/live-companion.md`,
+ *             R7). The browser has no live buffer, so the row comes from the
+ *             panel's dev-QA `?live_context=` query; the row and the panel are
+ *             the shipping `ContextRow` and `ResultPanel`.
  *   default-scope → ui-default-scope.png — the result panel's context row for
  *             both values of Settings' Default capture scope: the active
  *             window, then the whole screen
@@ -59,6 +66,21 @@
  *             `get_settings` and `capture_store_stats` through the same invoke
  *             boundary; the row and its words are the shipping
  *             `SettingsWindow`.
+ *   research → ui-research-brief.png — a research job in the panel: the plan it
+ *             wrote before its first search with the step in flight, then the
+ *             finished brief with its Sources list, each in the dawn theme and
+ *             in the night theme (`docs/prd/research-assistant.md`, R8). The
+ *             shell owns the job, so the group supplies what it would report
+ *             through the panel's dev-QA query parameters; the view, the step
+ *             caption and the brief are the shipping `ResultPanel`.
+ *   resting → ui-resting-banner.png — the panel with the brain link down, in
+ *             both phases and both themes: the coming-back phase with its
+ *             action disabled, and the stopped phase with the live `Restart`,
+ *             each above the answer it must not take away
+ *             (`docs/prd/bring-the-brain-back.md`, R5). A browser has no child
+ *             process to kill, so the link is seeded through the panel's
+ *             dev-QA `?resting=` query; the banner and the panel are the
+ *             shipping components.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -909,6 +931,68 @@ const GROUPS = {
     ];
   },
 
+  /** A research job in the panel (R8 of `docs/prd/research-assistant.md`): the
+   *  plan it wrote before its first search with the step in flight, then the
+   *  brief with its Sources list — each in the dawn and the night theme. The
+   *  shell owns the job and reports every step; the dev-QA query supplies only
+   *  what it would report, and the panel is the shipping `ResultPanel`. */
+  async research(browser, baseUrl) {
+    const panel = ({ colorScheme, ...query }) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", ...query },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const step = { research_step: "5", research_of: "12", research_tool: "web_fetch" };
+    const [runningDawn, runningNight, briefDawn, briefNight] = await Promise.all([
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "light" }),
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "dark" }),
+      panel({ state: "complete", research: "brief", colorScheme: "light" }),
+      panel({ state: "complete", research: "brief", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-research-brief.png",
+        png: composeRows([[runningDawn, runningNight], [briefDawn, briefNight]]),
+      },
+    ];
+  },
+
+  /** The brain link's resting banner (R5 of `docs/prd/bring-the-brain-back.md`):
+   *  `panel:resting` says the core is down, and the panel carries it in both
+   *  phases — `restarting` while a retry is scheduled, `stopped` once the
+   *  budget is spent — above the answer that stays readable. The browser has
+   *  no child process to kill, so the dev-QA `?resting=` query seeds the link;
+   *  the banner, its words and its action are the shipping `PanelBanner`. */
+  async resting(browser, baseUrl) {
+    const panel = ({ colorScheme, phase }) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", resting: phase },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [comingDawn, stoppedDawn, comingNight, stoppedNight] = await Promise.all([
+      panel({ phase: "restarting", colorScheme: "light" }),
+      panel({ phase: "stopped", colorScheme: "light" }),
+      panel({ phase: "restarting", colorScheme: "dark" }),
+      panel({ phase: "stopped", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-resting-banner.png",
+        png: composeRows([[comingDawn, stoppedDawn], [comingNight, stoppedNight]]),
+      },
+    ];
+  },
+
   /** The language a transcript is taken in (R6 of `docs/prd/transcribe-my-language.md`):
    *  a Whisper model pinned to Indonesian, then Parakeet pinned to the same language —
    *  English only, and refused in the shell's own words — then that same refusal in
@@ -960,6 +1044,27 @@ const GROUPS = {
     });
 
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** The result panel answering from live context (`docs/prd/live-companion.md`,
+   *  R7): the context row says which window and how many seconds the answer
+   *  used — `Terminal — last 40 s` — instead of the capture row and chip, in
+   *  the dawn theme above its night-theme twin. `?live_context=` is the panel's
+   *  dev-QA seeding; in the app the row comes from `panel:complete`'s
+   *  live_source and a browser has no live buffer. */
+  async "live-context"(browser, baseUrl) {
+    const panel = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", live_context: "Terminal — last 40 s" },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [dawn, night] = await Promise.all([panel("light"), panel("dark")]);
+
+    return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
   },
 
   /** The result panel's context row for both values of the Default capture

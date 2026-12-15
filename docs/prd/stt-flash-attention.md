@@ -108,6 +108,13 @@ a case-or-punctuation condition.
 | Ship Metal default and flash attention on in one change | Flash attention fails the byte-identical bar by a capital letter on every run; the GPU without it does not. Two graphs, two bars, two decisions — at most one of them is ready. |
 | Ask the user which engine family to favour | A person cannot answer a question about ggml backends, and both answers are already recorded in `docs/evidence/` by the runs that measured them. |
 
+## Northstar
+
+- **Metric:** Count of the feature's six guarantees that hold: `auto` resolves each family from the verdict recorded for that family, the init line names the family from the recorded verdict, the init line names the family on an explicit backend, an explicit `blas` never takes the GPU, Low Power Mode declines Metal, and the shipped flash-attention constant agrees with the single verdict in `R4.md`
+- **Command:** `out=$(cd shell/src-tauri && cargo test --lib -- --exact stt_backend::tests::auto_resolves_each_family_from_its_own_verdict stt_backend::tests::the_line_names_the_family_from_the_recorded_verdict stt_backend::tests::the_line_names_the_family_on_an_explicit_backend stt_backend::tests::stt_backend_blas_never_uses_the_gpu stt_backend::tests::stt_backend_auto_declines_metal_in_low_power_mode stt_backend::tests::the_flash_constant_matches_the_recorded_verdict 2>/dev/null); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -n1); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 6` → one number on stdout, exit 0 only at the target (run from the repository root; `--exact` makes each of the six names count once and nothing else run)
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When `auto` resolves on a build that compiled the Metal feature, the
@@ -317,3 +324,6 @@ says. `visual: false`.
   the catalog carries three Whisper artifacts and one was measured. Red: the
   test's import fails without the script (`FileNotFoundError`); green: `6
   passed`; `gate.sh` → `GATE: PASS`.
+- 2026-12-15 — northstar job: defined the metric as the six per-family
+decision and audit guarantees (the R1–R3 behaviour tests), ran the command on
+this Mac and measured `6` against the target `6`.

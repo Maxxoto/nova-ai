@@ -13,6 +13,7 @@ const LABELS: Record<PanelState, string> = {
   speaking: "Speaking",
   streaming: "Writing",
   complete: "Complete",
+  aborted: "Stopped",
   error: "Error",
   degraded: "Resting",
 };
