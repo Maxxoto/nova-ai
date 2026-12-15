@@ -16,8 +16,8 @@ import { IDLE_MEETING, normalizeMeeting } from "./components/panel/meeting";
 import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import ResultPanel from "./components/panel/ResultPanel";
-import { isNetState, isPanelState, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState } from "./components/panel/types";
+import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -29,6 +29,27 @@ import type { TauriUnlisten } from "./tauri";
 
 const SHIPPED_IDLE = IDLE_CONCEPTS[1]; /* board record — the tray's resting mark is the v4 capture frame */
 
+/** The refusal `BrainLink::send` returns before it queues anything while the
+ *  link is down (`shell/src-tauri/src/brain.rs:52-58`). A rejection carrying it
+ *  is the app's own dead child process, not a model or a key: RFC-0016 §5 keeps
+ *  `is_online()` the send-time truth, so the panel reads it off the refusal. */
+const LINK_REFUSAL = "brain offline";
+
+function isLinkRefusal(reason: unknown): boolean {
+  const text =
+    typeof reason === "string"
+      ? reason
+      : reason instanceof Error
+        ? reason.message
+        : typeof reason === "object" && reason !== null && "message" in reason
+          ? String((reason as { message?: unknown }).message ?? "")
+          : "";
+  /* An exact match, not a substring: only this string is the link's own
+     refusal, and a model or key failure whose prose happens to contain the
+     words must keep the error banner that sends a person to look at it. */
+  return text.trim().toLowerCase() === LINK_REFUSAL;
+}
+
 type CapturePayload = {
   id: string;
   at_ms?: number;
@@ -39,8 +60,14 @@ type CapturePayload = {
 };
 type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
-type CompletePayload = { answer: string };
+type CompletePayload = {
+  answer: string;
+  live_source?: { window?: string; seconds?: number; refs?: string[]; context_row?: string };
+};
 type ErrorPayload = { message: string };
+type ResearchPlanPayload = { questions?: string[] };
+type ToolStepPayload = { step?: number; of?: number; tool?: string };
+type AbortedPayload = { answer?: string };
 
 function formatHHMM(atMs: number): string {
   const d = new Date(atMs);
@@ -148,6 +175,37 @@ const DEMO_TRANSCRIPT = "explain this simply";
  *  one moment instead of racing the wall clock. */
 const DEMO_MEETING_STARTED_MS = 1_700_000_000_000;
 
+/** The sub-questions a research job writes before its first search. In the app
+ *  the plan arrives on `panel:research_plan`; here it is the harness's stand-in. */
+const DEMO_RESEARCH_PLAN = [
+  "What did RFC-0009 change about web tools while offline?",
+  "Which release notes name the fetch byte cap?",
+  "What did the sidecar's step budget look like before this job?",
+];
+
+/** The finished brief. Its Sources list is the provenance the citation guard
+ *  demands — each finding names the page it came from (`docs/prd/research-assistant.md`
+ *  R5), so the deep link and the finding stay in the same paragraph. */
+const DEMO_RESEARCH_BRIEF =
+  "**Summary.** RFC-0009 made the kill switch cover tools, not just the model: with offline mode on, the sidecar never registers **web_search** or **web_fetch**, so a job started offline has nothing to search with.\n" +
+  "**Fetch limits.** One source is read up to 2 MB, and every hop of a redirect has to resolve to a public http(s) address.\n" +
+  "**Step budget.** A research job runs 12 steps of its own; a panel ask still stops at 3.\n" +
+  "Sources: rfc/0009-offline-mode.md · github.com/Maxxoto/nova-ai/pull/78 · src/app/interfaces/sidecar/research.py";
+
+/** Dev QA (`?research=plan|brief`): a research job in the panel. The shell owns
+ *  the job and reports each step; the query only supplies what it would report. */
+function readResearchView(params: URLSearchParams): { view: ResearchView | null; brief: boolean } {
+  const kind = params.get("research");
+  if (kind !== "plan" && kind !== "brief") return { view: null, brief: false };
+  const step = parseDimension(params.get("research_step"), 5);
+  const of = parseDimension(params.get("research_of"), 12);
+  const tool = params.get("research_tool") ?? "web_fetch";
+  if (kind === "brief") {
+    return { view: { plan: DEMO_RESEARCH_PLAN, step: { step: of, of, tool }, aborted: false }, brief: true };
+  }
+  return { view: { plan: DEMO_RESEARCH_PLAN, step: { step, of, tool }, aborted: false }, brief: false };
+}
+
 const GALLERY: { state: PanelState; net: NetState }[] = [
   { state: "thinking", net: "local_only" },
   { state: "streaming", net: "online" },
@@ -251,11 +309,23 @@ export default function App() {
   const [panelVisible, setPanelVisible] = useState(true);
   const [liveState, setLiveState] = useState<PanelState>("idle");
   const [liveAnswer, setLiveAnswer] = useState("");
+  /* R5 of `docs/prd/live-companion.md`: the frames this answer was read
+     from, named but never carried. The panel keeps them so a save records
+     which frames the answer used. */
+  const [liveRefs, setLiveRefs] = useState<string[]>([]);
+  /* R6 of `docs/prd/live-companion.md`: the context row's words while the
+     answer came from the live buffer — e.g. `Terminal — last 40 s`. */
+  const [liveContextRow, setLiveContextRow] = useState<string>("");
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
+  const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
+  /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
+     (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
+     the banner shows over an answer instead of taking its place. */
+  const [liveResting, setLiveResting] = useState<RestingPhase | null>(null);
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
@@ -315,12 +385,27 @@ export default function App() {
       }
     : undefined;
   const panelViewMeetingNow = meetingNowParam ? parseDimension(meetingNowParam, Date.now()) : undefined;
+  /* Dev QA (`?live_context=Terminal — last 40 s`): the browser harness has no
+     live buffer or `panel:complete` event, so the context row R6 renders is
+     seeded here. */
+  const rawLiveContext = params.get("live_context");
+  const panelViewLiveContextRow =
+    rawLiveContext && rawLiveContext.trim() ? rawLiveContext : undefined;
   const vaultParam = params.get("vault");
   const rawStep = params.get("step");
   const onboardingStep: RitualStep = parseRitualStep(rawStep);
   const rawState = params.get("state");
   const rawNet = params.get("net");
-  const panelViewState: PanelState = isPanelState(rawState) ? rawState : "streaming";
+  const panelViewResearch = readResearchView(params);
+  const panelViewState: PanelState = isPanelState(rawState)
+    ? rawState
+    : panelViewResearch.brief
+      ? "complete"
+      : "streaming";
+  /* Dev QA (`?resting=restarting|stopped`): the browser harness has no child
+     process to kill, so the link state it cannot produce is seeded here. */
+  const rawResting = params.get("resting");
+  const panelViewResting: RestingPhase | null = isRestingPhase(rawResting) ? rawResting : null;
   const panelViewNet: NetState = isNetState(rawNet) ? rawNet : "local_only";
   const panelViewCapture: CaptureInfo = (() => {
     const rawScope = params.get("scope");
@@ -404,7 +489,7 @@ export default function App() {
       if (detachMq) detachMq();
       root.classList.remove("dark");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, isTauri]);
+  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, indicatorView, isTauri]);
 
   useEffect(() => {
     if (!panelView || !isTauri) return;
@@ -419,6 +504,7 @@ export default function App() {
       track(
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
+          setLiveResearch(null);
           setLiveState("transcribing");
         }),
       );
@@ -434,6 +520,8 @@ export default function App() {
             height: typeof p.height === "number" && p.height > 0 ? p.height : dim.height,
           });
           setLiveAnswer("");
+          setLiveRefs([]);
+          setLiveContextRow("");
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("ask");
@@ -442,6 +530,9 @@ export default function App() {
       track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
+          setLiveRefs([]);
+          setLiveContextRow("");
+          setLiveResearch(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("listening");
@@ -469,10 +560,52 @@ export default function App() {
       track(
         await listenTauri<CompletePayload>("panel:complete", (p) => {
           setLiveAnswer(p.answer);
+          setLiveRefs(p.live_source?.refs ?? []);
+          setLiveContextRow(p.live_source?.context_row ?? "");
           setLiveState("complete");
         }),
       );
+      /* R6: a research job reports its plan before the first search, every step
+         with its tool, and — when Esc stops it — ends aborted with the findings
+         it already had, which stay on screen. */
+      track(
+        await listenTauri<ResearchPlanPayload>("panel:research_plan", (p) => {
+          setLiveResearch({
+            plan: Array.isArray(p?.questions) ? p.questions : [],
+            step: null,
+            aborted: false,
+          });
+          setLiveState("thinking");
+        }),
+      );
+      track(
+        await listenTauri<ToolStepPayload>("panel:tool_step", (p) => {
+          if (typeof p?.step !== "number" || typeof p?.of !== "number") return;
+          const step: ResearchStep = { step: p.step, of: p.of, tool: p.tool ?? "" };
+          setLiveResearch((prev) => ({ plan: prev?.plan ?? [], step, aborted: false }));
+        }),
+      );
+      track(
+        await listenTauri<AbortedPayload>("panel:aborted", (p) => {
+          if (typeof p?.answer === "string" && p.answer.trim()) setLiveAnswer(p.answer);
+          setLiveResearch((prev) => ({
+            plan: prev?.plan ?? [],
+            step: prev?.step ?? null,
+            aborted: true,
+          }));
+          setLiveState("aborted");
+        }),
+      );
       track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
+      /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
+         renders what the shell said rather than guessing from a failed ask. */
+      track(
+        await listenTauri<{ phase?: string }>("panel:resting", (p) => {
+          const phase = p?.phase ?? null;
+          if (isRestingPhase(phase)) setLiveResting(phase);
+        }),
+      );
+      track(await listenTauri("panel:ready", () => setLiveResting(null)));
       const pendingSettings = invokeTauriAsync("get_settings");
       pendingSettings?.then(
         (raw) => {
@@ -529,6 +662,40 @@ export default function App() {
   const pttCancel = () => {
     pttHeldRef.current = false;
     invokeTauriAsync("voice_ask_cancel");
+  };
+
+  /* R4 of `bring-the-brain-back`: Retry is the panel's one way to ask again, so
+     it is where a dead link is met. With the resting banner up it asks the
+     shell for a fresh budget instead — an ask into a dead link can only be
+     refused again — and a refusal that does arrive ends the orbit in that
+     banner: the link's own refusal is not a model failure, so it must not
+     paint the error banner that sends a person auditing a key or a quota. */
+  const retryAsk = () => {
+    if (liveResting) {
+      /* Only the phase whose action is live: while a retry is still scheduled
+         the shell refuses the ask (`brain_restart` answers `brain is
+         running`), so the click is not sent to be dropped — the banner above
+         already says the core is coming back. */
+      if (liveResting === "stopped") invokeTauri("brain_restart");
+      return;
+    }
+    setLiveState("thinking");
+    const pending = invokeTauriAsync("session_ask", {
+      transcript: lastSpokenQuestionRef.current || "what is this?",
+      captureIds: liveCapture ? [liveCapture.id] : [],
+    });
+    pending?.catch((reason) => {
+      if (!isLinkRefusal(reason)) return;
+      /* No phase heard yet means this panel mounted after the budget was spent;
+         `stopped` is the phase whose action is live, and a revive asked for
+         while a retry is still scheduled is refused by the shell
+         (`brain_restart` answers `brain is running`) rather than spawning a
+         second sidecar, so the guess cannot cost a process. */
+      setLiveResting((prev) => prev ?? "stopped");
+      /* What the person was reading stays: the answer if there is one, and
+         otherwise the capture with the prompt to ask about it. */
+      setLiveState(liveAnswer.trim() ? "complete" : "ask");
+    });
   };
 
   /* R9: the panel's stop control, the same stop ⌥⇧D performs. The answer is the
@@ -615,13 +782,21 @@ export default function App() {
           state={isTauri ? liveState : panelViewState}
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
-          answer={isTauri ? liveAnswer : DEMO_ANSWER}
+          answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
+          liveRefs={isTauri ? liveRefs : undefined}
+          liveContextRow={isTauri ? liveContextRow : panelViewLiveContextRow}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
+          resting={isTauri ? liveResting : panelViewResting}
+          /* R2: the click asks the shell for a fresh budget. `invokeTauri` is
+             the shell boundary itself, so the dev harness records the same
+             command the app sends instead of a stand-in. */
+          onRestartBrain={() => invokeTauri("brain_restart")}
+          research={isTauri ? liveResearch : panelViewResearch.view}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}
@@ -638,17 +813,7 @@ export default function App() {
                 }
               : undefined
           }
-          onRetry={
-            isTauri
-              ? () => {
-                  setLiveState("thinking");
-                  invokeTauriAsync("session_ask", {
-                    transcript: lastSpokenQuestionRef.current || "what is this?",
-                    captureIds: liveCapture ? [liveCapture.id] : [],
-                  })?.catch(() => undefined);
-                }
-              : undefined
-          }
+          onRetry={isTauri ? retryAsk : undefined}
           onInsert={
             isTauri
               ? (text) => {

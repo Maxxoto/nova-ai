@@ -29,6 +29,15 @@ from app.infrastructure.meeting.chunker import TranscriptChunk
 CITATION = "[chunk {index} · {start}]"
 #: What a section says when the model found nothing for it.
 NOTHING_NOTED = "_None noted._"
+#: What the front matter says when no transcript line named its language.
+UNKNOWN_LANGUAGE = "unknown"
+#: What the front matter says when the windows did not agree on one language.
+MIXED_LANGUAGE = "mixed"
+#: The mark a mixed-language meeting carries above its sections.
+MIXED_LANGUAGE_NOTE = (
+    "> This meeting mixed languages ({languages}): each window was transcribed on "
+    "its own, so a fluent line may be in the wrong language."
+)
 
 
 def clock(seconds: float) -> str:
@@ -102,6 +111,25 @@ def transcript_text(chunks: Sequence[TranscriptChunk]) -> str:
     )
 
 
+def languages_heard(chunks: Sequence[TranscriptChunk]) -> list[str]:
+    """Every language the transcript was taken in, once, in a stable order.
+
+    An empty answer means nobody told the note: a transcript written before the
+    engine reported a language, or a model with no language of its own. It is
+    recorded as `unknown` rather than guessed from the text.
+    """
+    return sorted({chunk.language.strip() for chunk in chunks if chunk.language.strip()})
+
+
+def language_line(languages: Sequence[str]) -> str:
+    """The front matter's one `language:` value for what the windows reported."""
+    if not languages:
+        return UNKNOWN_LANGUAGE
+    if len(languages) == 1:
+        return languages[0]
+    return f"{MIXED_LANGUAGE} ({', '.join(languages)})"
+
+
 def render_note(
     meta: MeetingMeta,
     chunks: Sequence[TranscriptChunk],
@@ -109,15 +137,19 @@ def render_note(
 ) -> str:
     """One markdown document for a finished meeting, every line a citation away."""
     heard = {chunk.index: chunk for chunk in chunks}
+    languages = languages_heard(chunks)
     lines = [
         "---",
         f"date: {meta.started.date().isoformat()}",
         f"duration: {human_duration(meta.duration_seconds)}",
         f"rule: {meta.rule}",
         f"meeting: {meta.meeting_id}",
+        f"language: {language_line(languages)}",
         "---",
         "",
     ]
+    if len(languages) > 1:
+        lines.extend((MIXED_LANGUAGE_NOTE.format(languages=", ".join(languages)), ""))
     for heading, attribute in SECTIONS:
         lines.extend((f"## {heading}", ""))
         cited = list(getattr(digest, attribute))

@@ -2,6 +2,7 @@
 feature: meeting-secretary
 branch: feat/meeting-secretary
 base: stage
+rfc: docs/rfc/RFC-0001-desktop-companion.md
 surface: shell
 visual: true
 order: 100
@@ -11,7 +12,7 @@ depends: []
 # Meeting secretary
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 9/9 requirements ticked, merged in [#53](https://github.com/Maxxoto/nova-ai/pull/53); evidence in [`docs/evidence/2026-12-10/meeting-secretary/`](../evidence/2026-12-10/meeting-secretary/)
 - **Refs:** `shell/src-tauri/src/voice.rs:1-4` (this module owns **the
   microphone** stream and the model) · `:65` (cpal callback down-samples the
   device rate to 16 kHz) · `shell/src-tauri/src/permissions.rs:9-13`
@@ -76,6 +77,13 @@ already uses).
 | Keep the transcript only, no note | A transcript is a wall of text nobody re-reads. The value is decisions and action items with the meeting as provenance. |
 | Detect meetings by URL (browser automation) | Ruoxi has no browser integration and no per-site permissions; a window title and app name are already in hand and cost nothing. |
 | A new sidecar process per meeting | The sidecar is a single stdio process the shell supervises; a second one doubles the model load and the failure surface. One `session.meeting.*` method family on the existing process is smaller. |
+
+## Northstar
+
+- **Metric:** Count of the feature's ten end-to-end guarantees that hold: a window matches a meeting rule, both audio sources mix without clipping, a running stream yields contiguous overlapping chunks, a closed session writes audio and transcript to disk, an unclosed session survives a restart, a vault path must be an existing directory, a note renders front matter and citations, a meeting appends to the day's note, stopping keeps the partial transcript, and the tray and panel name the running meeting
+- **Command:** `n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'meeting-secretary northstar: cargo test --list failed, so none of the seven rust legs ran\n' >&2; for t in meeting::tests::meeting_candidates_match_the_default_rules mixer::tests::mixer_keeps_both_sources_without_clipping meeting_session::tests::meeting_session_writes_audio_and_transcript meeting_session::tests::a_meeting_that_never_closed_is_still_there_after_a_restart settings::tests::vault_path_must_be_an_existing_directory meeting_recorder::tests::stopping_a_meeting_keeps_the_partial_transcript meeting_recorder::tests::a_running_meeting_names_itself_in_the_tray_and_the_panel; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'meeting-secretary northstar leg failed: %s\n' "$t" >&2; fi; done; for p in tests/unit/test_meeting_chunker.py::test_emits_contiguous_chunks tests/unit/test_meeting_note.py::test_renders_front_matter_and_citations tests/unit/test_meeting_note.py::test_appends_to_existing_daily_note; do if out=$(uv run pytest -q "$p" --disable-warnings 2>/dev/null) && printf '%s\n' "$out" | grep -q '1 passed'; then n=$((n+1)); else printf 'meeting-secretary northstar leg failed: %s\n' "$p" >&2; fi; done; echo "$n"; test "$n" -eq 10` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output; each pytest leg requires its exact node id to run and report `1 passed`; a leg that fails is named on stderr, and a `--list` step that fails is named once, so a short count says which guarantee broke or that no rust leg could run at all)
+- **Target:** 10
+- **Last measured:** 10 — 2026-12-15
 
 ## 3. Requirements
 
@@ -219,3 +227,18 @@ and R5 land.
   nothing is recording. `shell/ui/scripts/capture-design-screens.mjs` renders the shipping
   build and composes the PRD's image from it — the panel in the dawn and the night theme
   beside the Settings vault row (`docs/evidence/2026-12-10/meeting-secretary/R9.md`).
+- 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-14 — R2 and R3 corrected after the meeting stopped transcribing anything: every
+  session since 2026-12-11 held a 44-byte `audio.wav` and an empty `transcript.jsonl` while the
+  tray said it was recording. Two defects, one behind the other — `system_audio`'s copy of
+  ScreenCaptureKit's samples asked CoreMedia for an oversized `AudioBufferList` and was refused
+  with `-12737` for all 249 buffers five seconds of tap delivered, and `TimelineMixer::drain`
+  then waited forever on the side that delivered nothing, discarding the microphone too. The
+  copy now sizes the list from the size CoreMedia reports, a side that stays silent past two
+  seconds is written off with silence where it should have been (and the state says
+  `MicrophoneOnly`), and the held tail is released on stop. Reproduced and verified with
+  `cargo run --example meeting_probe`: 44 bytes and 0 lines before, 802080 bytes and a whisper
+  transcript of the captured call audio after (`fix/shell-meeting-hears-nothing`).
+- 2026-12-15 — northstar job: defined the metric as the ten end-to-end guarantees (meeting detected from a window, both audio sources mixed without clipping, contiguous overlapping chunks, session audio and transcript on disk, session survives a restart, existing vault directory required, note renders front matter and citations, daily note appended not overwritten, stop keeps the partial transcript, tray and panel name the running meeting), ran the command on this Mac and measured `10` against the target `10`.
+- 2026-12-15 — review answer: each northstar leg names itself on stderr when it fails, keeping the single count on stdout so a short number says which guarantee broke.

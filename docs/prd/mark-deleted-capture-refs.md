@@ -2,6 +2,7 @@
 feature: mark-deleted-capture-refs
 branch: feat/mark-deleted-capture-refs
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 50
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Mark the memory refs of a deleted capture
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 4/4 requirements ticked, merged in [#30](https://github.com/Maxxoto/nova-ai/pull/30); evidence in [`docs/evidence/2026-12-09/mark-deleted-capture-refs/`](../evidence/2026-12-09/mark-deleted-capture-refs/)
 - **Refs:** `shell/src-tauri/src/capture_store.rs:310-341` (what a delete touches),
   `:577-590` (`capture_delete_all`) · `shell/src-tauri/src/memory.rs:47`
   (`source_refs`), `:308` (index join), `:552` (whitespace parse), `:640-650`
@@ -105,6 +106,13 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
 | Verify the ref at read time instead of rewriting it | Every `memory.search`, digest and panel read would have to open the capture index; the delete already knows what it removed |
 | Sweep only on `capture_delete_all` and leave `delete_day` alone | Both go through `delete_where`; a future delete-day command would silently reintroduce the orphan |
 
+## Northstar
+
+- **Metric:** Count of the feature's four guarantees that hold: a deleted capture's ref is replaced by `[deleted-capture]` while the note body and other refs stay, the marker survives a reopen from Markdown, delete reports every removed capture id, and clearing the local store sweeps memory refs in the same pass
+- **Command:** `out=$(cd shell/src-tauri && cargo test --lib -- --exact memory::tests::deleting_a_capture_marks_its_ref memory::tests::a_marked_ref_survives_reopen capture_store::tests::delete_all_reports_the_ids_it_removed capture_store::tests::clearing_the_store_marks_memory_refs 2>/dev/null); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -n1); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 4` → one number on stdout, exit 0 only at the target
+- **Target:** 4
+- **Last measured:** 4 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When a capture is deleted, every memory entry whose `source_refs` names it
@@ -170,3 +178,5 @@ build, so each names its own `cargo test` command above as well.
 - 2026-12-09 — R4: `clear_local_store` joins the delete to the sweep and
   `capture_delete_all` calls it, so the timeline and the settings window clear the
   store in one pass and the notice they print is true.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar job: defined the metric as the four memory-ref sweep guarantees, ran the command on this Mac and measured `4` against the target `4`.

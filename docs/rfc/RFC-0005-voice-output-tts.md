@@ -1,6 +1,6 @@
 # RFC-0005 — Voice Output (Local TTS)
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-09-20) — Kokoro (`kokoro_micro`) with the macOS `say` fallback shipped in [#6](https://github.com/Maxxoto/nova-ai/pull/6) as `shell/src-tauri/src/tts.rs`; the alternative engine, [RFC-0010](RFC-0010-voxcpm-tts-engine.md), was rejected, and no PRD covers read-back yet
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)

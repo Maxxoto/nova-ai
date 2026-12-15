@@ -83,7 +83,7 @@ fn main() {
         .collect();
     wavs.sort();
     if wavs.is_empty() {
-        eprintln!("no utt-*.wav in {} — record with RUOXI_S5_RECORD first", corpus.display());
+        eprintln!("no utt-*.wav in {} — record with RUOXI_STT_CORPUS_DIR first", corpus.display());
         std::process::exit(1);
     }
     println!("corpus: {} utterances", wavs.len());

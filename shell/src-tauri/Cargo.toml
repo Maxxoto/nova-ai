@@ -21,7 +21,14 @@ xcap = "0.9.8"
 png = "0.18.1"
 ureq = "3.4.2"
 keyring = "4.2.0"
-kokoro-micro = "1.3.0"
+# Vendored (`vendor/kokoro-micro`) for one reason: the crate registers only a
+# CUDA provider, and RFC-0014 §5 asks the app to name CoreML by device. The
+# patch adds the `metal` feature, registers `CoreMLExecutionProvider` in
+# `compiled_gpu_providers()` and `builder_for`, and accepts `metal`/`metal:<n>`
+# in `Device::parse`. Everything else is the published 1.3.0 source. The files
+# that differ are `Cargo.toml`, `Cargo.toml.orig` and `src/device.rs`, which
+# names its delta under `## Vendored modification` (Apache-2.0 §4(b)).
+kokoro-micro = { version = "1.3.0", features = ["metal"] }
 rodio = "0.22.2"
 whisper-rs = "0.16.0"
 whisper-rs-sys = "0.15"
@@ -47,12 +54,15 @@ objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSGraphics", "NSEven
 
 [patch.crates-io]
 whisper-rs-sys = { path = "vendor/whisper-rs-sys" }
+kokoro-micro = { path = "vendor/kokoro-micro" }
 
 [features]
 # Compile the speech engine (whisper.cpp + parakeet, via the vendored
-# whisper-rs-sys) against Metal instead of the CPU/BLAS path. Off by default:
-# the CPU path is the shipping one, and PRD gpu-speech-backend R5/R7 decide from
-# a measurement whether `auto` may choose this build at runtime (RFC-0012 §
-# 4.2, §4.5). One feature, and `cargo build` without it still compiles the
-# CPU/BLAS engine the app has always shipped.
+# whisper-rs-sys) against Metal instead of the CPU/BLAS path. On by default
+# (owner decision, 2026-12-11): every build carries the GPU path, so
+# `stt_backend = "metal"` needs no separate build. The CPU-only build is
+# `--no-default-features`. Compiling Metal does not change the backend `auto`
+# picks: that is still the recorded verdict for the engine family that will run
+# (RFC-0012 §4.2, RFC-0013 §4.3.5).
+default = ["metal"]
 metal = ["whisper-rs/metal"]

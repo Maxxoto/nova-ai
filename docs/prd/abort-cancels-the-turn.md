@@ -2,6 +2,7 @@
 feature: abort-cancels-the-turn
 branch: feat/abort-cancels-the-turn
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: sidecar
 order: 35
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Make Esc stop the turn it says it stopped
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Implemented (2026-12-08) — 3/3 requirements ticked, merged in [#18](https://github.com/Maxxoto/nova-ai/pull/18); evidence in [`docs/evidence/2026-12-08/abort-cancels-the-turn/`](../evidence/2026-12-08/abort-cancels-the-turn/)
 - **Refs:** `src/app/interfaces/sidecar/server.py:687-690` (abort sets a flag and answers
   `{"aborting": true}`), `:725-733` (`_run_ask` checks that flag once), `:94`
   (`self._abort`), `src/app/application/services/tool_loop.py:40-48` (`run_tool_loop` takes
@@ -83,6 +84,13 @@ aborted turn appends nothing to the session history.
 | Skip only the history write (R3 alone) | Stops the stale context but still pays for the two LLM calls and the tool step the user cancelled |
 | Let the loop finish and reconcile afterwards | "No new steps start" is the contract; a compensating pass cannot un-burn tokens or undo a tool effect |
 
+## Northstar
+
+- **Metric:** abort guarantees holding, out of 3 (no tool step after Esc, settle before the held LLM returns, no aborted turn in history)
+- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar.py::test_abort_stops_new_tool_steps tests/unit/test_sidecar.py::test_abort_settles_before_the_llm_returns tests/unit/test_sidecar.py::test_aborted_turn_leaves_no_history --tb=no); n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | awk '{print $1}'); echo "${n:-0}"; [ "${n:-0}" -ge 3 ]` → one number on stdout, exit 0 only when all three pass
+- **Target:** 3
+- **Last measured:** 3 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When `session.abort` arrives while a turn is running, no new tool step shall start
@@ -126,3 +134,6 @@ prints `GATE: PASS`.
 - 2026-12-08 — R3 done: the history append checks `_abort` at the append itself, so an answer
   that streamed before Esc reached the task is not kept, and the next ask's episodic block
   carries only turns the user kept.
+- 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: all 3 abort guarantees hold, measured 3 against target 3.
+- 2026-12-15 — northstar command tightened after review: exact test node IDs instead of `-k` substrings, and the command exits non-zero unless all three pass.

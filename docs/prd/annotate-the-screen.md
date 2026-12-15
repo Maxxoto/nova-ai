@@ -2,6 +2,7 @@
 feature: annotate-the-screen
 branch: feat/annotate-the-screen
 base: stage
+rfc: docs/rfc/RFC-0003-screen-capture.md
 surface: shell
 visual: true
 order: 110
@@ -72,41 +73,48 @@ second label for it, a shape renderer, and an op schema the model can produce.
 
 ## 3. Requirements
 
-- [ ] R1 — When the model answers with draw operations, the sidecar shall emit
+- [x] R1 — When the model answers with draw operations, the sidecar shall emit
   them as a `draw_ops` array of typed ops (`line`, `arrow`, `circle`, `rect`,
   `label`, `spotlight`) with normalised 0..1 coordinates, a colour token, a
   width token and a lifetime, and shall never emit raw SVG, HTML or pixels.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R1.md
   - Serves: the answer has no spatial channel.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k parses_the_draw_ops` → `1 passed`
-- [ ] R2 — When an op is malformed, out of the 0..1 range, or names a shape
+- [x] R2 — When an op is malformed, out of the 0..1 range, or names a shape
   outside the vocabulary, it shall be dropped and counted rather than drawn
   approximately.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R2.md
   - Serves: a stray op that lands on the wrong thing is worse than no op.
   - Gate: `uv run pytest -q tests/unit/test_annotations.py -k drops_an_op_outside_the_screen` → `1 passed`
-- [ ] R3 — When the shell renders ops, it shall map normalised coordinates to the
+- [x] R3 — When the shell renders ops, it shall map normalised coordinates to the
   display the capture came from, through the same CG → AppKit flip the panel uses
   (`panel.rs:163`), and shall place the label baseline inside the display bounds.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R3.md
   - Serves: drawing that misses its target.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_ops_map_to_display_points` → `1 passed`
-- [ ] R4 — While annotations are visible, the layer shall be click-through,
+- [x] R4 — While annotations are visible, the layer shall be click-through,
   above a full-screen app, and shall not take keyboard focus — pressing through
   it must reach the app underneath.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R4.md
   - Serves: `README.md:48` "never takes keyboard focus from what you are doing".
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_layer_is_click_through` → `1 passed`
-- [ ] R5 — The annotation colour (default red), stroke width and lifetime shall be
+- [x] R5 — The annotation colour (default red), stroke width and lifetime shall be
   settings, round-tripped through `Settings`, with the colour chosen from a fixed
   palette so the tokens in R1 map to real values.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R5.md
   - Serves: a line the user cannot see against their own editor theme.
   - Gate: `cd shell/src-tauri && cargo test --lib annotation_style_round_trips_through_settings` → `1 passed`
-- [ ] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
+- [x] R6 — When an op's lifetime elapses, the layer shall fade it out and clear
   itself entirely when nothing is left; ⌥⇧D shall clear immediately.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R6.md
   - Serves: a permanent scrawl over the user's screen.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_expire_after_their_ttl` → `1 passed`
-- [ ] R7 — While drawing, the explanation shall be spoken through the existing
+- [x] R7 — While drawing, the explanation shall be spoken through the existing
   read-aloud path when it is on, in the same order the ops appear.
+  · evidence: docs/evidence/2026-12-15/annotate-the-screen/R7.md
   - Serves: the audio and the drawing disagreeing.
   - Gate: `cd shell/src-tauri && cargo test --lib annotations_speak_in_draw_order` → `1 passed`
-- [ ] R8 — The PRD shall show an annotation over a real window.
+- [ ] R8 — The PRD shall show an annotation over a real window. (blocked: no requirement owns painting the six shapes; owner decision open, recorded in History for 2026-12-15)
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/annotate-the-screen/ui-annotation.png` → exit 0
 
@@ -137,3 +145,28 @@ app once R3 and R4 land.
 
 - 2026-12-10 — PRD written. Milestone 1.2: the answer gains a channel that can
   point.
+- 2026-12-15 — R1 landed on `feat/annotate-the-screen` re-cut from `stage`: the
+  sidecar parses a closed `draw_ops` vocabulary and carries it beside the answer.
+- 2026-12-15 — R2 landed: malformed, out-of-range and unknown-shape ops are dropped
+  and reported as `draw_ops_dropped` on the ask result.
+- 2026-12-15 — R3 landed: draw-op coordinates map from normalised capture space to the
+  capture display's AppKit coordinates through the panel's CG → AppKit flip, with label
+  baselines clamped inside the display bounds.
+- 2026-12-15 — R4 landed: the annotation layer window is click-through, joins
+  full-screen Spaces through the panel's show path, and never takes keyboard focus.
+- 2026-12-15 — R5 landed: `annotation` on `Settings` carries colour, stroke width and
+  lifetime; the fixed palette maps R1's five colour tokens to real values, the three width
+  tokens to 1.5/3.0/5.5 pt, and `AnnotationSettings::resolve` applies the person's style
+  to an op carrying the parser's defaults.
+- 2026-12-15 — R6 landed: ops fade over the final 300 ms of their lifetime and are removed
+  at the deadline; the layer reports cleared when the last op is gone, and ⌥⇧D clears the
+  layer immediately.
+- 2026-12-15 — R7 landed: the completed answer carries its `draw_ops` to the shell, and
+  `annotations::speech_for` builds the speech plan — the explanation, then every label in
+  the order its op is drawn, with an op the layer refuses left unsaid — which the existing
+  read-aloud path speaks.
+- 2026-12-15 — R8 marked blocked on the owner's painter decision: R3–R7 landed the
+  geometry, window, style, lifetime and speech, but no requirement owns painting the six
+  shapes and a run may not invent one. The display is unlocked now (the earlier lock-screen
+  blocker is gone); the missing painter is the only blocker. The decision is
+  recorded here rather than only in the loop's out-of-tree `NEEDS-INPUT.md`.

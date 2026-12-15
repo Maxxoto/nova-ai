@@ -1,6 +1,6 @@
 # RFC-0007 — Agent Brain: Loop, Context Assembly & LLM Routing
 
-- **Status:** Draft for review
+- **Status:** Implemented (2026-12-10) — the loop, context assembly and LLM routing shipped in [#6](https://github.com/Maxxoto/nova-ai/pull/6), then Esc abort in [#18](https://github.com/Maxxoto/nova-ai/pull/18), the restart-safe thread in [#22](https://github.com/Maxxoto/nova-ai/pull/22), writing in place in [#45](https://github.com/Maxxoto/nova-ai/pull/45) and the answer length in [#89](https://github.com/Maxxoto/nova-ai/pull/89); all four covering PRDs are fully ticked
 - **Author:** Dani
 - **Parent:** [RFC-0001](RFC-0001-desktop-companion.md) (Desktop Companion)
 - **Companion:** [Business PRD](../ruoxi_prd.md)

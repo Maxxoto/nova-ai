@@ -139,6 +139,34 @@ def test_a_section_with_nothing_noted_says_so():
     assert set(sections(document).values()) == {"_None noted._"}
 
 
+def test_the_note_records_its_language():
+    """Front matter says which language was heard, and a mixed note says so."""
+    heard = [
+        replace(chunk, language=language)
+        for chunk, language in zip(transcript(), ("en", "en", "en"))
+    ]
+    document = render_note(meta(), heard, digest())
+    assert "language: en" in front_matter(document)
+    assert "mixed languages" not in document, "one language is not a mixed note"
+
+    mixed = [
+        replace(chunk, language=language)
+        for chunk, language in zip(transcript(), ("id", "en", "id"))
+    ]
+    document = render_note(meta(), mixed, digest())
+    assert "language: mixed (en, id)" in front_matter(document)
+    body = document.split("---\n", 2)[2].lstrip("\n")
+    assert body.startswith("> This meeting mixed languages"), (
+        "the mark sits above the sections, where it is read first"
+    )
+    assert "en" in body.splitlines()[0] and "id" in body.splitlines()[0]
+
+    nobody_said = render_note(meta(), transcript(), digest())
+    assert "language: unknown" in front_matter(nobody_said), (
+        "a transcript with no language reported is recorded as unknown, not guessed"
+    )
+
+
 def test_a_meeting_past_an_hour_reads_in_hours():
     """The duration is the one a person says out loud, at both sizes."""
     long_meeting = replace(meta(), duration_seconds=3725.0)

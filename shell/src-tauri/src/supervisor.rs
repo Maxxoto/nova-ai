@@ -9,10 +9,11 @@
 use std::collections::VecDeque;
 use std::io;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use tauri::Emitter;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
@@ -25,18 +26,194 @@ use crate::RequestRouter;
 
 const PING_TIMEOUT: Duration = Duration::from_secs(3);
 const ASK_TIMEOUT: Duration = Duration::from_secs(30);
+/// A research job plans, searches and reads pages: the panel is showing progress
+/// for a minute or two, not the fraction of a second an ask takes.
+const RESEARCH_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_RESTARTS: u32 = 5;
 
-pub async fn run(app: tauri::AppHandle, link: BrainLink) {
-    let mut restarts: u32 = 0;
+/// Which half of the resting state the link is in (RFC-0016 §5): a retry is
+/// still scheduled, or the restart budget is spent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestingPhase {
+    Restarting,
+    Stopped,
+}
+
+impl RestingPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RestingPhase::Restarting => "restarting",
+            RestingPhase::Stopped => "stopped",
+        }
+    }
+}
+
+/// The phase is a function of the restart counter alone, not of timing: no
+/// spent attempt yet means a generation is running, any attempt while the
+/// budget lasts still means a retry is coming, and past `MAX_RESTARTS` the
+/// budget is spent. RFC-0016 §5.
+pub fn phase_for(restarts: u32) -> Option<RestingPhase> {
+    if restarts == 0 {
+        None
+    } else if restarts > MAX_RESTARTS {
+        Some(RestingPhase::Stopped)
+    } else {
+        Some(RestingPhase::Restarting)
+    }
+}
+
+/// What the shell tells the window about the brain link (RFC-0016 §5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkAnnouncement {
+    /// A generation has spawned: the panel drops its resting banner.
+    Ready,
+    /// The link is down, and whether a retry is still coming.
+    Resting(RestingPhase),
+}
+
+/// The announcement `restarts` calls for. Split from the emit so the whole
+/// test surface is a counter and needs no window.
+pub fn announcement_for(restarts: u32) -> LinkAnnouncement {
+    match phase_for(restarts) {
+        Some(phase) => LinkAnnouncement::Resting(phase),
+        None => LinkAnnouncement::Ready,
+    }
+}
+
+/// Where an announcement goes. Implemented by `tauri::AppHandle` for the
+/// running app and by a collector in the tests.
+pub trait LinkAnnouncer {
+    fn announce(&self, announcement: LinkAnnouncement);
+}
+
+impl LinkAnnouncer for tauri::AppHandle {
+    fn announce(&self, announcement: LinkAnnouncement) {
+        if let LinkAnnouncement::Resting(phase) = announcement {
+            eprintln!("ruoxi: brain resting ({})", phase.as_str());
+        }
+        let (event, payload) = announcement_event(announcement);
+        let _ = self.emit(event, payload);
+    }
+}
+
+/// The event name and payload a window hears for an announcement (RFC-0016
+/// §5). Split from the emit so a test can pin the strings the panel actually
+/// listens for — `panel:ready`, `panel:resting` and its `phase` key — instead
+/// of only the enum a test collector sees: a typo on this side of the boundary
+/// would otherwise pass every gate and ship a banner nobody shows.
+pub fn announcement_event(announcement: LinkAnnouncement) -> (&'static str, Value) {
+    match announcement {
+        LinkAnnouncement::Ready => ("panel:ready", json!({})),
+        LinkAnnouncement::Resting(phase) => ("panel:resting", json!({ "phase": phase.as_str() })),
+    }
+}
+
+/// Announced once per transition, never per ping. RFC-0016 §5.
+pub fn announce(announcer: &impl LinkAnnouncer, restarts: u32) {
+    announcer.announce(announcement_for(restarts));
+}
+
+/// The restart counter and the signal a person's click sends (RFC-0016 §5).
+/// The counter lives here, not in `run`'s stack, so `brain_restart` can refuse
+/// a stray click without asking the pump anything, and the permit outlives a
+/// click that lands before the pump is waiting on it.
+pub struct Revive {
+    restarts: AtomicU32,
+    signal: tokio::sync::Notify,
+}
+
+impl Revive {
+    pub fn new() -> Self {
+        Self {
+            restarts: AtomicU32::new(0),
+            signal: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// How many generations have ended since the last revive.
+    pub fn restarts(&self) -> u32 {
+        self.restarts.load(Ordering::SeqCst)
+    }
+
+    /// The phase the counter is in: `None` while a generation is alive.
+    pub fn phase(&self) -> Option<RestingPhase> {
+        phase_for(self.restarts())
+    }
+
+    /// One generation ended: count it and hand back the number to announce.
+    pub fn spent_attempt(&self) -> u32 {
+        self.restarts.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// The `brain_restart` half: start a fresh budget and wake the pump.
+    /// Refused — never queued, never acted on — while the budget is not spent,
+    /// so a stray click cannot spawn a second sidecar beside a live one.
+    pub fn revive(&self) -> Result<(), String> {
+        if self.phase() != Some(RestingPhase::Stopped) {
+            return Err("brain is running".to_string());
+        }
+        self.restarts.store(0, Ordering::SeqCst);
+        self.signal.notify_one();
+        Ok(())
+    }
+
+    /// The pump half: wait for a click. The permit is stored, so a click that
+    /// lands before this is awaited is not lost.
+    pub async fn wait_for_revive(&self) {
+        self.signal.notified().await;
+    }
+}
+
+impl Default for Revive {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Restarts supervision with a fresh budget (RFC-0016 §5). `Err("brain is
+/// running")` while a sidecar is alive: the panel's Restart is the recovery,
+/// not a second process.
+#[tauri::command]
+pub fn brain_restart(revive: tauri::State<'_, Arc<Revive>>) -> Result<(), String> {
+    revive.revive()
+}
+
+/// `true` while one research job's stream is being pumped. Esc reads it to
+/// decide between stopping the job and stopping the read-aloud.
+static RESEARCH_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Whether a research job is running in the shell right now.
+pub fn research_is_active() -> bool {
+    RESEARCH_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Asks the sidecar to stop the running job. The job keeps what it already
+/// streamed — the abort is a stop, not a discard (`docs/prd/research-assistant.md`
+/// R6) — so the panel's findings stay on screen.
+pub fn abort_research(app: &tauri::AppHandle) -> bool {
+    use tauri::Manager;
+    if !research_is_active() {
+        return false;
+    }
+    app.state::<BrainLink>()
+        .send("session.abort", serde_json::json!({}))
+        .is_ok()
+}
+
+pub async fn run(app: tauri::AppHandle, link: BrainLink, revive: Arc<Revive>) {
     // Taken once so queued requests survive sidecar respawns.
     let mut requests = link.take_receiver();
     loop {
         supervise_once(&app, &link, &mut requests).await;
-        restarts += 1;
-        if restarts > MAX_RESTARTS {
-            set_tooltip(&app, "Ruoxi — resting (brain offline — restart app)");
-            return;
+        let restarts = revive.spent_attempt();
+        announce(&app, restarts);
+        if phase_for(restarts) == Some(RestingPhase::Stopped) {
+            // The budget is spent: nothing is scheduled, so this waits for a
+            // person's click instead of returning and leaving the app with no
+            // way back (RFC-0016 §4.2).
+            set_tooltip(&app, "Ruoxi — resting (brain offline — Restart in the panel)");
+            revive.wait_for_revive().await;
+            continue;
         }
         let backoff_secs = 1u64 << (restarts - 1).min(5);
         sleep(Duration::from_secs(backoff_secs)).await;
@@ -102,6 +279,7 @@ async fn supervise_once(
     };
     link.set_online(true);
     set_tooltip(app, "Ruoxi — brain connected");
+    announce(app, 0);
 
     let mut ping = tokio::time::interval(interval);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -183,6 +361,8 @@ async fn handle_request(
         true
     } else if request.method == "session.ask" {
         stream_ask(app, sidecar, requests, deferred, &request.params).await
+    } else if request.method == "research.start" {
+        stream_research(app, sidecar, requests, deferred, &request.params).await
     } else {
         let _ = sidecar
             .request(&request.method, &request.params.to_string())
@@ -238,10 +418,47 @@ async fn stream_ask(
                         serde_json::json!({ "step": step, "of": of, "tool": tool }),
                     );
                 }
-                AskSignal::Complete(answer) => {
-                    emit(app, "panel:complete", serde_json::json!({ "answer": answer }));
-                    crate::tts::speak_answer(app, &answer);
+                AskSignal::Complete {
+                    answer,
+                    live_refs,
+                    live_window,
+                    live_seconds,
+                    draw_ops,
+                    dropped,
+                } => {
+                    if dropped > 0 {
+                        eprintln!("ruoxi: annotations dropped {dropped} op(s)");
+                    }
+                    let context_row = match (&live_window, live_seconds) {
+                        (Some(window), Some(seconds)) => {
+                            crate::panel::live_context_row(window, seconds)
+                        }
+                        _ => None,
+                    };
+                    emit(
+                        app,
+                        "panel:complete",
+                        serde_json::json!({
+                            "answer": answer,
+                            "live_source": {
+                                "window": live_window,
+                                "seconds": live_seconds,
+                                "refs": live_refs,
+                                "context_row": context_row,
+                            },
+                        }),
+                    );
+                    // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
+                    // is handed the drawing too, so a label is named in the order
+                    // its op is drawn instead of the voice running ahead of it.
+                    crate::annotations::speak_answer(app, &answer, &draw_ops);
                     log_episodic(app, params, &answer);
+                    return true;
+                }
+                AskSignal::Aborted => {
+                    // An ask has no findings to keep: the panel shows the
+                    // interrupted answer as its error, as it always has.
+                    emit(app, "panel:error", serde_json::json!({ "message": "aborted by user" }));
                     return true;
                 }
                 AskSignal::Failed(message) => {
@@ -249,8 +466,119 @@ async fn stream_ask(
                     emit(app, "panel:error", serde_json::json!({ "message": message }));
                     return true;
                 }
-                AskSignal::Ignored => {}
+                AskSignal::ResearchPlan(_) | AskSignal::Ignored => {}
             },
+            AskEvent::Abort(request) => {
+                let _ = sidecar
+                    .request(&request.method, &request.params.to_string())
+                    .await;
+            }
+            AskEvent::Defer(request) => deferred.push_back(request),
+            AskEvent::Closed => return true,
+        }
+    }
+}
+
+/// Writes `research.start` then pumps its stream: `research.plan` and every
+/// `agent.tool_step` reach the panel as they happen, tokens as they stream, and
+/// the final brief replaces them. Esc aborts the job through `session.abort`,
+/// and an aborted job ends with `panel:aborted` carrying what it already found
+/// — never `panel:error`, which would throw the findings away.
+async fn stream_research(
+    app: &tauri::AppHandle,
+    sidecar: &mut SidecarProcess,
+    requests: &mut Option<UnboundedReceiver<BrainRequest>>,
+    deferred: &mut VecDeque<BrainRequest>,
+    params: &Value,
+) -> bool {
+    let research_id = sidecar.request("research.start", &params.to_string()).await;
+    RESEARCH_ACTIVE.store(true, Ordering::SeqCst);
+    let alive = pump_research(app, sidecar, requests, deferred, research_id).await;
+    RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
+    alive
+}
+
+async fn pump_research(
+    app: &tauri::AppHandle,
+    sidecar: &mut SidecarProcess,
+    requests: &mut Option<UnboundedReceiver<BrainRequest>>,
+    deferred: &mut VecDeque<BrainRequest>,
+    research_id: u64,
+) -> bool {
+    let deadline = Instant::now() + RESEARCH_TIMEOUT;
+    let mut progress = ResearchProgress::default();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            emit(app, "panel:error", serde_json::json!({ "message": "research timed out" }));
+            return true;
+        }
+        let event = tokio::select! {
+            state = sidecar.next_message(remaining) => AskEvent::Line(state),
+            maybe = recv(requests) => match maybe {
+                Some(request) if request.method == "session.abort" => AskEvent::Abort(request),
+                Some(request) => AskEvent::Defer(request),
+                None => AskEvent::Closed,
+            },
+        };
+        match event {
+            AskEvent::Line(LineState::Gone) => {
+                emit(app, "panel:error", serde_json::json!({ "message": "brain restarted" }));
+                return false;
+            }
+            AskEvent::Line(LineState::Idle) => {
+                emit(app, "panel:error", serde_json::json!({ "message": "research timed out" }));
+                return true;
+            }
+            AskEvent::Line(LineState::Received(line)) => {
+                let signal = classify_ask_line(&line, research_id);
+                match &signal {
+                    AskSignal::Token(delta) => {
+                        emit(app, "panel:token", serde_json::json!({ "delta": delta }))
+                    }
+                    AskSignal::ToolStep(step, of, tool) => emit(
+                        app,
+                        "panel:tool_step",
+                        serde_json::json!({ "step": step, "of": of, "tool": tool }),
+                    ),
+                    AskSignal::ResearchPlan(questions) => emit(
+                        app,
+                        "panel:research_plan",
+                        serde_json::json!({ "questions": questions }),
+                    ),
+                    _ => {}
+                }
+                progress.apply(signal);
+                match progress.ended.clone() {
+                    Some(ResearchEnd::Complete) => {
+                        emit(
+                            app,
+                            "panel:complete",
+                            serde_json::json!({ "answer": progress.text }),
+                        );
+                        crate::tts::speak_answer(app, &progress.text);
+                        return true;
+                    }
+                    Some(ResearchEnd::Aborted) => {
+                        emit(
+                            app,
+                            "panel:aborted",
+                            serde_json::json!({
+                                "answer": progress.text,
+                                "steps": progress.steps.len(),
+                                "plan": progress.plan,
+                            }),
+                        );
+                        return true;
+                    }
+                    Some(ResearchEnd::Failed(message)) => {
+                        eprintln!("ruoxi: research failed: {message}");
+                        emit(app, "panel:error", serde_json::json!({ "message": message }));
+                        return true;
+                    }
+                    None => {}
+                }
+            }
             AskEvent::Abort(request) => {
                 let _ = sidecar
                     .request(&request.method, &request.params.to_string())
@@ -269,11 +597,33 @@ enum AskEvent {
     Closed,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq)]
 enum AskSignal {
     Token(String),
     ToolStep(u32, u32, String),
-    Complete(String),
+    /// The sub-questions a research job means to answer, announced before its
+    /// first search (`research.plan`).
+    ResearchPlan(Vec<String>),
+    /// The answer, plus the frames a live-context answer read (R5 of
+    /// `docs/prd/live-companion.md`): named but never carried, so the panel
+    /// can hand them to a save and the note keeps its provenance.
+    ///
+    /// The answer also carries the drawing the sidecar emitted beside it (R1).
+    /// An op the shell cannot deserialize is dropped here rather than failing
+    /// the answer: the drawing is the second channel, never the message.
+    Complete {
+        answer: String,
+        live_refs: Vec<String>,
+        live_window: Option<String>,
+        live_seconds: Option<u64>,
+        draw_ops: Vec<crate::annotations::DrawOp>,
+        /// Ops the sidecar refused this turn (R2) — counted and surfaced in
+        /// the log rather than left at the process boundary.
+        dropped: u64,
+    },
+    /// The job stopped because the user asked it to — `ErrorCode::ABORTED`,
+    /// `-32000` — which is not a failure: what it already found is kept.
+    Aborted,
     Failed(String),
     Ignored,
 }
@@ -289,7 +639,48 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                 .get("answer")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            return AskSignal::Complete(answer.to_string());
+            let live_refs = result
+                .pointer("/live_source/refs")
+                .and_then(Value::as_array)
+                .map(|refs| {
+                    refs.iter()
+                        .filter_map(|r| r.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let live_window = result
+                .pointer("/live_source/window")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let live_seconds = result
+                .pointer("/live_source/seconds")
+                .and_then(Value::as_u64);
+            let draw_ops = result
+                .get("draw_ops")
+                .and_then(Value::as_array)
+                .map(|ops| {
+                    ops.iter()
+                        .filter_map(|op| {
+                            serde_json::from_value::<crate::annotations::DrawOp>(op.clone()).ok()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let dropped = result
+                .get("draw_ops_dropped")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            return AskSignal::Complete {
+                answer: answer.to_string(),
+                live_refs,
+                live_window,
+                live_seconds,
+                draw_ops,
+                dropped,
+            };
+        }
+        if value.pointer("/error/code").and_then(Value::as_i64) == Some(-32000) {
+            return AskSignal::Aborted;
         }
         let message = value
             .pointer("/error/message")
@@ -303,6 +694,19 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
             return AskSignal::Token(delta.to_string());
         }
     }
+    if method == Some("research.plan") {
+        let questions = value
+            .pointer("/params/sub_questions")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        return AskSignal::ResearchPlan(questions);
+    }
     if method == Some("agent.tool_step") {
         let step = value.pointer("/params/step").and_then(Value::as_u64).unwrap_or(0) as u32;
         let of = value.pointer("/params/of").and_then(Value::as_u64).unwrap_or(3) as u32;
@@ -314,6 +718,59 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
         return AskSignal::ToolStep(step, of, tool);
     }
     AskSignal::Ignored
+}
+
+/// One executed research step, as the panel is told about it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResearchStepLine {
+    pub step: u32,
+    pub of: u32,
+    pub tool: String,
+}
+
+/// How a research job ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResearchEnd {
+    Complete,
+    /// Stopped by the user: the findings already streamed are kept, not erased.
+    Aborted,
+    Failed(String),
+}
+
+/// The panel's view of one research job, built from the sidecar's stream.
+///
+/// `text` is what the panel has been shown. It accumulates tokens and is kept
+/// when the job is aborted — Esc stops the job, it does not throw away the part
+/// of the brief that had already arrived (`docs/prd/research-assistant.md` R6).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ResearchProgress {
+    pub plan: Vec<String>,
+    pub steps: Vec<ResearchStepLine>,
+    pub text: String,
+    pub ended: Option<ResearchEnd>,
+}
+
+impl ResearchProgress {
+    fn apply(&mut self, signal: AskSignal) {
+        match signal {
+            AskSignal::Token(delta) => self.text.push_str(&delta),
+            AskSignal::ToolStep(step, of, tool) => self.steps.push(ResearchStepLine {
+                step,
+                of,
+                tool,
+            }),
+            AskSignal::ResearchPlan(questions) => self.plan = questions,
+            AskSignal::Complete { answer, .. } => {
+                self.text = answer;
+                self.ended = Some(ResearchEnd::Complete);
+            }
+            // The abort keeps `text` exactly as it is: that is the finding the
+            // panel already has, and the reason the user can stop a long job.
+            AskSignal::Aborted => self.ended = Some(ResearchEnd::Aborted),
+            AskSignal::Failed(message) => self.ended = Some(ResearchEnd::Failed(message)),
+            AskSignal::Ignored => {}
+        }
+    }
 }
 
 /// Awaits the next queued request, or stays pending forever when the supervisor
@@ -352,7 +809,22 @@ impl RequestRouter for ChainedRouter {
 
 /// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
 /// entry referencing its captures. Never agent-writable.
+///
+/// R5 of `docs/prd/live-companion.md` closes the door on one kind of turn: an
+/// answer grounded in the live buffer is the user's own screen, and it is not a
+/// record until they ask for it. Its provenance rides with the answer instead,
+/// so a save records which frames it used.
+fn remembers_turn(params: &Value) -> bool {
+    match params.get("live_context").and_then(Value::as_array) {
+        Some(frames) => frames.is_empty(),
+        None => true,
+    }
+}
+
 fn log_episodic(app: &tauri::AppHandle, params: &Value, answer: &str) {
+    if !remembers_turn(params) {
+        return;
+    }
     use tauri::Manager;
     let Ok(dir) = app.path().app_data_dir() else {
         return;
@@ -563,6 +1035,123 @@ fn set_tooltip(app: &tauri::AppHandle, text: &str) {
 mod tests {
     use super::*;
 
+    struct Heard(std::cell::RefCell<Vec<LinkAnnouncement>>);
+
+    impl LinkAnnouncer for Heard {
+        fn announce(&self, announcement: LinkAnnouncement) {
+            self.0.borrow_mut().push(announcement);
+        }
+    }
+
+    /// R1: the link is announced on every transition — `ready` when a
+    /// generation spawns, `resting` with a phase that depends only on the
+    /// restart counter while the budget is being spent.
+    #[test]
+    fn the_panel_hears_the_brain_leave_and_return() {
+        let heard = Heard(std::cell::RefCell::new(Vec::new()));
+
+        // A generation spawned: the panel is told the brain is back.
+        announce(&heard, 0);
+
+        // Every spent attempt within the budget says a retry is still coming…
+        for restarts in 1..=MAX_RESTARTS {
+            announce(&heard, restarts);
+        }
+        // …and the attempt past the budget says it is not.
+        announce(&heard, MAX_RESTARTS + 1);
+
+        // A revive resets the counter, and the panel hears it return.
+        announce(&heard, 0);
+
+        let expected: Vec<LinkAnnouncement> = std::iter::once(LinkAnnouncement::Ready)
+            .chain((1..=MAX_RESTARTS).map(|_| {
+                LinkAnnouncement::Resting(RestingPhase::Restarting)
+            }))
+            .chain(std::iter::once(LinkAnnouncement::Resting(
+                RestingPhase::Stopped,
+            )))
+            .chain(std::iter::once(LinkAnnouncement::Ready))
+            .collect();
+        assert_eq!(*heard.0.borrow(), expected);
+
+        // The phase is the counter's function alone, and the words are the ones
+        // the panel renders (RFC-0016 §5).
+        assert_eq!(phase_for(0), None);
+        assert_eq!(phase_for(MAX_RESTARTS), Some(RestingPhase::Restarting));
+        assert_eq!(phase_for(MAX_RESTARTS + 1), Some(RestingPhase::Stopped));
+        assert_eq!(RestingPhase::Restarting.as_str(), "restarting");
+        assert_eq!(RestingPhase::Stopped.as_str(), "stopped");
+    }
+
+    /// R1: the names and payload on the wire are the ones the panel listens
+    /// for. `App.tsx` subscribes to `panel:resting` / `panel:ready` and reads
+    /// `phase`, and the e2e specs stand in for the shell at exactly those
+    /// strings, so a rename in the emit used to pass every gate and ship a
+    /// banner nobody shows. This is the pure half of the emit.
+    #[test]
+    fn the_announcement_names_the_events_the_panel_listens_for() {
+        assert_eq!(
+            announcement_event(LinkAnnouncement::Ready),
+            ("panel:ready", json!({}))
+        );
+        assert_eq!(
+            announcement_event(LinkAnnouncement::Resting(RestingPhase::Restarting)),
+            ("panel:resting", json!({ "phase": "restarting" }))
+        );
+        assert_eq!(
+            announcement_event(LinkAnnouncement::Resting(RestingPhase::Stopped)),
+            ("panel:resting", json!({ "phase": "stopped" }))
+        );
+    }
+
+    /// R3: a restart asked for after the budget is spent supervises again
+    /// with a fresh budget and announces `ready` on the next spawn; a request
+    /// while a generation is alive is refused with a reason, not queued.
+    #[test]
+    fn a_restart_after_giving_up_supervises_again() {
+        let revive = Revive::new();
+        let heard = Heard(std::cell::RefCell::new(Vec::new()));
+
+        // A generation is alive: nothing is spent, and a stray click is
+        // refused with a reason the caller can read.
+        assert_eq!(revive.restarts(), 0);
+        assert_eq!(revive.phase(), None);
+        assert_eq!(revive.revive(), Err("brain is running".to_string()));
+
+        // The budget is still being spent: a retry is coming, so the ask is
+        // refused too — it is neither queued nor acted on.
+        for _ in 0..MAX_RESTARTS {
+            revive.spent_attempt();
+        }
+        assert_eq!(revive.phase(), Some(RestingPhase::Restarting));
+        assert_eq!(revive.revive(), Err("brain is running".to_string()));
+
+        // The attempt past the budget gives up and says so.
+        let spent = revive.spent_attempt();
+        announce(&heard, spent);
+        assert_eq!(revive.phase(), Some(RestingPhase::Stopped));
+
+        // The panel's ask: accepted, and it resets the counter a person's
+        // click pays for — the app is not relaunched to get here.
+        assert_eq!(revive.revive(), Ok(()));
+        assert_eq!(revive.restarts(), 0);
+        assert_eq!(revive.phase(), None);
+
+        // A second click while the revived generation is alive is refused, so
+        // no second sidecar can be spawned beside it.
+        assert_eq!(revive.revive(), Err("brain is running".to_string()));
+
+        // The spawn announces `ready`, and that is what the panel hears.
+        announce(&heard, revive.restarts());
+        assert_eq!(
+            *heard.0.borrow(),
+            vec![
+                LinkAnnouncement::Resting(RestingPhase::Stopped),
+                LinkAnnouncement::Ready,
+            ]
+        );
+    }
+
     #[test]
     fn token_notification_is_extracted() {
         let line = r#"{"jsonrpc":"2.0","method":"agent.token","params":{"answer_id":"ans_1","delta":"hi "}}"#;
@@ -577,12 +1166,41 @@ mod tests {
         let done = r#"{"jsonrpc":"2.0","id":7,"result":{"answer_id":"ans_1","answer":"done","steps":[],"aborted":false}}"#;
         assert_eq!(
             classify_ask_line(done, 7),
-            AskSignal::Complete("done".to_string())
+            AskSignal::Complete {
+                answer: "done".to_string(),
+                live_refs: Vec::new(),
+                live_window: None,
+                live_seconds: None,
+                draw_ops: Vec::new(),
+                dropped: 0,
+            }
         );
+        // R7: the answer's drawing arrives with it, in the order the sidecar
+        // emitted it, and an op that does not deserialize costs the drawing and
+        // not the answer.
+        let drawn = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"here","draw_ops":[{"shape":"arrow","start":[0.1,0.2],"end":[0.8,0.9]},{"shape":"label","at":[0.5,0.5],"text":"hypotenuse"},{"nonsense":true}],"draw_ops_dropped":3}}"#;
+        let AskSignal::Complete {
+            answer,
+            draw_ops,
+            dropped,
+            ..
+        } = classify_ask_line(drawn, 7)
+        else {
+            panic!("a result is a complete answer");
+        };
+        assert_eq!(answer, "here");
+        assert_eq!(dropped, 3);
+        assert_eq!(draw_ops.len(), 2);
+        assert_eq!(draw_ops[0].shape, "arrow");
+        assert_eq!(draw_ops[1].text.as_deref(), Some("hypotenuse"));
+        // An abort is its own outcome, not a failure: the research pump keeps
+        // what the job already found instead of erasing it (R6).
         let aborted = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
+        assert_eq!(classify_ask_line(aborted, 7), AskSignal::Aborted);
+        let broken = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32603,"message":"boom"}}"#;
         assert_eq!(
-            classify_ask_line(aborted, 7),
-            AskSignal::Failed("aborted by user".to_string())
+            classify_ask_line(broken, 7),
+            AskSignal::Failed("boom".to_string())
         );
     }
 
@@ -596,5 +1214,93 @@ mod tests {
             classify_ask_line(other_notification, 7),
             AskSignal::Ignored
         );
+    }
+
+    /// R6 of `docs/prd/research-assistant.md`: the panel is told every step of a
+    /// running job — its number out of the job's own budget, and the tool it ran
+    /// — and Esc stops the job without throwing away the findings already shown.
+    #[test]
+    fn research_steps_reach_the_panel_and_abort_keeps_findings() {
+        let mut run = ResearchProgress::default();
+
+        // The plan leaves the sidecar before the first search.
+        run.apply(classify_ask_line(
+            r#"{"jsonrpc":"2.0","method":"research.plan","params":{"answer_id":"res_1","sub_questions":["who won","when"]}}"#,
+            9,
+        ));
+        assert_eq!(run.plan, vec!["who won".to_string(), "when".to_string()]);
+
+        // A step reaches the panel with the number and the budget the job was
+        // given — 12, not the ask's 3 — and the tool that ran.
+        run.apply(classify_ask_line(
+            r#"{"jsonrpc":"2.0","method":"agent.tool_step","params":{"answer_id":"res_1","step":5,"of":12,"tool":"web_fetch"}}"#,
+            9,
+        ));
+        assert_eq!(
+            run.steps,
+            vec![ResearchStepLine {
+                step: 5,
+                of: 12,
+                tool: "web_fetch".to_string(),
+            }]
+        );
+
+        // What has streamed so far is what the panel is showing.
+        run.apply(classify_ask_line(
+            r##"{"jsonrpc":"2.0","method":"agent.token","params":{"answer_id":"res_1","delta":"Findings\n- Adoption grew 40% — https://example.org/report\n"}}"##,
+            9,
+        ));
+        let findings = run.text.clone();
+        assert!(findings.contains("Adoption grew 40%"));
+
+        // Esc: the job is aborted, and the finding it already had is still here.
+        run.apply(classify_ask_line(
+            r#"{"jsonrpc":"2.0","id":9,"error":{"code":-32000,"message":"aborted by user"}}"#,
+            9,
+        ));
+        assert_eq!(run.ended, Some(ResearchEnd::Aborted));
+        assert_eq!(run.text, findings);
+    }
+
+    #[test]
+    fn live_refs_ride_with_the_answer_and_nothing_else() {
+        // R5 of `docs/prd/live-companion.md`: an answer read from the buffer
+        // hands the shell the frames it used, named but not carried, so the
+        // panel can hand them to a save.
+        let live = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"live","live_source":{"window":"Terminal — \"make test\"","seconds":4,"refs":["live:Terminal@1000","live:Terminal@3000"]}}}"#;
+        let AskSignal::Complete {
+            live_refs,
+            live_window,
+            live_seconds,
+            ..
+        } = classify_ask_line(live, 7)
+        else {
+            panic!("a result is a complete answer");
+        };
+        assert_eq!(
+            live_refs,
+            vec!["live:Terminal@1000".to_string(), "live:Terminal@3000".to_string()]
+        );
+        assert_eq!(live_window.as_deref(), Some("Terminal — \"make test\""));
+        assert_eq!(live_seconds, Some(4));
+        // A capture-based answer claims no live source at all.
+        let plain = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"captured","live_source":{}}}"#;
+        let AskSignal::Complete { live_refs, .. } = classify_ask_line(plain, 7) else {
+            panic!("a result is a complete answer");
+        };
+        assert!(live_refs.is_empty());
+    }
+
+    #[test]
+    fn a_live_context_turn_is_not_written_to_memory_by_itself() {
+        // The first half of R5: an answer read from the live buffer is not a
+        // permanent record until the user saves it.
+        let live = serde_json::json!({ "transcript": "what was that?", "live_context": [{ "app": "Terminal", "at_ms": 1000 }] });
+        assert!(!remembers_turn(&live));
+        // An ordinary ask, or one with an empty buffer, keeps its diary entry.
+        let plain = serde_json::json!({ "transcript": "what was that?" });
+        assert!(remembers_turn(&plain));
+        let empty = serde_json::json!({ "transcript": "what was that?", "live_context": [] });
+        assert!(remembers_turn(&empty));
     }
 }

@@ -26,6 +26,61 @@
  *             group seeds one through the same `__TAURI_INTERNALS__.invoke`
  *             boundary the e2e harness stubs; the view and its paging are the
  *             shipping ones.
+ *   language → ui-language-row.png — the Settings speech-to-text row: the
+ *             language a transcript is taken in, the English-only mark on
+ *             Parakeet before it is picked, and the refusal when the pinned
+ *             language and the selected model disagree
+ *             (`docs/prd/transcribe-my-language.md`, R6). The browser has no
+ *             shell behind the window, so the group seeds `stt_catalog` and
+ *             `get_settings` through the same invoke boundary; the row and its
+ *             words are the shipping `SttRow`.
+ *   answer-length → ui-answer-length.png — Settings → Voice and answers with
+ *             Answer length on `Normal`, so the switch and the help line beside
+ *             it are read together (`docs/prd/make-the-answer-length-count.md`,
+ *             R4). The browser has no shell behind the window, so the group
+ *             seeds the saved `answer_length` through the same invoke boundary;
+ *             the section and its words are the shipping `SettingsWindow`.
+ *   live-context → ui-live-context.png — the panel answering from the live
+ *             buffer: its context row naming the window and the seconds used
+ *             (`Terminal — last 40 s`) in place of the capture chip, in the
+ *             dawn theme and in the night theme (`docs/prd/live-companion.md`,
+ *             R7). The browser has no live buffer, so the row comes from the
+ *             panel's dev-QA `?live_context=` query; the row and the panel are
+ *             the shipping `ContextRow` and `ResultPanel`.
+ *   default-scope → ui-default-scope.png — the result panel's context row for
+ *             both values of Settings' Default capture scope: the active
+ *             window, then the whole screen
+ *             (`docs/prd/honour-the-default-scope.md`, R6). The row is the
+ *             shipping `ContextRow`; the scope comes from the panel's dev-QA
+ *             `?scope=` query, because a browser has no screen to capture.
+ *   viewer → ui-viewer.png — the capture viewer open on a region capture at
+ *             fit, then at 4× (`docs/prd/zoom-a-capture.md`, R6). The browser
+ *             has no capture store, so the group seeds one row and its stored
+ *             frame through the same invoke boundary the viewer's test stubs;
+ *             the viewer and its zoom are the shipping `CaptureViewer`.
+ *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
+ *             `Keep captures` window both off their defaults, so the two
+ *             controls are legible beside the store's size and the `Delete
+ *             all…` button (`docs/prd/set-the-store-policy.md`, R4). The
+ *             browser has no shell behind the window, so the group seeds
+ *             `get_settings` and `capture_store_stats` through the same invoke
+ *             boundary; the row and its words are the shipping
+ *             `SettingsWindow`.
+ *   research → ui-research-brief.png — a research job in the panel: the plan it
+ *             wrote before its first search with the step in flight, then the
+ *             finished brief with its Sources list, each in the dawn theme and
+ *             in the night theme (`docs/prd/research-assistant.md`, R8). The
+ *             shell owns the job, so the group supplies what it would report
+ *             through the panel's dev-QA query parameters; the view, the step
+ *             caption and the brief are the shipping `ResultPanel`.
+ *   resting → ui-resting-banner.png — the panel with the brain link down, in
+ *             both phases and both themes: the coming-back phase with its
+ *             action disabled, and the stopped phase with the live `Restart`,
+ *             each above the answer it must not take away
+ *             (`docs/prd/bring-the-brain-back.md`, R5). A browser has no child
+ *             process to kill, so the link is seeded through the panel's
+ *             dev-QA `?resting=` query; the banner and the panel are the
+ *             shipping components.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -240,6 +295,479 @@ async function openTimeline(browser, { baseUrl, rows }) {
   return page;
 }
 
+/* ── the speech-to-text language row ──
+   In the app the shell answers `stt_catalog` and `get_settings`; in the browser
+   there is no shell, so the group seeds those two commands through the same
+   `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs
+   (`shell/ui/e2e/timeline.spec.ts`). The catalog rows and the saved
+   `stt_language` are the only supplied values — the language tag, the
+   English-only mark and the refusal sentence are the shipping `SttRow`. */
+const LANGUAGE_MODELS = [
+  {
+    id: "whisper-base-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Base",
+    file: "ggml-base-q5_1.bin",
+    size_bytes: 59_707_625,
+    zh: "marginal",
+    note: "RFC-0004 default for M1 bring-up",
+    languages: ["auto", "en", "id"],
+    downloaded: true,
+  },
+  {
+    id: "whisper-small-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Small",
+    file: "ggml-small-q5_1.bin",
+    size_bytes: 190_085_487,
+    zh: "decent",
+    note: "quality option; larger RAM envelope",
+    languages: ["auto", "en", "id"],
+    downloaded: false,
+  },
+  {
+    id: "whisper-large-v3-turbo-q5",
+    kind: "stt",
+    family: "whisper",
+    name: "Whisper Large v3 Turbo",
+    file: "ggml-large-v3-turbo-q5_0.bin",
+    size_bytes: 574_041_195,
+    zh: "good",
+    note: "largest multilingual model here; 574 MB download",
+    languages: ["auto", "en", "id"],
+    // The one row `models.rs` measures, so the one whose cost is stated
+    // (`docs/prd/offer-whisper-large-v3-turbo.md`, R2 and R6).
+    resident_mb: 101.5,
+    downloaded: false,
+  },
+  {
+    id: "parakeet-tdt-0.6b",
+    kind: "stt",
+    family: "parakeet",
+    name: "Parakeet 0.6B",
+    file: "ggml-parakeet-tdt-0.6b-v2-q5_0.bin",
+    size_bytes: 474_677_421,
+    zh: "none",
+    note: "English only; fastest on Apple silicon",
+    languages: ["auto", "en"],
+    downloaded: true,
+  },
+];
+
+/** Settings → Models with `selected` speech-to-text model and a pinned language.
+ *
+ *  `expandPicker` shots the speech-to-text `<select>` itself, expanded into the
+ *  browser's own listbox rendering. The shipping control is a native select:
+ *  its option list is painted by the browser outside the page, so no page
+ *  screenshot can hold it, and the closed control is 230 px wide, which clips
+ *  the cost a measured row states. Setting `size` to the rows the picker
+ *  carries is the only change; the option labels are the shipping `sttGroups`,
+ *  unmodified (`docs/prd/offer-whisper-large-v3-turbo.md`, R6). */
+async function openModels(browser, { baseUrl, language, selected, colorScheme, expandPicker = false }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ language, selected, models }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "stt_catalog") {
+            return models.map((model) => ({ ...model, selected: model.id === selected }));
+          }
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              stt: { language },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { language, selected, models: LANGUAGE_MODELS },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  /* The first row of Settings → Models is the speech-to-text row; the rows
+     beneath it (voice, rate, model endpoint) are the same card, not the claim. */
+  const row = page.locator("#models div.flex.items-start.justify-between").first();
+  await row.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    if (!expandPicker) return await row.screenshot();
+    const picker = page.locator('select[aria-label="Speech to text model"]');
+    await picker.evaluate((select) => {
+      const inGroups = select.querySelectorAll("optgroup").length;
+      // Every option plus the family heading each group draws, so the last
+      // model is not scrolled out of the box.
+      select.size = select.options.length + inGroups;
+      select.style.maxWidth = "none";
+      select.style.width = "auto";
+      select.style.height = "auto";
+      select.style.padding = "4px 8px";
+    });
+    await page.waitForTimeout(200);
+    return await picker.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/* ── the capture viewer ──
+   In the app the shell answers `timeline_list` with the store's rows and
+   `capture_original` with the stored file's bytes; in the browser there is no
+   capture store, so this group seeds one frame through the same
+   `__TAURI_INTERNALS__.invoke` boundary the viewer's own test stubs
+   (`shell/ui/tests/zoom.spec.ts`). The frame is a whole 2560 × 1080 display
+   with one region marked — the way `region_marked_png` bakes the mark into the
+   stored bytes — and the viewer, its fit and its zoom are the shipping
+   `CaptureViewer` (`docs/prd/zoom-a-capture.md`, R6). */
+const VIEWER_SIZE = { width: 1180, height: 780 };
+/** Fixed clock, so the metadata line never depends on the day the capture runs. */
+const VIEWER_ANCHOR = Date.UTC(2026, 11, 7, 15, 30, 0);
+const VIEWER_ROW = {
+  capture_id: "cap-zoom-viewer",
+  ts_ms: VIEWER_ANCHOR,
+  scope: "region",
+  app: "Preview",
+  window_title: "Oxidative phosphorylation",
+  w_px: 2560,
+  h_px: 1080,
+  scale: 2,
+  bytes: 555_000,
+};
+/** The selection the store marked on this frame, in the frame's own pixels. */
+const VIEWER_SELECTION = { x: 943, y: 108, w: 1034, h: 672 };
+
+/** The stored frame: the whole display with one region marked, so the viewer
+ *  shows the mark that is in the pixels instead of drawing a second rectangle. */
+function viewerFrame() {
+  const { w, h } = VIEWER_ROW;
+  const mark = VIEWER_SELECTION;
+  /* Rows of a document, drawn as text lines: a 2560 × 1080 screen is mostly
+     prose, and the lines are what a reader zooms in to check. */
+  const body = Array.from({ length: 11 }, (_, index) => {
+    const y = 188 + index * 76;
+    const width = 560 + ((index * 137) % 720);
+    return `<rect x="460" y="${y}" width="${width}" height="20" rx="10" fill="#2b3038" opacity="0.8"/>`;
+  }).join("");
+  const gutter = Array.from({ length: 11 }, (_, index) => {
+    const y = 188 + index * 76;
+    return `<rect x="392" y="${y}" width="34" height="20" rx="10" fill="#8d9199"/>`;
+  }).join("");
+  const sidebar = Array.from({ length: 7 }, (_, index) => {
+    const y = 210 + index * 52;
+    const width = 160 + ((index * 71) % 150);
+    return `<rect x="56" y="${y}" width="${width}" height="16" rx="8" fill="#6f747d" opacity="0.7"/>`;
+  }).join("");
+  const crumbs = Array.from({ length: 4 }, (_, index) =>
+    `<rect x="${460 + index * 150}" y="96" width="${96 + ((index * 23) % 40)}" height="14" rx="7" fill="#9aa0a8"/>`,
+  ).join("");
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+    `<rect width="${w}" height="${h}" fill="#f5f3ee"/>` +
+    `<rect width="420" height="${h}" fill="#eae7e0"/>` +
+    `<rect width="${w}" height="64" fill="#fbfaf7"/>` +
+    `<rect x="0" y="63" width="${w}" height="2" fill="#dcd8cf"/>` +
+    `<rect x="40" y="24" width="120" height="18" rx="9" fill="#3c424c"/>` +
+    crumbs +
+    sidebar +
+    `<rect x="460" y="148" width="980" height="28" rx="14" fill="#1f242b"/>` +
+    gutter +
+    body +
+    `<rect x="460" y="952" width="1240" height="16" rx="8" fill="#8d9199"/>` +
+    `<rect x="460" y="988" width="860" height="16" rx="8" fill="#8d9199"/>` +
+    /* Outside the selection the stored mark dims the frame… */
+    `<rect width="${mark.x}" height="${h}" fill="#000" opacity="0.32"/>` +
+    `<rect x="${mark.x + mark.w}" width="${w - mark.x - mark.w}" height="${h}" fill="#000" opacity="0.32"/>` +
+    `<rect x="${mark.x}" width="${mark.w}" height="${mark.y}" fill="#000" opacity="0.32"/>` +
+    `<rect x="${mark.x}" y="${mark.y + mark.h}" width="${mark.w}" height="${h - mark.y - mark.h}" fill="#000" opacity="0.32"/>` +
+    /* …and outlines it, so the region is what the model was handed. */
+    `<rect x="${mark.x}" y="${mark.y}" width="${mark.w}" height="${mark.h}" fill="none" stroke="#3b82f6" stroke-width="6"/>` +
+    `</svg>`;
+  const png = new Resvg(svg, { fitTo: { mode: "original" } }).render().asPng();
+  return `data:image/png;base64,${base64(png)}`;
+}
+
+/** The Timeline with one stored row, and the viewer it opens. */
+async function openViewer(browser, { baseUrl, row, frame }) {
+  const page = await browser.newPage({
+    viewport: VIEWER_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme: "light",
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ seededRow, seededFrame }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "timeline_list") return [seededRow];
+          if (cmd === "capture_original") return seededFrame;
+          return null;
+        },
+        transformCallback: () => 1,
+      };
+    },
+    { seededRow: row, seededFrame: frame },
+  );
+  const response = await page.goto(url(baseUrl, { view: "timeline" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  return page;
+}
+
+/** Settings → Voice and answers with the saved `answer_length`, in the theme the
+ *  page's own `prefers-color-scheme` branch picks. In the app the shell answers
+ *  `get_settings`; in the browser there is no shell, so the group seeds that one
+ *  saved value through the same `__TAURI_INTERNALS__.invoke` boundary the e2e
+ *  harness stubs. The section, the segmented control and the help line beside it
+ *  are the shipping `SettingsWindow`.
+ */
+async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ answerLength }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              answer_length: answerLength,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { answerLength },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#voice");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/** Settings → Privacy with the saved cap and `Keep captures` window the row
+ *  must show. In the app the shell answers `get_settings` and
+ *  `capture_store_stats`; in the browser there is no shell, so the group seeds
+ *  those two commands through the same `__TAURI_INTERNALS__.invoke` boundary
+ *  the e2e harness stubs (`shell/ui/e2e/store-policy.spec.ts`). The cap and the
+ *  window are the only supplied values — the sentence R1 extends, the two
+ *  controls and the `Delete all…` button are the shipping `SettingsWindow`.
+ */
+async function openPrivacy(browser, { baseUrl, quotaGb, retentionDays, stats, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ quotaGb, retentionDays, stats }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              quota_gb: quotaGb,
+              retention_days: retentionDays,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "capture_store_stats") return stats;
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { quotaGb, retentionDays, stats },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#privacy");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  /* The store summary is read from the stats the shell answers, so the row is
+     only showing the seeded store once the size line has left its placeholder. */
+  await page.getByText(/across 4210 captures/).waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+
+/** Settings → Models with the voice catalogue the app now offers
+ *  (`docs/prd/kokoro-one-voice.md`, R7): the *Text to speech* row whose picker
+ *  holds the ten voices under `Female English · 5` / `Male English · 5` with a
+ *  line each, then the *Voice language*, *Voice device* and *Flash attention*
+ *  rows the same PRD's decisions are undone from (RFC-0014 §4.4–§4.6).
+ *
+ *  In the app the shell answers `tts_kokoro_voices`, `tts_model_catalog`,
+ *  `tts_flash` and `get_settings`; in the browser there is no shell, so the
+ *  group seeds those four through the same `__TAURI_INTERNALS__.invoke`
+ *  boundary the e2e harness stubs. The catalogue rows, the group headings and
+ *  the words are the shipping `TtsRow`/`TtsEngineRows`; the picker is expanded
+ *  the way a person opening it would see it, because a collapsed `<select>`
+ *  shows one voice and this image has to show ten described ones.
+ */
+async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    const voices = [
+      ["af_heart", "Heart", "Female English", "Warm and natural — the default narration voice."],
+      ["af_bella", "Bella", "Female English", "Energetic and expressive delivery."],
+      ["af_nova", "Nova", "Female English", "Crisp and clear, for product voiceovers."],
+      ["af_sky", "Sky", "Female English", "Bright and conversational."],
+      ["bf_emma", "Emma", "Female English", "Polished British narration."],
+      ["am_adam", "Adam", "Male English", "Steady, general-purpose narration."],
+      ["am_michael", "Michael", "Male English", "Clear and restrained delivery."],
+      ["am_onyx", "Onyx", "Male English", "Deep vocal timbre."],
+      ["am_puck", "Puck", "Male English", "Casual and lighter — vlog style."],
+      ["bm_fable", "Fable", "Male English", "Storytelling and audiobook narration."],
+    ].map(([id, label, group, description]) => ({ id, label, group, description }));
+    const model = (id, kind, name, file, size, note) => ({
+      id,
+      kind,
+      family: "kokoro",
+      name,
+      file,
+      size_bytes: size,
+      zh: "",
+      note,
+      languages: [],
+      downloaded: true,
+      selected: true,
+    });
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd) => {
+        if (cmd === "get_settings") {
+          return {
+            offline: true,
+            read_aloud: true,
+            answer_length: "normal",
+            stt: { language: "auto", model: "" },
+            tts: {
+              voice: "af_heart",
+              rate: 1,
+              model: "",
+              language: "en",
+              backend: "metal",
+              flash_attn: "on",
+            },
+            llm: null,
+          };
+        }
+        if (cmd === "tts_kokoro_voices") return voices;
+        if (cmd === "tts_flash") {
+          return {
+            nodes: 0,
+            not_used: "flash attention is not used by this model (0 fused attention nodes)",
+          };
+        }
+        if (cmd === "tts_model_catalog") {
+          return [
+            model("kokoro-onnx-fp32", "tts_model", "Kokoro 82M", "kokoro-tiny.onnx", 325_532_387, "neural TTS"),
+            model("kokoro-voices", "tts_voices", "Kokoro voices v1.0", "voices-v1.0.bin", 28_200_000, "54 voices"),
+          ];
+        }
+        if (cmd === "stt_catalog") return [];
+        if (cmd === "tts_bundle_bytes") return 353_732_387;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#models");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  const picker = page.locator('select[aria-label="Text to speech voice"]');
+  await picker.waitFor({ state: "visible", timeout: 15_000 });
+  await picker.evaluate((select) => {
+    const inGroups = select.querySelectorAll("optgroup").length;
+    // Every option plus the two headings, so both groups and all ten
+    // descriptions are in the image instead of scrolled out of the control.
+    select.size = select.options.length + inGroups;
+    select.style.maxWidth = "none";
+    select.style.width = "auto";
+    select.style.height = "auto";
+    select.style.padding = "4px 8px";
+  });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -401,6 +929,233 @@ const GROUPS = {
     return [
       { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
     ];
+  },
+
+  /** A research job in the panel (R8 of `docs/prd/research-assistant.md`): the
+   *  plan it wrote before its first search with the step in flight, then the
+   *  brief with its Sources list — each in the dawn and the night theme. The
+   *  shell owns the job and reports every step; the dev-QA query supplies only
+   *  what it would report, and the panel is the shipping `ResultPanel`. */
+  async research(browser, baseUrl) {
+    const panel = ({ colorScheme, ...query }) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", ...query },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const step = { research_step: "5", research_of: "12", research_tool: "web_fetch" };
+    const [runningDawn, runningNight, briefDawn, briefNight] = await Promise.all([
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "light" }),
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "dark" }),
+      panel({ state: "complete", research: "brief", colorScheme: "light" }),
+      panel({ state: "complete", research: "brief", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-research-brief.png",
+        png: composeRows([[runningDawn, runningNight], [briefDawn, briefNight]]),
+      },
+    ];
+  },
+
+  /** The brain link's resting banner (R5 of `docs/prd/bring-the-brain-back.md`):
+   *  `panel:resting` says the core is down, and the panel carries it in both
+   *  phases — `restarting` while a retry is scheduled, `stopped` once the
+   *  budget is spent — above the answer that stays readable. The browser has
+   *  no child process to kill, so the dev-QA `?resting=` query seeds the link;
+   *  the banner, its words and its action are the shipping `PanelBanner`. */
+  async resting(browser, baseUrl) {
+    const panel = ({ colorScheme, phase }) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", resting: phase },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [comingDawn, stoppedDawn, comingNight, stoppedNight] = await Promise.all([
+      panel({ phase: "restarting", colorScheme: "light" }),
+      panel({ phase: "stopped", colorScheme: "light" }),
+      panel({ phase: "restarting", colorScheme: "dark" }),
+      panel({ phase: "stopped", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-resting-banner.png",
+        png: composeRows([[comingDawn, stoppedDawn], [comingNight, stoppedNight]]),
+      },
+    ];
+  },
+
+  /** The language a transcript is taken in (R6 of `docs/prd/transcribe-my-language.md`):
+   *  a Whisper model pinned to Indonesian, then Parakeet pinned to the same language —
+   *  English only, and refused in the shell's own words — then that same refusal in
+   *  the night theme. Beside the Whisper row, the picker it opens, which is where
+   *  every speech row lives: four of them, the large multilingual row included
+   *  (`docs/prd/offer-whisper-large-v3-turbo.md`, R6). */
+  async language(browser, baseUrl) {
+    const [whisper, rows, parakeet, parakeetNight] = await Promise.all([
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "whisper-base-q5",
+        colorScheme: "light",
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "whisper-large-v3-turbo-q5",
+        colorScheme: "light",
+        expandPicker: true,
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "parakeet-tdt-0.6b",
+        colorScheme: "light",
+      }),
+      openModels(browser, {
+        baseUrl,
+        language: "id",
+        selected: "parakeet-tdt-0.6b",
+        colorScheme: "dark",
+      }),
+    ]);
+
+    return [
+      { name: "ui-language-row.png", png: composeRows([[whisper, rows], [parakeet], [parakeetNight]]) },
+    ];
+  },
+
+  /** The Answer length switch on `Normal` and the help line R3 writes, in the
+   *  dawn theme — the state the person sees after moving the switch
+   *  (`docs/prd/make-the-answer-length-count.md`, R4). */
+  async "answer-length"(browser, baseUrl) {
+    const voice = await openVoice(browser, {
+      baseUrl,
+      answerLength: "normal",
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** The result panel answering from live context (`docs/prd/live-companion.md`,
+   *  R7): the context row says which window and how many seconds the answer
+   *  used — `Terminal — last 40 s` — instead of the capture row and chip, in
+   *  the dawn theme above its night-theme twin. `?live_context=` is the panel's
+   *  dev-QA seeding; in the app the row comes from `panel:complete`'s
+   *  live_source and a browser has no live buffer. */
+  async "live-context"(browser, baseUrl) {
+    const panel = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", live_context: "Terminal — last 40 s" },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [dawn, night] = await Promise.all([panel("light"), panel("dark")]);
+
+    return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
+  },
+
+  /** The result panel's context row for both values of the Default capture
+   *  scope switch (`docs/prd/honour-the-default-scope.md`, R6): the active
+   *  window, then the whole screen. `?scope=` is the panel's dev-QA seeding —
+   *  in the app the row is filled from the `panel:capture` an unboxed ask
+   *  emitted, and a browser has no screen to capture. */
+  async "default-scope"(browser, baseUrl) {
+    const panel = (scope) => ({
+      view: "panel",
+      state: "complete",
+      scope,
+    });
+
+    const [window, fullscreen] = await Promise.all([
+      shot(browser, {
+        baseUrl,
+        query: panel("window"),
+        selector: ".panel-surface",
+        colorScheme: "light",
+        size: PANEL_SIZE,
+      }),
+      shot(browser, {
+        baseUrl,
+        query: panel("fullscreen"),
+        selector: ".panel-surface",
+        colorScheme: "light",
+        size: PANEL_SIZE,
+      }),
+    ]);
+
+    return [{ name: "ui-default-scope.png", png: compose({ top: [window, fullscreen] }) }];
+  },
+
+  /** Settings → Privacy with both store controls off their defaults — a cap
+   *  that is not the 5 GiB default and a finite `Keep captures` window — beside
+   *  the size line R1 extends and the `Delete all…` button that stays
+   *  (`docs/prd/set-the-store-policy.md`, R4), in the dawn theme. */
+  /** Settings → Models with the ten described English voices under their two
+   *  headings, the *Voice language* row, the *Voice device* picker and the
+   *  flash-attention row reporting the loaded graph
+   *  (`docs/prd/kokoro-one-voice.md`, R7), in the dawn theme and in the night
+   *  theme — the surface has both. */
+  async "voice-row"(browser, baseUrl) {
+    const dawn = await openVoiceCatalogue(browser, { baseUrl, colorScheme: "light" });
+    const night = await openVoiceCatalogue(browser, { baseUrl, colorScheme: "dark" });
+    return [{ name: "ui-voice-row.png", png: compose({ top: [dawn], bottom: night }) }];
+  },
+
+  async "store-policy"(browser, baseUrl) {
+    const privacy = await openPrivacy(browser, {
+      baseUrl,
+      quotaGb: 12,
+      retentionDays: 30,
+      stats: { count: 4210, bytes: 3_435_973_837, oldest_ms: null },
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-store-policy.png", png: compose({ top: [privacy] }) }];
+  },
+
+  /** The viewer open on a region capture, fitted to the window and then at 4×
+   *  (`docs/prd/zoom-a-capture.md`, R6). The frame is seeded through the invoke
+   *  boundary because a browser has no capture store; the viewer, its fit and
+   *  its zoom are the shipping `CaptureViewer`. */
+  async viewer(browser, baseUrl) {
+    const page = await openViewer(browser, { baseUrl, row: VIEWER_ROW, frame: viewerFrame() });
+    try {
+      const card = page.locator(`[data-capture-id="${VIEWER_ROW.capture_id}"]`).first();
+      await card.waitFor({ state: "visible", timeout: 15_000 });
+      await card.click();
+
+      const dialog = page.getByRole("dialog", { name: VIEWER_ROW.window_title });
+      await dialog.waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[aria-label="Zoom 1 of 8"]').waitFor({ state: "visible", timeout: 15_000 });
+      /* The frame is decoded and fitted a beat after the dialog paints. */
+      await page.waitForTimeout(400);
+      const fitted = await dialog.screenshot();
+
+      /* Fit (1×) → 2× → 4×, the scale the PRD's image names. */
+      const modifier = process.platform === "darwin" ? "Meta" : "Control";
+      await page.keyboard.press(`${modifier}+=`);
+      await page.keyboard.press(`${modifier}+=`);
+      await page.locator('[aria-label="Zoom 4 of 8"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+      const zoomed = await dialog.screenshot();
+
+      return [{ name: "ui-viewer.png", png: compose({ top: [fitted], bottom: zoomed }) }];
+    } finally {
+      await page.close();
+    }
   },
 };
 

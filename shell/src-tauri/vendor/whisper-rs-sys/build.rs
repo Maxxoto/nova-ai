@@ -318,7 +318,18 @@ fn main() {
         println!("cargo:rustc-link-lib=static=ggml-base");
         println!("cargo:rustc-link-lib=static=ggml-cpu");
     }
-    if cfg!(target_os = "macos") || cfg!(feature = "openblas") {
+    // On macOS the default ggml build has GGML_BLAS=ON (vendor Apple), so
+    // libggml-blas is always there — unless a measurement asked for a
+    // BLAS-less build. RFC-0013 §4.3 answers "CPU vs BLAS" by forwarding
+    // GGML_BLAS=OFF to CMake (the generic GGML_* pass-through below), and that
+    // removes the library, so the link line has to follow the same variable or
+    // the build dies in the final link with `could not find native static
+    // library ggml-blas`. A feature flag was the alternative; an environment
+    // variable is what CMake already reads, so there is one place to set it.
+    let blas_off = env::var("GGML_BLAS")
+        .map(|v| matches!(v.to_ascii_uppercase().as_str(), "OFF" | "0" | "FALSE" | "NO"))
+        .unwrap_or(false);
+    if !blas_off && (cfg!(target_os = "macos") || cfg!(feature = "openblas")) {
         println!("cargo:rustc-link-lib=static=ggml-blas");
     }
     if cfg!(feature = "vulkan") {

@@ -2,6 +2,7 @@
 feature: pin-a-capture-against-the-trim
 branch: feat/pin-a-capture-against-the-trim
 base: stage
+rfc: docs/rfc/RFC-0006-memory-system.md
 surface: shell
 order: 65
 depends: [trim-the-capture-store]
@@ -10,7 +11,7 @@ depends: [trim-the-capture-store]
 # Pin a capture against the trim
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-09) — 5/5 requirements ticked, merged in [#34](https://github.com/Maxxoto/nova-ai/pull/34); evidence in [`docs/evidence/2026-12-09/pin-a-capture-against-the-trim/`](../evidence/2026-12-09/pin-a-capture-against-the-trim/)
 - **Refs:** `shell/src-tauri/src/capture_store.rs:239` (every capture is born
   `default`), `:277-280` (`insert` trims before it returns), `:462` (`const
   PINNED`), `:498`/`:515` (the only two readers), `:169-205` (`rebuild_index`
@@ -117,6 +118,13 @@ already never selects a pinned capture and already counts its bytes.
 | Refuse an insert when everything is pinned | The planner already documents the honest behaviour — pinned bytes still count, so a store pinned past its quota reports every unpinned capture it can remove (`capture_store.rs:472-476`) — and a capture that cannot be saved is a worse answer than a cap that cannot be met |
 | Add the timeline toggle here | That is the `ui` surface; a PRD names one surface, and a window change would put a UI gate on a store feature. `TimelineRow.pinned` is the whole contract the UI PRD needs |
 
+## Northstar
+
+- **Metric:** Count of the feature's six end-to-end pin guarantees that hold: pin and unpin rewrite the retention and sidecar, a pin survives an index rebuild, the timeline row reports `pinned`, the shell command answers an unknown id with an error, the command is registered in the invoke handler, and an insert-time trim spares a pinned capture then takes it after unpin
+- **Command:** `n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in capture_store::tests::a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone capture_store::tests::a_pin_survives_a_rebuild_from_the_sidecars timeline::tests::a_row_reports_whether_its_capture_is_pinned capture_store::tests::the_pin_command_answers_an_unknown_capture capture_store::tests::an_insert_time_trim_keeps_the_pinned_capture; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; awk '/generate_handler!\[/{f=1} f{print} f&&/^[[:space:]]*\]\)/{exit}' shell/src-tauri/src/lib.rs | grep -q 'capture_store::capture_set_pinned' && n=$((n+1)); echo "$n"; test "$n" -eq 6` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts, and registration is checked inside the `generate_handler!` block in `lib.rs`)
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When the shell asks to pin a capture the store holds, it shall set
@@ -204,3 +212,5 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   production line changed — `plan_trim` already skips `pinned` — so the test was
   proved non-vacuous by removing those two filters and watching it fail. Every
   box is ticked; the feature is finished and goes to review.
+- 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: 6 of 6 pin guarantees hold, measured 6 against target 6.

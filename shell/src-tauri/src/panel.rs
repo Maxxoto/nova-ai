@@ -31,6 +31,19 @@ pub fn is_visible() -> bool {
     PANEL_VISIBLE.load(Ordering::Relaxed)
 }
 
+/// What the panel's context row says about the answer on screen (R6 of
+/// `docs/prd/live-companion.md`). A live-context answer names the window it
+/// read and how many seconds it used — `Terminal — last 40 s` — in place of
+/// the capture row; an answer with no live source returns `None` so the panel
+/// keeps showing its capture.
+pub fn live_context_row(window: &str, seconds: u64) -> Option<String> {
+    let window = window.trim();
+    if window.is_empty() {
+        return None;
+    }
+    Some(format!("{window} — last {seconds} s"))
+}
+
 // --- Placement (mini mode + panel placement) -------------------------------
 //
 // Pure geometry only — no ObjC — so the placement contract is unit-testable.
@@ -160,7 +173,7 @@ pub fn place_panel(
 /// way; only y flips: the capture's bottom edge sits `capture_cg.1 +
 /// capture_cg.3` below the screen's CG top, which is `screen_ns.1 +
 /// screen_ns.3` in AppKit coords.
-fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
+pub(crate) fn flip_cg_to_appkit(capture_cg: Rect, screen_cg: Rect, screen_ns: Rect) -> Rect {
     (
         capture_cg.0,
         screen_ns.1 + screen_ns.3 + screen_cg.1 - capture_cg.1 - capture_cg.3,
@@ -250,6 +263,12 @@ const ESC_KEYCODE: i64 = 53; // kVK_Escape
 /// A fullscreen app lives in its own Space and outranks Tauri's floating
 /// level (3); pop-up-menu level is what keeps the panel drawn above it.
 const NS_POPUP_MENU_WINDOW_LEVEL: isize = 101;
+
+/// Whether a window with this label passes mouse events through to whatever
+/// is underneath. Only the annotation layer does; the panel keeps its clicks.
+pub(crate) fn ignores_mouse_events(label: &str) -> bool {
+    label == crate::annotations::ANNOTATION_LAYER_LABEL
+}
 
 /// One-time macOS window tuning: non-activating, visible on every space
 /// incl. fullscreen, excluded from the window cycle.
@@ -438,7 +457,16 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
             let (): () = objc2::msg_send![ns_ref, setCollectionBehavior: PANEL_BEHAVIOR];
             let (): () = objc2::msg_send![ns_ref, setLevel: NS_POPUP_MENU_WINDOW_LEVEL];
             let (): () = objc2::msg_send![ns_ref, setAlphaValue: 1.0f64];
-            let (): () = objc2::msg_send![ns_ref, setIgnoresMouseEvents: false];
+            let (): () = objc2::msg_send![
+                ns_ref,
+                setIgnoresMouseEvents: ignores_mouse_events(label)
+            ];
+            // The annotation layer is read-only: non-activating even if the
+            // user clicks on it, so the app underneath keeps the keyboard.
+            if ignores_mouse_events(label) {
+                let mask: usize = objc2::msg_send![ns_ref, styleMask];
+                let (): () = objc2::msg_send![ns_ref, setStyleMask: mask | NS_STYLE_NONACTIVATING];
+            }
             let (): () = objc2::msg_send![ns_ref, orderFrontRegardless];
             // Nudge the frame so the window server re-commits the window: after
             // repeated show/hide the compositor can stop drawing it (and stop
@@ -787,11 +815,11 @@ fn arm_drag_persist(app: AppHandle) {
 /// is already exactly where the user put it, and re-placing it would fight
 /// the drag that just ended.
 fn persist_custom_origin(app: &AppHandle, origin: (f64, f64)) {
-    let mut settings = crate::settings::load(app);
-    settings.panel_placement = "custom".to_string();
-    settings.panel_custom_x = Some(origin.0);
-    settings.panel_custom_y = Some(origin.1);
-    match crate::settings::save(app, &settings) {
+    match crate::settings::update(app, |settings| {
+        settings.panel_placement = "custom".to_string();
+        settings.panel_custom_x = Some(origin.0);
+        settings.panel_custom_y = Some(origin.1);
+    }) {
         Ok(()) => eprintln!(
             "ruoxi: panel drag persisted custom ({:.0},{:.0})",
             origin.0, origin.1
@@ -833,6 +861,11 @@ fn esc_tap_event(
             // Accepted with the ⌥⇧V chord still held — chord + Esc is the
             // design's cancel gesture.
             crate::ask::cancel_ask(app);
+        } else if crate::supervisor::research_is_active() {
+            // Esc stops the job, not the panel: what it has already found stays
+            // on screen (`docs/prd/research-assistant.md` R6). Hiding here
+            // would throw the findings away with the window.
+            crate::supervisor::abort_research(app);
         } else {
             let modifier_mask = F::CGEventFlagCommand
                 | F::CGEventFlagShift
@@ -1191,6 +1224,20 @@ mod tests {
                 (0.0, 0.0, 1440.0, 900.0),
             ),
             (400.0, 120.0)
+        );
+    }
+
+    #[test]
+    fn panel_context_row_names_live_context() {
+        assert_eq!(
+            live_context_row("Terminal", 40),
+            Some("Terminal — last 40 s".to_string()),
+            "the context row names the window and the seconds the answer used"
+        );
+        assert_eq!(
+            live_context_row("   ", 40),
+            None,
+            "no window means no live row, never a blank claim"
         );
     }
 }

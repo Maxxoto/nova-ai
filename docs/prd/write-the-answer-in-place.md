@@ -2,6 +2,7 @@
 feature: write-the-answer-in-place
 branch: feat/write-the-answer-in-place
 base: stage
+rfc: docs/rfc/RFC-0007-agent-brain.md
 surface: shell
 order: 90
 depends: []
@@ -10,7 +11,7 @@ depends: []
 # Write the answer in place
 
 - **Owner:** Maxxoto
-- **Status:** Ready
+- **Status:** Implemented (2026-12-10) — 9/9 requirements ticked, merged in [#45](https://github.com/Maxxoto/nova-ai/pull/45); evidence in [`docs/evidence/2026-12-09/write-the-answer-in-place/`](../evidence/2026-12-09/write-the-answer-in-place/) and [`docs/evidence/2026-12-10/write-the-answer-in-place/`](../evidence/2026-12-10/write-the-answer-in-place/)
 - **Refs:** `shell/src-tauri/src/capture.rs:65-72` (`WindowMeta.pid`) · `:85-87`
   (the pid is used for one thing: excluding our own window) · `:131-152`
   (`to_new_capture` keeps `app` and `title`, drops `pid`) ·
@@ -76,6 +77,17 @@ The research note ranks three alternatives and rejects them for this iteration
 | Clipboard-only "copy answer" as the whole feature | Keeps the retype — pasting into the right place is still the switch — and does not enable the selection rewrite, which is the larger half of the value. |
 | Synthesizing keystrokes character by character | Universally "works", but breaks IME, autocomplete and the app's undo stack; the failure mode is a corrupted edit the user blames on us. |
 | Resolving the target as "whatever is frontmost when the user presses ⌘⏎" | The user may have clicked elsewhere while the answer streamed; the wrong window receives the text. The capture's pid is the only honest address. |
+
+## Northstar
+
+- **Metric:** Count of the feature's nine write-in-place guarantees that hold: the captured pid survives to the ask, insertion targets it and not the frontmost app, the clipboard fallback restores the pasteboard, a selection is replaced only in its range, secure input refuses insertion, undo restores the replaced text, missing Accessibility makes Copy the primary action, an insertion records its capture target and method, and insertion never activates the panel
+- **Command:** the fenced block below prints one number on stdout and exits 0 only when the count equals the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output and keeps cargo's stderr visible on the run):
+
+  ```bash
+  n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in capture_store::tests::target_pid_survives_the_capture_record insert::tests::insert_targets_the_captured_pid_not_the_frontmost_app insert::tests::insert_falls_back_to_clipboard_and_restores_it insert::tests::transform_replaces_the_selected_range_only insert::tests::insertion_refuses_secure_input insert::tests::undo_restores_the_replaced_text insert::tests::without_accessibility_the_primary_action_is_copy insert::tests::insertion_records_capture_target_and_method insert::tests::insertion_does_not_activate_the_panel; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t") && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; echo "$n"; test "$n" -eq 9
+  ```
+- **Target:** 9
+- **Last measured:** 9 — 2026-12-15
 
 ## 3. Requirements
 
@@ -234,3 +246,10 @@ runs `cd shell/ui && pnpm build`.
   before it is called done, and a repair that cannot run is a log — never a
   refusal for text that landed. A session that cannot report its focus restores
   nothing on a guess.
+- 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-11 — the `<kbd>⌘⏎</kbd>` chord was withdrawn from the panel. The window is
+  ordered front without becoming key and never takes keyboard focus (`README.md:45-48`), so
+  the webview's `keydown` listener never ran in the app; the chord only existed in the
+  browser harness. The primary-action button keeps R2/R7's write-or-copy path, and the hint
+  and the dead listener are gone. R2's trigger is now the button, not the chord.
+- 2026-12-15 — northstar job: defined the metric as the nine write-in-place guarantees, one named test each, ran the command on this Mac and measured `9` against the target `9`.
