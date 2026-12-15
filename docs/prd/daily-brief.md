@@ -108,6 +108,13 @@ key and the egress decision stay where every other call keeps them.
 | Compose the line locally with no model, so it works offline | A template of counts is a status line, not a brief, and `RFC-0007:140` gates the brief on the model. Offline the honest answer is no card and a tray item that says why (R3), not a weaker thing wearing the same name. |
 | A brief history window | Out of scope (§5). The page is today's card; yesterday is in memory, where it can be read and deleted. |
 
+## Northstar
+
+- **Metric:** Count of the retired brief's three surfaces confirmed absent from the shipping app: the Rust brief module and its tray line and card window, the React brief card and capture view, and the sidecar `session.brief` method
+- **Command:** `root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; n=0; if test ! -e shell/src-tauri/src/brief.rs && ! git grep -q -E 'crate::brief|mod brief;' -- shell/src-tauri/src && ! git grep -q -i brief -- shell/src-tauri/src/tray.rs shell/src-tauri/src/panel.rs; then n=$((n+1)); fi; if test ! -e shell/ui/src/components/brief/DailyBrief.tsx && ! git grep -q -E 'DailyBrief|components/brief|view=brief' -- shell/ui/src shell/ui/scripts; then n=$((n+1)); fi; if ! git grep -q -E '"session\.brief"|async def _brief|_parse_brief_json' -- src/app/interfaces/sidecar tests; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 3` → one number on stdout, exit 0 only at the target
+- **Target:** 3 (the retirement stays complete — none of the three removed brief surfaces is back)
+- **Last measured:** 3 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When a brief is built, it shall hold exactly one greeting line, one
@@ -268,3 +275,4 @@ corrects the comment in the same change.
   capture group and the sidecar method are gone; the PRD and its evidence stay
   as the record of what was built. R1–R7 are not withdrawn: they describe a
   feature the app no longer ships.
+- 2026-12-15 — northstar job: the feature is retired, so the metric counts its three removed surfaces staying absent; ran the command on this Mac and measured `3` against the target `3`.
