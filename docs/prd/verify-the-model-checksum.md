@@ -166,6 +166,23 @@ satisfied.
 | Leave the URL on a mutable branch (`resolve/main`) and trust the digest | The digest is the identity of one artifact; a branch may serve different bytes tomorrow, and every download would then refuse with no recovery short of an app update. A pinned revision is what makes the digest mean something. |
 | Ask upstream for the digest at load time | Turns a local check into the only other model-related network event §4.3 allows, and an offline app (§4.3's manual-import path) could not verify at all. The digest is fixed at build time, beside the URL it describes. |
 
+## Northstar
+
+- **Metric:** Count of the feature's five shipped guarantees that hold: every
+  downloadable row publishes its digest at a pinned revision, a mismatched
+  download is discarded without leaving a model or part file, a matching
+  download still becomes the model, a corrupted speech model is refused before
+  the engine opens with expected beside actual in the log, and a corrupted
+  Kokoro model or voicepack is refused the same way
+- **Command:** `bash scripts/northstar/verify-the-model-checksum.sh` → one
+  number on stdout, exit 0 only at the target (anchors itself to the repo root,
+  prints `0` with a non-zero status when it cannot find it, runs the five named
+  Rust tests from `cargo test --lib -- --list`, counts a leg only when that
+  exact test reports `1 passed; 0 failed`, names a failed leg with its cargo
+  output on stderr, and names a `--list` failure once)
+- **Target:** 5
+- **Last measured:** 5 — 2026-12-16
+
 ## 3. Requirements
 
 - [x] R1 — Every downloadable row in `CATALOG` and `TTS_CATALOG` shall publish
@@ -280,3 +297,8 @@ that gate already.
   artifact. `voice::model_digest_refusal` now labels the artifact it refuses, so
   the sentence is one implementation on both load paths. Every box is ticked;
   this feature is published for review.
+- 2026-12-16 — northstar written and measured: five shipped guarantees (R1's
+  pinned digests, R2's refusing and accepting download paths, R3's speech
+  refusal, R4's Kokoro refusal) measured 5/5 with
+  `bash scripts/northstar/verify-the-model-checksum.sh`, each leg requiring the
+  exact named test to pass.
