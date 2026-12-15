@@ -844,6 +844,21 @@ mod tests {
     }
 
     #[test]
+    fn without_cfg_test_keeps_other_cfg_spellings() {
+        let source = r#"
+#[cfg(all(test, feature = "x"))]
+mod combo {
+    fn helper() { capture_image(); }
+}
+fn live() { capture_image(); }
+"#;
+        let production = without_cfg_test(source);
+        assert!(production.contains("mod combo"));
+        assert!(production.contains("fn helper"));
+        assert!(production.contains("fn live"));
+    }
+
+    #[test]
     fn without_cfg_test_strips_test_items_with_array_typed_parameters() {
         let source = r#"
 #[cfg(test)]
