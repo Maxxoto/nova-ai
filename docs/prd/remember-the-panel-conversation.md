@@ -96,7 +96,7 @@ record an abort marker instead of an answer, which is never restored as context.
 ## Northstar
 
 - **Metric:** Count of the feature's four session guarantees that hold: a finished turn is written with its capture and memory ids, a restarted sidecar restores the thread into the next ask, the episodic window is bounded and keeps turns whole, and an aborted turn is marked and never restored
-- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar_session.py::test_turn_is_written tests/unit/test_sidecar_session.py::test_restart_keeps_the_thread tests/unit/test_sidecar_session.py::test_episodic_window_is_bounded_and_whole tests/unit/test_sidecar_session.py::test_aborted_turn_is_marked_and_never_restored --disable-warnings); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 4` → one number on stdout, exit 0 only at the target
+- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar_session.py::test_turn_is_written tests/unit/test_sidecar_session.py::test_restart_keeps_the_thread tests/unit/test_sidecar_session.py::test_episodic_window_is_bounded_and_whole tests/unit/test_sidecar_session.py::test_aborted_turn_is_marked_and_never_restored --disable-warnings); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 4` → one number on stdout, exit 0 only at the target. Each named node ID is one non-parametrized test, so the count is one per guarantee; parametrizing one would raise the count and fail the target check.
 - **Target:** 4
 - **Last measured:** 4 — 2026-12-15
 
@@ -165,4 +165,4 @@ prints `GATE: PASS`.
   make the marker structured rather than inferred from text. Gate: `77 passed`,
   `GATE: PASS`.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
-- 2026-12-15 — added the Northstar metric: the four session guarantees are measured by `uv run pytest -q tests/unit/test_sidecar_session.py` and all four hold (4/4).
+- 2026-12-15 — added the Northstar metric: the four session guarantees are measured by the Northstar command above, which pins their four node IDs in `tests/unit/test_sidecar_session.py`, and all four hold (4/4).
