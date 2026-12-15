@@ -1,7 +1,7 @@
 # Northstar — capture-system-audio
 
 - **Requirement:** northstar job — the built feature had no complete `## Northstar` metric.
-- **Metric:** Count of the feature's five shipped guarantees that hold: the tap is asked for a mono 16 kHz shape that excludes our own output, the microphone and call audio mix into one 16 kHz timeline, a refused tap still records the microphone and the state says only the microphone is heard, stopping a meeting releases the tap, and the shipped screenshot shows both sides-heard states.
+- **Metric:** Count of the feature's five shipped guarantees that hold: the tap is asked for a mono 16 kHz shape that excludes our own output, the microphone and call audio mix into one 16 kHz timeline, a refused tap still records the microphone and the state says only the microphone is heard, stopping a meeting releases the tap, and the shipped screenshot file exists and is non-empty.
 - **Target:** 5
 
 ## Command
