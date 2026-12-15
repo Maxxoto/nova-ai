@@ -77,41 +77,49 @@ provenance — and, when a vault is configured, written as a markdown file
 
 ## 3. Requirements
 
-- [ ] R1 — When the user saves a search key in Settings, it shall be held in the
+- [x] R1 — When the user saves a search key in Settings, it shall be held in the
   Keychain beside the model key and passed to the sidecar for the process
   lifetime, and `web_search` shall work without any environment variable being
   set when the app is launched from the menu bar.
   - Serves: "web_search can only answer that it is not configured".
   - Gate: `cd shell/src-tauri && cargo test --lib search_key_round_trips_through_the_keychain` → `1 passed`
-- [ ] R2 — When a research job runs, it shall use its own declared step budget
+  - evidence: docs/evidence/2026-12-10/research-assistant/R1.md
+- [x] R2 — When a research job runs, it shall use its own declared step budget
   (default 12) and report every step, while a normal ask keeps `_MAX_TOOL_STEPS = 3`.
   - Serves: three calls is not a research budget.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k research_budget_is_separate_from_the_ask_budget` → `1 passed`
-- [ ] R3 — When a research job starts, it shall write the sub-questions it intends
+  - evidence: docs/evidence/2026-12-10/research-assistant/R2.md
+- [x] R3 — When a research job starts, it shall write the sub-questions it intends
   to answer before its first search, and the brief shall answer them in order.
   - Serves: three steps means no plan, and no plan means one narrow source.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k plans_sub_questions_before_searching` → `1 passed`
-- [ ] R4 — When a page is fetched, the fetcher shall refuse any scheme other than
+  - evidence: docs/evidence/2026-12-10/research-assistant/R3.md
+- [x] R4 — When a page is fetched, the fetcher shall refuse any scheme other than
   `http(s)`, refuse a private address, and cap the bytes it reads per source.
   - Serves: a research job that follows whatever it is told to.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k fetch_refuses_non_http_and_private_hosts` → `1 passed`
-- [ ] R5 — When the brief is emitted, every finding shall cite a URL that the job
+  - evidence: docs/evidence/2026-12-10/research-assistant/R4.md
+- [x] R5 — When the brief is emitted, every finding shall cite a URL that the job
   actually fetched, and a fact with no fetched source shall be dropped rather than
   emitted uncited.
   - Serves: the answer with no provenance.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k every_finding_cites_a_fetched_url` → `1 passed`
-- [ ] R6 — While the job runs, the panel shall show the current step and its tool;
+  - evidence: docs/evidence/2026-12-10/research-assistant/R5.md
+- [x] R6 — While the job runs, the panel shall show the current step and its tool;
   Esc shall abort it, and an aborted job shall keep the findings it already had.
   - Serves: a minute of nothing happening, then a wall of text.
   - Gate: `cd shell/src-tauri && cargo test --lib research_steps_reach_the_panel_and_abort_keeps_findings` → `1 passed`
-- [ ] R7 — When a brief is saved, it shall land in memory with its sources as
+  - evidence: docs/evidence/2026-12-10/research-assistant/R6.md
+- [x] R7 — When a brief is saved, it shall land in memory with its sources as
   provenance, and — when a vault is configured — as one markdown file, never
   overwriting an existing note.
   - Serves: research that has to be re-done because it was never written down.
   - Gate: `uv run pytest -q tests/unit/test_research.py -k brief_is_saved_with_its_sources` → `1 passed`
-- [ ] R8 — The PRD shall show a running research job and the finished brief.
+  - evidence: docs/evidence/2026-12-10/research-assistant/R7.md
+- [x] R8 — The PRD shall show a running research job and the finished brief.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/research-assistant/ui-research-brief.png` → exit 0
+  - evidence: docs/evidence/2026-12-10/research-assistant/R8.md
 
 ### Baseline gate
 
@@ -123,8 +131,11 @@ touch Rust and name their own `cargo test --lib` command above.
 
 ![A research job's progress in the panel and the cited brief it produced](docs/evidence/2026-12-10/research-assistant/ui-research-brief.png)
 
-The panel mid-job ("Step 5 of 12 — web_fetch") and the finished brief with its
-Sources list. Captured from the shipping app once R6 and R5 land.
+The panel mid-job ("Step 5 of 12 — web_fetch", under the plan it wrote before its
+first search) and the finished brief with its Sources list, each in the dawn and
+the night theme. Captured from the shipping components with
+`node shell/ui/scripts/capture-design-screens.mjs --only research`; the commands
+and their output are in `docs/evidence/2026-12-10/research-assistant/R8.md`.
 
 ## 5. Out of scope
 
@@ -139,4 +150,39 @@ Sources list. Captured from the shipping app once R6 and R5 land.
 
 - 2026-12-10 — PRD written. The first PRD in this line whose work is in the brain
   rather than the shell.
+- 2026-12-10 — R1 landed: the Brave Search key is a second Keychain entry
+  (`search-api-key`) written from Settings → Models, injected into the brain as
+  `BRAVE_API_KEY` at spawn by `llm::env_for_sidecar`. Nothing was exported, and
+  the sidecar needed no change — it already read that variable.
+- 2026-12-10 — R2 landed: the job has its own budget (12) in
+  `src/app/interfaces/sidecar/research.py`, `research.start` runs it, every step reaches the
+  panel as `agent.tool_step` with that budget, and the ask still stops at 3.
+- 2026-12-10 — R3 landed: the job asks for its sub-questions in one tools-disabled call
+  (`research.plan`) before the loop starts, briefs the loop with them numbered in order, and
+  falls back to the question when the reply is not a plan.
+- 2026-12-10 — R4 landed: `web_fetch` is a boundary instead of a pass-through. Every hop —
+  the request and each redirect — must be `http(s)` and resolve only to public addresses, and
+  the body is read up to `WEB_FETCH_MAX_BYTES` (2 MB). A loopback page that the old fetcher
+  read is now refused; the test names the private hop and asserts it is never requested.
+- 2026-12-10 — R5 landed: a research brief now has provenance or it is not printed. The job
+  records the pages it actually read (the `web_fetch` header the fetcher itself writes, after
+  every redirect hop) and drops every finding that cites anything else — a search result, a
+  page's prose, or the model's memory. Sources are rebuilt from the survivors, and a brief
+  with no sourced finding says so instead of printing a summary of the facts just dropped.
+- 2026-12-10 — R6 landed: the panel can watch a research job. The shell streams
+  `research.start` — its plan, every step with the job's own budget and the tool that
+  ran, the brief as it streams — and Esc stops the job without discarding what it had
+  already found. A job that ends `-32000` now ends `aborted`, not `error`; the ask path
+  keeps the error it always showed, because an ask has no findings to keep.
+- 2026-12-10 — R7 landed: a finished brief is kept. It is written to the shell's memory
+  store through `memory.save` (RFC-0008:65) with the pages it cited as `source_refs`, and
+  filed in the vault the meetings already use as one note per brief under `research/`,
+  created exclusively so an existing note is never replaced. The shell hands the brain the
+  vault path it validated, as `RUOXI_VAULT_PATH` at spawn.
+- 2026-12-10 — R8 landed: the job and its brief are in the PRD as one image. The capture
+  script gained a `research` group and `App.tsx` the dev-QA state that feeds it (`?research=`),
+  so the shot is `ResultPanel` rendering a plan, a step and a cited brief rather than a mock.
+  The shot found a lie the feature had introduced: a running job counted `Step 5 of 12` above
+  a footer reading *Three steps maximum*, the ask's budget hardcoded into `ResultPanel`. The
+  footer now names the job's own `of` while one runs, and still says three steps for an ask.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.

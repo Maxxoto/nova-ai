@@ -3,12 +3,13 @@ import { invokeTauriAsync } from "../../tauri";
 import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
 import MeetingBanner from "./MeetingBanner";
+import PanelBanner from "./PanelBanner";
 import type { MeetingState } from "./meeting";
 import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
-import type { CaptureInfo, NetState, PanelState } from "./types";
+import type { CaptureInfo, NetState, PanelState, ResearchView, RestingPhase } from "./types";
 
 /** What the shell may offer for a finished answer — `insert::WriteAffordance`
     (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
@@ -62,13 +63,27 @@ export type ResultPanelProps = {
   net: NetState;
   inflight?: boolean;
   answer?: string;
+  /** R5 of `docs/prd/live-companion.md`: the frames this answer was read
+     from, named but not carried — a save records them as provenance. */
+  liveRefs?: string[];
+  /** R6 of `docs/prd/live-companion.md`: the panel's context row while an
+     answer came from the live buffer — window name and seconds, instead of
+     the capture row. */
+  liveContextRow?: string;
   transcript?: string;
   capture?: CaptureInfo;
   hotkeyLabel?: string;
   reducedMotion?: boolean;
   /** R9: the meeting recording now, or nothing. The band hides when idle. */
   meeting?: MeetingState;
+  /** R6: the running research job, or nothing. The shell reports it; the panel
+      only renders the step and the tool it names. */
+  research?: ResearchView | null;
   meetingNow?: number;
+  /** R2 of `bring-the-brain-back`: the brain link is down and which half of
+   *  the state it is in, or `null` while the core answers. */
+  resting?: RestingPhase | null;
+  onRestartBrain?: () => void;
   onStopMeeting?: () => void;
   onDismiss?: () => void;
   onEscape?: () => boolean;
@@ -87,12 +102,17 @@ export default function ResultPanel({
   net,
   inflight,
   answer,
+  liveRefs,
+  liveContextRow,
   transcript,
   capture,
   hotkeyLabel,
   reducedMotion,
   meeting,
+  research,
   meetingNow,
+  resting,
+  onRestartBrain,
   onStopMeeting,
   onDismiss,
   onEscape,
@@ -186,11 +206,12 @@ export default function ResultPanel({
     [],
   );
 
-  /* ⌘⏎ performs the panel's primary action. Which one that is belongs to the
-     shell (R7): with Accessibility granted it writes the finished answer back
-     into the app the capture came from — the target comes from the capture it
-     holds, never from what is frontmost — and without it the same gesture
-     copies, because a write would be refused. */
+  /* The panel's primary action. Which one that is belongs to the shell (R7):
+     with Accessibility granted it writes the finished answer back into the app
+     the capture came from — the target comes from the capture it holds, never
+     from what is frontmost — and without it the action copies, because a write
+     would be refused. The button is the only way in: the panel floats without
+     taking keyboard focus, so a webview keydown chord never fires here. */
   const [affordance, setAffordance] = useState<WriteAffordance | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimer = useRef<number | null>(null);
@@ -243,18 +264,6 @@ export default function ResultPanel({
     onInsert?.(answer);
   }, [affordance, answer, copyAnswer, onInsert, state]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Enter" || !e.metaKey || e.shiftKey || e.altKey || e.ctrlKey) return;
-      if (state !== "complete" || !answer || !answer.trim()) return;
-      if (!onInsert && !onCopy) return;
-      e.preventDefault();
-      runPrimary();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [answer, onCopy, onInsert, runPrimary, state]);
-
   /* The trust chip is the one place the panel says why it cannot write. It
      opens the Privacy pane the shell resolves through `permissions.rs`'s map
      (`pane_for`), never a pane name the UI made up. */
@@ -265,11 +274,11 @@ export default function ResultPanel({
     );
   };
 
-  /* ⌘Z is the panel's own undo: it puts back the text the last ⌘⏎ replaced, in
-     the app that answer went to. The target app's undo stack is not involved —
-     nothing was typed there, so it never saw an edit it could name — and the
-     shell addresses the write from the span it recorded, never from what has
-     focus now. */
+  /* ⌘Z is the panel's own undo: it puts back the text the last insertion
+     replaced, in the app that answer went to. The target app's undo stack is
+     not involved — nothing was typed there, so it never saw an edit it could
+     name — and the shell addresses the write from the span it recorded, never
+     from what has focus now. */
   useEffect(() => {
     if (!onUndo) return;
     const onKey = (e: KeyboardEvent) => {
@@ -288,9 +297,13 @@ export default function ResultPanel({
     invokeTauriAsync("begin_panel_drag")?.catch(() => undefined);
   };
 
+  /* A research job runs its own, larger budget (R2 of
+     `docs/prd/research-assistant.md`), so the footer names the job's number
+     while it runs instead of promising three steps to a twelve-step job. */
   const caption = (
     <span className="font-ui text-[11px] font-medium leading-[1.4] text-muted-foreground">
-      Three steps maximum · <span className="font-mono">Esc</span> aborts
+      {research?.step ? `${research.step.of} steps maximum` : "Three steps maximum"} ·{" "}
+      <span className="font-mono">Esc</span> aborts
     </span>
   );
   const inFlight =
@@ -316,17 +329,27 @@ export default function ResultPanel({
         onMouseDown={beginDragIfNotControl}
         className="panel-body panel-scroll max-h-[60vh] overflow-y-auto px-4 py-3.5"
       >
+        {/* R2: the link's banner sits above the answer and never replaces it,
+            so a resting core is visible over an answer already on screen. */}
+        {resting ? (
+          <div className="mb-3">
+            <PanelBanner kind="degraded" phase={resting} onAction={onRestartBrain} />
+          </div>
+        ) : null}
         <AnswerStream
           state={state}
           answer={answer}
           transcript={transcript}
           capture={capture}
+          liveContextRow={liveContextRow}
           net={net}
+          research={research}
           hotkeyLabel={hotkeyLabel}
           onPttStart={onPttStart}
           onPttStop={onPttStop}
           onPttCancel={onPttCancel}
           onRetry={onRetry}
+          onRestartBrain={onRestartBrain}
         />
       </div>
       {inFlight ? (
@@ -344,19 +367,22 @@ export default function ResultPanel({
           className="flex flex-col gap-2 border-t border-border px-3 py-2.5"
         >
           <div className="flex items-center justify-between gap-2">
-            <SaveMemoryButton answer={answer ?? ""} captureId={capture?.id} />
+            <SaveMemoryButton
+              answer={answer ?? ""}
+              captureId={capture?.id}
+              liveRefs={liveRefs}
+            />
             <div className="flex items-center gap-1.5">
               <ReadAloudButton reading={reading} onRead={startReading} onStop={stopReading} />
               {affordance ? (
                 <button
                   type="button"
                   onClick={runPrimary}
-                  title={`${affordance.label} · ⌘⏎`}
+                  title={affordance.label}
                   className={`panel-primary-action ${FOCUS_RING}`}
                 >
                   {affordance.primary === "copy" ? <CopyGlyph /> : <InsertGlyph />}
                   <span>{copied ? "Copied" : affordance.label}</span>
-                  <kbd>⌘⏎</kbd>
                 </button>
               ) : null}
             </div>

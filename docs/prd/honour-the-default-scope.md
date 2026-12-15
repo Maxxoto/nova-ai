@@ -346,3 +346,9 @@ that adds the image, with a `### History` line naming the date.
   changed for this requirement: the row is `ContextRow.tsx` and the scope comes from the
   panel's existing dev-QA `?scope=` seeding, because a browser has no screen to capture. This
   closes the PRD: R1–R6 are ticked with their evidence.
+- 2026-12-11 — R4 refined after a run: a capture an unboxed ask took no longer counts as
+  "held", so the next push-to-talk takes a fresh frame instead of answering about the one
+  before the last question; only a capture the person chose with a hotkey, the region overlay
+  or the picker scopes the next ask. Pinned by
+  `ask::tests::the_next_ask_recaptures_the_screen`; a refused retake drops the old frame
+  (`ask::tests::a_refused_retake_asks_unscoped`) rather than answering about it.

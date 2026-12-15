@@ -21,6 +21,7 @@ import {
   PRIMARY_BUTTON_SM,
   Row,
   Tag,
+  Toggle,
 } from "../settings/primitives";
 
 export type ModelKind = "stt" | "tts_model" | "tts_voices";
@@ -46,8 +47,16 @@ export type CatalogModel = {
   selected: boolean;
 };
 
-export type KokoroVoice = { id: string; label: string };
+export type KokoroVoice = {
+  id: string;
+  label: string;
+  description: string;
+  group: string;
+};
+/** What `tts_flash` answers: the loaded graph's fused-node count (R7's row). */
+export type TtsFlash = { nodes: number; not_used: string | null };
 export type LlmConfig = { base_url: string; model: string; vision_model: string; api_key_set: boolean };
+export type SearchConfig = { search_key_set: boolean };
 export type TestResult = { ok: boolean; message?: string; model?: string; reply?: string };
 export type ModelProgress = { id: string; downloaded: number; total: number };
 
@@ -253,6 +262,10 @@ export function useModelSetup() {
   const [voice, setVoice] = useState("");
   const [rate, setRate] = useState(1);
   const [kokoroVoices, setKokoroVoices] = useState<KokoroVoice[]>([]);
+  const [ttsLanguage, setTtsLanguage] = useState("en");
+  const [ttsBackend, setTtsBackend] = useState("metal");
+  const [flashAttn, setFlashAttn] = useState("on");
+  const [ttsFlash, setTtsFlash] = useState<TtsFlash | null>(null);
 
   const [sttChoice, setSttChoice] = useState<string | null>(null);
   const [sttLanguage, setSttLanguage] = useState("auto");
@@ -269,6 +282,12 @@ export function useModelSetup() {
   const [keySet, setKeySet] = useState(false);
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState<TestResult>();
+
+  // research-assistant R1: the Brave Search key, held in the Keychain by the
+  // shell and injected into the brain at spawn — never in settings.json.
+  const [searchKey, setSearchKey] = useState("");
+  const [searchKeySet, setSearchKeySet] = useState(false);
+  const [searchSaving, setSearchSaving] = useState(false);
 
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
@@ -298,14 +317,27 @@ export function useModelSetup() {
       (raw) => setKokoroVoices((raw as KokoroVoice[]) ?? []),
       () => setKokoroVoices([]),
     );
+    // The flash row's state is the graph's, not the switch's: it says the switch
+    // is idle on a model with no fused attention instead of promising a speedup.
+    invokeTauriAsync("tts_flash")?.then(
+      (raw) => setTtsFlash((raw as TtsFlash) ?? null),
+      () => setTtsFlash(null),
+    );
   };
   const refreshLlm = () => {
     invokeTauriAsync("get_settings")?.then(
       (raw) => {
         const settings = raw as {
-          tts?: { voice?: string; rate?: number };
+          tts?: {
+            voice?: string;
+            rate?: number;
+            language?: string;
+            backend?: string;
+            flash_attn?: string;
+          };
           stt?: { language?: string };
           llm?: LlmConfig;
+          search_key_set?: boolean;
         } | null;
         if (typeof settings?.stt?.language === "string") {
           setSttLanguage(settings.stt.language);
@@ -313,6 +345,9 @@ export function useModelSetup() {
         if (settings?.tts) {
           setVoice(settings.tts.voice ?? "");
           setRate(typeof settings.tts.rate === "number" ? settings.tts.rate : 1);
+          setTtsLanguage("en");
+          setTtsBackend(settings.tts.backend === "cpu" ? "cpu" : "metal");
+          setFlashAttn(settings.tts.flash_attn === "off" ? "off" : "on");
         }
         const llmConfig = settings?.llm ?? null;
         setLlm(llmConfig);
@@ -322,6 +357,15 @@ export function useModelSetup() {
           setVisionModel(llmConfig.vision_model ?? "");
           setKeySet(Boolean(llmConfig.api_key_set));
         }
+        setSearchKeySet(Boolean(settings?.search_key_set));
+        // The Keychain is the truth, not the flag: `settings.search_key_set` is
+        // only written when this app sets or clears the key, so an entry removed
+        // outside it would leave this row saying "Ready" over a spawn that
+        // injects nothing. `search_key_set` reads the entry itself.
+        invokeTauriAsync("search_key_set")?.then(
+          (raw) => setSearchKeySet(raw === true),
+          () => undefined,
+        );
       },
       () => undefined,
     );
@@ -453,6 +497,35 @@ export function useModelSetup() {
     invokeTauriAsync("tts_save_voice", { voice: picked });
   };
 
+  // R7: the language row resets the voice to that language's default, in the
+  // shell (`tts_save_language`), so the two controls cannot disagree — the
+  // value read back is the shell's, not this component's guess.
+  const pickLanguage = (picked: string) => {
+    setTtsLanguage(picked === "en" ? "en" : "en");
+    invokeTauriAsync("tts_save_language", { language: picked })?.then(
+      () => refreshLlm(),
+      () => undefined,
+    );
+  };
+
+  const pickBackend = (picked: string) => {
+    const next = picked === "cpu" ? "cpu" : "metal";
+    setTtsBackend(next);
+    invokeTauriAsync("tts_save_backend", { backend: next })?.then(
+      () => refreshLlm(),
+      () => refreshLlm(),
+    );
+  };
+
+  const toggleFlashAttn = (on: boolean) => {
+    const next = on ? "on" : "off";
+    setFlashAttn(next);
+    invokeTauriAsync("tts_save_flash_attn", { flashAttn: next })?.then(
+      () => refreshLlm(),
+      () => refreshLlm(),
+    );
+  };
+
   const downloadKokoro = () => {
     setTtsRequested(true);
     const voicePackIds = ttsModels.filter((m) => m.kind === "tts_voices").map((m) => m.id);
@@ -547,21 +620,63 @@ export function useModelSetup() {
     invokeTauriAsync("llm_clear_api_key")?.then(() => setKeySet(false));
   };
 
-  const voiceValue = voice;
+  const saveSearchKey = () => {
+    setSearchSaving(true);
+    invokeTauriAsync("search_save_key", { key: searchKey })?.then(
+      (raw) => {
+        setSearchKeySet(Boolean(raw));
+        setSearchKey("");
+        setSearchSaving(false);
+      },
+      () => setSearchSaving(false),
+    );
+  };
 
-  const voiceOptions: PickerOption[] = [];
+  const clearSearchKey = () => {
+    invokeTauriAsync("search_clear_key")?.then((raw) => setSearchKeySet(Boolean(raw)));
+  };
+
+  const voiceValue = voice;
+  // R7 (RFC-0014 §4.6): two headings, five voices each, and every option
+  // carries the one line the catalogue owns. A native `<option>` is one line,
+  // so the description travels with the name in the list (`Heart — Warm and
+  // natural…`) and is repeated under the row for the voice that is selected;
+  // the pack's other 44 voices are not built into options at all.
+  const voiceGroups: PickerGroup[] = [];
   if (kokoroReady && kokoroVoices.length > 0) {
     for (const item of kokoroVoices) {
-      voiceOptions.push({ value: item.id, label: item.label });
+      let group = voiceGroups.find((entry) => entry.label.startsWith(item.group));
+      if (!group) {
+        group = { label: item.group, options: [] };
+        voiceGroups.push(group);
+      }
+      group.options.push({
+        value: item.id,
+        label: item.description ? `${item.label} — ${item.description}` : item.label,
+      });
+    }
+    for (const group of voiceGroups) group.label = `${group.label} · ${group.options.length}`;
+    if (voiceValue === "" && voiceGroups.length > 0) {
+      voiceGroups[0].options.unshift({ value: "", label: "Choose a voice", disabled: true });
     }
   }
-  const voiceGroups: PickerGroup[] = [
+  const chosenVoice = kokoroVoices.find((item) => item.id === voiceValue);
+  const voiceLine = chosenVoice
+    ? `${chosenVoice.group} · ${chosenVoice.description}`
+    : kokoroVoices.length > 0
+      ? "Ten English voices, five female and five male."
+      : "The voice speaks with the model's default.";
+
+  const languageGroups: PickerGroup[] = [
+    { label: "Languages", options: [{ value: "en", label: "English" }] },
+  ];
+  const backendGroups: PickerGroup[] = [
     {
-      label: "Voices",
-      options:
-        voiceValue === "" && voiceOptions.length > 0
-          ? [{ value: "", label: "Choose a voice", disabled: true }, ...voiceOptions]
-          : voiceOptions,
+      label: "Devices",
+      options: [
+        { value: "metal", label: "GPU (Metal)" },
+        { value: "cpu", label: "CPU (Accelerated)" },
+      ],
     },
   ];
 
@@ -650,9 +765,24 @@ export function useModelSetup() {
     saveLlm,
     testLlm,
     clearLlmKey,
+    searchKey,
+    setSearchKey,
+    searchKeySet,
+    searchSaving,
+    saveSearchKey,
+    clearSearchKey,
     voiceValue,
-    voiceOptions,
     voiceGroups,
+    voiceLine,
+    ttsLanguage,
+    languageGroups,
+    pickLanguage,
+    ttsBackend,
+    backendGroups,
+    pickBackend,
+    flashAttn,
+    ttsFlash,
+    toggleFlashAttn,
     sttGroups,
     installedBytes,
     storeLine,
@@ -743,7 +873,7 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
   );
 }
 
-/** Text to speech — real Kokoro download bundle + voice list. */
+/** Text to speech — real Kokoro download bundle + the ten-voice catalogue. */
 export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) {
   const {
     ttsModels,
@@ -752,9 +882,9 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     kokoroReady,
     ttsBundleBytes,
     voice,
-    voiceOptions,
     voiceValue,
     voiceGroups,
+    voiceLine,
     cancelKokoroDownload,
     downloadKokoro,
     pickVoice,
@@ -765,7 +895,11 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
   return (
     <Row
       label="Text to speech"
-      help={help}
+      help={
+        <>
+          {help} {voiceLine}
+        </>
+      }
       side={
         <>
           {ttsModels.length > 0 ? (
@@ -790,7 +924,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
               </>
             )
           ) : null}
-          {voiceOptions.length > 0 ? (
+          {voiceGroups.length > 0 ? (
             <Picker
               ariaLabel="Text to speech voice"
               value={voiceValue}
@@ -816,6 +950,72 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
         </>
       }
     />
+  );
+}
+
+/**
+ * The device, the graph and the language the voice speaks (RFC-0014 §4.4, §4.5,
+ * §4.6). Each decision in the PRD has a control that undoes it, so the rollback
+ * a bug report needs is one click instead of an edit of `settings.json`.
+ *
+ * The flash row reports the graph's own answer (`tts_flash`): on a model with
+ * no fused attention node it says the switch is not used by this model instead
+ * of implying a speedup, which is R4's requirement and the reason the row
+ * exists at all.
+ */
+export function TtsEngineRows({ setup }: { setup: ModelSetup }) {
+  const {
+    ttsLanguage,
+    languageGroups,
+    pickLanguage,
+    ttsBackend,
+    backendGroups,
+    pickBackend,
+    flashAttn,
+    ttsFlash,
+    toggleFlashAttn,
+  } = setup;
+  const flashHelp = ttsFlash?.not_used
+    ? `Use flash-attention for speed-up. Not used by the current voice model (${ttsFlash.nodes} fused attention nodes).`
+    : "Use flash-attention for speed-up.";
+  return (
+    <>
+      <Row
+        label="Voice language"
+        help="More languages arrive with their voices. Each one needs a voice in the pack."
+        side={
+          <Picker
+            ariaLabel="Voice language"
+            value={ttsLanguage}
+            onChange={pickLanguage}
+            groups={languageGroups}
+          />
+        }
+      />
+      <Row
+        label="Voice device"
+        help="Where the voice model runs. Metal uses the GPU through Core ML; CPU runs ONNX Runtime's accelerated kernels."
+        side={
+          <Picker
+            ariaLabel="Voice device"
+            value={ttsBackend}
+            onChange={pickBackend}
+            groups={backendGroups}
+          />
+        }
+      />
+      <Row
+        label="Flash attention"
+        help={flashHelp}
+        side={
+          <Toggle
+            label="Flash attention"
+            on={flashAttn === "on"}
+            onChange={toggleFlashAttn}
+          />
+        }
+      />
+    </>
   );
 }
 
@@ -920,5 +1120,73 @@ export function LlmConfigPanel({ setup }: { setup: ModelSetup }) {
         Test sends one small request. Saved settings apply on the next start.
       </span>
     </div>
+  );
+}
+
+/**
+ * Web search (research-assistant R1). The Brave Search key is the one thing a
+ * research job needs that this app cannot supply itself: it is held in the
+ * Keychain beside the model key and injected into the brain as
+ * `BRAVE_API_KEY` when the sidecar spawns, so a launch from the menu bar — with
+ * no shell export anywhere — can still search.
+ */
+export function SearchRow({ setup }: { setup: ModelSetup }) {
+  const { searchKey, setSearchKey, searchKeySet, searchSaving, saveSearchKey, clearSearchKey } =
+    setup;
+  const [open, setOpen] = useState(false);
+
+  return (
+    <>
+      <Row
+        label="Web search"
+        help={
+          searchKeySet
+            ? "Brave Search key in the Keychain — a research job can search the web."
+            : "No search key yet — a research job can fetch a page it is given, but cannot look one up."
+        }
+        side={
+          <>
+            <Tag tone={searchKeySet ? "ok" : "warn"}>{searchKeySet ? "Ready" : "No key"}</Tag>
+            <button type="button" onClick={() => setOpen((value) => !value)} className={CHANGE_BUTTON}>
+              {open ? "Close" : "Configure…"}
+            </button>
+          </>
+        }
+      />
+      {open ? (
+        <div className="flex flex-col gap-3 rounded-lg border border-border bg-background p-4">
+          <Field
+            label={
+              searchKeySet
+                ? "Search key (stored in Keychain — type to replace)"
+                : "Search key (stored in Keychain)"
+            }
+            type="password"
+            value={searchKey}
+            onChange={setSearchKey}
+            placeholder={searchKeySet ? "••••••••" : "BSA…"}
+          />
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={saveSearchKey}
+              disabled={searchSaving}
+              className={PRIMARY_BUTTON_SM}
+            >
+              {searchSaving ? "Saving…" : "Save"}
+            </button>
+            {searchKeySet ? (
+              <button type="button" onClick={clearSearchKey} className={GHOST_BUTTON_SM}>
+                Clear key
+              </button>
+            ) : null}
+          </div>
+          <span className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
+            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY at startup, so
+            nothing has to be exported in a shell. Saved keys apply on the next start.
+          </span>
+        </div>
+      ) : null}
+    </>
   );
 }

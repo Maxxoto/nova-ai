@@ -6,15 +6,16 @@
 //! - Settings persisted as JSON in the app data dir.
 //! - Brain sidecar supervised per RFC-0002 §4.7 (W5 counterpart).
 
+pub mod annotations;
 pub mod ask;
 pub mod brain;
-pub mod brief;
 pub mod capture;
 pub mod capture_store;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod insert;
+pub mod live_context;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;
@@ -29,6 +30,7 @@ mod system_audio;
 pub mod models;
 pub mod overlay;
 pub mod reflect;
+pub mod search;
 pub mod panel;
 pub mod permissions;
 pub mod settings;
@@ -71,12 +73,16 @@ pub fn run() {
     let tray_intents = None;
     let brain = brain::BrainLink::new();
     let supervisor_brain = brain.clone();
+    // RFC-0016: the restart counter and the panel's revive signal, one per
+    // process — the command and the pump must see the same one.
+    let revive = std::sync::Arc::new(supervisor::Revive::new());
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|_app, _args, _cwd| {
             // M0: there is no window to focus; a second launch is a no-op.
         }))
         .manage(brain)
+        .manage(revive.clone())
         .manage(overlay::OverlayState::new());
     #[cfg(target_os = "macos")]
     let builder = builder.plugin(capture_shortcut_plugin(intent_tx));
@@ -108,7 +114,9 @@ pub fn run() {
             memory::memory_archived_list,
             memory::memory_restore,
             brain::session_ask,
+            brain::research_start,
             brain::session_abort,
+            supervisor::brain_restart,
             models::stt_catalog,
             models::stt_download,
             models::download_cancel,
@@ -117,6 +125,9 @@ pub fn run() {
             tts::tts_save_backend,
             tts::tts_save_flash_attn,
             tts::tts_save_voice,
+            tts::tts_save_language,
+            tts::tts_flash,
+            annotations::show_annotation_layer,
             tts::tts_save_rate,
             tts::tts_kokoro_voices,
             tts::tts_download_kokoro,
@@ -127,6 +138,9 @@ pub fn run() {
             models::tts_model_catalog,
             models::tts_model_select,
             llm::llm_save_config,
+            search::search_save_key,
+            search::search_clear_key,
+            search::search_key_set,
             llm::llm_clear_api_key,
             llm::llm_test,
             permissions::permissions_status,
@@ -134,11 +148,13 @@ pub fn run() {
             permissions::open_privacy_pane,
             capture_store::capture_store_stats,
             capture_store::capture_delete_all,
+            capture_store::capture_delete,
             capture_store::capture_set_pinned,
             timeline::show_timeline,
             timeline::timeline_list,
             timeline::capture_thumbnail,
             timeline::capture_original,
+            timeline::capture_reveal,
             displays::list_displays,
             overlay::overlay_cancel,
             overlay::start_region_capture,
@@ -157,6 +173,10 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+            // R1–R4 of `docs/prd/live-companion.md`: the pump that fills the
+            // live buffer and keeps the tray row truthful, for the life of the
+            // process. Off until the person turns the switch on in Settings.
+            live_context::spawn(app.handle().clone());
 
             // Apply the saved launch-at-login switch once, so a person who
             // turned it on in an earlier session still has an agent after an
@@ -346,8 +366,13 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!("ruoxi: hotkey {s} -> dismiss panel");
+                                    eprintln!(
+                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                    );
                                     panel::hide(app);
+                                    if let Err(e) = annotations::clear_layer(app) {
+                                        eprintln!("ruoxi: clear annotations: {e}");
+                                    }
                                 }
                             })
                         {
@@ -368,8 +393,9 @@ pub fn run() {
 
             let handle = app.handle().clone();
             let brain = supervisor_brain.clone();
+            let revive = revive.clone();
             tauri::async_runtime::spawn(async move {
-                supervisor::run(handle, brain).await;
+                supervisor::run(handle, brain, revive).await;
             });
 
             // Nightly reflection (RFC-0011 D7): distil yesterday's diary into
@@ -517,7 +543,11 @@ pub(crate) fn emit_capture(
 /// store `capture_worker` opens. `None` (no data dir, unopenable store)
 /// disables the capture and never the ask: the person's question is still
 /// sent, unscoped.
-#[cfg(target_os = "macos")]
+///
+/// No `#[cfg(target_os = "macos")]`, though it carried one until
+/// [`unboxed_ask_for`] moved beside it: `ask::finish_ask` is compiled on every
+/// platform and reaches it through that function, and `capture` already falls
+/// back to its own non-macOS stubs for the grabs.
 fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::CaptureStore> {
     use tauri::Manager;
     let data_dir = match handle.path().app_data_dir() {
@@ -534,6 +564,54 @@ fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::Capture
             None
         }
     }
+}
+
+/// The `session.ask` a voiced utterance sends, from settings read now — the one
+/// entry point both PTT routes use (the tray recording with the panel hidden,
+/// and the in-panel recording while the mini panel sits on screen).
+///
+/// R3: the settings are loaded here, immediately before planning, so a scope
+/// saved in Settings applies to this ask and not to a snapshot taken at
+/// startup. R2: the planned capture goes through the same `capture_window` /
+/// `capture_fullscreen` pair the capture hotkeys call, into the same store the
+/// capture worker uses, and its row is what `panel:capture` carries. R4: a
+/// store that cannot open removes the capture, never the answer — and a
+/// capture the ask already holds is never retaken, because it needs no store
+/// to be named. R5: a refused grab returns no capture and the ask is still
+/// sent, unscoped.
+///
+/// Having one function is the fix for the panel route skipping all of the
+/// above: it built its payload straight from `ask_params` and answered blind.
+///
+/// It is deliberately not macOS-gated: its panel-visible caller,
+/// `ask::finish_ask`, is compiled on every platform, so a `cfg` here would
+/// break the other three builds at link time rather than at the grab.
+fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedAsk {
+    use tauri::Emitter;
+    let current = settings::load(handle);
+    // The two capture hotkeys' own calls, chosen by the plan.
+    let source = |scope: capture_store::Scope| match scope {
+        capture_store::Scope::Fullscreen => {
+            capture::capture_fullscreen(current.fullscreen_display_id)
+        }
+        // The planner names these two; anything else is the window grab the
+        // capture worker would make.
+        _ => capture::capture_window(std::process::id()),
+    };
+    let asked = ask::voiced_ask(
+        &current,
+        transcript,
+        &source,
+        unboxed_ask_store(handle).as_ref(),
+    );
+    if let Some(record) = &asked.capture {
+        // `emit_capture` would re-open the mic (`begin_ask_auto`); this ask
+        // already has its recording, so only the row.
+        if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
+            eprintln!("ruoxi: panel:capture emit failed: {e}");
+        }
+    }
+    asked
 }
 
 #[cfg(target_os = "macos")]
@@ -565,37 +643,8 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             eprintln!("ruoxi: transcript: {transcript}");
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
-            // R3: the settings are read here, inside the non-empty arm and
-            // immediately before planning, so a scope saved in Settings applies
-            // to this ask and not to a snapshot taken at startup.
-            let current = settings::load(&handle);
-            // The two capture hotkeys' own calls, chosen by the plan.
-            let source = |scope: capture_store::Scope| match scope {
-                capture_store::Scope::Fullscreen => {
-                    capture::capture_fullscreen(current.fullscreen_display_id)
-                }
-                // The planner names these two; anything else is the
-                // window grab the capture worker would make.
-                _ => capture::capture_window(std::process::id()),
-            };
-            // R4: a store that cannot open removes the capture, never the
-            // answer — and never a capture the ask already holds, which needs
-            // no store to be named.
-            let asked = ask::unboxed_ask(
-                &current,
-                &transcript,
-                &source,
-                unboxed_ask_store(&handle).as_ref(),
-            );
-            if let Some(record) = &asked.capture {
-                // `emit_capture` would re-open the mic (`begin_ask_auto`);
-                // this ask already has its recording, so only the row.
-                if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
-                    eprintln!("ruoxi: panel:capture emit failed: {e}");
-                }
-            }
-            let params = asked.params;
-            let _ = brain.send("session.ask", params);
+            let asked = unboxed_ask_for(&handle, &transcript);
+            let _ = brain.send("session.ask", asked.params);
             panel::show(&handle);
         }
         Ok(_) => eprintln!("ruoxi: no speech detected"),
