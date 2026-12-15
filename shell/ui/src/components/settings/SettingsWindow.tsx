@@ -404,13 +404,15 @@ function normalizeSettings(raw: unknown): Settings {
         ? record.vault_path
         : null,
     /* Mirrors `settings.rs`'s `normalize`: a non-finite or non-positive cap is
-       rewritten to the default, so the row must show the value the store will
-       actually trim to, not the one the file happened to carry. */
+       rewritten to the default, and a cap above `MAX_QUOTA_GB` is clamped to
+       the ceiling `quota_bytes()` can actually cast to `u64`, so the row
+       always shows the value the store will trim to, not the one the file
+       happened to carry. */
     quota_gb:
       typeof record.quota_gb === "number" &&
       Number.isFinite(record.quota_gb) &&
       record.quota_gb > 0
-        ? record.quota_gb
+        ? Math.min(record.quota_gb, MAX_QUOTA_GB)
         : DEFAULT_SETTINGS.quota_gb,
     /* Nothing normalises the window (`settings.rs` guards only `quota_gb`), so
        this reads the stored number back unchanged — `0` and a value outside the
