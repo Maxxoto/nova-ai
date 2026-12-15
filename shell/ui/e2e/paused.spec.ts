@@ -147,3 +147,49 @@ test("a new ask clears the skipped-capture line left by an earlier paused ask", 
   await emit(page, "panel:transcribing", {});
   await expect(skipped).toHaveCount(0);
 });
+
+test("the onboarding Ready step shows a real start failure but stays quiet on a pause refusal", async ({
+  page,
+}) => {
+  await page.addInitScript((pausedWords: string) => {
+    const scope = window as unknown as Record<string, unknown>;
+    const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
+    const settings = { offline: true, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
+    let nextCallback = 1;
+    let starts = 0;
+    scope.__START_CALLS__ = () => starts;
+    scope.__TAURI_INTERNALS__ = {
+      transformCallback: (cb: (ev: { event: string; payload: unknown }) => void) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return settings;
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        if (cmd === "start_region_capture") {
+          starts += 1;
+          throw starts === 1 ? pausedWords : "display unavailable";
+        }
+        return null;
+      },
+    };
+  }, PAUSED_WORDS);
+  await page.goto("/?view=onboarding&step=ready");
+
+  const button = page.getByRole("button", { name: "Open capture" });
+  await button.click();
+  await page.waitForFunction(
+    () => ((window as unknown as Record<string, unknown>).__START_CALLS__ as () => number)() === 1,
+  );
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await button.click();
+  await page.waitForFunction(
+    () => ((window as unknown as Record<string, unknown>).__START_CALLS__ as () => number)() === 2,
+  );
+  await expect(page.getByRole("alert")).toHaveText("display unavailable");
+});

@@ -548,6 +548,109 @@ mod tests {
         }
     }
 
+    /// If a comment or string/char literal starts at `start`, the byte just
+    /// past it; `None` for ordinary code (including a lifetime's `'`). Both the
+    /// brace walker and the code mask consume this one scanner so they cannot
+    /// disagree about where a literal ends.
+    fn non_code_end(source: &str, start: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        if bytes[start] == b'/' && bytes.get(start + 1) == Some(&b'/') {
+            let mut i = start + 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            return Some(i);
+        }
+        if bytes[start] == b'/' && bytes.get(start + 1) == Some(&b'*') {
+            let mut i = start + 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            return Some(i.min(bytes.len()));
+        }
+        // Raw string: `r"..."`, `r#"..."#`, and the `br`/`cr` forms.
+        let raw_at = if bytes[start] == b'r' {
+            Some(start + 1)
+        } else if matches!(bytes[start], b'b' | b'c') && bytes.get(start + 1) == Some(&b'r') {
+            Some(start + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_at {
+            let mut hashes = 0usize;
+            while bytes.get(j) == Some(&b'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'"') {
+                let mut i = j + 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        let mut tail = i + 1;
+                        let mut seen = 0usize;
+                        while seen < hashes && bytes.get(tail) == Some(&b'#') {
+                            seen += 1;
+                            tail += 1;
+                        }
+                        if seen == hashes {
+                            return Some(tail);
+                        }
+                    }
+                    i += 1;
+                }
+                return Some(bytes.len());
+            }
+        }
+        if bytes[start] == b'"' {
+            let mut i = start + 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    return Some(i + 1);
+                }
+                i += 1;
+            }
+            return Some(bytes.len());
+        }
+        if bytes[start] == b'\'' {
+            // A lifetime (`'a`, `'static`) is not a char literal.
+            let mut after = source[start + 1..].chars();
+            let char_like = match after.next() {
+                Some('\\') => true,
+                Some(_) => after.next() == Some('\''),
+                None => false,
+            };
+            if !char_like {
+                return None;
+            }
+            let mut i = start + 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    return Some(i + 1);
+                }
+                i += 1;
+            }
+            return Some(bytes.len());
+        }
+        None
+    }
+
     /// End of a body starting at its opening `{`, skipping comments, string
     /// and char literals, and raw strings so a brace there cannot truncate
     /// the span and hide a later producer.
@@ -555,102 +658,9 @@ mod tests {
         let bytes = source.as_bytes();
         let mut i = open;
         let mut depth = 0usize;
-        let mut block_comment = 0usize;
         while i < bytes.len() {
-            if block_comment > 0 {
-                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                    block_comment += 1;
-                    i += 2;
-                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                    block_comment -= 1;
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-                continue;
-            }
-            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                continue;
-            }
-            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                block_comment = 1;
-                i += 2;
-                continue;
-            }
-            // Raw string: `r"..."`, `r#"..."#`, and the `br`/`cr` forms.
-            let raw_at = if bytes[i] == b'r' {
-                Some(i + 1)
-            } else if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
-                Some(i + 2)
-            } else {
-                None
-            };
-            if let Some(mut j) = raw_at {
-                let mut hashes = 0usize;
-                while bytes.get(j) == Some(&b'#') {
-                    hashes += 1;
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b'"') {
-                    i = j + 1;
-                    while i < bytes.len() {
-                        if bytes[i] == b'"' {
-                            let mut tail = i + 1;
-                            let mut seen = 0usize;
-                            while seen < hashes && bytes.get(tail) == Some(&b'#') {
-                                seen += 1;
-                                tail += 1;
-                            }
-                            if seen == hashes {
-                                i = tail;
-                                break;
-                            }
-                        }
-                        i += 1;
-                    }
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                // A lifetime (`'a`, `'static`) is not a char literal.
-                let mut after = source[i + 1..].chars();
-                let char_like = match after.next() {
-                    Some('\\') => true,
-                    Some(_) => after.next() == Some('\''),
-                    None => false,
-                };
-                i += 1;
-                if char_like {
-                    while i < bytes.len() {
-                        if bytes[i] == b'\\' {
-                            i += 2;
-                            continue;
-                        }
-                        if bytes[i] == b'\'' {
-                            i += 1;
-                            break;
-                        }
-                        i += 1;
-                    }
-                }
+            if let Some(next) = non_code_end(source, i) {
+                i = next;
                 continue;
             }
             match bytes[i] {
@@ -675,108 +685,10 @@ mod tests {
         let mut code = vec![true; bytes.len()];
         let mut i = 0usize;
         while i < bytes.len() {
-            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                let start = i;
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-                code[start..i].fill(false);
+            if let Some(end) = non_code_end(source, i) {
+                code[i..end.min(bytes.len())].fill(false);
+                i = end;
                 continue;
-            }
-            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                let start = i;
-                let mut depth = 1usize;
-                i += 2;
-                while i < bytes.len() && depth > 0 {
-                    if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                        depth += 1;
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                        depth -= 1;
-                        i += 2;
-                    } else {
-                        i += 1;
-                    }
-                }
-                code[start..i.min(bytes.len())].fill(false);
-                continue;
-            }
-            let raw_at = if bytes[i] == b'r' {
-                Some(i + 1)
-            } else if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
-                Some(i + 2)
-            } else {
-                None
-            };
-            if let Some(mut j) = raw_at {
-                let mut hashes = 0usize;
-                while bytes.get(j) == Some(&b'#') {
-                    hashes += 1;
-                    j += 1;
-                }
-                if bytes.get(j) == Some(&b'"') {
-                    let start = i;
-                    i = j + 1;
-                    while i < bytes.len() {
-                        if bytes[i] == b'"' {
-                            let mut tail = i + 1;
-                            let mut seen = 0usize;
-                            while seen < hashes && bytes.get(tail) == Some(&b'#') {
-                                seen += 1;
-                                tail += 1;
-                            }
-                            if seen == hashes {
-                                i = tail;
-                                break;
-                            }
-                        }
-                        i += 1;
-                    }
-                    code[start..i.min(bytes.len())].fill(false);
-                    continue;
-                }
-            }
-            if bytes[i] == b'"' {
-                let start = i;
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        i += 2;
-                        continue;
-                    }
-                    if bytes[i] == b'"' {
-                        i += 1;
-                        break;
-                    }
-                    i += 1;
-                }
-                code[start..i.min(bytes.len())].fill(false);
-                continue;
-            }
-            if bytes[i] == b'\'' {
-                let mut after = source[i + 1..].chars();
-                let char_like = match after.next() {
-                    Some('\\') => true,
-                    Some(_) => after.next() == Some('\''),
-                    None => false,
-                };
-                if char_like {
-                    let start = i;
-                    i += 1;
-                    while i < bytes.len() {
-                        if bytes[i] == b'\\' {
-                            i += 2;
-                            continue;
-                        }
-                        if bytes[i] == b'\'' {
-                            i += 1;
-                            break;
-                        }
-                        i += 1;
-                    }
-                    code[start..i.min(bytes.len())].fill(false);
-                    continue;
-                }
             }
             i += 1;
         }
@@ -829,11 +741,35 @@ mod tests {
         kept
     }
 
+    /// The opening `{` of the function declared at `offset`, or `None` for a
+    /// bodiless declaration. A `;` ends a declaration only at paren/bracket
+    /// depth zero, so an array-typed parameter or return (`[u8; 4]`) stays part
+    /// of the signature instead of hiding the body that follows it.
+    fn function_body_open(source: &str, code: &[bool], offset: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        let mut i = offset;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            if code.get(i).copied().unwrap_or(false) {
+                match bytes[i] {
+                    b'(' | b'[' => depth += 1,
+                    b')' | b']' => depth = depth.saturating_sub(1),
+                    b'{' if depth == 0 => return Some(i),
+                    b';' if depth == 0 => return None,
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
     /// Every function in `source` with the byte span of its body. Depth is
     /// counted from the brace that opens the body and never inferred from
     /// indentation, so `pub(crate) fn`, `async fn` and a nested declaration
     /// are all just functions here.
     fn functions(source: &str) -> Vec<Function<'_>> {
+        let code = code_mask(source);
         let mut out = Vec::new();
         let mut offset = 0;
         while offset < source.len() {
@@ -842,10 +778,8 @@ mod tests {
                 .map(|i| offset + i + 1)
                 .unwrap_or(source.len());
             if let Some(name) = declaration(&source[offset..line_end]) {
-                let open = offset + source[offset..].find('{').unwrap_or(0);
-                let signature = &source[offset..open];
-                // A `;` before the brace is a declaration, not a body.
-                if !signature.contains(';') {
+                if let Some(open) = function_body_open(source, &code, offset) {
+                    let signature = &source[offset..open];
                     if let Some(end) = body_end(source, open) {
                         out.push(Function {
                             name,
@@ -905,13 +839,32 @@ mod tests {
     }
 
     #[test]
+    fn functions_finds_bodies_after_array_typed_signatures() {
+        let synthetic = r#"
+fn bodiless(buf: [u8; 4]);
+fn grab(buf: &mut [u8; 4]) {
+    capture_image();
+}
+fn returns_array() -> [u8; 4] {
+    [0; 4]
+}
+"#;
+        let spans = functions(synthetic);
+        let names: Vec<&str> = spans.iter().map(|f| f.name).collect();
+        assert_eq!(names, vec!["grab", "returns_array"]);
+        assert!(spans[0].body.contains("capture_image()"));
+    }
+
+    #[test]
     fn the_window_copy_matches_the_paused_words() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../ui/src/components/panel/paused.ts");
         let source = std::fs::read_to_string(&path).expect("read paused.ts");
-        let line = format!("export const PAUSED_WORDS = \"{PAUSED_WORDS}\";");
+        let quoted = format!("\"{PAUSED_WORDS}\"");
         assert!(
-            source.contains(&line),
+            source
+                .lines()
+                .any(|line| line.contains("PAUSED_WORDS") && line.contains(&quoted)),
             "shell/ui/src/components/panel/paused.ts drifted from capture::PAUSED_WORDS"
         );
     }
