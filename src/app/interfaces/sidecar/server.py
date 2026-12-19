@@ -615,6 +615,18 @@ class SidecarServer:
         ordered = sorted(frames, key=lambda frame: frame.at_ms)
         return ordered[-_MAX_LIVE_FRAMES:]
 
+    @classmethod
+    def _ask_live_frames(cls, params: AskParams) -> list[LiveFrame]:
+        """The live frames an ask may use: none when it names a capture (R2).
+
+        The shell's ``attach_frames`` already refuses to mix the two; this is
+        the sidecar's own guard so a direct ask cannot be grounded in a capture
+        and the live buffer while claiming only the live window.
+        """
+        if params.capture_ids:
+            return []
+        return cls._live_frames(params.live_context)
+
     @staticmethod
     def _live_frame_label(frames: list[LiveFrame]) -> str:
         """The newest window in the buffer, as a person names it."""
@@ -828,7 +840,7 @@ class SidecarServer:
                     ),
                 }
             )
-        live = self._live_frames(params.live_context)
+        live = self._ask_live_frames(params)
         found_image = False
         records: list[dict[str, object]] = []
         for capture_id in params.capture_ids:
@@ -990,7 +1002,7 @@ class SidecarServer:
         )
         self._timing["steps"] = float(len(tools_used))
         if text:
-            live = self._live_frames(params.live_context)
+            live = self._ask_live_frames(params)
             if live:
                 # The answer opens with its source, from the frames it was given:
                 # the panel and the transcript both keep it, so a follow-up and a
@@ -1160,7 +1172,7 @@ class SidecarServer:
                         "answer": answer,
                         "steps": [],
                         "live_source": self._live_source_payload(
-                            self._live_frames(params.live_context)
+                            self._ask_live_frames(params)
                         ),
                         # R1: the answer's second channel, beside its text.
                         # R2: refused ops were dropped and counted, not drawn.

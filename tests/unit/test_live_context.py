@@ -206,7 +206,9 @@ def test_nothing_is_remembered_unless_asked(tmp_path: Path, monkeypatch) -> None
     )
 
     # ... and nothing was captured: the frames are bytes in the buffer, never a
-    # file. Not one frame reached the disk this ask was answered on.
+    # persistent file. This checks the ask's workspace; an over-budget frame is
+    # transiently written to a 0700 scratch directory only so ``sips`` can
+    # resample it, and that directory is removed before the ask returns.
     for path in tmp_path.rglob("*"):
         if not path.is_file():
             continue
@@ -229,3 +231,43 @@ def test_nothing_is_remembered_unless_asked(tmp_path: Path, monkeypatch) -> None
     # save is not given refs it never used.
     plain = server._live_source_payload([])
     assert plain == {}, f"an ask with no buffer claimed a live source: {plain!r}"
+
+
+def test_a_capture_ask_does_not_claim_the_live_window(tmp_path: Path, monkeypatch) -> None:
+    """R2: a capture the person chose wins over the live buffer.
+
+    The shell never attaches both, but the sidecar enforces the same rule so a
+    direct ask cannot be grounded in both and then open naming only the live
+    window: with capture ids present the live frames are ignored and no live
+    source is handed back.
+    """
+    server = _server(tmp_path, monkeypatch)
+    client = FakeClient("The capture shows the error.")
+    server._llm_client = lambda: client  # type: ignore[method-assign]
+
+    frames = [_frame("Terminal", "make test", at_ms=1_000)]
+    asyncio.run(
+        server._run_ask(
+            8,
+            "ans_capture_and_live",
+            AskParams(
+                transcript="what does this show?",
+                capture_ids=["cap_chosen"],
+                live_context=frames,
+            ),
+        )
+    )
+
+    sent = server._writer.getvalue()  # type: ignore[attr-defined]
+    replies = [json.loads(line) for line in sent.splitlines() if line.strip()]
+    result = next(reply["result"] for reply in replies if reply.get("id") == 8)
+    assert not result["answer"].startswith("Live context:"), (
+        f"a capture ask opened naming the live window: {result['answer']!r}"
+    )
+    assert result["live_source"] == {}, (
+        f"a capture ask claimed a live source: {result['live_source']!r}"
+    )
+    system = str(client.seen[-1][0]["content"])
+    assert "Live context" not in system, (
+        f"live frames leaked into a capture ask: {system!r}"
+    )
