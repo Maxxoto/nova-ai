@@ -870,13 +870,10 @@ impl RequestRouter for ChainedRouter {
     }
 }
 
-/// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
-/// entry referencing its captures. Never agent-writable.
-///
-/// R5 of `docs/prd/live-companion.md` closes the door on one kind of turn: an
-/// answer grounded in the live buffer is the user's own screen, and it is not a
-/// record until they ask for it. Its provenance rides with the answer instead,
-/// so a save records which frames it used.
+/// R5 of `docs/prd/live-companion.md`: an answer grounded in the live buffer is
+/// the user's own screen, and it is not a record until they ask for it. Its
+/// provenance rides with the answer instead, so a save records which frames it
+/// used.
 fn remembers_turn(params: &Value) -> bool {
     match params.get("live_context").and_then(Value::as_array) {
         Some(frames) => frames.is_empty(),
@@ -884,6 +881,8 @@ fn remembers_turn(params: &Value) -> bool {
     }
 }
 
+/// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
+/// entry referencing its captures. Never agent-writable.
 fn log_episodic(app: &tauri::AppHandle, params: &Value, answer: &str) {
     if !remembers_turn(params) {
         return;

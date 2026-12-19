@@ -569,3 +569,100 @@ test("the saved Answer length control is drawn in Settings and persists through 
     "true",
   );
 });
+
+/**
+ * `live-companion` measure audit: the shell reads `live_context.enabled`,
+ * `window_secs` and `off_list` from settings and `lib.rs` says the switch is
+ * turned on "in Settings", but the Settings window had no live-context
+ * controls at all — enabling the feature or naming an app to never watch
+ * meant hand-editing `settings.json`. The section now flips the switch, picks
+ * the window and saves the off-list through `set_settings`, and restores the
+ * saved state on reopen.
+ */
+test("Live context settings turn it on, pick the window and save the off-list", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("live-context-settings");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          pause_captures: false,
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+          live_context: { enabled: false, window_secs: 60, off_list: [] },
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__liveCalls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return JSON.parse(JSON.stringify(state));
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          for (const [key, value] of Object.entries(next)) state[key] = value;
+          window.localStorage.setItem("live-context-settings", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Live context" });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  const lastWrite = async () =>
+    page.evaluate(() => {
+      const calls = (window as unknown as Record<string, unknown>).__liveCalls as {
+        cmd: string;
+        args?: { settings?: Record<string, unknown> };
+      }[];
+      const writes = calls.filter((call) => call.cmd === "set_settings");
+      return writes[writes.length - 1]?.args?.settings;
+    });
+
+  expect((await lastWrite())?.live_context).toEqual({
+    enabled: true,
+    window_secs: 60,
+    off_list: [],
+  });
+
+  const windowPicker = page.getByLabel("Live context window");
+  await expect(windowPicker).toHaveValue("60");
+  await windowPicker.selectOption("120");
+  await expect(windowPicker).toHaveValue("120");
+  expect((await lastWrite())?.live_context).toEqual({
+    enabled: true,
+    window_secs: 120,
+    off_list: [],
+  });
+
+  const offList = page.getByLabel("Apps to never watch");
+  await expect(offList).toHaveValue("");
+  await offList.fill("1Password, Slack, 1password,  ");
+  await page.getByRole("button", { name: "Save apps" }).click();
+  expect((await lastWrite())?.live_context).toEqual({
+    enabled: true,
+    window_secs: 120,
+    off_list: ["1Password", "Slack"],
+  });
+  await expect(offList).toHaveValue("1Password, Slack");
+
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Live context" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByLabel("Live context window")).toHaveValue("120");
+  await expect(page.getByLabel("Apps to never watch")).toHaveValue("1Password, Slack");
+});
