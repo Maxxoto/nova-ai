@@ -256,6 +256,12 @@ function vaultErrorMessage(error: unknown): string {
   return "that path can't be read.";
 }
 
+function settingsErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim().length > 0) return error.trim();
+  if (error instanceof Error && error.message.trim().length > 0) return error.message.trim();
+  return "the shell refused the change.";
+}
+
 /**
  * R5 — the vault row. The shell validates the folder (absolute, exists, is a
  * directory) and stores the absolute path it resolved, so a wrong path comes
@@ -996,6 +1002,7 @@ export default function SettingsWindow({
   const [capDraft, setCapDraft] = useState<string | null>(null);
   const [capNote, setCapNote] = useState<string | null>(null);
   const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
+  const [startupNote, setStartupNote] = useState<string | null>(null);
   /* Bumped after a successful clear so the mounted Memory section re-reads the
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
@@ -1135,6 +1142,26 @@ export default function SettingsWindow({
     if (patch.theme) applyThemeClass(patch.theme);
     apply(next);
     invokeTauriAsync("set_settings", { settings: next })?.catch(() => undefined);
+  };
+
+  /* Launch at login also installs/removes the login agent inside the shell's
+     `set_settings`. If that write is rejected, settings.json still has the old
+     value, so roll the switch back and show the shell's reason rather than
+     leaving it claiming a state that was never applied. */
+  const commitLaunchAtLogin = async (next: boolean) => {
+    const previous = settingsRef.current.launch_at_login;
+    if (next === previous) return;
+    const nextSettings = { ...settingsRef.current, launch_at_login: next };
+    apply(nextSettings);
+    setStartupNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+    } catch (error) {
+      apply({ ...settingsRef.current, launch_at_login: previous });
+      setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
+    }
   };
 
   /* Push-to-talk rebinding is not optimistic: validate first, then persist the
@@ -1381,6 +1408,27 @@ export default function SettingsWindow({
             help="Off. Crash reports stay on this Mac."
             side={<Tag>Off</Tag>}
           />
+        </div>
+      </Section>
+
+      <Section id="startup" title="Startup">
+        <div className="flex flex-col">
+          <Row
+            label="Launch at login"
+            help="Ruoxi waits in the menu bar when you sign in. Development builds are never registered."
+            side={
+              <Toggle
+                label="Launch at login"
+                on={settings.launch_at_login}
+                onChange={(next) => void commitLaunchAtLogin(next)}
+              />
+            }
+          />
+          {startupNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {startupNote}
+            </p>
+          ) : null}
         </div>
       </Section>
 
