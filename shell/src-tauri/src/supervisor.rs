@@ -1097,6 +1097,7 @@ fn set_tooltip(app: &tauri::AppHandle, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::mpsc::error::TryRecvError;
 
     struct Heard(std::cell::RefCell<Vec<LinkAnnouncement>>);
 
@@ -1384,10 +1385,7 @@ mod tests {
         link.set_online(true);
         let mut requests = link.take_receiver().expect("first take");
         assert!(!abort_turn_if_active(&link));
-        assert!(matches!(
-            requests.try_recv(),
-            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-        ));
+        assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));
         {
             let _active = ActiveAskGuard::begin();
             assert!(abort_turn_if_active(&link));
@@ -1397,10 +1395,7 @@ mod tests {
         assert_eq!(request.params, serde_json::json!({}));
         assert!(!abort_turn_if_active(&link));
         assert!(
-            matches!(
-                requests.try_recv(),
-                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
-            ),
+            matches!(requests.try_recv(), Err(TryRecvError::Empty)),
             "abort queued only while a turn is live"
         );
     }
