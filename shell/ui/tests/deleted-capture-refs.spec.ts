@@ -16,6 +16,7 @@ type Call = { cmd: string; args?: Record<string, unknown> };
 type Wire = {
   cleared: boolean;
   failClear: boolean;
+  legacyReport?: boolean;
 };
 
 /** Serve the Settings window's commands, with one capture cited by one note. */
@@ -53,6 +54,7 @@ async function openSettings(page: Page, wire: Wire = { cleared: false, failClear
           if (cmd === "capture_delete_all") {
             if (state.failClear) throw new Error("store unavailable");
             state.cleared = true;
+            if (initial.legacyReport) return null;
             return {
               captures: { capture_ids: ["cap_del_01"], removed: 1 },
               marked_memory: 1,
@@ -98,9 +100,22 @@ test("a failed clear says so instead of looking like it worked", async ({ page }
   await confirmDeleteAll(page);
 
   await expect(page.locator("#privacy").getByRole("alert")).toContainText(
-    "Could not clear the local store",
+    "Could not clear the local store. The clear may be incomplete.",
   );
   await expect(page.locator("#memory")).toContainText("cap_del_01");
+});
+
+test("an older shell that returns no sweep report falls back to the generic wording", async ({
+  page,
+}) => {
+  await openSettings(page, { cleared: false, failClear: false, legacyReport: true });
+  await confirmDeleteAll(page);
+
+  await expect(page.locator("#privacy").getByRole("status")).toContainText(
+    "Local store cleared. Nothing left the machine at any point.",
+  );
+  await expect(page.locator("#memory")).toContainText("[deleted-capture]");
+  await expect(page.locator("#memory")).not.toContainText("cap_del_01");
 });
 
 test("clearing from the Timeline also reports the swept refs", async ({ page }) => {

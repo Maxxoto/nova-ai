@@ -2725,4 +2725,23 @@ mod tests {
         assert!(other.exists(), "an unrelated thumbnail is left alone");
     }
 
+    #[test]
+    fn cleared_store_wire_shape_keeps_the_fields_the_ui_reads() {
+        let cleared = ClearedStore {
+            captures: DeletedCaptures {
+                capture_ids: vec!["cap_del_01".to_string()],
+                removed: 1,
+            },
+            marked_memory: 2,
+        };
+        let wire = serde_json::to_value(&cleared).expect("serialize");
+        assert_eq!(wire["captures"]["capture_ids"][0], "cap_del_01");
+        assert_eq!(wire["captures"]["removed"], 1);
+        assert_eq!(wire["marked_memory"], 2);
+        assert!(
+            wire.get("markedMemory").is_none(),
+            "the UI parser reads snake_case marked_memory"
+        );
+    }
+
 }

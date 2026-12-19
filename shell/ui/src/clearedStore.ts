@@ -1,8 +1,18 @@
 /** What `capture_delete_all` reports after sweeping the store. */
 export type ClearedStore = {
-  captures: number;
+  removedCaptures: number;
   markedMemory: number;
 };
+
+/** Shown when the shell refuses the clear. `clear_local_store` deletes the
+ *  captures before sweeping memory refs, so a failure can leave the store
+ *  partially cleared — never claim "Nothing was removed". */
+export const CLEAR_FAILED_NOTICE =
+  "Could not clear the local store. The clear may be incomplete.";
+
+/** Fallback for an older shell that returns no sweep report. */
+export const CLEAR_FALLBACK_NOTICE =
+  "Local store cleared. Nothing left the machine at any point.";
 
 /** Read the shell's `ClearedStore` payload; older stubs that return nothing
  *  leave the caller on its generic wording rather than inventing counts. */
@@ -21,13 +31,14 @@ export function parseClearedStore(raw: unknown): ClearedStore | null {
         ? capturesRecord.capture_ids.length
         : null;
   if (captures === null) return null;
-  return { captures, markedMemory: record.marked_memory };
+  return { removedCaptures: captures, markedMemory: record.marked_memory };
 }
 
 /** The one sentence both delete surfaces print, matching the tray's wording
  *  (`forgotten_label`): how many captures went and how many notes were marked. */
 export function clearedStoreNotice(cleared: ClearedStore): string {
-  const captures = cleared.captures === 1 ? "1 capture" : `${cleared.captures} captures`;
+  const captures =
+    cleared.removedCaptures === 1 ? "1 capture" : `${cleared.removedCaptures} captures`;
   const notes =
     cleared.markedMemory === 0
       ? "no notes marked"

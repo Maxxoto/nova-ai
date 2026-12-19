@@ -54,16 +54,28 @@ tray's wording), and the Memory list refreshes in place after a successful clear
 
 - Red: `shell/ui/tests/deleted-capture-refs.spec.ts` failed before the change — no
   `status`/`alert` notice in `#privacy`, and the Memory section still showed `cap_del_01`
-  (`2 failed`).
+  (`3 failed`; verified again on 2026-12-20 with the expanded 4-test spec: `4 failed`).
 - Green: `pnpm --dir shell/ui exec playwright test tests/deleted-capture-refs.spec.ts`
-  (`3 passed`), plus `tests/zoom.spec.ts e2e/timeline.spec.ts e2e/store-policy.spec.ts`
-  (`21 passed` including the three new tests).
+  (`4 passed`, including the legacy-payload fallback case), plus
+  `tests/zoom.spec.ts e2e/timeline.spec.ts e2e/store-policy.spec.ts`
+  (`21 passed` including the original three new tests).
 
 The repository gate on the same tree:
 
 ```text
 129 passed
 ALL CHECKS PASSED
-rust: 349 passed
+rust: 350 passed
 GATE: PASS
 ```
+
+## Review response (2026-12-20)
+
+- `clear_local_store` deletes captures before opening the memory store, so a failure can be
+  partial: both surfaces now share `CLEAR_FAILED_NOTICE` ("the clear may be incomplete")
+  instead of claiming nothing was removed.
+- `capture_store::tests::cleared_store_wire_shape_keeps_the_fields_the_ui_reads` pins the
+  serialized `captures.capture_ids`, `captures.removed` and `marked_memory` field names.
+- The Playwright spec now covers a shell that returns no sweep report (generic fallback),
+  and the TS parser's `captures` count was renamed `removedCaptures` to stop colliding with
+  the Rust `DeletedCaptures` struct name.

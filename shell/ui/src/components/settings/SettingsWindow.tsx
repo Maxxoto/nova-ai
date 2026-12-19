@@ -25,7 +25,12 @@ import {
   Toggle,
 } from "./primitives";
 import MemorySection from "./MemorySection";
-import { clearedStoreNotice, parseClearedStore } from "../../clearedStore";
+import {
+  CLEAR_FAILED_NOTICE,
+  CLEAR_FALLBACK_NOTICE,
+  clearedStoreNotice,
+  parseClearedStore,
+} from "../../clearedStore";
 
 /** Mirrors the cross-window event name in `App.tsx`. */
 const THEME_EVENT = "ruoxi:theme";
@@ -1181,15 +1186,13 @@ export default function SettingsWindow({
         const cleared = parseClearedStore(raw);
         setStoreNote({
           tone: "ok",
-          message: cleared
-            ? clearedStoreNotice(cleared)
-            : "Local store cleared. Nothing left the machine at any point.",
+          message: cleared ? clearedStoreNotice(cleared) : CLEAR_FALLBACK_NOTICE,
         });
         setMemoryKey((key) => key + 1);
         refreshStats();
       },
       () => {
-        setStoreNote({ tone: "error", message: "Could not clear the local store. Nothing was removed." });
+        setStoreNote({ tone: "error", message: CLEAR_FAILED_NOTICE });
         refreshStats();
       },
     );
