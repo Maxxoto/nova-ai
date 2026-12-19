@@ -184,7 +184,9 @@ static RESEARCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// `true` while one ordinary ask's stream is being pumped. The panel's footer
 /// promises "Esc aborts" for these turns too, so Esc reads this as well as the
-/// research flag instead of treating an in-flight ask as idle.
+/// research flag instead of treating an in-flight ask as idle. The supervisor
+/// pump awaits each request before popping the next, so asks are strictly
+/// serialised on one task and a single flag cannot be cleared by a sibling.
 static ASK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Whether a research job is running in the shell right now.
@@ -192,14 +194,14 @@ pub fn research_is_active() -> bool {
     RESEARCH_ACTIVE.load(Ordering::SeqCst)
 }
 
-/// Whether an ordinary ask turn is running in the shell right now.
-pub fn ask_is_active() -> bool {
+/// Whether an ordinary ask stream is running in the shell right now.
+pub fn ask_stream_is_active() -> bool {
     ASK_ACTIVE.load(Ordering::SeqCst)
 }
 
 /// Whether either kind of turn is running: what Esc aborts.
 pub fn turn_is_active() -> bool {
-    research_is_active() || ask_is_active()
+    research_is_active() || ask_stream_is_active()
 }
 
 /// Marks the ask stream active for as long as it pumps, clearing on every
@@ -226,12 +228,17 @@ impl Drop for ActiveAskGuard {
 /// `ABORTED` without adding the cancelled turn to history.
 pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
-    if !turn_is_active() {
+    abort_turn_if_active(turn_is_active(), &app.state::<BrainLink>())
+}
+
+/// Queues the turn-generic `session.abort` when a turn is active. Split from
+/// `abort_active_turn` so a test can pin that Esc's abort reaches the link
+/// with only an ask active, without an AppHandle.
+fn abort_turn_if_active(turn_active: bool, link: &BrainLink) -> bool {
+    if !turn_active {
         return false;
     }
-    app.state::<BrainLink>()
-        .send("session.abort", serde_json::json!({}))
-        .is_ok()
+    link.send("session.abort", serde_json::json!({})).is_ok()
 }
 
 pub async fn run(app: tauri::AppHandle, link: BrainLink, revive: Arc<Revive>) {
@@ -1326,17 +1333,39 @@ mod tests {
         assert!(live_refs.is_empty());
     }
 
+    /// Serialises the tests that flip the process-wide `ASK_ACTIVE` flag so a
+    /// sibling test cannot clear it mid-assertion under the parallel runner.
+    static ASK_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {
-        assert!(!ask_is_active());
+        let _serial = ASK_FLAG_TEST_LOCK.lock().unwrap();
+        assert!(!ask_stream_is_active());
         assert!(!turn_is_active());
         {
             let _active = ActiveAskGuard::begin();
-            assert!(ask_is_active());
+            assert!(ask_stream_is_active());
             assert!(turn_is_active(), "Esc must abort an in-flight ask, not only research");
         }
-        assert!(!ask_is_active());
+        assert!(!ask_stream_is_active());
         assert!(!turn_is_active());
+    }
+
+    #[test]
+    fn only_an_active_ask_turn_sends_the_turn_generic_abort() {
+        let _serial = ASK_FLAG_TEST_LOCK.lock().unwrap();
+        let link = BrainLink::new();
+        link.set_online(true);
+        let mut requests = link.take_receiver().expect("first take");
+        assert!(!abort_turn_if_active(turn_is_active(), &link));
+        assert!(requests.try_recv().is_err());
+        {
+            let _active = ActiveAskGuard::begin();
+            assert!(abort_turn_if_active(turn_is_active(), &link));
+        }
+        let request = requests.try_recv().expect("abort queued");
+        assert_eq!(request.method, "session.abort");
+        assert_eq!(request.params, serde_json::json!({}));
     }
 
     #[test]
