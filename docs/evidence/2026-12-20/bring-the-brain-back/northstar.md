@@ -10,9 +10,11 @@
   resting banner with Retry requesting a restart and no queued ask, a Retry while a
   restart is scheduled sends nothing, an error that merely contains the refusal keeps the
   model's banner, and the shipped screenshot of the resting states exists. The three
-  supervisor legs run their Rust tests; the five UI legs pin the assertions inside each
-  named test block of the shipping e2e specs — they check that the specs still carry the
-  assertions, not that a browser ran them — and the screenshot leg checks the committed
+  supervisor legs run their Rust tests; the five UI legs require `shell/ui` to type-check,
+  pin the assertions inside each named test block of the shipping e2e specs, and check the
+  implementation wiring in `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` and
+  `PanelBanner.tsx` — they check that the specs still carry the assertions and the UI still
+  wires them, not that a browser ran them — and the screenshot leg checks the committed
   image exists.
 - **Target:** 9
 
@@ -31,7 +33,7 @@ bash scripts/northstar/bring-the-brain-back.sh
 ```
 
 Exit status `0`, re-run on the `feat/bring-the-brain-back` tree synced with
-`origin/stage` at `2026-12-20`.
+`origin/stage` at `2026-12-20`, and re-measured after the #205 review changes.
 
 ## Verdict
 
@@ -58,13 +60,16 @@ Audited the feature's controls on the stage-synced tree, as `LOOP.md`
   and Retry requests `brain_restart` instead of queueing `session_ask`; prose
   errors that merely contain the refusal keep the model's error banner.
 
-No dead control or user-visible friction found; no code change was needed for
-this measurement.
+No dead control or user-visible friction found. The wiring claims above are
+checked by the northstar script's UI legs against the four UI source files, so
+a regression in `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` or
+`PanelBanner.tsx` lowers the metric instead of leaving it green on spec text
+alone.
 
 ## Gate
 
 ```text
-132 passed, 10 warnings in 23.36s
+132 passed, 10 warnings in 22.22s
 
 Warnings:
   S1: pyyaml missing — regex fallback
