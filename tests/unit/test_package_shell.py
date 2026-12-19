@@ -72,3 +72,15 @@ def test_the_brain_mapping_only_reaches_the_packaging_config() -> None:
 
     assert "resources" not in dev["bundle"]
     assert bundle["bundle"]["resources"] == {"resources/brain": "brain"}
+
+
+def test_the_bundle_config_keeps_the_staged_brain_instead_of_rebuilding_it() -> None:
+    """The packaging command runs its own check for the staged brain, so a
+    Tauri build hook that deletes and re-freezes it turns a ready package into
+    a network-bound rebuild and can leave the resource missing if it fails."""
+    bundle = json.loads((TAURI_DIR / "tauri.bundle.conf.json").read_text())
+    before = bundle["build"]["beforeBuildCommand"]
+
+    assert "build-brain.sh" not in before["script"]
+    assert before["script"].strip() == "pnpm build"
+    assert before["cwd"] == "../ui"

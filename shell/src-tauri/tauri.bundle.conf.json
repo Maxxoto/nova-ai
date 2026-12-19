@@ -1,5 +1,11 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
+  "build": {
+    "beforeBuildCommand": {
+      "script": "pnpm build",
+      "cwd": "../ui"
+    }
+  },
   "bundle": {
     "resources": {
       "resources/brain": "brain"
