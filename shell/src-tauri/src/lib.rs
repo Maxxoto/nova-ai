@@ -91,6 +91,7 @@ pub fn run() {
             settings::get_settings,
             settings::set_settings,
             settings::set_vault_path,
+            settings::stt_save_language,
             settings::show_settings,
             settings::show_onboarding,
             settings::hide_onboarding,

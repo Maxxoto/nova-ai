@@ -471,6 +471,19 @@ export function useModelSetup() {
     }
   };
 
+  // The language the next transcript is taken in (PRD `transcribe-my-language`
+  // R1): the shell stores the closed set, so the picker sends the chosen name
+  // and re-reads the stored value rather than trusting a string this component
+  // guessed.
+  const pickSttLanguage = (picked: string) => {
+    const next = picked === "en" || picked === "id" ? picked : "auto";
+    setSttLanguage(next);
+    invokeTauriAsync("stt_save_language", { language: next })?.then(
+      () => refreshLlm(),
+      () => refreshLlm(),
+    );
+  };
+
   const startSttDownload = () => {
     const id = sttChosen?.id;
     if (!id) return;
@@ -670,6 +683,16 @@ export function useModelSetup() {
   const languageGroups: PickerGroup[] = [
     { label: "Languages", options: [{ value: "en", label: "English" }] },
   ];
+  const sttLanguageGroups: PickerGroup[] = [
+    {
+      label: "Languages",
+      options: [
+        { value: "auto", label: "Detect automatically" },
+        { value: "en", label: "English" },
+        { value: "id", label: "Indonesian" },
+      ],
+    },
+  ];
   const backendGroups: PickerGroup[] = [
     {
       label: "Devices",
@@ -750,6 +773,8 @@ export function useModelSetup() {
     sttChosen,
     sttChosenMissing,
     sttLanguage,
+    sttLanguageGroups,
+    pickSttLanguage,
     sttPct,
     kokoroReady,
     ttsDownloading,
@@ -803,6 +828,8 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
     sttChosenId,
     sttGroups,
     sttLanguage,
+    sttLanguageGroups,
+    pickSttLanguage,
     cancelSttDownload,
     startSttDownload,
     pickSttModel,
@@ -828,7 +855,13 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
       }
       side={
         <>
-          <Tag>{`Language: ${languageLabel(sttLanguage)}`}</Tag>
+          <Picker
+            ariaLabel="Speech to text language"
+            value={sttLanguage}
+            onChange={pickSttLanguage}
+            disabled={sttDlId !== null}
+            groups={sttLanguageGroups}
+          />
           {englishOnly(sttChosen) ? <Tag tone="warn">English only</Tag> : null}
           {sttModels.length > 0 ? (
             sttDlId !== null ? (
