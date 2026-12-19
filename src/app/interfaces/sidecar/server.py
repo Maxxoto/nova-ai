@@ -1137,6 +1137,9 @@ class SidecarServer:
     ) -> None:
         try:
             if self._abort.is_set():
+                # Esc beat the task: the turn was requested and stopped, so the
+                # session still records the marker instead of losing the turn.
+                self._record_abort(params)
                 await self._send_aborted(request_id)
                 return
             answer = await self._agent_answer(params, answer_id)

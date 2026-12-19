@@ -25,6 +25,12 @@ import {
   Toggle,
 } from "./primitives";
 import MemorySection from "./MemorySection";
+import {
+  CLEAR_FAILED_NOTICE,
+  CLEAR_FALLBACK_NOTICE,
+  clearedStoreNotice,
+  parseClearedStore,
+} from "../../clearedStore";
 
 /** Mirrors the cross-window event name in `App.tsx`. */
 const THEME_EVENT = "ruoxi:theme";
@@ -250,6 +256,12 @@ function vaultErrorMessage(error: unknown): string {
   return "that path can't be read.";
 }
 
+function settingsErrorMessage(error: unknown): string {
+  if (typeof error === "string" && error.trim().length > 0) return error.trim();
+  if (error instanceof Error && error.message.trim().length > 0) return error.message.trim();
+  return "the shell refused the change.";
+}
+
 /**
  * R5 — the vault row. The shell validates the folder (absolute, exists, is a
  * directory) and stores the absolute path it resolved, so a wrong path comes
@@ -404,13 +416,15 @@ function normalizeSettings(raw: unknown): Settings {
         ? record.vault_path
         : null,
     /* Mirrors `settings.rs`'s `normalize`: a non-finite or non-positive cap is
-       rewritten to the default, so the row must show the value the store will
-       actually trim to, not the one the file happened to carry. */
+       rewritten to the default, and a cap above `MAX_QUOTA_GB` is clamped to
+       the ceiling `quota_bytes()` can actually cast to `u64`, so the row
+       always shows the value the store will trim to, not the one the file
+       happened to carry. */
     quota_gb:
       typeof record.quota_gb === "number" &&
       Number.isFinite(record.quota_gb) &&
       record.quota_gb > 0
-        ? record.quota_gb
+        ? Math.min(record.quota_gb, MAX_QUOTA_GB)
         : DEFAULT_SETTINGS.quota_gb,
     /* Nothing normalises the window (`settings.rs` guards only `quota_gb`), so
        this reads the stored number back unchanged — `0` and a value outside the
@@ -987,6 +1001,11 @@ export default function SettingsWindow({
      refused value was not saved. `null` means "show the saved cap". */
   const [capDraft, setCapDraft] = useState<string | null>(null);
   const [capNote, setCapNote] = useState<string | null>(null);
+  const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
+  const [startupNote, setStartupNote] = useState<string | null>(null);
+  /* Bumped after a successful clear so the mounted Memory section re-reads the
+     store instead of keeping the deleted capture's id on screen. */
+  const [memoryKey, setMemoryKey] = useState(0);
 
   const commitCap = () => {
     const raw = capDraft ?? String(settingsRef.current.quota_gb);
@@ -1007,7 +1026,11 @@ export default function SettingsWindow({
     setField({ retention_days: value === "forever" ? null : Number(value) });
   };
 
-  const refreshStats = () => {
+  /* Stable across renders: it closes over only `invokeTauriAsync` (a
+     module-scope function that reads `window.__TAURI_INTERNALS__` on every
+     call) and the `setStats` setter, so the focus listener registered once
+     never reads a stale closure. */
+  const refreshStats = useCallback(() => {
     const pending = invokeTauriAsync("capture_store_stats");
     if (!pending) {
       setStats({ count: 0, bytes: 0, oldest_ms: null });
@@ -1017,16 +1040,41 @@ export default function SettingsWindow({
       (raw) => setStats(normalizeStats(raw)),
       () => undefined,
     );
-  };
+  }, []);
 
+  /* The store changes while this window sits in the background — a capture's
+     insert trims it, or the tray forgets a day — so the size line re-reads the
+     store when the shell reports the window focused (`tauri://focus` follows
+     the OS window, including a title-bar click that never hands the webview
+     DOM focus) instead of showing the count from when the window opened. */
   useEffect(() => {
+    let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
-      off = await listenTauri<unknown>("settings:changed", (payload) => {
-        apply(normalizeSettings(payload));
+      const unsubscribe = await listenTauri("tauri://focus", () => {
+        if (!cancelled) refreshStats();
       });
+      if (cancelled) unsubscribe();
+      else off = unsubscribe;
     })();
     return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, [refreshStats]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let off: (() => void) | null = null;
+    void (async () => {
+      const unsubscribe = await listenTauri<unknown>("settings:changed", (payload) => {
+        if (!cancelled) apply(normalizeSettings(payload));
+      });
+      if (cancelled) unsubscribe();
+      else off = unsubscribe;
+    })();
+    return () => {
+      cancelled = true;
       off?.();
     };
   }, []);
@@ -1096,6 +1144,26 @@ export default function SettingsWindow({
     invokeTauriAsync("set_settings", { settings: next })?.catch(() => undefined);
   };
 
+  /* Launch at login also installs/removes the login agent inside the shell's
+     `set_settings`. If that write is rejected, settings.json still has the old
+     value, so roll the switch back and show the shell's reason rather than
+     leaving it claiming a state that was never applied. */
+  const commitLaunchAtLogin = async (next: boolean) => {
+    const previous = settingsRef.current.launch_at_login;
+    if (next === previous) return;
+    const nextSettings = { ...settingsRef.current, launch_at_login: next };
+    apply(nextSettings);
+    setStartupNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+    } catch (error) {
+      apply({ ...settingsRef.current, launch_at_login: previous });
+      setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
+    }
+  };
+
   /* Push-to-talk rebinding is not optimistic: validate first, then persist the
      FULL object and only apply locally once the write resolves. */
   const commitHotkey = async (accel: string): Promise<HotkeyCommitResult> => {
@@ -1162,14 +1230,27 @@ export default function SettingsWindow({
 
   const handleDeleteAll = () => {
     setConfirmOpen(false);
+    setStoreNote(null);
     const pending = invokeTauriAsync("capture_delete_all");
     if (!pending) {
+      setStoreNote({ tone: "ok", message: "This preview has no local store to change." });
       refreshStats();
       return;
     }
     pending.then(
-      () => refreshStats(),
-      () => refreshStats(),
+      (raw) => {
+        const cleared = parseClearedStore(raw);
+        setStoreNote({
+          tone: "ok",
+          message: cleared ? clearedStoreNotice(cleared) : CLEAR_FALLBACK_NOTICE,
+        });
+        setMemoryKey((key) => key + 1);
+        refreshStats();
+      },
+      () => {
+        setStoreNote({ tone: "error", message: CLEAR_FAILED_NOTICE });
+        refreshStats();
+      },
     );
   };
 
@@ -1251,6 +1332,17 @@ export default function SettingsWindow({
                     </span>
                   </>
                 ) : null}
+                {storeNote ? (
+                  <>
+                    {" "}
+                    <span
+                      role={storeNote.tone === "error" ? "alert" : "status"}
+                      className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+                    >
+                      {storeNote.message}
+                    </span>
+                  </>
+                ) : null}
               </>
             }
             side={
@@ -1298,7 +1390,14 @@ export default function SettingsWindow({
                     ))}
                   </select>
                 </div>
-                <button type="button" onClick={() => setConfirmOpen(true)} className={DANGER_BUTTON}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStoreNote(null);
+                    setConfirmOpen(true);
+                  }}
+                  className={DANGER_BUTTON}
+                >
                   Delete all…
                 </button>
               </>
@@ -1312,34 +1411,24 @@ export default function SettingsWindow({
         </div>
       </Section>
 
-      <Section
-        id="autocapture"
-        title="Off for every app until you say otherwise."
-        headerExtra={<Tag>Coming Soon</Tag>}
-        description="Each row says what would be stored."
-      >
-        <div className="flex flex-col gap-2">
-          <AppRow
-            mark="Sa"
-            name="Safari"
-            caption="Active tab after 30s of stillness · text only"
-            side={<Tag>Off</Tag>}
+      <Section id="startup" title="Startup">
+        <div className="flex flex-col">
+          <Row
+            label="Launch at login"
+            help="Ruoxi waits in the menu bar when you sign in. Development builds are never registered."
+            side={
+              <Toggle
+                label="Launch at login"
+                on={settings.launch_at_login}
+                onChange={(next) => void commitLaunchAtLogin(next)}
+              />
+            }
           />
-          <AppRow
-            mark="Pv"
-            name="Preview"
-            caption="Highlighted text on the open page"
-            side={<Tag>Off</Tag>}
-          />
-          <AppRow
-            mark="VS"
-            name="VS Code"
-            caption="Visible editor when an error appears"
-            side={<Tag>Off</Tag>}
-          />
-          <p className="pt-1 font-ui text-[12px] leading-[1.5] text-muted-foreground">
-            Capture is off everywhere. The tray glyph stays in the paused state.
-          </p>
+          {startupNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {startupNote}
+            </p>
+          ) : null}
         </div>
       </Section>
 
@@ -1397,7 +1486,7 @@ export default function SettingsWindow({
         offline={settings.offline}
         onTurnOffOffline={() => setField({ offline: false })}
       />
-      <MemorySection />
+      <MemorySection refreshKey={memoryKey} />
 
       <Section
         id="notes"

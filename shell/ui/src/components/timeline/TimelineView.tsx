@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import {
+  CLEAR_FAILED_NOTICE,
+  CLEAR_FALLBACK_NOTICE,
+  clearedStoreNotice,
+  parseClearedStore,
+} from "../../clearedStore";
+import {
   SAMPLE_ROWS,
   formatAge,
   formatBytes,
@@ -124,7 +130,11 @@ function StatsRow({
             disabled={paging}
             className={`${SECONDARY_BUTTON} self-start disabled:cursor-default disabled:opacity-70`}
           >
-            {paging ? "Reading older captures…" : `Load ${remaining} older ${remaining === 1 ? "capture" : "captures"}`}
+            {paging
+              ? "Reading older captures…"
+              : remaining > LOAD_LIMIT
+                ? `Load ${LOAD_LIMIT} older captures (next page)`
+                : `Load ${remaining} older ${remaining === 1 ? "capture" : "captures"}`}
           </button>
         ) : null}
       </section>
@@ -343,8 +353,9 @@ export default function TimelineView({
           return [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms);
         });
         if (older.length < LOAD_LIMIT) setExhausted(true);
-        /* The cards just read are the reason the person asked, so show them. */
-        setShown((n) => n + older.length);
+        /* A press at the end of the list reveals the next slice of the page
+           just read, instead of mounting a whole page of cards at once. */
+        setShown((n) => n + RENDER_STEP);
         setPaging(false);
       },
       () => {
@@ -366,11 +377,16 @@ export default function TimelineView({
       return;
     }
     pending.then(
-      () => {
-        setNotice("Local store cleared. Nothing left the machine at any point.");
+      (raw) => {
+        const cleared = parseClearedStore(raw);
+        setNotice(
+          cleared
+            ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
+            : CLEAR_FALLBACK_NOTICE,
+        );
         setReloadKey((key) => key + 1);
       },
-      () => setNotice("Could not clear the local store. Nothing was removed."),
+      () => setNotice(CLEAR_FAILED_NOTICE),
     );
   };
 
@@ -486,7 +502,7 @@ export default function TimelineView({
               >
                 Show {Math.min(RENDER_STEP, filtered.length - visible.length)} more of {filtered.length}
               </button>
-            ) : rows.length > 0 && !exhausted ? (
+            ) : !demo && isTauri && rows.length > 0 && !exhausted ? (
               <button
                 type="button"
                 onClick={loadOlder}

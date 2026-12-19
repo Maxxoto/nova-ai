@@ -75,6 +75,13 @@ provenance — and, when a vault is configured, written as a markdown file
 | Ship a search provider abstraction on day one | One provider is enough to prove the job; `WebSearchTool` is already a `Tool` subclass, so a second provider is a new class, not a refactor. |
 | Scrape with the fetch tool only | `web_fetch` needs a URL to fetch; without search there is nothing to fetch. |
 
+## Northstar
+
+- **Metric:** Count of the feature's eight shipped guarantees that hold: the search key round-trips through its own Keychain entry and reaches the sidecar as BRAVE_API_KEY, a research job reports its own 12-step budget while an ask keeps 3, the plan is written before the first search and the sub-questions reach the brief in order, the fetcher refuses non-http(s) and private hosts and caps bytes per source, every surviving finding cites a fetched URL and an unsourced brief says so, the panel shows each step and Esc keeps the findings, a finished brief lands in memory with its sources and in the vault without overwriting a note, and the PRD carries the running-job and finished-brief image
+- **Command:** `bash scripts/northstar/research-assistant.sh` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, each pytest leg requires its exact node id(s) to run and report the expected `N passed`, the image leg requires both the screenshot file and its markdown reference in this PRD, a failed leg is named on stderr, and a `--list` failure is named once)
+- **Target:** 8
+- **Last measured:** 8 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When the user saves a search key in Settings, it shall be held in the
@@ -186,3 +193,8 @@ and their output are in `docs/evidence/2026-12-10/research-assistant/R8.md`.
   a footer reading *Three steps maximum*, the ask's budget hardcoded into `ResultPanel`. The
   footer now names the job's own `of` while one runs, and still says three steps for an ask.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
+- 2026-12-15 — northstar added: eight shipped guarantees, measured 8/8 on this Mac.
+- 2026-12-15 — northstar review: the command moved to
+  `scripts/northstar/research-assistant.sh` so the PRD and the dated evidence cite one script;
+  the metric prose names what the tests assert, and the image leg now also requires the PRD to
+  embed the screenshot.
