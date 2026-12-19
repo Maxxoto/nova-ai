@@ -25,6 +25,12 @@ import {
   Toggle,
 } from "./primitives";
 import MemorySection from "./MemorySection";
+import {
+  CLEAR_FAILED_NOTICE,
+  CLEAR_FALLBACK_NOTICE,
+  clearedStoreNotice,
+  parseClearedStore,
+} from "../../clearedStore";
 
 /** Mirrors the cross-window event name in `App.tsx`. */
 const THEME_EVENT = "ruoxi:theme";
@@ -989,6 +995,10 @@ export default function SettingsWindow({
      refused value was not saved. `null` means "show the saved cap". */
   const [capDraft, setCapDraft] = useState<string | null>(null);
   const [capNote, setCapNote] = useState<string | null>(null);
+  const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
+  /* Bumped after a successful clear so the mounted Memory section re-reads the
+     store instead of keeping the deleted capture's id on screen. */
+  const [memoryKey, setMemoryKey] = useState(0);
 
   const commitCap = () => {
     const raw = capDraft ?? String(settingsRef.current.quota_gb);
@@ -1164,14 +1174,27 @@ export default function SettingsWindow({
 
   const handleDeleteAll = () => {
     setConfirmOpen(false);
+    setStoreNote(null);
     const pending = invokeTauriAsync("capture_delete_all");
     if (!pending) {
+      setStoreNote({ tone: "ok", message: "This preview has no local store to change." });
       refreshStats();
       return;
     }
     pending.then(
-      () => refreshStats(),
-      () => refreshStats(),
+      (raw) => {
+        const cleared = parseClearedStore(raw);
+        setStoreNote({
+          tone: "ok",
+          message: cleared ? clearedStoreNotice(cleared) : CLEAR_FALLBACK_NOTICE,
+        });
+        setMemoryKey((key) => key + 1);
+        refreshStats();
+      },
+      () => {
+        setStoreNote({ tone: "error", message: CLEAR_FAILED_NOTICE });
+        refreshStats();
+      },
     );
   };
 
@@ -1253,6 +1276,17 @@ export default function SettingsWindow({
                     </span>
                   </>
                 ) : null}
+                {storeNote ? (
+                  <>
+                    {" "}
+                    <span
+                      role={storeNote.tone === "error" ? "alert" : "status"}
+                      className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+                    >
+                      {storeNote.message}
+                    </span>
+                  </>
+                ) : null}
               </>
             }
             side={
@@ -1300,7 +1334,14 @@ export default function SettingsWindow({
                     ))}
                   </select>
                 </div>
-                <button type="button" onClick={() => setConfirmOpen(true)} className={DANGER_BUTTON}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStoreNote(null);
+                    setConfirmOpen(true);
+                  }}
+                  className={DANGER_BUTTON}
+                >
                   Delete all…
                 </button>
               </>
@@ -1399,7 +1440,7 @@ export default function SettingsWindow({
         offline={settings.offline}
         onTurnOffOffline={() => setField({ offline: false })}
       />
-      <MemorySection />
+      <MemorySection refreshKey={memoryKey} />
 
       <Section
         id="notes"
