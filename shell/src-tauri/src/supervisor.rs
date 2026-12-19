@@ -182,17 +182,51 @@ pub fn brain_restart(revive: tauri::State<'_, Arc<Revive>>) -> Result<(), String
 /// decide between stopping the job and stopping the read-aloud.
 static RESEARCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// `true` while one ordinary ask's stream is being pumped. The panel's footer
+/// promises "Esc aborts" for these turns too, so Esc reads this as well as the
+/// research flag instead of treating an in-flight ask as idle.
+static ASK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 /// Whether a research job is running in the shell right now.
 pub fn research_is_active() -> bool {
     RESEARCH_ACTIVE.load(Ordering::SeqCst)
 }
 
-/// Asks the sidecar to stop the running job. The job keeps what it already
-/// streamed — the abort is a stop, not a discard (`docs/prd/research-assistant.md`
-/// R6) — so the panel's findings stay on screen.
-pub fn abort_research(app: &tauri::AppHandle) -> bool {
+/// Whether an ordinary ask turn is running in the shell right now.
+pub fn ask_is_active() -> bool {
+    ASK_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Whether either kind of turn is running: what Esc aborts.
+pub fn turn_is_active() -> bool {
+    research_is_active() || ask_is_active()
+}
+
+/// Marks the ask stream active for as long as it pumps, clearing on every
+/// exit path (including cancellation), so Esc can never abort a finished turn
+/// or miss a running one.
+struct ActiveAskGuard;
+
+impl ActiveAskGuard {
+    fn begin() -> Self {
+        ASK_ACTIVE.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ActiveAskGuard {
+    fn drop(&mut self) {
+        ASK_ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Asks the sidecar to stop whichever turn is running. A research job keeps
+/// what it already streamed — the abort is a stop, not a discard
+/// (`docs/prd/research-assistant.md` R6) — and an ordinary ask settles with
+/// `ABORTED` without adding the cancelled turn to history.
+pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
-    if !research_is_active() {
+    if !turn_is_active() {
         return false;
     }
     app.state::<BrainLink>()
@@ -382,6 +416,7 @@ async fn stream_ask(
     deferred: &mut VecDeque<BrainRequest>,
     params: &Value,
 ) -> bool {
+    let _active = ActiveAskGuard::begin();
     let ask_id = sidecar.request("session.ask", &params.to_string()).await;
     let deadline = Instant::now() + ASK_TIMEOUT;
     loop {
@@ -1289,6 +1324,19 @@ mod tests {
             panic!("a result is a complete answer");
         };
         assert!(live_refs.is_empty());
+    }
+
+    #[test]
+    fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {
+        assert!(!ask_is_active());
+        assert!(!turn_is_active());
+        {
+            let _active = ActiveAskGuard::begin();
+            assert!(ask_is_active());
+            assert!(turn_is_active(), "Esc must abort an in-flight ask, not only research");
+        }
+        assert!(!ask_is_active());
+        assert!(!turn_is_active());
     }
 
     #[test]
