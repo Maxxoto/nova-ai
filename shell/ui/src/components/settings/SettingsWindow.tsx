@@ -1019,9 +1019,10 @@ export default function SettingsWindow({
     setField({ retention_days: value === "forever" ? null : Number(value) });
   };
 
-  /* Stable across renders: it closes over only the invoke guard and the
-     `setStats` setter, so the focus listener registered once never reads a
-     stale closure. */
+  /* Stable across renders: it closes over only `invokeTauriAsync` (a
+     module-scope function that reads `window.__TAURI_INTERNALS__` on every
+     call) and the `setStats` setter, so the focus listener registered once
+     never reads a stale closure. */
   const refreshStats = useCallback(() => {
     const pending = invokeTauriAsync("capture_store_stats");
     if (!pending) {
@@ -1040,23 +1041,33 @@ export default function SettingsWindow({
      the OS window, including a title-bar click that never hands the webview
      DOM focus) instead of showing the count from when the window opened. */
   useEffect(() => {
+    let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
-      off = await listenTauri("tauri://focus", () => refreshStats());
+      const unsubscribe = await listenTauri("tauri://focus", () => {
+        if (!cancelled) refreshStats();
+      });
+      if (cancelled) unsubscribe();
+      else off = unsubscribe;
     })();
     return () => {
+      cancelled = true;
       off?.();
     };
   }, [refreshStats]);
 
   useEffect(() => {
+    let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
-      off = await listenTauri<unknown>("settings:changed", (payload) => {
-        apply(normalizeSettings(payload));
+      const unsubscribe = await listenTauri<unknown>("settings:changed", (payload) => {
+        if (!cancelled) apply(normalizeSettings(payload));
       });
+      if (cancelled) unsubscribe();
+      else off = unsubscribe;
     })();
     return () => {
+      cancelled = true;
       off?.();
     };
   }, []);
