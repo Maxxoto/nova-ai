@@ -605,13 +605,14 @@ async function openStartup(browser, { baseUrl, enabled, colorScheme }) {
     reducedMotion: "reduce",
   });
   await page.addInitScript(
-    ({ enabled }) => {
+    ({ enabled, theme }) => {
       window.__TAURI_INTERNALS__ = {
         invoke: async (cmd) => {
           if (cmd === "get_settings") {
             return {
               offline: true,
               launch_at_login: enabled,
+              theme,
               answer_length: "short",
               stt: { language: "auto" },
               tts: { voice: "", rate: 1 },
@@ -631,7 +632,7 @@ async function openStartup(browser, { baseUrl, enabled, colorScheme }) {
         },
       };
     },
-    { enabled },
+    { enabled, theme: colorScheme === "dark" ? "night" : "dawn" },
   );
   const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
   if (!response || !response.ok()) {
@@ -1214,15 +1215,15 @@ const GROUPS = {
       await page.close();
     }
   },
-  /** Settings → Startup: the Launch at login switch on, in the dawn theme above
-   *  its night-theme twin (`docs/prd/launch-at-login.md`, the Settings control
-   *  the onboarding caption promises). The shell's `set_settings` is what
-   *  installs/removes the login agent; this image proves the switch is drawn
-   *  with the saved state. */
+  /** Settings → Startup: the Launch at login switch on in the dawn theme above
+   *  its off night-theme twin (`docs/prd/launch-at-login.md`, the Settings
+   *  control the onboarding caption promises). The shell's `set_settings` is
+   *  what installs/removes the login agent; this image proves the switch is
+   *  drawn with both saved states. */
   async "launch-at-login"(browser, baseUrl) {
     const [dawn, night] = await Promise.all([
       openStartup(browser, { baseUrl, enabled: true, colorScheme: "light" }),
-      openStartup(browser, { baseUrl, enabled: true, colorScheme: "dark" }),
+      openStartup(browser, { baseUrl, enabled: false, colorScheme: "dark" }),
     ]);
 
     return [{ name: "ui-launch-at-login.png", png: composeRows([[dawn], [night]]) }];

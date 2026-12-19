@@ -57,6 +57,10 @@ test("the saved Launch at login switch is drawn in Settings and persists through
           launch_at_login: true,
           theme: "night",
           panel_open_as: "panel",
+          answer_length: "short",
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
           quota_gb: 5,
           retention_days: null,
         };
@@ -100,7 +104,60 @@ test("the saved Launch at login switch is drawn in Settings and persists through
   expect(writes[writes.length - 1].launch_at_login).toBe(false);
   expect(writes[writes.length - 1].theme).toBe("night");
   expect(writes[writes.length - 1].panel_open_as).toBe("panel");
+  expect(writes[writes.length - 1].stt).toEqual({ language: "auto" });
 
   await page.reload();
   await expect(page.getByRole("switch", { name: "Launch at login" })).toHaveAttribute("aria-checked", "false");
+
+  await page.getByRole("switch", { name: "Launch at login" }).click();
+  await expect(page.getByRole("switch", { name: "Launch at login" })).toHaveAttribute("aria-checked", "true");
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Launch at login" })).toHaveAttribute("aria-checked", "true");
+});
+
+/**
+ * The shell's `set_settings` runs `login_item::sync` and returns the error when
+ * the login agent cannot be installed or removed, so a refused write must not
+ * leave the switch claiming a state that was never applied.
+ */
+test("a rejected Launch at login write puts the switch back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      launch_at_login: true,
+      theme: "dawn",
+      answer_length: "short",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1 },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (next.launch_at_login === false) {
+            throw new Error("com.ruoxi.shell login agent could not be removed from LaunchAgents");
+          }
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Launch at login" });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await toggle.click();
+
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("alert")).toContainText("com.ruoxi.shell");
 });
