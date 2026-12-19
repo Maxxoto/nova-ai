@@ -366,12 +366,27 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!(
-                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                    let stopped = crate::meeting_capture::dismiss_shortcut(
+                                        crate::capture_store::now_ms(),
+                                        |record| crate::meeting_capture::file_note(app, record),
                                     );
-                                    panel::hide(app);
-                                    if let Err(e) = annotations::clear_layer(app) {
-                                        eprintln!("ruoxi: clear annotations: {e}");
+                                    if stopped {
+                                        eprintln!("ruoxi: hotkey {s} -> stop meeting");
+                                        let indicator = crate::meeting_recorder::indicator();
+                                        crate::meeting_notice::settle(
+                                            app,
+                                            &crate::meeting_notice::MeetingNotice::Idle,
+                                            &indicator,
+                                        );
+                                        crate::tray::refresh_meeting_line(app);
+                                    } else {
+                                        eprintln!(
+                                            "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                        );
+                                        panel::hide(app);
+                                        if let Err(e) = annotations::clear_layer(app) {
+                                            eprintln!("ruoxi: clear annotations: {e}");
+                                        }
                                     }
                                 }
                             })

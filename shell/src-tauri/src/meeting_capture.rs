@@ -510,6 +510,24 @@ pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> Me
     meeting_recorder::state_of(&meeting_recorder::indicator())
 }
 
+/// R8 — the dismiss shortcut's meeting half. While a meeting records, ⌥⇧D
+/// stops it through [`stop_meeting`] (the same stop the tray, the pill and the
+/// panel use: the partial transcript is kept, the session closes and the note
+/// is filed) and answers `true` so the shortcut does not also dismiss the
+/// panel. When nothing records it answers `false`, letting the shortcut fall
+/// through to its RFC-0011 meaning.
+///
+/// `ended_ms` and `file_note` are arguments so a test can drive the real
+/// recorder slot without a running app; the shell passes the clock and
+/// [`file_note`].
+pub fn dismiss_shortcut(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> bool {
+    if !meeting_recorder::is_recording() {
+        return false;
+    }
+    stop_meeting(ended_ms, file_note);
+    true
+}
+
 /// R8's stop, plus the note the meeting owes: closes the running meeting, writes
 /// its section into the vault when one is configured, and answers the idle state
 /// the panel redraws from.
@@ -533,6 +551,7 @@ pub fn meeting_stop(
         &crate::meeting_notice::MeetingNotice::Idle,
         &state.indicator,
     );
+    crate::tray::refresh_meeting_line(&app);
     Ok(state)
 }
 
@@ -693,6 +712,57 @@ mod tests {
         assert_eq!(
             meeting_recorder::state_of(&both).sources,
             "Microphone + call audio"
+        );
+    }
+
+    #[test]
+    fn the_dismiss_shortcut_stops_a_running_meeting() {
+        use std::cell::Cell;
+
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+
+        // Nothing is recording: the shortcut is not consumed, so ⌥⇧D keeps its
+        // RFC-0011 meaning of dismissing the panel.
+        let stopped_anything = Cell::new(false);
+        assert!(
+            !dismiss_shortcut(1_700_000_010_000, |_| stopped_anything.set(true)),
+            "an idle shell leaves ⌥⇧D to dismiss the panel"
+        );
+        assert!(!stopped_anything.get());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = crate::meeting_recorder::MeetingRecorder::start(
+            dir.path(),
+            "Google Meet",
+            "Meet with Andi",
+            1_700_000_000_000,
+            Box::new(|_| "hello".to_string()),
+        )
+        .expect("start");
+        crate::meeting_recorder::install(recorder).expect("install");
+        assert!(crate::meeting_recorder::is_recording());
+
+        let filed = Cell::new(false);
+        assert!(
+            dismiss_shortcut(1_700_000_010_000, |record| {
+                assert_eq!(
+                    record.close_reason,
+                    Some(crate::meeting_session::CloseReason::UserStopped),
+                    "the shortcut stops the meeting as the user stopped it"
+                );
+                filed.set(true);
+            }),
+            "⌥⇧D must stop the meeting that is recording"
+        );
+        assert!(filed.get(), "the stop files the note through the one stop path");
+        assert!(
+            !crate::meeting_recorder::is_recording(),
+            "the recorder is closed after the shortcut"
+        );
+        assert!(
+            !dismiss_shortcut(1_700_000_011_000, |_| {}),
+            "a second press falls through to dismissing the panel"
         );
     }
 
