@@ -848,14 +848,41 @@ mod tests {
         let source = r#"
 #[cfg(all(test, feature = "x"))]
 mod combo {
-    fn helper() { capture_image(); }
+    fn helper_all() { capture_image(); }
+}
+#[cfg(any(test, feature = "x"))]
+mod any_combo {
+    fn helper_any() { capture_image(); }
 }
 fn live() { capture_image(); }
 "#;
         let production = without_cfg_test(source);
         assert!(production.contains("mod combo"));
-        assert!(production.contains("fn helper"));
+        assert!(production.contains("fn helper_all"));
+        assert!(production.contains("mod any_combo"));
+        assert!(production.contains("fn helper_any"));
         assert!(production.contains("fn live"));
+    }
+
+    /// A kept non-exact `cfg` spelling must fail the guard loudly: the test-only
+    /// producer stays in the production copy without `&Admitted`, so the guard
+    /// reports it instead of silently hiding it.
+    #[test]
+    fn non_exact_cfg_test_spellings_trip_the_guard() {
+        for (spelling, name) in [
+            (r#"#[cfg(all(test, feature = "x"))]"#, "helper_all"),
+            (r#"#[cfg(any(test, feature = "x"))]"#, "helper_any"),
+        ] {
+            let source = format!(
+                "{spelling}\nmod combo {{\n    fn {name}() {{ capture_image(); }}\n}}\n"
+            );
+            let error = check_gate("synthetic.rs", &source)
+                .expect_err("kept test-only producer must trip the guard");
+            assert!(
+                error.contains(name) && error.contains("without the capture gate"),
+                "unexpected guard report: {error}"
+            );
+        }
     }
 
     #[test]
@@ -904,11 +931,53 @@ fn returns_array() -> [u8; 4] {
         );
     }
 
+    /// Check one source file against RFC-0017 §4.2: every function that can
+    /// take a bitmap must carry `&Admitted` in its signature, and every
+    /// `capture_image()` call must sit inside such a function. `Err` is the
+    /// guard's loud failure, returned with the file and function named.
+    fn check_gate(file: &str, source: &str) -> Result<(usize, usize), String> {
+        let production = without_cfg_test(source);
+        let spans = functions(&production);
+        let mut producers = 0;
+        let mut grabs = 0;
+        for function in &spans {
+            let takes_bitmap = function.body.contains("capture_image()")
+                || function.body.contains("/usr/sbin/screencapture")
+                || (function.name.starts_with("capture_")
+                    && function.signature.contains("Result<Captured"));
+            if takes_bitmap {
+                producers += 1;
+                if !function.signature.contains("Admitted") {
+                    return Err(format!(
+                        "{file}: {} takes a bitmap without the capture gate (RFC-0017 §4.2)",
+                        function.name
+                    ));
+                }
+            }
+        }
+        for (at, _) in production.match_indices("capture_image()") {
+            let line_start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
+            if production[line_start..at].trim_start().starts_with("//") {
+                continue; // prose that names the call, not a call
+            }
+            grabs += 1;
+            let Some(owner) = spans.iter().find(|f| f.start <= at && at < f.end) else {
+                return Err(format!(
+                    "{file}: a capture_image() call outside any function at byte {at}"
+                ));
+            };
+            if !owner.signature.contains("Admitted") {
+                return Err(format!(
+                    "{file}: {} captures a bitmap without the capture gate (RFC-0017 §4.2)",
+                    owner.name
+                ));
+            }
+        }
+        Ok((producers, grabs))
+    }
+
     /// RFC-0017 §4.2: the token is worth only the guard that keeps the next
-    /// producer asking for it. Every function that can take a bitmap must carry
-    /// `&Admitted` in its signature, and every `capture_image()` call must sit
-    /// inside such a function, so a capture route added without the gate fails
-    /// here instead of shipping. This is the test that outlives this PRD's own
+    /// producer asking for it. This is the test that outlives this PRD's own
     /// author.
     #[test]
     fn no_producer_takes_a_bitmap_without_the_gate() {
@@ -938,45 +1007,15 @@ fn returns_array() -> [u8; 4] {
                 .to_string_lossy()
                 .into_owned();
             let source = std::fs::read_to_string(path).expect("read source");
-            let production = without_cfg_test(&source);
-            let spans = functions(&production);
-            for function in &spans {
-                // A producer either reaches for a bitmap or is one of the
-                // `capture_*` entry points that hands one back. The name alone
-                // is not enough (`capture_region_commit` returns `()`), and the
-                // return type alone is not either (`encode_monitor_image`
-                // encodes a bitmap it was handed).
-                let takes_bitmap = function.body.contains("capture_image()")
-                    || function.body.contains("/usr/sbin/screencapture")
-                    || (function.name.starts_with("capture_")
-                        && function.signature.contains("Result<Captured"));
-                if takes_bitmap {
-                    producers += 1;
-                    assert!(
-                        function.signature.contains("Admitted"),
-                        "{file}: {} takes a bitmap without the capture gate (RFC-0017 §4.2)",
-                        function.name
-                    );
-                }
-            }
-            for (at, _) in production.match_indices("capture_image()") {
-                let line_start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
-                if production[line_start..at].trim_start().starts_with("//") {
-                    continue; // prose that names the call, not a call
-                }
-                grabs += 1;
-                let owner = spans
-                    .iter()
-                    .find(|f| f.start <= at && at < f.end)
-                    .unwrap_or_else(|| {
-                        panic!("{file}: a capture_image() call outside any function at byte {at}")
-                    });
-                assert!(
-                    owner.signature.contains("Admitted"),
-                    "{file}: {} captures a bitmap without the capture gate (RFC-0017 §4.2)",
-                    owner.name
-                );
-            }
+            // A producer either reaches for a bitmap or is one of the
+            // `capture_*` entry points that hands one back. The name alone
+            // is not enough (`capture_region_commit` returns `()`), and the
+            // return type alone is not either (`encode_monitor_image`
+            // encodes a bitmap it was handed).
+            let (file_producers, file_grabs) =
+                check_gate(&file, &source).unwrap_or_else(|error| panic!("{error}"));
+            producers += file_producers;
+            grabs += file_grabs;
         }
         assert!(
             producers >= 7,
