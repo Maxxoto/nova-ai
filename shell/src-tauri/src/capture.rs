@@ -892,8 +892,27 @@ fn live(cap: &Admitted) {
     monitor.capture_image(&mut buf);
 }
 "#;
-        let (_, grabs) = check_gate("synthetic.rs", with_arg).expect("admitted capture");
+        let (producers, grabs) = check_gate("synthetic.rs", with_arg).expect("admitted capture");
         assert_eq!(grabs, 1, "a capture_image call with arguments is still a grab");
+        assert_eq!(producers, 1, "a call with arguments still marks its function a producer");
+
+        let ungated_arg = r#"
+fn live() {
+    monitor.capture_image(&mut buf);
+}
+"#;
+        let error = check_gate("synthetic.rs", ungated_arg)
+            .expect_err("an ungated capture_image call with arguments must trip the guard");
+        assert!(error.contains("live"), "unexpected guard report: {error}");
+
+        let longer_name = r#"
+fn live(cap: &Admitted) {
+    recapture_image();
+}
+"#;
+        let (producers, grabs) = check_gate("synthetic.rs", longer_name).expect("no real call");
+        assert_eq!(producers, 0, "a longer identifier is not a producer");
+        assert_eq!(grabs, 0, "a longer identifier is not a grab");
 
         let outside = r#"
 fn live(cap: &Admitted) {}
@@ -905,6 +924,20 @@ capture_image();
             error.contains("outside any function") && error.contains("byte"),
             "unexpected guard report: {error}"
         );
+    }
+
+    #[test]
+    fn prose_and_strings_naming_capture_image_do_not_trip_the_guard() {
+        let source = r#"
+fn live() {
+    let note = "capture_image";
+    work(); // wraps capture_image
+    // capture_image
+}
+"#;
+        let (producers, grabs) =
+            check_gate("synthetic.rs", source).expect("prose is not a call");
+        assert_eq!((producers, grabs), (0, 0));
     }
 
     #[test]
@@ -953,6 +986,30 @@ fn returns_array() -> [u8; 4] {
         );
     }
 
+    /// Byte offsets of every real `capture_image` call in `source`: the token
+    /// must be code (not a comment or string literal) and stand as a whole
+    /// identifier, so `recapture_image()` and prose naming the call are skipped
+    /// while `capture_image(&mut buf)` still counts.
+    fn capture_call_offsets(source: &str) -> Vec<usize> {
+        let code = code_mask(source);
+        let bytes = source.as_bytes();
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        source
+            .match_indices("capture_image")
+            .filter_map(|(at, _)| {
+                if !code.get(at).copied().unwrap_or(false) {
+                    return None; // comment or literal, not code
+                }
+                let before = at.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+                let after = bytes.get(at + "capture_image".len()).copied();
+                if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
+                    return None; // part of a longer name, not the call
+                }
+                Some(at)
+            })
+            .collect()
+    }
+
     /// Check one source file against RFC-0017 §4.2: every function that can
     /// take a bitmap must carry `&Admitted` in its signature, and every
     /// `capture_image` call must sit inside such a function. `Ok` returns the
@@ -970,7 +1027,7 @@ fn returns_array() -> [u8; 4] {
             // is not enough (`capture_region_commit` returns `()`), and the
             // return type alone is not either (`encode_monitor_image`
             // encodes a bitmap it was handed).
-            let takes_bitmap = function.body.contains("capture_image()")
+            let takes_bitmap = !capture_call_offsets(function.body).is_empty()
                 || function.body.contains("/usr/sbin/screencapture")
                 || (function.name.starts_with("capture_")
                     && function.signature.contains("Result<Captured"));
@@ -984,18 +1041,7 @@ fn returns_array() -> [u8; 4] {
                 }
             }
         }
-        for (at, _) in production.match_indices("capture_image") {
-            let bytes = production.as_bytes();
-            let before = at.checked_sub(1).and_then(|i| bytes.get(i)).copied();
-            let after = bytes.get(at + "capture_image".len()).copied();
-            let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-            if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
-                continue; // part of a longer name, not the call
-            }
-            let line_start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
-            if production[line_start..at].trim_start().starts_with("//") {
-                continue; // prose that names the call, not a call
-            }
+        for at in capture_call_offsets(&production) {
             grabs += 1;
             let Some(owner) = spans.iter().find(|f| f.start <= at && at < f.end) else {
                 return Err(format!(
