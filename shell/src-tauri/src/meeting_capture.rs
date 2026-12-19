@@ -35,6 +35,8 @@ use std::sync::mpsc::{sync_channel, Receiver, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use tauri::Emitter;
+
 use crate::meeting_audio::MeetingAudio;
 use crate::meeting_recorder::{self, MeetingRecorder, MeetingSources, MeetingState, Transcribe};
 use crate::meeting_session::SessionRecord;
@@ -433,7 +435,9 @@ pub fn meeting_start(
             // unchanged desktop is the trust problem this PRD removes (R2).
             let indicator = meeting_recorder::indicator();
             crate::meeting_notice::show_indicator(&app, &indicator);
-            Ok(meeting_recorder::state_of(&indicator))
+            let state = meeting_recorder::state_of(&indicator);
+            notify_state(&app, &state);
+            Ok(state)
         }
         Err(e) => {
             let _ = meeting_recorder::stop_active(crate::capture_store::now_ms());
@@ -493,6 +497,11 @@ pub fn stop_capture() {
 /// The voice seam is an argument rather than a call so the pill's stop can be
 /// driven without a running app; `meeting_stop` is the shell's only caller and
 /// fills it in with [`file_note`].
+///
+/// This function takes no app handle and does not emit [`notify_state`] itself:
+/// every caller that changes the meeting state must call [`notify_state`] so an
+/// open panel redraws its recording band now instead of waiting for its
+/// five-second poll.
 pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> MeetingState {
     stop_capture();
     let closing = meeting_recorder::stop_active(ended_ms);
@@ -508,6 +517,35 @@ pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> Me
         file_note(record);
     }
     meeting_recorder::state_of(&meeting_recorder::indicator())
+}
+
+/// R8 — the dismiss shortcut's meeting half. While a meeting records, ⌥⇧D
+/// stops it through [`stop_meeting`] (the same stop the tray, the pill and the
+/// panel use: the partial transcript is kept, the session closes and the note
+/// is filed) and answers `true` so the shortcut does not also dismiss the
+/// panel. When nothing records it answers `false`, letting the shortcut fall
+/// through to its RFC-0011 meaning.
+///
+/// `ended_ms` and `file_note` are arguments so a test can drive the real
+/// recorder slot without a running app; the shell passes the clock and
+/// [`file_note`].
+pub fn dismiss_shortcut(
+    ended_ms: u64,
+    file_note: impl FnOnce(&SessionRecord),
+) -> Option<MeetingState> {
+    if !meeting_recorder::is_recording() {
+        return None;
+    }
+    Some(stop_meeting(ended_ms, file_note))
+}
+
+/// Tells any open panel the shell's meeting state after a start or a stop, so
+/// the panel's recording band redraws now instead of waiting for its five-second
+/// poll. Every route that changes the state emits this one event.
+pub fn notify_state(app: &tauri::AppHandle, state: &MeetingState) {
+    if let Err(e) = app.emit("meeting:state", state) {
+        eprintln!("ruoxi: meeting:state emit failed: {e}");
+    }
 }
 
 /// R8's stop, plus the note the meeting owes: closes the running meeting, writes
@@ -533,6 +571,8 @@ pub fn meeting_stop(
         &crate::meeting_notice::MeetingNotice::Idle,
         &state.indicator,
     );
+    crate::tray::refresh_meeting_line(&app);
+    notify_state(&app, &state);
     Ok(state)
 }
 
@@ -693,6 +733,62 @@ mod tests {
         assert_eq!(
             meeting_recorder::state_of(&both).sources,
             "Microphone + call audio"
+        );
+    }
+
+    #[test]
+    fn the_dismiss_shortcut_stops_a_running_meeting() {
+        use std::cell::Cell;
+
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+
+        // Nothing is recording: the shortcut is not consumed, so ⌥⇧D keeps its
+        // RFC-0011 meaning of dismissing the panel.
+        let stopped_anything = Cell::new(false);
+        assert!(
+            dismiss_shortcut(1_700_000_010_000, |_| stopped_anything.set(true)).is_none(),
+            "an idle shell leaves ⌥⇧D to dismiss the panel"
+        );
+        assert!(!stopped_anything.get());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = crate::meeting_recorder::MeetingRecorder::start(
+            dir.path(),
+            "Google Meet",
+            "Meet with Andi",
+            1_700_000_000_000,
+            Box::new(|_| "hello".to_string()),
+        )
+        .expect("start");
+        crate::meeting_recorder::install(recorder).expect("install");
+        assert!(crate::meeting_recorder::is_recording());
+
+        let filed = Cell::new(false);
+        let stopped = dismiss_shortcut(1_700_000_010_000, |record| {
+            assert_eq!(
+                record.close_reason,
+                Some(crate::meeting_session::CloseReason::UserStopped),
+                "the shortcut stops the meeting as the user stopped it"
+            );
+            filed.set(true);
+        })
+        .expect("⌥⇧D must stop the meeting that is recording");
+        assert!(
+            !stopped.indicator.active && stopped.label == "Not recording",
+            "the shortcut returns the idle state its stop produced"
+        );
+        assert!(
+            filed.get(),
+            "the stop files the note through the one stop path"
+        );
+        assert!(
+            !crate::meeting_recorder::is_recording(),
+            "the recorder is closed after the shortcut"
+        );
+        assert!(
+            dismiss_shortcut(1_700_000_011_000, |_| {}).is_none(),
+            "a second press falls through to dismissing the panel"
         );
     }
 

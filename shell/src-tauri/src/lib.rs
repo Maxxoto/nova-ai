@@ -366,12 +366,30 @@ pub fn run() {
                         if let Err(e) =
                             app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!(
-                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
-                                    );
-                                    panel::hide(app);
-                                    if let Err(e) = annotations::clear_layer(app) {
-                                        eprintln!("ruoxi: clear annotations: {e}");
+                                    // `on_shortcut` is registered for the one
+                                    // configured dismiss shortcut (default ⌥⇧D)
+                                    // and no other key, so this callback has no
+                                    // second binding to tell `s` apart from.
+                                    if let Some(state) = crate::meeting_capture::dismiss_shortcut(
+                                        crate::capture_store::now_ms(),
+                                        |record| crate::meeting_capture::file_note(app, record),
+                                    ) {
+                                        eprintln!("ruoxi: hotkey {s} -> stop meeting");
+                                        crate::meeting_notice::settle(
+                                            app,
+                                            &crate::meeting_notice::MeetingNotice::Idle,
+                                            &state.indicator,
+                                        );
+                                        crate::tray::refresh_meeting_line(app);
+                                        crate::meeting_capture::notify_state(app, &state);
+                                    } else {
+                                        eprintln!(
+                                            "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                        );
+                                        panel::hide(app);
+                                        if let Err(e) = annotations::clear_layer(app) {
+                                            eprintln!("ruoxi: clear annotations: {e}");
+                                        }
                                     }
                                 }
                             })
