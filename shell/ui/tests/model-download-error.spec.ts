@@ -1,0 +1,152 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * Refinement of `docs/prd/offer-whisper-large-v3-turbo.md` (measure job, at
+ * target). Picking the 574 MB row and pressing Download used to drop every
+ * `model:error` payload on the floor: the progress row vanished, the picker
+ * snapped back, and the person was told nothing about why a long download
+ * never arrived. The row now shows the shell's own message.
+ */
+
+type Call = { cmd: string; args?: Record<string, unknown> };
+
+async function openModels(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    const calls: Call[] = [];
+    const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
+    const listeners = new Map<string, number[]>();
+    let nextCallback = 1;
+
+    scope.__CALLS__ = calls;
+    scope.__LISTENERS__ = listeners;
+    scope.__EMIT__ = (event: string, payload: unknown) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+    };
+
+    const models = [
+      {
+        id: "whisper-base-q5",
+        kind: "stt",
+        family: "whisper",
+        name: "Whisper base",
+        file: "ggml-base-q5.bin",
+        size_bytes: 60_000_000,
+        resident_mb: 54.2,
+        cpu_p50_ms: 536,
+        zh: "",
+        note: "",
+        languages: ["auto", "en", "id"],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "whisper-large-v3-turbo-q5",
+        kind: "stt",
+        family: "whisper",
+        name: "Whisper large-v3-turbo",
+        file: "ggml-large-v3-turbo-q5_0.bin",
+        size_bytes: 574_041_195,
+        resident_mb: 101.5,
+        cpu_p50_ms: 7031,
+        zh: "",
+        note: "",
+        languages: ["auto", "en", "id"],
+        downloaded: false,
+        selected: false,
+      },
+    ];
+
+    scope.__TAURI_INTERNALS__ = {
+      transformCallback: (cb: (ev: { event: string; payload: unknown }) => void) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+          return handler;
+        }
+        if (cmd === "get_settings") return { stt: { language: "auto" }, tts: { voice: "", rate: 1 } };
+        if (cmd === "stt_catalog") return models;
+        if (cmd === "tts_model_catalog" || cmd === "tts_kokoro_voices") return [];
+        if (cmd === "tts_bundle_bytes") return 0;
+        if (cmd === "tts_flash") return null;
+        if (cmd === "search_key_set") return false;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        if (cmd === "memory_list" || cmd === "memory_archived_list") return [];
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+  await page.waitForFunction(() => {
+    const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
+      | Map<string, number[]>
+      | undefined;
+    return Boolean(listeners?.has("model:error"));
+  });
+}
+
+async function emit(page: Page, event: string, payload: unknown): Promise<void> {
+  await page.evaluate(
+    ([name, data]) => {
+      const emitEvent = (window as unknown as Record<string, unknown>).__EMIT__ as (
+        eventName: string,
+        body: unknown,
+      ) => void;
+      emitEvent(name, data);
+    },
+    [event, payload],
+  );
+}
+
+test("a failed speech model download says why instead of vanishing", async ({ page }) => {
+  await openModels(page);
+
+  const picker = page.getByLabel("Speech to text model");
+  await expect(picker).toBeVisible();
+  await picker.selectOption("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__CALLS__ as Call[]).some(
+          (call) =>
+            call.cmd === "stt_download" && call.args?.id === "whisper-large-v3-turbo-q5",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  await emit(page, "model:error", {
+    id: "whisper-large-v3-turbo-q5",
+    message: "network unreachable",
+  });
+
+  await expect(page.getByRole("alert")).toContainText("network unreachable");
+});
+
+
+test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => {
+  await openModels(page);
+
+  const options = page.locator('select[aria-label="Speech to text model"] option');
+  const labels = await options.allTextContents();
+  const base = labels.find((label) => label.includes("Whisper base")) ?? "";
+  const large = labels.find((label) => label.includes("Whisper large-v3-turbo")) ?? "";
+
+  expect(base).toContain("MB RAM");
+  expect(base).not.toContain("slow on CPU");
+  expect(large).toContain("slow on CPU");
+});

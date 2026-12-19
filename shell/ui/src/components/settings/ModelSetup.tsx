@@ -3,6 +3,7 @@ import {
   gbValue,
   LlmConfigPanel,
   LlmRow,
+  ModelErrorAlert,
   SearchRow,
   SttRow,
   TtsEngineRows,
@@ -36,6 +37,7 @@ export function ModelsSection({
             {setup.testError}
           </p>
         ) : null}
+        <ModelErrorAlert message={setup.modelError} />
         <Row
           label="Speaking rate"
           help="How fast answers are read."
