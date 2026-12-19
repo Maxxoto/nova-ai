@@ -215,11 +215,12 @@ impl ActiveAskGuard {
         // inline in the pump loop (see `supervise_once`): a second concurrent
         // stream would overwrite the first one's guard and its completion
         // would clear the flag while an ask is still running.
-        if ask_stream_is_active() {
-            debug_assert!(
-                !ask_stream_is_active(),
-                "ask streams must not overlap; a second guard would clobber the first"
-            );
+        let overlapping = ask_stream_is_active();
+        debug_assert!(
+            !overlapping,
+            "ask streams must not overlap; a second guard would clobber the first"
+        );
+        if overlapping {
             eprintln!(
                 "ruoxi: overlapping ask stream started; ASK_ACTIVE may clear while a turn is live"
             );
@@ -1383,7 +1384,10 @@ mod tests {
         link.set_online(true);
         let mut requests = link.take_receiver().expect("first take");
         assert!(!abort_turn_if_active(&link));
-        assert!(requests.try_recv().is_err());
+        assert!(matches!(
+            requests.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
         {
             let _active = ActiveAskGuard::begin();
             assert!(abort_turn_if_active(&link));
@@ -1393,7 +1397,10 @@ mod tests {
         assert_eq!(request.params, serde_json::json!({}));
         assert!(!abort_turn_if_active(&link));
         assert!(
-            requests.try_recv().is_err(),
+            matches!(
+                requests.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
             "abort queued only while a turn is live"
         );
     }
