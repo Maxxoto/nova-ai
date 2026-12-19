@@ -32,7 +32,8 @@ async function openModels(page: Page): Promise<void> {
         name: "Whisper base",
         file: "ggml-base-q5.bin",
         size_bytes: 60_000_000,
-        resident_mb: null,
+        resident_mb: 54.2,
+        cpu_p50_ms: 536,
         zh: "",
         note: "",
         languages: ["auto", "en", "id"],
@@ -47,6 +48,7 @@ async function openModels(page: Page): Promise<void> {
         file: "ggml-large-v3-turbo-q5_0.bin",
         size_bytes: 574_041_195,
         resident_mb: 101.5,
+        cpu_p50_ms: 7031,
         zh: "",
         note: "",
         languages: ["auto", "en", "id"],
@@ -133,4 +135,18 @@ test("a failed speech model download says why instead of vanishing", async ({ pa
   });
 
   await expect(page.getByRole("alert")).toContainText("network unreachable");
+});
+
+
+test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => {
+  await openModels(page);
+
+  const options = page.locator('select[aria-label="Speech to text model"] option');
+  const labels = await options.allTextContents();
+  const base = labels.find((label) => label.includes("Whisper base")) ?? "";
+  const large = labels.find((label) => label.includes("Whisper large-v3-turbo")) ?? "";
+
+  expect(base).toContain("MB RAM");
+  expect(base).not.toContain("slow on CPU");
+  expect(large).toContain("slow on CPU");
 });

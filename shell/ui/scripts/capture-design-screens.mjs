@@ -313,6 +313,7 @@ const LANGUAGE_MODELS = [
     zh: "marginal",
     note: "RFC-0004 default for M1 bring-up",
     languages: ["auto", "en", "id"],
+    cpu_p50_ms: 536,
     downloaded: true,
   },
   {
@@ -325,6 +326,7 @@ const LANGUAGE_MODELS = [
     zh: "decent",
     note: "quality option; larger RAM envelope",
     languages: ["auto", "en", "id"],
+    cpu_p50_ms: 1435,
     downloaded: false,
   },
   {
@@ -340,6 +342,7 @@ const LANGUAGE_MODELS = [
     // The one row `models.rs` measures, so the one whose cost is stated
     // (`docs/prd/offer-whisper-large-v3-turbo.md`, R2 and R6).
     resident_mb: 101.5,
+    cpu_p50_ms: 7031,
     downloaded: false,
   },
   {
