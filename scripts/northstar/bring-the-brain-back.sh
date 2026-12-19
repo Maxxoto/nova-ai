@@ -4,7 +4,7 @@
 # Prints one number on stdout: how many of the feature's nine recovery
 # guarantees hold on this tree. Exits 0 only when the count equals the target
 # (9). Each failed leg is named on stderr so a red metric can be diagnosed.
-set -uo pipefail
+set -u
 
 root="$(git rev-parse --show-toplevel)" || {
   echo 0
@@ -16,83 +16,135 @@ cd "$root" || {
 }
 
 n=0
-list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" ||
+if ! list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)"; then
   printf 'bring-the-brain-back northstar: cargo test --list failed, so none of the three rust legs ran\n' >&2
+  printf '%s\n' "$list" >&2
+  list=""
+fi
 
 for t in \
   supervisor::tests::the_panel_hears_the_brain_leave_and_return \
   supervisor::tests::the_announcement_names_the_events_the_panel_listens_for \
   supervisor::tests::a_restart_after_giving_up_supervises_again; do
-  if printf '%s\n' "$list" | grep -qx "$t: test" &&
-    out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null)" &&
-    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
-    n=$((n + 1))
-  else
+  if grep -qx "$t: test" <<<"$list"; then
+    if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
+      grep -q 'test result: ok\. 1 passed; 0 failed' <<<"$out"; then
+      n=$((n + 1))
+      continue
+    fi
     printf 'bring-the-brain-back northstar leg failed: %s\n' "$t" >&2
+    printf '%s\n' "$out" >&2
+  else
+    printf 'bring-the-brain-back northstar leg failed: %s (not listed)\n' "$t" >&2
   fi
 done
 
-# Extract one named Playwright test block from a spec: from its `test("…"`
-# line to the next top-level `test(`. Scoping the greps to the block keeps a
-# matcher in some unrelated test from satisfying a leg.
+# The shipped UI must still type-check before any UI leg can count: a
+# regression in App.tsx, ResultPanel or AnswerStream has to lower the metric
+# instead of leaving it green on the spec text alone.
+ui_compiles=0
+if tc="$(pnpm --dir shell/ui exec tsc --noEmit 2>&1)"; then
+  ui_compiles=1
+else
+  printf 'bring-the-brain-back northstar: shell/ui type-check failed, so none of the five UI legs count\n' >&2
+  printf '%s\n' "$tc" >&2
+fi
+
+# Extract one named Playwright test block from a spec: from its `test("…"` (or
+# `test('…')`) line at any indentation to the next test declaration. Scoping
+# the greps to the block keeps a matcher in some unrelated test from
+# satisfying a leg, and an indented describe suite cannot swallow the next
+# test into this one.
 block() {
   local file="$1" name="$2"
-  awk -v needle="test(\"$name\"" '
-    !found && index($0, needle) == 1 { found = 1; print; next }
-    found && /^test\(/ { exit }
+  awk -v needle_dq="test(\"$name\"" -v needle_sq="test('$name'" '
+    function is_test(line) {
+      return line ~ /^[[:space:]]*test[[:space:]]*\(/
+    }
+    !found && is_test($0) && (index($0, needle_dq) || index($0, needle_sq)) {
+      found = 1; print; next
+    }
+    found && is_test($0) { exit }
     found { print }
   ' "$file"
 }
 
 has() {
-  printf '%s\n' "$1" | grep -qF -- "$2"
+  grep -qF -- "$2" <<<"$1"
+}
+
+file_has() {
+  grep -qF -- "$2" "$1"
 }
 
 sp=shell/ui/e2e/resting.spec.ts
 ak=shell/ui/e2e/resting-ask.spec.ts
+app=shell/ui/src/App.tsx
+result=shell/ui/src/components/panel/ResultPanel.tsx
+stream=shell/ui/src/components/panel/AnswerStream.tsx
+panel=shell/ui/src/components/panel/PanelBanner.tsx
 
 coming="$(block "$sp" "the coming-back phase keeps the answer and holds the action disabled")"
 stopped="$(block "$sp" "the stopped phase says so and its action asks the shell for a restart")"
-if has "$coming" "Ruoxi is resting — the assistant core is coming back." &&
+if [ "$ui_compiles" -eq 1 ] &&
+  has "$coming" "Ruoxi is resting — the assistant core is coming back." &&
   has "$coming" "toBeDisabled()" &&
   has "$coming" "toBeVisible()" &&
   has "$stopped" "Ruoxi is resting — the assistant core is not running." &&
   has "$stopped" "toBeEnabled()" &&
-  has "$stopped" "brain_restart"; then
+  has "$stopped" "brain_restart" &&
+  file_has "$app" 'listenTauri<{ phase?: string }>("panel:resting"' &&
+  file_has "$app" 'setLiveResting(phase);' &&
+  file_has "$app" 'onRestartBrain={() => invokeTauri("brain_restart")}' &&
+  file_has "$result" '<PanelBanner kind="degraded" phase={resting} onAction={onRestartBrain} />' &&
+  file_has "$panel" 'data-resting-phase={props.phase}' &&
+  file_has "$panel" 'const live = props.phase === "stopped" && props.onAction !== undefined;'; then
   n=$((n + 1))
 else
   printf 'bring-the-brain-back northstar leg failed: resting banner phases\n' >&2
 fi
 
 spent="$(block "$sp" "the spent-budget panel's own banner asks the shell for a restart")"
-if has "$spent" "brain_restart" && has "$spent" "toBeEnabled()"; then
+if [ "$ui_compiles" -eq 1 ] &&
+  has "$spent" "brain_restart" &&
+  has "$spent" "toBeEnabled()" &&
+  file_has "$stream" '<PanelBanner kind="degraded" phase="stopped" onAction={onRestartBrain} />' &&
+  file_has "$result" 'onRestartBrain={onRestartBrain}'; then
   n=$((n + 1))
 else
   printf 'bring-the-brain-back northstar leg failed: spent-budget banner action\n' >&2
 fi
 
 refused="$(block "$ak" "a refused ask rests the panel, and Retry asks for a restart")"
-if has "$refused" "brain_restart" &&
+if [ "$ui_compiles" -eq 1 ] &&
+  has "$refused" "brain_restart" &&
   has "$refused" 'not.toContain("session_ask")' &&
-  has "$refused" '[data-resting-phase="stopped"]'; then
+  has "$refused" '[data-resting-phase="stopped"]' &&
+  file_has "$app" 'if (liveResting === "stopped") invokeTauri("brain_restart");' &&
+  file_has "$app" 'setLiveResting((prev) => prev ?? "stopped");'; then
   n=$((n + 1))
 else
   printf 'bring-the-brain-back northstar leg failed: refused ask and Retry\n' >&2
 fi
 
 retry="$(block "$ak" "a Retry while a restart is already scheduled sends nothing")"
-if has "$retry" 'not.toContain("brain_restart")' &&
+if [ "$ui_compiles" -eq 1 ] &&
+  has "$retry" 'not.toContain("brain_restart")' &&
   has "$retry" 'not.toContain("session_ask")' &&
-  has "$retry" '[data-resting-phase="restarting"]'; then
+  has "$retry" '[data-resting-phase="restarting"]' &&
+  file_has "$app" 'if (liveResting === "stopped") invokeTauri("brain_restart");'; then
   n=$((n + 1))
 else
   printf 'bring-the-brain-back northstar leg failed: Retry while restarting\n' >&2
 fi
 
 prose="$(block "$ak" "an error that only contains the refusal keeps the model's banner")"
-if has "$prose" "brain offline, but the request was never queued" &&
+if [ "$ui_compiles" -eq 1 ] &&
+  has "$prose" "brain offline, but the request was never queued" &&
   has "$prose" '[data-resting-phase]' &&
-  has "$prose" "toHaveCount(0)"; then
+  has "$prose" "toHaveCount(0)" &&
+  file_has "$app" 'const LINK_REFUSAL = "brain offline";' &&
+  file_has "$app" 'return text.trim().toLowerCase() === LINK_REFUSAL;'; then
   n=$((n + 1))
 else
   printf 'bring-the-brain-back northstar leg failed: model banner on prose refusal\n' >&2
