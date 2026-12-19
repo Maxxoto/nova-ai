@@ -9,16 +9,22 @@
 Run from the repository root:
 
 ```bash
-out=$(uv run pytest -q tests/unit/test_memory_port.py::test_port_resolves_from_domain_ports tests/unit/test_memory_adapter.py::test_adapter_module_imports tests/unit/test_memory_adapter.py::test_clear_conversation_memory_clears_thread tests/unit/test_memory_adapter.py::test_clear_conversation_memory_isolates_other_threads tests/unit/test_memory_adapter.py::test_clear_conversation_memory_is_idempotent --disable-warnings); rc=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 5
+if out=$(uv run pytest -q tests/unit/test_memory_port.py::test_port_resolves_from_domain_ports tests/unit/test_memory_adapter.py::test_adapter_module_imports tests/unit/test_memory_adapter.py::test_clear_conversation_memory_clears_thread tests/unit/test_memory_adapter.py::test_clear_conversation_memory_isolates_other_threads tests/unit/test_memory_adapter.py::test_clear_conversation_memory_is_idempotent --disable-warnings); then rc=0; else rc=$?; fi; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' || true); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 5
 ```
 
 ## Output
+
+Re-ran the exact command above on this branch after making it `set -e` safe:
+
+```bash
+bash -euo pipefail -c '<the Command above>'
+```
 
 ```text
 5
 ```
 
-Exit status `0`.
+Exit status `0` under both a plain shell and `bash -euo pipefail`. With a deliberately missing node id the same command printed `0` and exited `1` instead of aborting before printing a number.
 
 ## Verdict
 
