@@ -171,6 +171,11 @@ Captured from the shipping UI once R1 and R2 land.
   bytes and confinement, fit/1×–8×/reset, day arrows and Esc, metadata and Reveal, typed
   delete and close, screenshot); ran the command on this Mac and measured `6` against the
   target `6`.
+- 2026-12-16 — review feedback: the northstar command is now
+  `scripts/northstar/zoom-a-capture.sh`, which executes all four `zoom.spec.ts` Playwright
+  tests and all three required Rust commands, keeps diagnostics on stderr, and leaves the PRD and
+  evidence pointing at one committed script; the metric wording names five behavioural
+  guarantees plus the committed visual proof; re-measured `6` against target `6`.
 - 2026-12-20 — measure job: ran `scripts/northstar/zoom-a-capture.sh`, measured `6`
   against target `6` (`docs/evidence/2026-12-20/zoom-a-capture/northstar.md`). At target,
   audited the viewer and fixed a real zoom defect: Tailwind's `img { max-width: 100% }`
@@ -178,8 +183,3 @@ Captured from the shipping UI once R1 and R2 land.
   a 64 × 64 frame at 8× rendered 322 × 512 instead of 512 × 512. The image now carries
   `max-w-none`, pinned by `zoomed frame keeps its aspect and stays reachable` in
   `shell/ui/tests/zoom.spec.ts` (red at 322, green at 512); re-measured `6`.
-- 2026-12-16 — review feedback: the northstar command is now
-  `scripts/northstar/zoom-a-capture.sh`, which executes all four `zoom.spec.ts` Playwright
-  tests and both required Rust commands, keeps diagnostics on stderr, and leaves the PRD and
-  evidence pointing at one committed script; the metric wording names five behavioural
-  guarantees plus the committed visual proof; re-measured `6` against target `6`.

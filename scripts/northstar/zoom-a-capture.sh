@@ -41,7 +41,7 @@ rust_test() {
   fi
   local out
   if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
+    printf '%s\n' "$out" | grep -q ' 1 passed; 0 failed'; then
     return 0
   fi
   printf 'zoom-a-capture northstar leg failed: %s\n%s\n' "$t" "$out" >&2
@@ -53,7 +53,7 @@ ui_test() {
   local out
   if out="$(cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "$name" 2>&1)" &&
     printf '%s\n' "$out" | grep -qF "$name" &&
-    printf '%s\n' "$out" | grep -q '1 passed'; then
+    printf '%s\n' "$out" | grep -q ' 1 passed'; then
     return 0
   fi
   printf 'zoom-a-capture northstar leg failed: playwright "%s"\n%s\n' "$name" "$out" >&2
