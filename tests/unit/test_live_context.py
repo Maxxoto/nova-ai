@@ -306,8 +306,8 @@ def test_resize_png_removes_its_scratch_on_error_and_cancel(
 
     An over-budget live frame is written to a 0700 temp directory only so
     ``sips`` can resample it. The ``TemporaryDirectory`` context must clean it
-    up when the resample fails and when the ask is cancelled mid-resample, not
-    only on the happy path.
+    up when the resample fails and when the synchronous resample call is
+    interrupted by an exception, not only on the happy path.
     """
     import tempfile
 
@@ -315,6 +315,9 @@ def test_resize_png_removes_its_scratch_on_error_and_cancel(
     oversized = _png_bytes(2_000, 100)
 
     def fail_run(*args: Any, **kwargs: Any) -> Any:
+        assert list(tmp_path.glob("nova-live-*")), (
+            "the test reached subprocess.run with no nova-live scratch to clean up"
+        )
         raise OSError("sips missing")
 
     monkeypatch.setattr(capture_image.subprocess, "run", fail_run)
@@ -324,6 +327,9 @@ def test_resize_png_removes_its_scratch_on_error_and_cancel(
     )
 
     def cancelled_run(*args: Any, **kwargs: Any) -> Any:
+        assert list(tmp_path.glob("nova-live-*")), (
+            "the test reached subprocess.run with no nova-live scratch to clean up"
+        )
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(capture_image.subprocess, "run", cancelled_run)
