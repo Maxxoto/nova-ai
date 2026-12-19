@@ -62,7 +62,7 @@ are untouched, and a second clear still reports success.
 - **Metric:** Count of the feature's five guarantees that hold: the port resolves from the domain ports package, the adapter imports, a cleared thread reads back empty, other threads stay intact, and clearing twice succeeds
 - **Command:** `n=$(uv run pytest -q tests/unit/test_memory_port.py::test_port_resolves_from_domain_ports tests/unit/test_memory_adapter.py::test_adapter_module_imports tests/unit/test_memory_adapter.py::test_clear_conversation_memory_clears_thread tests/unit/test_memory_adapter.py::test_clear_conversation_memory_isolates_other_threads tests/unit/test_memory_adapter.py::test_clear_conversation_memory_is_idempotent --disable-warnings | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$n" -eq 5` → one number on stdout, exit 0 only at the target
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-15
+- **Last measured:** 5 — 2026-12-19
 
 ## 3. Requirements
 
@@ -125,3 +125,4 @@ are untouched, and a second clear still reports success.
   non-idempotent adapter, which was demonstrated by a temporary mutation and reverted.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — northstar added: five memory-port and thread-clearing guarantees, measured 5/5 with the five unit tests that pin them.
+- 2026-12-19 — northstar measured again: 5/5 guarantees hold, no gap found in the harness surface.
