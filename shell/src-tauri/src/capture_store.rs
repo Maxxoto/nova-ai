@@ -1222,7 +1222,19 @@ pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<ClearedS
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    clear_local_store(&data_dir)
+    delete_all_and_refresh(&data_dir, || crate::tray::refresh_forget_line(&app))
+}
+
+/// Clears the store at `root` and then re-reads the tray's forget line, the
+/// shared tail of the Settings and timeline "Delete all" commands. A failed
+/// clear does not refresh: the day it names has not changed.
+fn delete_all_and_refresh(
+    root: &Path,
+    refresh: impl FnOnce(),
+) -> std::result::Result<ClearedStore, String> {
+    let cleared = clear_local_store(root)?;
+    refresh();
+    Ok(cleared)
 }
 
 /// Deletes the one capture the viewer is showing. The guard is the viewer's
@@ -1239,7 +1251,23 @@ pub fn capture_delete(
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    forget_capture(&data_dir, &capture_id).map(|_| ())
+    delete_one_and_refresh(&data_dir, &capture_id, || {
+        crate::tray::refresh_forget_line(&app)
+    })
+    .map(|_| ())
+}
+
+/// Forgets one capture at `root` and then re-reads the tray's forget line —
+/// the viewer's half of the rule `delete_all_and_refresh` carries for "Delete
+/// all", so a deleted row cannot stay counted on the destructive tray control.
+fn delete_one_and_refresh(
+    root: &Path,
+    capture_id: &str,
+    refresh: impl FnOnce(),
+) -> std::result::Result<DeletedCaptures, String> {
+    let deleted = forget_capture(root, capture_id)?;
+    refresh();
+    Ok(deleted)
 }
 
 /// What clearing the local store did: the captures that went, plus how many
@@ -1943,6 +1971,62 @@ mod tests {
             reported, expected,
             "every removed id is reported, not only a count"
         );
+    }
+
+    #[test]
+    fn deleting_from_a_window_refreshes_the_forget_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = now_ms();
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let mut ids = Vec::new();
+        for image in [b"one".as_slice(), b"two".as_slice()] {
+            ids.push(
+                store
+                    .insert(&NewCapture {
+                        scope: Scope::Region,
+                        ts_ms: now,
+                        display_id: "1".to_string(),
+                        app: None,
+                        window_title: None,
+                        w_px: 40,
+                        h_px: 30,
+                        scale: 2.0,
+                        image: image.to_vec(),
+                        ext: "png".to_string(),
+                        auto: false,
+                        selection: None,
+                        target_pid: None,
+                    })
+                    .expect("insert")
+                    .record
+                    .capture_id,
+            );
+        }
+        drop(store);
+        assert_eq!(
+            crate::tray::forget_line_at(dir.path()),
+            ("Forget Today's 2 Captures".to_string(), true)
+        );
+
+        let mut refreshed = 0;
+        delete_one_and_refresh(dir.path(), &ids[0], || refreshed += 1).expect("delete one");
+        assert_eq!(refreshed, 1, "the viewer's delete re-reads the tray line");
+        assert_eq!(
+            crate::tray::forget_line_at(dir.path()),
+            ("Forget Today's 1 Capture".to_string(), true)
+        );
+
+        let mut cleared = 0;
+        delete_all_and_refresh(dir.path(), || cleared += 1).expect("clear");
+        assert_eq!(cleared, 1, "clearing the store re-reads the tray line");
+        assert_eq!(
+            crate::tray::forget_line_at(dir.path()),
+            ("No Captures Today".to_string(), false)
+        );
+
+        let mut failed = 0;
+        assert!(delete_one_and_refresh(dir.path(), &ids[0], || failed += 1).is_err());
+        assert_eq!(failed, 0, "a delete that changed nothing does not refresh");
     }
 
     #[test]
