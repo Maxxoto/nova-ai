@@ -15,6 +15,7 @@ the network.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -103,6 +104,52 @@ def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
 def test_packaging_only_passes_the_swept_bundle_config() -> None:
     """The hook sweep globs ``tauri*.conf.json`` inside src-tauri, so a config
     passed from another name or path would bypass it; the packaging script
-    must keep naming only ``tauri.bundle.conf.json``."""
+    must keep naming only ``tauri.bundle.conf.json``, and that name must still
+    fall inside the sweep."""
     configs = re.findall(r"--config\s+(\S+)", SCRIPT.read_text())
     assert configs == ["tauri.bundle.conf.json"]
+    assert all(Path(name).match("tauri*.conf.json") for name in configs)
+
+
+def test_bundling_forwards_no_caller_config_to_tauri(tmp_path: Path) -> None:
+    """Packaging accepts only ``--check`` or ``--bundle`` and must never pass a
+    caller's extra arguments to the Tauri CLI, where another ``--config``
+    would bypass the swept config set."""
+    root = _layout(tmp_path)
+    brain = root / BRAIN_REL
+    brain.parent.mkdir(parents=True)
+    brain.touch()
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    args_file = tmp_path / "npx-args.txt"
+    npx = bin_dir / "npx"
+    npx.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$NOVA_TEST_ARGS"\n')
+    npx.chmod(0o755)
+
+    result = subprocess.run(
+        [
+            "bash",
+            str(root / "scripts" / "package-shell.sh"),
+            "--bundle",
+            "--config",
+            "evil.conf.json",
+        ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "NOVA_TEST_ARGS": str(args_file),
+        },
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert args_file.read_text().splitlines() == [
+        "--yes",
+        "@tauri-apps/cli@2",
+        "build",
+        "--config",
+        "tauri.bundle.conf.json",
+    ]
