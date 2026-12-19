@@ -47,15 +47,22 @@ function store(count: number): StubRow[] {
 }
 
 /** Serve `rows` through the shell's invoke boundary and open the timeline. */
-async function openTimeline(page: Page, rows: StubRow[]): Promise<void> {
+async function openTimeline(
+  page: Page,
+  rows: StubRow[],
+  { failListAfter = 0 }: { failListAfter?: number } = {},
+): Promise<void> {
   await page.addInitScript(
-    ({ rows }: { rows: StubRow[] }) => {
+    ({ rows, failListAfter }: { rows: StubRow[]; failListAfter: number }) => {
       const calls: StubCall[] = [];
+      let listCalls = 0;
       (window as unknown as Record<string, unknown>).__STORE_CALLS__ = calls;
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           calls.push({ cmd, args });
           if (cmd === "timeline_list") {
+            listCalls += 1;
+            if (failListAfter > 0 && listCalls > failListAfter) throw new Error("store unavailable");
             const filter = (args?.filter ?? {}) as { limit?: number; offset?: number };
             const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
             const offset = typeof filter.offset === "number" ? filter.offset : 0;
@@ -72,7 +79,7 @@ async function openTimeline(page: Page, rows: StubRow[]): Promise<void> {
         },
       };
     },
-    { rows },
+    { rows, failListAfter },
   );
   await page.goto("/?view=timeline");
 }
@@ -147,5 +154,39 @@ test("says how many are left and loads them without walking the list", async ({ 
   // nothing is left to offer.
   await expect(page.getByText("Counts cover every one of your 1010 captures.")).toBeVisible();
   await expect(load).toHaveCount(0);
+  expect((await timelineCalls(page)).length).toBe(2);
+});
+
+test("caps the count-row control at one page when more than a page is left", async ({ page }) => {
+  const rows = store(PAGE * 2 + 10);
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  // Two pages are left, but a press reads one page, so the label asks for one
+  // page instead of promising the whole remainder.
+  const load = page.getByRole("button", { name: "Load 1000 older captures (next page)" });
+  await expect(load).toBeVisible();
+  await load.click();
+
+  await expect(
+    page.getByText("Counts cover the newest 2000 of 2010 captures — 10 older captures are still on disk."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Load 10 older captures" })).toBeVisible();
+  const lists = await timelineCalls(page);
+  expect(lists.length).toBe(2);
+  expect((lists[1].args?.filter as Record<string, unknown>).offset).toBe(PAGE);
+});
+
+test("keeps the older control usable when a page cannot be read", async ({ page }) => {
+  const rows = store(PAGE + 10);
+  await openTimeline(page, rows, { failListAfter: 1 });
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  const load = page.getByRole("button", { name: "Load 10 older captures" });
+  await load.click();
+
+  await expect(page.getByRole("status")).toHaveText("Could not read older captures. Nothing was changed.");
+  await expect(load).toBeEnabled();
+  await expect(load).toHaveText("Load 10 older captures");
   expect((await timelineCalls(page)).length).toBe(2);
 });
