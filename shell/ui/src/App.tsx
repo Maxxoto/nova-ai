@@ -628,7 +628,14 @@ export default function App() {
 
       /* R9: the panel shows the meeting the shell is recording. It is read on
          show and refreshed on the interval a call's clock needs — the shell
-         owns the state, the panel only renders it. */
+         owns the state, the panel only renders it. Every start and stop emits
+         `meeting:state`, so a hotkey or tray stop redraws the band now instead
+         of waiting for the next poll. */
+      track(
+        await listenTauri<unknown>("meeting:state", (payload) => {
+          setLiveMeeting(normalizeMeeting(payload));
+        }),
+      );
       const readMeeting = () => {
         const pending = invokeTauriAsync("meeting_indicator");
         pending?.then(

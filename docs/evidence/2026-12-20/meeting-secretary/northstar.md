@@ -9,7 +9,7 @@
 Run from the repository root:
 
 ```bash
-n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'meeting-secretary northstar: cargo test --list failed, so none of the seven rust legs ran\n' >&2; for t in meeting::tests::meeting_candidates_match_the_default_rules mixer::tests::mixer_keeps_both_sources_without_clipping meeting_session::tests::meeting_session_writes_audio_and_transcript meeting_session::tests::a_meeting_that_never_closed_is_still_there_after_a_restart settings::tests::vault_path_must_be_an_existing_directory meeting_recorder::tests::stopping_a_meeting_keeps_the_partial_transcript meeting_recorder::tests::a_running_meeting_names_itself_in_the_tray_and_the_panel; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'meeting-secretary northstar leg failed: %s\n' "$t" >&2; fi; done; for p in tests/unit/test_meeting_chunker.py::test_emits_contiguous_chunks tests/unit/test_meeting_note.py::test_renders_front_matter_and_citations tests/unit/test_meeting_note.py::test_appends_to_existing_daily_note; do if out=$(uv run pytest -q "$p" --disable-warnings 2>/dev/null) && printf '%s\n' "$out" | grep -q '1 passed'; then n=$((n+1)); else printf 'meeting-secretary northstar leg failed: %s\n' "$p" >&2; fi; done; echo "$n"; test "$n" -eq 10
+n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'meeting-secretary northstar: cargo test --list failed, so none of the seven rust legs ran\n' >&2; for t in meeting::tests::meeting_candidates_match_the_default_rules mixer::tests::mixer_keeps_both_sources_without_clipping meeting_session::tests::meeting_session_writes_audio_and_transcript meeting_session::tests::a_meeting_that_never_closed_is_still_there_after_a_restart settings::tests::vault_path_must_be_an_existing_directory meeting_recorder::tests::stopping_a_meeting_keeps_the_partial_transcript meeting_recorder::tests::a_running_meeting_names_itself_in_the_tray_and_the_panel; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'meeting-secretary northstar leg failed: %s\n' "$t" >&2; fi; done; for p in tests/unit/test_meeting_chunker.py::test_emits_contiguous_chunks tests/unit/test_meeting_note.py::test_renders_front_matter_and_citations tests/unit/test_meeting_note.py::test_appends_to_existing_daily_note; do if out=$(uv run pytest -q "$p" --disable-warnings 2>/dev/null) && printf '%s\n' "$out" | grep -q '^1 passed'; then n=$((n+1)); else printf 'meeting-secretary northstar leg failed: %s\n' "$p" >&2; fi; done; echo "$n"; test "$n" -eq 10
 ```
 
 ## Output
@@ -35,12 +35,13 @@ A second gap sat in the same stop path: `meeting_capture::meeting_stop` (the pan
 control) settled the pill but did not call `tray::refresh_meeting_line`, so the tray menu
 could keep saying `Stop Meeting` after the panel ended the call.
 
-Closed test-first: `meeting_capture::dismiss_shortcut` now returns `false` when nothing
+Closed test-first: `meeting_capture::dismiss_shortcut` now returns `None` when nothing
 records so the shortcut keeps its RFC-0011 dismiss-panel meaning, and stops the running
 meeting through `stop_meeting` (keeping the partial transcript and filing the note) when one
-records, returning `true`; the global shortcut handler consumes that answer, settles the
-notice windows and refreshes the tray line, and `meeting_stop` refreshes the tray line on
-every stop. The new Rust test
+records, returning that stop's own `MeetingState`; the global shortcut handler uses the
+returned state's indicator to settle the notice windows, refreshes the tray line, and every
+start and stop emits `meeting:state` so an open panel redraws its recording band now instead
+of waiting for its five-second poll; `meeting_stop` refreshes the tray line on every stop. The new Rust test
 `meeting_capture::tests::the_dismiss_shortcut_stops_a_running_meeting` failed before the
 function existed (`error[E0425]: cannot find function dismiss_shortcut in this scope`) and
 passes after it:
@@ -64,6 +65,10 @@ ALL CHECKS PASSED
 rust: 355 passed
 GATE: PASS
 ```
+
+The Rust leg counts reconcile: `cargo test --lib -- --list` reports 357 tests, 2 of which are
+`#[ignore]`d, so the full run reports 355 passed and the single northstar test's run reports
+`356 filtered out` (357 total minus the one selected test).
 
 Verdict: PASS — 10/10 guarantees hold and the advertised ⌥⇧D stop key now ends a running
 meeting.
