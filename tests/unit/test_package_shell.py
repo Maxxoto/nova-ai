@@ -78,12 +78,22 @@ def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
     """The packaging command runs its own check for the staged brain, so a
     Tauri build hook that deletes and re-freezes it turns a ready package into
     a network-bound rebuild and can leave the resource missing if it fails.
-    The development config must run the frontend build only too, and the
-    packaging config must inherit that hook rather than replacing it."""
-    dev = json.loads((TAURI_DIR / "tauri.conf.json").read_text())
-    bundle = json.loads((TAURI_DIR / "tauri.bundle.conf.json").read_text())
+    The development config must run the frontend build only too, and every
+    config the CLI auto-merges (including platform configs such as
+    ``tauri.macos.conf.json``) is swept so none can re-add the harmful hook
+    or override the shared build hook."""
+    configs = {
+        path.name: json.loads(path.read_text())
+        for path in sorted(TAURI_DIR.glob("tauri*.conf.json"))
+    }
 
-    assert dev["build"]["beforeBuildCommand"] == {"script": "pnpm build", "cwd": "../ui"}
-    assert "beforeBuildCommand" not in bundle.get("build", {})
-    assert "build-brain.sh" not in json.dumps(dev)
-    assert "build-brain.sh" not in json.dumps(bundle)
+    assert "tauri.conf.json" in configs
+    assert "tauri.bundle.conf.json" in configs
+    assert configs["tauri.conf.json"]["build"]["beforeBuildCommand"] == {
+        "script": "pnpm build",
+        "cwd": "../ui",
+    }
+    for name, config in configs.items():
+        assert "build-brain.sh" not in json.dumps(config), name
+        if name != "tauri.conf.json":
+            assert "beforeBuildCommand" not in config.get("build", {}), name

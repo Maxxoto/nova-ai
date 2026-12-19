@@ -38,29 +38,36 @@ confirmed ready and turned a ready package into a network-bound rebuild; if the
 freeze failed, the hook echoed `brain build skipped` and the bundle lost its
 resource.
 
-Fixed test-first: `tests/unit/test_package_shell.py` gained
+Fixed test-first: `tests/unit/test_package_shell.py` has
 `test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it`, which failed
-before (`tauri.conf.json` still chained `scripts/build-brain.sh`, and
-`tauri.bundle.conf.json` replaced the hook wholesale) and passes after
-`tauri.conf.json` runs `pnpm build` with cwd `../ui` only and the bundle config
-inherits that hook while adding only the brain resource mapping, leaving the
-staged brain intact on both paths.
+before on the base branch (`tauri.conf.json` chained `scripts/build-brain.sh`)
+and passes after `tauri.conf.json` runs `pnpm build` with cwd `../ui` only and
+`tauri.bundle.conf.json` inherits that hook while adding only the brain resource
+mapping, leaving the staged brain intact on both paths. The test sweeps every
+`tauri*.conf.json`, so an auto-merged platform config cannot re-add the hook or
+override the shared build hook.
 
 ```text
-$ uv run pytest -q tests/unit/test_package_shell.py --disable-warnings   # before
-...F                                                                     [100%]
-FAILED tests/unit/test_package_shell.py::test_the_bundle_config_keeps_the_staged_brain_instead_of_rebuilding_it
-1 failed, 3 passed in 0.05s
+$ uv run pytest -q tests/unit/test_package_shell.py::test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it --disable-warnings   # base hook
+F                                                                        [100%]
+FAILED tests/unit/test_package_shell.py::test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it
+1 failed in 0.06s
+
+$ uv run pytest -q tests/unit/test_package_shell.py::test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it --disable-warnings   # temporary tauri.macos.conf.json
+F                                                                        [100%]
+FAILED tests/unit/test_package_shell.py::test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it
+AssertionError: tauri.macos.conf.json
+1 failed in 0.04s
 
 $ uv run pytest -q tests/unit/test_package_shell.py --disable-warnings   # after
 ....                                                                     [100%]
-4 passed in 0.03s
+4 passed in 0.02s
 ```
 
 ## Repository gate
 
 ```text
-127 passed, 10 warnings in 23.75s
+127 passed, 10 warnings in 25.24s
 
 Warnings:
   S1: pyyaml missing — regex fallback
