@@ -886,6 +886,28 @@ fn live() { capture_image(); }
     }
 
     #[test]
+    fn capture_call_with_arguments_still_counts_and_outside_fn_trips_the_guard() {
+        let with_arg = r#"
+fn live(cap: &Admitted) {
+    monitor.capture_image(&mut buf);
+}
+"#;
+        let (_, grabs) = check_gate("synthetic.rs", with_arg).expect("admitted capture");
+        assert_eq!(grabs, 1, "a capture_image call with arguments is still a grab");
+
+        let outside = r#"
+fn live(cap: &Admitted) {}
+capture_image();
+"#;
+        let error = check_gate("synthetic.rs", outside)
+            .expect_err("a capture_image call outside any function must trip the guard");
+        assert!(
+            error.contains("outside any function") && error.contains("byte"),
+            "unexpected guard report: {error}"
+        );
+    }
+
+    #[test]
     fn without_cfg_test_strips_test_items_with_array_typed_parameters() {
         let source = r#"
 #[cfg(test)]
@@ -933,9 +955,10 @@ fn returns_array() -> [u8; 4] {
 
     /// Check one source file against RFC-0017 §4.2: every function that can
     /// take a bitmap must carry `&Admitted` in its signature, and every
-    /// `capture_image()` call must sit inside such a function. `Err` is the
-    /// guard's loud failure: it names the file and the offending function, or
-    /// the file and byte offset when a call sits outside any function.
+    /// `capture_image` call must sit inside such a function. `Ok` returns the
+    /// `(producers, grabs)` counts the guard saw. `Err` is the guard's loud
+    /// failure: it names the file and the offending function, or the file and
+    /// byte offset when a call sits outside any function.
     fn check_gate(file: &str, source: &str) -> Result<(usize, usize), String> {
         let production = without_cfg_test(source);
         let spans = functions(&production);
@@ -961,7 +984,14 @@ fn returns_array() -> [u8; 4] {
                 }
             }
         }
-        for (at, _) in production.match_indices("capture_image()") {
+        for (at, _) in production.match_indices("capture_image") {
+            let bytes = production.as_bytes();
+            let before = at.checked_sub(1).and_then(|i| bytes.get(i)).copied();
+            let after = bytes.get(at + "capture_image".len()).copied();
+            let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+            if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
+                continue; // part of a longer name, not the call
+            }
             let line_start = production[..at].rfind('\n').map(|i| i + 1).unwrap_or(0);
             if production[line_start..at].trim_start().starts_with("//") {
                 continue; // prose that names the call, not a call
@@ -969,7 +999,7 @@ fn returns_array() -> [u8; 4] {
             grabs += 1;
             let Some(owner) = spans.iter().find(|f| f.start <= at && at < f.end) else {
                 return Err(format!(
-                    "{file}: a capture_image() call outside any function at byte {at}"
+                    "{file}: a capture_image call outside any function at byte {at}"
                 ));
             };
             if !owner.signature.contains("Admitted") {
