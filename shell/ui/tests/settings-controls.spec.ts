@@ -411,6 +411,166 @@ test("a fresh voice profile shows the default voice and can be tested", async ({
 });
 
 /**
+ * The Screen Recording row is where a one-sided meeting sends a person ("allow
+ * Screen Recording", capture-system-audio R3). After they grant it in System
+ * Settings and come back, the row must re-read the shell's status on focus
+ * instead of keeping the "Not Granted" answer from when the window opened.
+ */
+test("returning from System Settings refreshes the Screen Recording permission row", async ({ page }) => {
+  await page.addInitScript(() => {
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    const listeners = new Map<string, number[]>();
+    const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+    let nextId = 1;
+    let screenRecording = false;
+    const settings = {
+      offline: true,
+      pause_captures: false,
+      default_scope: "window",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      fullscreen_display_id: null,
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__calls = calls;
+    (window as unknown as Record<string, unknown>).__setScreenRecording = (value: boolean) => {
+      screenRecording = value;
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          listeners.set(event, [...(listeners.get(event) ?? []), Number(args?.handler ?? 0)]);
+          return nextId++;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "get_settings") return settings;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: screenRecording, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+      transformCallback: (cb: (ev: { payload: unknown }) => void) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__emitTauri = (event: string, payload?: unknown) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const row = page
+    .locator("#access > div.flex.flex-col > div")
+    .filter({ hasText: "Screen Recording" })
+    .first();
+  await expect(row.getByText("Not Granted")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Grant" })).toBeVisible();
+
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__calls as { cmd: string; args?: Record<string, unknown> }[]).some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // The person returns from System Settings with Screen Recording granted.
+  await page.evaluate(() => {
+    const set = (window as unknown as Record<string, unknown>).__setScreenRecording as (value: boolean) => void;
+    set(true);
+    const emit = (window as unknown as Record<string, unknown>).__emitTauri as (
+      event: string,
+      payload?: unknown,
+    ) => void;
+    emit("tauri://focus");
+  });
+
+  await expect(row.getByText("Granted", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Revoke" })).toBeVisible();
+});
+
+/**
+ * `answer-length` (docs/prd/make-the-answer-length-count.md R1/R3): the
+ * Answer length control must be drawn from the saved profile, send the chosen
+ * value through `set_settings`, and restore it when Settings is reopened —
+ * not merely carry a label and a caption.
+ */
+test("the saved Answer length control is drawn in Settings and persists through set_settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("answer-length-state");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          answer_length: "short",
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__calls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("answer-length-state", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const group = page.getByRole("group", { name: "Answer length" });
+  await expect(group).toBeVisible();
+  const shortButton = group.getByRole("button", { name: "Short", exact: true });
+  const normalButton = group.getByRole("button", { name: "Normal", exact: true });
+  await expect(shortButton).toHaveAttribute("aria-pressed", "true");
+  await expect(normalButton).toHaveAttribute("aria-pressed", "false");
+
+  await normalButton.click();
+  await expect(normalButton).toHaveAttribute("aria-pressed", "true");
+  await expect(shortButton).toHaveAttribute("aria-pressed", "false");
+
+  const writes = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__calls as { cmd: string; args?: { settings?: Record<string, unknown> } }[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => call.args?.settings ?? {}),
+  );
+  expect(writes.length).toBeGreaterThan(0);
+  expect(writes[writes.length - 1].answer_length).toBe("normal");
+
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Answer length" }).getByRole("button", { name: "Normal", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+/**
  * `live-companion` measure audit: the shell reads `live_context.enabled`,
  * `window_secs` and `off_list` from settings and `lib.rs` says the switch is
  * turned on "in Settings", but the Settings window had no live-context

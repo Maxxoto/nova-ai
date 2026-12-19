@@ -1129,6 +1129,27 @@ export default function SettingsWindow({
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
 
+  /* The store policy updates optimistically, then persists the FULL object.
+     If the shell rejects the write, the old value is restored and the row says
+     why instead of showing a policy the store never received. */
+  const commitStorePolicy = async (patch: Partial<Settings>, failureLabel: string) => {
+    const previous = settingsRef.current;
+    const next = { ...previous, ...patch };
+    apply(next);
+    setStoreNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: next });
+    if (!write) return;
+    try {
+      await write;
+    } catch (error) {
+      if (settingsRef.current === next) apply(previous);
+      setStoreNote({
+        tone: "error",
+        message: `Couldn't save ${failureLabel} — ${settingsErrorMessage(error)}`,
+      });
+    }
+  };
+
   const commitCap = () => {
     const raw = capDraft ?? String(settingsRef.current.quota_gb);
     const problem = capProblem(raw);
@@ -1138,14 +1159,17 @@ export default function SettingsWindow({
     }
     setCapNote(null);
     setCapDraft(null);
-    setField({ quota_gb: Number(raw.trim()) });
+    void commitStorePolicy({ quota_gb: Number(raw.trim()) }, "the storage cap");
   };
 
   /* R3 — the `Keep captures` window. Picking one persists `retention_days`
      through `set_settings`, with `Forever` sent as `null` so the shell stores
      the key's absence (`settings.rs:268-269`). */
   const commitRetention = (value: string) => {
-    setField({ retention_days: value === "forever" ? null : Number(value) });
+    void commitStorePolicy(
+      { retention_days: value === "forever" ? null : Number(value) },
+      "the Keep captures window",
+    );
   };
 
   /* Stable across renders: it closes over only `invokeTauriAsync` (a
@@ -1164,17 +1188,30 @@ export default function SettingsWindow({
     );
   }, []);
 
+  /* The permission rows point at System Settings, so the answer changes while
+     this window sits in the background — a tap refused for Screen Recording
+     starts working the moment it is granted there. Re-read the shell's status
+     on focus instead of keeping the "Not Granted" answer from when the window
+     opened. */
+  const refreshPermissions = useCallback(() => {
+    getPermissionsStatus().then(setPermissions, () => undefined);
+  }, []);
+
   /* The store changes while this window sits in the background — a capture's
      insert trims it, or the tray forgets a day — so the size line re-reads the
      store when the shell reports the window focused (`tauri://focus` follows
      the OS window, including a title-bar click that never hands the webview
-     DOM focus) instead of showing the count from when the window opened. */
+     DOM focus) instead of showing the count from when the window opened. The
+     permission rows re-read with it for the same reason. */
   useEffect(() => {
     let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
       const unsubscribe = await listenTauri("tauri://focus", () => {
-        if (!cancelled) refreshStats();
+        if (!cancelled) {
+          refreshStats();
+          refreshPermissions();
+        }
       });
       if (cancelled) unsubscribe();
       else off = unsubscribe;
@@ -1183,7 +1220,7 @@ export default function SettingsWindow({
       cancelled = true;
       off?.();
     };
-  }, [refreshStats]);
+  }, [refreshStats, refreshPermissions]);
 
   useEffect(() => {
     let cancelled = false;
