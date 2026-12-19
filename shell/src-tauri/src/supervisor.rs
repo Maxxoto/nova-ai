@@ -215,10 +215,15 @@ impl ActiveAskGuard {
         // inline in the pump loop (see `supervise_once`): a second concurrent
         // stream would overwrite the first one's guard and its completion
         // would clear the flag while an ask is still running.
-        debug_assert!(
-            !ask_stream_is_active(),
-            "ask streams must not overlap; a second guard would clobber the first"
-        );
+        if ask_stream_is_active() {
+            debug_assert!(
+                !ask_stream_is_active(),
+                "ask streams must not overlap; a second guard would clobber the first"
+            );
+            eprintln!(
+                "ruoxi: overlapping ask stream started; ASK_ACTIVE may clear while a turn is live"
+            );
+        }
         ASK_ACTIVE.store(true, Ordering::SeqCst);
         Self
     }
@@ -1355,7 +1360,9 @@ mod tests {
 
     #[test]
     fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {
-        let _serial = TURN_FLAG_TEST_LOCK.lock().unwrap();
+        let _serial = TURN_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         assert!(!ask_stream_is_active());
         assert!(!turn_is_active());
         {
@@ -1369,7 +1376,9 @@ mod tests {
 
     #[test]
     fn only_an_active_ask_turn_sends_the_turn_generic_abort() {
-        let _serial = TURN_FLAG_TEST_LOCK.lock().unwrap();
+        let _serial = TURN_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let link = BrainLink::new();
         link.set_online(true);
         let mut requests = link.take_receiver().expect("first take");
@@ -1382,6 +1391,11 @@ mod tests {
         let request = requests.try_recv().expect("abort queued");
         assert_eq!(request.method, "session.abort");
         assert_eq!(request.params, serde_json::json!({}));
+        assert!(!abort_turn_if_active(&link));
+        assert!(
+            requests.try_recv().is_err(),
+            "abort queued only while a turn is live"
+        );
     }
 
     #[test]
