@@ -211,6 +211,14 @@ struct ActiveAskGuard;
 
 impl ActiveAskGuard {
     fn begin() -> Self {
+        // The single flag is only sound while `handle_request` is awaited
+        // inline in the pump loop (see `supervise_once`): a second concurrent
+        // stream would overwrite the first one's guard and its completion
+        // would clear the flag while an ask is still running.
+        debug_assert!(
+            !ask_stream_is_active(),
+            "ask streams must not overlap; a second guard would clobber the first"
+        );
         ASK_ACTIVE.store(true, Ordering::SeqCst);
         Self
     }
@@ -228,14 +236,19 @@ impl Drop for ActiveAskGuard {
 /// `ABORTED` without adding the cancelled turn to history.
 pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
-    abort_turn_if_active(turn_is_active(), &app.state::<BrainLink>())
+    // Return before touching managed state when there is no turn to stop.
+    if !turn_is_active() {
+        return false;
+    }
+    abort_turn_if_active(&app.state::<BrainLink>())
 }
 
 /// Queues the turn-generic `session.abort` when a turn is active. Split from
 /// `abort_active_turn` so a test can pin that Esc's abort reaches the link
-/// with only an ask active, without an AppHandle.
-fn abort_turn_if_active(turn_active: bool, link: &BrainLink) -> bool {
-    if !turn_active {
+/// with only an ask active, without an AppHandle. Reads `turn_is_active()`
+/// itself so a caller cannot hand it a stale answer.
+fn abort_turn_if_active(link: &BrainLink) -> bool {
+    if !turn_is_active() {
         return false;
     }
     link.send("session.abort", serde_json::json!({})).is_ok()
@@ -352,6 +365,8 @@ async fn supervise_once(
             PumpEvent::Ping => sidecar.ping(PING_TIMEOUT).await,
             PumpEvent::Closed => false,
             PumpEvent::Request(request) => {
+                // Awaited inline: at most one stream (and one ActiveAskGuard)
+                // can be live at a time, which the single ASK_ACTIVE flag relies on.
                 handle_request(app, &mut sidecar, requests, &mut deferred, request).await
             }
         };
@@ -1333,13 +1348,14 @@ mod tests {
         assert!(live_refs.is_empty());
     }
 
-    /// Serialises the tests that flip the process-wide `ASK_ACTIVE` flag so a
-    /// sibling test cannot clear it mid-assertion under the parallel runner.
-    static ASK_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    /// Serialises tests that flip either process-wide turn flag (`ASK_ACTIVE`
+    /// or `RESEARCH_ACTIVE`) so a sibling test cannot change `turn_is_active()`
+    /// mid-assertion under the parallel runner.
+    static TURN_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     #[test]
     fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {
-        let _serial = ASK_FLAG_TEST_LOCK.lock().unwrap();
+        let _serial = TURN_FLAG_TEST_LOCK.lock().unwrap();
         assert!(!ask_stream_is_active());
         assert!(!turn_is_active());
         {
@@ -1353,15 +1369,15 @@ mod tests {
 
     #[test]
     fn only_an_active_ask_turn_sends_the_turn_generic_abort() {
-        let _serial = ASK_FLAG_TEST_LOCK.lock().unwrap();
+        let _serial = TURN_FLAG_TEST_LOCK.lock().unwrap();
         let link = BrainLink::new();
         link.set_online(true);
         let mut requests = link.take_receiver().expect("first take");
-        assert!(!abort_turn_if_active(turn_is_active(), &link));
+        assert!(!abort_turn_if_active(&link));
         assert!(requests.try_recv().is_err());
         {
             let _active = ActiveAskGuard::begin();
-            assert!(abort_turn_if_active(turn_is_active(), &link));
+            assert!(abort_turn_if_active(&link));
         }
         let request = requests.try_recv().expect("abort queued");
         assert_eq!(request.method, "session.abort");
