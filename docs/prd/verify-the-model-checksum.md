@@ -137,7 +137,12 @@ no file is served, and no other row is quietly substituted, because falling back
 to a smaller model would transcribe a meeting with a model nobody chose. How
 often the bytes are re-hashed, and where a verified digest is remembered (per
 load, or against size and modification time), is RFC-0004's decision to settle;
-this PRD requires only that nothing the engine uses has gone unchecked.
+this PRD requires only that nothing the engine uses has gone unchecked. The
+current implementation remembers a measured digest in-process against path,
+length and modification time, so a same-length rewrite that preserves mtime
+(silent bit rot, or a writer that restores mtime) is accepted for the rest of
+the process; that residual window is accepted, since closing it would mean
+re-hashing 574 MB on every resolve.
 
 A digest identifies bytes only if the URL names one artifact. Every catalogue row
 today names a moving target — `resolve/main` for the four Hugging Face rows
@@ -320,3 +325,10 @@ that gate already.
   time (`models::verified_file_sha256`), while a truncated, replaced or touched
   file is still hashed again; covered by
   `models::tests::an_unchanged_model_digest_is_remembered_until_the_file_changes`.
+- 2026-12-20 — review answered: the Solution states the accepted residual window
+  of the process-lifetime digest memory (same-length rewrite preserving mtime),
+  the static beside it notes the parallel-test constraint and is renamed
+  `MEASURED_DIGESTS` because it holds measured digests rather than verdicts, the
+  cancel message the Models screen filters is a shared `DOWNLOAD_CANCELLED`
+  constant pinned by a Rust test (both STT and Kokoro downloads emit it), and
+  the spec block's stray blank line is removed.

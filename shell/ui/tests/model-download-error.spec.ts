@@ -193,7 +193,6 @@ test("cancelling a download is not reported as a failure", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-
 test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => {
   await openModels(page);
 

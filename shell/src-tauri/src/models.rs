@@ -299,11 +299,15 @@ pub fn file_sha256(path: &std::path::Path) -> Result<String, String> {
 /// The identity a remembered model digest is keyed on: the path, the byte
 /// length, and the modification time (seconds, nanoseconds). A file that was
 /// truncated, replaced or touched changes at least one of the three and is
-/// hashed again; an unchanged file keeps the verdict proved earlier in this
-/// process.
+/// hashed again; an unchanged file keeps the measured digest remembered earlier
+/// in this process.
 type DigestKey = (PathBuf, u64, Option<(u64, u32)>);
 
-static VERIFIED_DIGESTS: std::sync::Mutex<Vec<(DigestKey, String)>> =
+/// Process-global, keyed by path too: tests run as parallel threads in one
+/// process, so a test that rewrites a model at the same path with the same
+/// length inside one mtime tick would read a stale measured digest. Tests that
+/// reuse a path must clear this cache or use a unique temp path.
+static MEASURED_DIGESTS: std::sync::Mutex<Vec<(DigestKey, String)>> =
     std::sync::Mutex::new(Vec::new());
 
 fn digest_key(path: &std::path::Path) -> Option<DigestKey> {
@@ -326,7 +330,7 @@ fn digest_key(path: &std::path::Path) -> Option<DigestKey> {
 /// against size and modification time keeps the check on the load path — the
 /// first resolve of unchanged bytes still hashes them, and a file that was
 /// truncated, replaced or touched is hashed again — without re-reading the same
-/// bytes for a verdict already proved in this process.
+/// bytes for a digest already measured in this process.
 pub fn verified_file_sha256(path: &std::path::Path) -> Result<String, String> {
     verified_file_sha256_with(path, &file_sha256)
 }
@@ -339,23 +343,29 @@ fn verified_file_sha256_with(
         // Let the digest itself report the missing or unreadable file.
         return digest_of(path);
     };
-    if let Ok(cache) = VERIFIED_DIGESTS.lock() {
+    if let Ok(cache) = MEASURED_DIGESTS.lock() {
         if let Some((_, digest)) = cache.iter().find(|(cached, _)| cached == &key) {
             return Ok(digest.clone());
         }
     }
     let digest = digest_of(path)?;
-    // Only remember the verdict when the file did not change while it was read:
-    // a file rewritten mid-hash must not have its old bytes cached under the
-    // new file's size and time.
+    // Only remember the measured digest when the file did not change while it
+    // was read: a file rewritten mid-hash must not have its old bytes cached
+    // under the new file's size and time.
     if digest_key(path).as_ref() == Some(&key) {
-        if let Ok(mut cache) = VERIFIED_DIGESTS.lock() {
+        if let Ok(mut cache) = MEASURED_DIGESTS.lock() {
             cache.retain(|(cached, _)| cached != &key && cached.0 != key.0);
             cache.push((key, digest.clone()));
         }
     }
     Ok(digest)
 }
+
+/// The message the shell reports on `model:error` when the person cancels a
+/// download. Both STT and Kokoro downloads run through `fetch_to`, and the
+/// Models screen filters exactly this word so the person's own click is not a
+/// failure alert (see `a_cancelled_download_reports_the_word_the_screen_filters`).
+const DOWNLOAD_CANCELLED: &str = "cancelled";
 
 static CANCEL_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -515,7 +525,7 @@ fn fetch_to(
         }
         if cancel_requested(id) {
             eprintln!("ruoxi: download {id} cancelled at {downloaded}/{total}");
-            return Err("cancelled".to_string());
+            return Err(DOWNLOAD_CANCELLED.to_string());
         }
         hasher.update(&buffer[..n]);
         std::io::Write::write_all(&mut file, &buffer[..n])
@@ -864,6 +874,16 @@ mod tests {
             file_sha256(&path).expect("hash"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    /// The Models screen treats `model:error` with exactly "cancelled" as the
+    /// person's own Cancel click and shows no failure alert. Both STT and
+    /// Kokoro downloads go through `fetch_to`, so this pins the word against a
+    /// silent rewording that would pass the Playwright mock and bring the red
+    /// alert back.
+    #[test]
+    fn a_cancelled_download_reports_the_word_the_screen_filters() {
+        assert_eq!(DOWNLOAD_CANCELLED, "cancelled");
     }
 
     /// A resolve must not re-read a 574 MB model that has not changed, but a
