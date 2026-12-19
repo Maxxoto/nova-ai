@@ -446,7 +446,11 @@ export function useModelSetup() {
       track(
         await listenTauri<{ id: string; message: string }>("model:error", (p) => {
           const message = p?.message?.trim();
-          setModelError(message ? `Download failed — ${message}` : "The model download failed.");
+          // A cancel ends the download thread with `model:error` "cancelled";
+          // the person asked for it, so it is not a failure to report.
+          if ((message ?? "").toLowerCase() !== "cancelled") {
+            setModelError(message ? `Download failed — ${message}` : "The model download failed.");
+          }
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p?.id ?? ""];
