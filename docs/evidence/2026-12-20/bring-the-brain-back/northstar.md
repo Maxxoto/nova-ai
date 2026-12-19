@@ -11,11 +11,11 @@
   restart is scheduled sends nothing, an error that merely contains the refusal keeps the
   model's banner, and the shipped screenshot of the resting states exists. The three
   supervisor legs run their Rust tests; the five UI legs require `shell/ui` to type-check,
-  pin the assertions inside each named test block of the shipping e2e specs, and check the
-  implementation wiring in `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` and
-  `PanelBanner.tsx` — they check that the specs still carry the assertions and the UI still
-  wires them, not that a browser ran them — and the screenshot leg checks the committed
-  image exists.
+  pin the assertions inside each named test block of the shipping e2e specs, and pin the
+  implementation wiring tokens in `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` and
+  `PanelBanner.tsx` on non-comment source lines — they check that the specs still carry the
+  assertions and the UI still wires them, not that a browser ran them — and the screenshot
+  leg checks the committed image exists.
 - **Target:** 9
 
 ## Command
@@ -33,7 +33,7 @@ bash scripts/northstar/bring-the-brain-back.sh
 ```
 
 Exit status `0`, re-run on the `feat/bring-the-brain-back` tree synced with
-`origin/stage` at `2026-12-20`, and re-measured after the #205 review changes.
+`origin/stage` at `2026-12-20`, and re-measured after the #205 review follow-up.
 
 ## Verdict
 
@@ -69,7 +69,7 @@ alone.
 ## Gate
 
 ```text
-132 passed, 10 warnings in 22.22s
+132 passed, 10 warnings in 22.24s
 
 Warnings:
   S1: pyyaml missing — regex fallback
