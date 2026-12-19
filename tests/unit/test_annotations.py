@@ -201,3 +201,12 @@ def test_drops_an_op_outside_the_screen() -> None:
     result = _scripted_ask([{"content": BAD_ANSWER, "tool_calls": []}])
     assert [op["shape"] for op in result["draw_ops"]] == ["arrow"]
     assert result["draw_ops_dropped"] == 3
+
+
+def test_removes_two_identical_draw_blocks_once_each() -> None:
+    """Two identical blocks are each stripped once, not both on the first match."""
+    block = '```draw\n[{"shape": "rect", "start": [0.1, 0.1], "end": [0.2, 0.2]}]\n```'
+    drawn = parse_draw_ops(f"before\n\n{block}\n\nafter\n\n{block}")
+    assert drawn.text == "before\n\nafter"
+    assert len(drawn.ops) == 1
+    assert drawn.dropped == 0

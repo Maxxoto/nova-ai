@@ -157,9 +157,15 @@ def parse_draw_ops(answer: str) -> ParsedDraw:
     """
     ops: list[DrawOp] = []
     dropped = 0
-    prose = answer
-    for match in list(_FENCE.finditer(answer)):
-        prose = prose.replace(match.group(0), "")
+    spans: list[tuple[int, int]] = []
+    seen_blocks: set[str] = set()
+    for match in _FENCE.finditer(answer):
+        spans.append(match.span())
+        if match.group(1) in seen_blocks:
+            # The same block repeated carries no new drawing: parse it once
+            # instead of duplicating its ops (and its spoken labels).
+            continue
+        seen_blocks.add(match.group(1))
         try:
             body = json.loads(match.group(1))
         except (json.JSONDecodeError, TypeError):
@@ -176,6 +182,15 @@ def parse_draw_ops(answer: str) -> ParsedDraw:
                 ops.append(DrawOp.model_validate(item))
             except ValidationError:
                 dropped += 1
+    # Strip each matched block by its own span so the prose removal names the
+    # block that matched, never every copy of its text at once.
+    prose_parts: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        prose_parts.append(answer[cursor:start])
+        cursor = end
+    prose_parts.append(answer[cursor:])
+    prose = "".join(prose_parts)
     # A truncated answer can end mid-block. The complete blocks are gone; a
     # remaining opening fence is a partial draw block, not prose, so strip it
     # and count it like any other refused block instead of printing raw JSON.
