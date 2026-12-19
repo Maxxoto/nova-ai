@@ -472,6 +472,10 @@ export function useModelSetup() {
     ttsModels.find((m) => m.kind === "tts_model" && m.downloaded);
   const ttsVoicesEntry = ttsModels.find((m) => m.kind === "tts_voices");
   const kokoroReady = Boolean(kokoroModelEntry?.downloaded && ttsVoicesEntry?.downloaded);
+  // A fresh profile stores `tts.voice = ""` and the shell speaks the language
+  // default (`af_heart`, first in the catalogue). Show that effective voice in
+  // the picker and let Test use it instead of waiting for a manual pick.
+  const effectiveVoice = voice || (kokoroVoices[0]?.id ?? "");
   const ttsDownloading = ttsRequested || ttsModels.some((m) => progress[m.id] !== undefined);
   const ttsActiveIds = ttsModels.filter((m) => progress[m.id] !== undefined).map((m) => m.id);
   const ttsPct =
@@ -619,7 +623,7 @@ export function useModelSetup() {
   const testVoice = () => {
     setTestState("testing");
     setTestError(undefined);
-    const pending = invokeTauriAsync("tts_synthesize", { text: "", voice });
+    const pending = invokeTauriAsync("tts_synthesize", { text: "", voice: effectiveVoice });
     if (!pending) {
       setTestState("idle");
       return;
@@ -688,7 +692,7 @@ export function useModelSetup() {
     invokeTauriAsync("search_clear_key")?.then((raw) => setSearchKeySet(Boolean(raw)));
   };
 
-  const voiceValue = voice;
+  const voiceValue = effectiveVoice;
   // R7 (RFC-0014 §4.6): two headings, five voices each, and every option
   // carries the one line the catalogue owns. A native `<option>` is one line,
   // so the description travels with the name in the list (`Heart — Warm and
@@ -965,7 +969,6 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     ttsPct,
     kokoroReady,
     ttsBundleBytes,
-    voice,
     voiceValue,
     voiceGroups,
     voiceLine,
@@ -1021,7 +1024,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
               Available in the desktop app.
             </span>
           )}
-          {voice ? (
+          {voiceValue ? (
             <button
               type="button"
               onClick={testVoice}
