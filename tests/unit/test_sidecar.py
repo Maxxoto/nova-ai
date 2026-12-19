@@ -1421,6 +1421,37 @@ def _ask_prompt(answer_length: str | None) -> str:
     return str(messages[0]["content"])
 
 
+def test_draw_ops_prompt_requires_an_attached_image(tmp_path: Path) -> None:
+    """The model is invited to draw only when it has a screenshot to point at."""
+    import asyncio
+
+    from app.interfaces.sidecar.annotations import DRAW_OPS_INSTRUCTIONS
+    from app.interfaces.sidecar.envelopes import AskParams
+
+    server = _prompt_only_server()
+    plain = asyncio.run(server._build_messages(AskParams(transcript="what is this")))
+    assert DRAW_OPS_INSTRUCTIONS not in str(plain[0]["content"])
+
+    png = tmp_path / "cap.png"
+    _write_png(png, 16, 16)
+
+    async def lookup(capture_id: str) -> dict[str, object]:
+        return {"capture_id": capture_id, "abs_path": str(png)}
+
+    server._lookup_capture_record = lookup  # type: ignore[method-assign]
+    with_capture = asyncio.run(
+        server._build_messages(AskParams(transcript="where is it", capture_ids=["cap_x"]))
+    )
+    assert DRAW_OPS_INSTRUCTIONS in str(with_capture[0]["content"])
+
+    rewrite = asyncio.run(
+        server._build_messages(
+            AskParams(transcript="fix this", selection="let x = 1;", capture_ids=["cap_x"])
+        )
+    )
+    assert DRAW_OPS_INSTRUCTIONS not in str(rewrite[0]["content"])
+
+
 def test_answer_length_normal_asks_for_a_paragraph() -> None:
     """R2: ``normal`` turns the one length line into a longer answer.
 

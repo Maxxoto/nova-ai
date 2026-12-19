@@ -607,6 +607,21 @@ pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Set
     Ok(settings)
 }
 
+/// Writes `stt.language` through the closed set, so a value Settings cannot
+/// serve never lands in the profile (PRD `transcribe-my-language` R1). Kept
+/// pure and named beside the command so a test can assert the stored spelling
+/// without a Tauri app.
+fn save_stt_language(settings: &mut Settings, raw: &str) {
+    settings.stt.language =
+        crate::stt_language::SttLanguage::from_setting(raw).name().to_string();
+}
+
+/// The Settings row's language picker (`auto` | `en` | `id`).
+#[tauri::command]
+pub fn stt_save_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
+    update(&app, |settings| save_stt_language(settings, &language))
+}
+
 /// Whether a settings change moves where a visible panel sits (and so
 /// warrants a reposition). Pure so the decision is unit-testable.
 fn placement_changed(old: &Settings, new: &Settings) -> bool {
@@ -907,6 +922,20 @@ mod tests {
             alias.stt.language,
             default_stt_language(),
             "a spelling the engine does not take normalises to the default"
+        );
+    }
+
+    #[test]
+    fn stt_save_language_stores_only_the_closed_names() {
+        let mut settings = Settings::default();
+        for (chosen, stored) in [("en", "en"), ("id", "id"), ("auto", "auto")] {
+            save_stt_language(&mut settings, chosen);
+            assert_eq!(settings.stt.language, stored);
+        }
+        save_stt_language(&mut settings, "id-ID");
+        assert_eq!(
+            settings.stt.language, "auto",
+            "a language the engine cannot serve must not be stored by the picker"
         );
     }
 

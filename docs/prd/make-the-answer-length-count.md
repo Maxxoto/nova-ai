@@ -237,6 +237,26 @@ today. The Settings caption is corrected to describe what the control does.
 | Add the missing "More" affordance to the panel in this PRD | A second ask with its own state, placement and copy — a `ui` PRD; this one only stops the caption claiming it exists |
 | Leave the caption alone | It would still send the person looking for an affordance nobody built, which is the second half of the defect rather than a separate one |
 
+## Northstar
+
+- **Metric:** Count of the feature's six shipped checks that hold: settings keep
+  `normal` and reset an unknown stored value to `short`; every ask route — the
+  typed `session.ask`, the shared voiced ask used by the voice button and
+  push-to-talk — carries the setting through the one helper; a moved switch
+  reaches the next ask with no relaunch; the brain asks `normal` for the reasons
+  or steps in a short paragraph; `short` is the default and unknown falls back
+  to it, with length stated exactly once and no fixed `concise`; and Settings
+  ships the wired Answer length control with its committed screenshot
+- **Command:** `bash scripts/northstar/make-the-answer-length-count.sh` → one
+  number on stdout, exit 0 only at the target (anchors itself to the repo root
+  and prints `0` with a non-zero status if it cannot find it; runs each Rust test
+  by exact name from `cargo test --lib -- --list`, runs each sidecar pytest by
+  node id, checks the three ask routes in the shell source and the wired control
+  and screenshot reference; a failed leg names itself and its diagnostics on
+  stderr)
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-16
+
 ## 3. Requirements
 
 - [x] R1 — When the shell frames a `session.ask`, from any of the three send
@@ -360,3 +380,8 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   offers more. Evidence:
   `docs/evidence/2026-12-10/make-the-answer-length-count/R3.md`.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-16 — northstar job: the metric counts the six shipped answer-length
+  guarantees (settings persistence and normalisation, all ask routes, ask-time
+  read, the normal prompt, the short default and one length line, the wired
+  Settings control and screenshot); ran the command on this Mac and measured `6`
+  against the target `6`.
