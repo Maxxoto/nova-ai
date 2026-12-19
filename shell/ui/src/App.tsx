@@ -628,7 +628,14 @@ export default function App() {
 
       /* R9: the panel shows the meeting the shell is recording. It is read on
          show and refreshed on the interval a call's clock needs — the shell
-         owns the state, the panel only renders it. */
+         owns the state, the panel only renders it. Every start and stop emits
+         `meeting:state`, so a hotkey or tray stop redraws the band now instead
+         of waiting for the next poll. */
+      track(
+        await listenTauri<unknown>("meeting:state", (payload) => {
+          setLiveMeeting(normalizeMeeting(payload));
+        }),
+      );
       const readMeeting = () => {
         const pending = invokeTauriAsync("meeting_indicator");
         pending?.then(
@@ -817,13 +824,10 @@ export default function App() {
           onInsert={
             isTauri
               ? (text) => {
-                  /* The shell addresses the write from the capture it holds, so
-                     a refusal (no captured pid, no focused field) arrives here
-                     as a reason object instead of an exception. R3–R7 give it
-                     a visible home in the panel. */
-                  invokeTauriAsync("insert_answer", { text })?.catch((error) =>
-                    console.warn("ruoxi: insert refused", error),
-                  );
+                  /* The shell addresses the write from the capture it holds. A
+                     refusal rejects with `{ reason, message }` (R3–R7), which
+                     the panel shows; the promise is returned so it can. */
+                  return invokeTauriAsync("insert_answer", { text }) ?? undefined;
                 }
               : undefined
           }
@@ -842,12 +846,10 @@ export default function App() {
           onUndo={
             isTauri
               ? () => {
-                  /* ⌘Z puts back what the last insertion replaced, over the span
-                     the shell recorded when it wrote. Nothing to undo is a
-                     refusal like any other, not an exception to hide. */
-                  invokeTauriAsync("undo_insertion")?.catch((error) =>
-                    console.warn("ruoxi: nothing to undo", error),
-                  );
+                  /* Undo puts back what the last insertion replaced, over the
+                     span the shell recorded when it wrote. Nothing to undo is
+                     a refusal like any other, shown in the panel. */
+                  return invokeTauriAsync("undo_insertion") ?? undefined;
                 }
               : undefined
           }

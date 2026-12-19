@@ -82,6 +82,11 @@ pub struct SttModel {
     /// `None` where nobody measured it: a row states the cost it has evidence
     /// for, never an estimate (PRD `offer-whisper-large-v3-turbo` R2/R5).
     pub resident_mb: Option<f64>,
+    /// The measured CPU latency p50 in ms for the R5 3.219 s benchmark clip
+    /// (`examples/stt_bench.rs --runs 5`). Kept separate from `resident_mb` so
+    /// a RAM measurement is never read as a latency claim; `None` where nobody
+    /// measured it (review on #196).
+    pub cpu_p50_ms: Option<u32>,
 }
 
 impl SttModel {
@@ -105,6 +110,7 @@ impl SttModel {
             file: self.file.to_string(),
             size_bytes: self.size_bytes,
             resident_mb: self.resident_mb,
+            cpu_p50_ms: self.cpu_p50_ms,
             zh: self.zh.to_string(),
             note: self.note.to_string(),
             languages: self
@@ -131,6 +137,7 @@ pub const CATALOG: &[SttModel] = &[
         zh: "marginal",
         note: "RFC-0004 default for M1 bring-up",
         resident_mb: None,
+        cpu_p50_ms: Some(536),
     },
     SttModel {
         id: "whisper-small-q5",
@@ -144,6 +151,7 @@ pub const CATALOG: &[SttModel] = &[
         zh: "decent",
         note: "quality option; larger RAM envelope",
         resident_mb: None,
+        cpu_p50_ms: Some(1435),
     },
     SttModel {
         id: "whisper-large-v3-turbo-q5",
@@ -164,6 +172,7 @@ pub const CATALOG: &[SttModel] = &[
         // it is the row a person must be warned about
         // (`docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md`).
         resident_mb: Some(101.5),
+        cpu_p50_ms: Some(7031),
     },
     SttModel {
         id: "parakeet-tdt-0.6b",
@@ -177,6 +186,7 @@ pub const CATALOG: &[SttModel] = &[
         zh: "none",
         note: "fast English STT (whisper.cpp libparakeet); no Chinese",
         resident_mb: None,
+        cpu_p50_ms: None,
     },
 ];
 
@@ -196,6 +206,7 @@ pub const TTS_CATALOG: &[SttModel] = &[
         zh: "8 zh voices (v1.0)",
         note: "neural TTS, RFC-0005 primary engine; engine-compatible export (tokens input)",
         resident_mb: None,
+        cpu_p50_ms: None,
     },
     SttModel {
         id: "kokoro-voices",
@@ -216,6 +227,7 @@ pub const TTS_CATALOG: &[SttModel] = &[
         zh: "54 voices",
         note: "required by the Kokoro model",
         resident_mb: None,
+        cpu_p50_ms: None,
     },
 ];
 
@@ -231,6 +243,10 @@ pub struct SttModelInfo {
     /// so the list can state what a row costs before its download starts.
     #[serde(default)]
     pub resident_mb: Option<f64>,
+    /// The measured CPU latency p50 in ms (`SttModel::cpu_p50_ms`), so the
+    /// screen can label a slow row from latency rather than RAM.
+    #[serde(default)]
+    pub cpu_p50_ms: Option<u32>,
     pub zh: String,
     pub note: String,
     /// The `stt_language` names this model serves (`auto`, `en`, `id`). A row
@@ -761,6 +777,7 @@ mod tests {
             zh: "",
             note: "",
             resident_mb: None,
+            cpu_p50_ms: None,
         };
 
         accept_download(&row, &part_path, &final_path, row.sha256)
@@ -805,6 +822,10 @@ mod tests {
         assert_eq!(row.family, ModelFamily::Whisper);
         assert_eq!(row.file, "ggml-large-v3-turbo-q5_0.bin");
         assert_eq!(row.size_bytes, 574_041_195);
+        assert_eq!(
+            row.sha256, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+            "the row publishes the upstream digest accept_download enforces"
+        );
         assert_eq!(row.info(false, false).languages, vec!["auto", "en", "id"]);
     }
 
@@ -829,6 +850,10 @@ mod tests {
         assert_eq!(
             json["resident_mb"], 101.5,
             "the row states the resident cost R5 measured"
+        );
+        assert_eq!(
+            json["cpu_p50_ms"], 7031,
+            "the row carries the latency R5 measured separately from its RAM cost"
         );
         assert_eq!(
             json["selected"], false,
