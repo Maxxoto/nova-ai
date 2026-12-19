@@ -8,8 +8,10 @@ import { expect, test, type Page } from "@playwright/test";
  * `window.__TAURI_INTERNALS__.invoke`. `get_settings` answers the profile the
  * shell would load and `capture_store_stats` the summary the Rust store would
  * compute, so the row under test is the shipping `SettingsWindow` showing the
- * numbers the shell would hand it. The page is the production build
- * `vite preview` serves.
+ * numbers the shell would hand it. `plugin:event|listen` records the window's
+ * Tauri event subscriptions and `window.__emitTauri` delivers them, so a test
+ * drives the shell event the production window actually listens to. The page
+ * is the production build `vite preview` serves.
  */
 
 type Profile = { quota_gb?: number } & Record<string, unknown>;
@@ -28,10 +30,19 @@ async function openSettings(page: Page, settings: Profile, stats: Stats): Promis
   await page.addInitScript(
     ({ settings, stats }: { settings: Profile; stats: Stats }) => {
       const calls: Call[] = [];
+      const listeners = new Map<string, number[]>();
+      const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+      let nextId = 1;
       (window as unknown as Record<string, unknown>).__calls = calls;
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           calls.push({ cmd, args });
+          if (cmd === "plugin:event|listen") {
+            const event = String(args?.event ?? "");
+            listeners.set(event, [...(listeners.get(event) ?? []), Number(args?.handler ?? 0)]);
+            return nextId++;
+          }
+          if (cmd === "plugin:event|unlisten") return null;
           if (cmd === "get_settings") return settings;
           if (cmd === "capture_store_stats") return stats;
           if (cmd === "list_displays") {
@@ -42,6 +53,14 @@ async function openSettings(page: Page, settings: Profile, stats: Stats): Promis
           }
           return null;
         },
+        transformCallback: (cb: (ev: { payload: unknown }) => void) => {
+          const id = nextId++;
+          callbacks.set(id, cb);
+          return id;
+        },
+      };
+      (window as unknown as Record<string, unknown>).__emitTauri = (event: string, payload?: unknown) => {
+        for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
       };
     },
     { settings, stats },
@@ -164,6 +183,17 @@ test("refuses a cap the store cannot hold", async ({ page }) => {
   await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
   expect((await settingsWrites(page))[0].quota_gb).toBe(2 ** 34);
   await expect(refusal).toHaveCount(0);
+  // The accepted boundary renders as a finite size line, not `Infinity TB`.
+  await expect(localStoreHelp(page)).toContainText("of 16777216.0 TB");
+});
+
+test("clamps a hand-edited cap to what the store can hold", async ({ page }) => {
+  await openSettings(page, { quota_gb: 1e300 }, { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null });
+
+  // A cap larger than `MAX_QUOTA_GB` in settings.json is clamped on load to the
+  // ceiling `quota_bytes()` saturates at, so the row names what the store trims to.
+  await expect(page.getByLabel("Storage cap in GB")).toHaveValue(String(2 ** 34));
+  await expect(localStoreHelp(page)).toContainText("of 16777216.0 TB");
 });
 
 test("persists the window through set_settings", async ({ page }) => {
@@ -248,4 +278,49 @@ test("shows the zero window without offering it", async ({ page }) => {
   await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
   expect((await settingsWrites(page))[0].retention_days).toBe(7);
   await expect(window.locator('option[value="0"]')).toHaveCount(0);
+});
+
+test("re-reads the store size when the window regains focus", async ({ page }) => {
+  await openSettings(page, { quota_gb: 5 }, { count: 2, bytes: 2 * GIB, oldest_ms: null });
+  await expect(localStoreHelp(page)).toContainText(
+    "2.0 GB of 5.0 GB across 2 captures · encrypted at rest.",
+  );
+
+  // Tauri emits `tauri://focus` from WindowEvent::Focused, so this is the event
+  // that fires even when a title-bar click never hands the webview DOM focus.
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__calls as Call[]).some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // A capture lands and the trim takes the older one while Settings sits in the
+  // background: the shell's next `capture_store_stats` answers the shrunken
+  // store. The row must re-read it on focus instead of keeping the old lie.
+  await page.evaluate(() => {
+    const internals = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ as {
+      invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
+    const original = internals.invoke;
+    internals.invoke = async (cmd, args) =>
+      cmd === "capture_store_stats"
+        ? // Runs in the page, where the Node-side GIB is not in scope.
+          { count: 1, bytes: 1024 ** 3, oldest_ms: null }
+        : original(cmd, args);
+  });
+  await page.evaluate(() => {
+    const emit = (window as unknown as Record<string, unknown>).__emitTauri as (
+      event: string,
+      payload?: unknown,
+    ) => void;
+    emit("tauri://focus");
+  });
+
+  await expect(localStoreHelp(page)).toContainText(
+    "1.0 GB of 5.0 GB across 1 capture · encrypted at rest.",
+  );
 });

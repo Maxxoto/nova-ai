@@ -81,7 +81,7 @@ would also raise the app's floor from 10.15 for a meeting feature that needs 13.
 - **Metric:** Count of the feature's five shipped guarantees that hold: the tap is asked for a mono 16 kHz shape that excludes our own output, the microphone and call audio mix into one 16 kHz timeline, a refused tap still records the microphone and the state says only the microphone is heard, stopping a meeting releases the tap, and the shipped screenshot file exists and is non-empty
 - **Command:** `n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'capture-system-audio northstar: cargo test --list failed, so none of the four rust legs ran\n' >&2; for t in system_audio::tests::tap_shape_is_mono_sixteen_kilohertz_and_excludes_us meeting_audio::tests::meeting_timeline_carries_both_sides meeting_capture::tests::meeting_without_the_tap_records_the_microphone_and_says_so meeting_capture::tests::stopping_a_meeting_releases_the_tap; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'capture-system-audio northstar leg failed: %s\n' "$t" >&2; fi; done; if test -s docs/evidence/2026-12-10/capture-system-audio/ui-system-audio.png; then n=$((n+1)); else printf 'capture-system-audio northstar leg failed: ui-system-audio.png\n' >&2; fi; echo "$n"; test "$n" -eq 5` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, a failed leg is named on stderr, and a `--list` failure is named once)
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-15
+- **Last measured:** 5 — 2026-12-20
 
 ## 3. Requirements
 
@@ -164,3 +164,4 @@ UI once R3 lands.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — northstar added: five guarantees hold (R1–R4 gates and the shipped screenshot), measured 5 against target 5.
+- 2026-12-20 — northstar re-measured 5/5 (target 5); the user-visible path audit found the Settings permission rows kept their old status after returning from System Settings, fixed test-first so `tauri://focus` re-reads `permissions_status` too — evidence in `docs/evidence/2026-12-20/capture-system-audio/northstar.md`.
