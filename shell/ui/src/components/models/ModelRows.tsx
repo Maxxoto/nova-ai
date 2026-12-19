@@ -39,6 +39,12 @@ export type CatalogModel = {
    * about its cost rather than inventing an estimate.
    */
   resident_mb?: number | null;
+  /**
+   * Measured CPU latency p50 in ms for the R5 benchmark clip. Kept separate
+   * from `resident_mb`: a RAM figure never implies a latency claim.
+   * Absent or `null` where nobody measured it.
+   */
+  cpu_p50_ms?: number | null;
   zh: string;
   note: string;
   /** The `stt_language` names this model serves — `auto`, `en`, `id`. */
@@ -59,6 +65,19 @@ export type LlmConfig = { base_url: string; model: string; vision_model: string;
 export type SearchConfig = { search_key_set: boolean };
 export type TestResult = { ok: boolean; message?: string; model?: string; reply?: string };
 export type ModelProgress = { id: string; downloaded: number; total: number };
+
+/** RFC-0004 §4.6: a ≤ 10 s clip should answer within 800 ms p50 on CPU. */
+export const CPU_P50_BUDGET_MS = 800;
+
+/** The failed-download sentence both Models surfaces show in a `role="alert"`. */
+export function ModelErrorAlert({ message }: { message?: string }) {
+  if (!message) return null;
+  return (
+    <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+      {message}
+    </p>
+  );
+}
 
 /** GB with up to two decimals, trailing zeros trimmed — the design's fmt(). */
 export function gbValue(bytes: number): string {
@@ -269,9 +288,11 @@ export function useModelSetup() {
 
   const [sttChoice, setSttChoice] = useState<string | null>(null);
   const [sttLanguage, setSttLanguage] = useState("auto");
+  const [sttLanguageError, setSttLanguageError] = useState<string>();
   const [ttsRequested, setTtsRequested] = useState(false);
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
+  const [modelError, setModelError] = useState<string>();
 
   const [llm, setLlm] = useState<LlmConfig | null>(null);
   const [llmOpen, setLlmOpen] = useState(false);
@@ -395,6 +416,7 @@ export function useModelSetup() {
       );
       track(
         await listenTauri<{ id: string }>("model:done", (p) => {
+          setModelError(undefined);
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p.id];
@@ -415,6 +437,8 @@ export function useModelSetup() {
       );
       track(
         await listenTauri<{ id: string; message: string }>("model:error", (p) => {
+          const message = p?.message?.trim();
+          setModelError(message ? `Download failed — ${message}` : "The model download failed.");
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p?.id ?? ""];
@@ -471,9 +495,36 @@ export function useModelSetup() {
     }
   };
 
+  // The language the next transcript is taken in (PRD `transcribe-my-language`
+  // R1): the shell stores the closed set, so the picker sends the chosen name
+  // and re-reads the stored value rather than trusting a string this component
+  // guessed.
+  const pickSttLanguage = (picked: string) => {
+    const next = picked === "en" || picked === "id" ? picked : "auto";
+    setSttLanguage(next);
+    setSttLanguageError(undefined);
+    invokeTauriAsync("stt_save_language", { language: next })?.then(
+      () => {
+        setSttLanguageError(undefined);
+        refreshLlm();
+      },
+      (error: unknown) => {
+        const reason =
+          typeof error === "string" && error.trim().length > 0
+            ? error.trim()
+            : error instanceof Error && error.message.trim().length > 0
+              ? error.message.trim()
+              : "the write was refused";
+        setSttLanguageError(`Couldn't change the speech to text language — ${reason}`);
+        refreshLlm();
+      },
+    );
+  };
+
   const startSttDownload = () => {
     const id = sttChosen?.id;
     if (!id) return;
+    setModelError(undefined);
     setSttDownload(id);
     invokeTauriAsync("stt_download", { id })?.catch(() => setSttDownload(null));
   };
@@ -528,6 +579,7 @@ export function useModelSetup() {
 
   const downloadKokoro = () => {
     setTtsRequested(true);
+    setModelError(undefined);
     const voicePackIds = ttsModels.filter((m) => m.kind === "tts_voices").map((m) => m.id);
     invokeTauriAsync("tts_download_kokoro")?.then(
       (raw) => {
@@ -670,6 +722,16 @@ export function useModelSetup() {
   const languageGroups: PickerGroup[] = [
     { label: "Languages", options: [{ value: "en", label: "English" }] },
   ];
+  const sttLanguageGroups: PickerGroup[] = [
+    {
+      label: "Languages",
+      options: [
+        { value: "auto", label: "Detect automatically" },
+        { value: "en", label: "English" },
+        { value: "id", label: "Indonesian" },
+      ],
+    },
+  ];
   const backendGroups: PickerGroup[] = [
     {
       label: "Devices",
@@ -688,13 +750,15 @@ export function useModelSetup() {
     // English only says so before it is picked (PRD `transcribe-my-language` R5).
     const name = englishOnly(entry) ? `${entry.name} · English only` : entry.name;
     // A row that carries a measured resident cost says it in the list, beside
-    // its download size, so the price of the big multilingual model is on the
-    // choice instead of arriving as a slow transcript (PRD
-    // `offer-whisper-large-v3-turbo` R2). A row nobody measured stays a plain
-    // name.
+    // its download size and the latency it was measured to miss, so the price
+    // of the big multilingual model is on the choice instead of arriving as a
+    // slow transcript (PRD `offer-whisper-large-v3-turbo` R2; R5 measured
+    // 7031 ms p50 on CPU). The slow claim reads its own latency field, never
+    // the RAM measurement. A row nobody measured stays a plain name.
+    const slowOnCpu = entry.cpu_p50_ms != null && entry.cpu_p50_ms > CPU_P50_BUDGET_MS;
     const cost =
       entry.resident_mb != null
-        ? ` · ${gbValue(entry.size_bytes)} GB download · ${Math.round(entry.resident_mb)} MB RAM`
+        ? ` · ${gbValue(entry.size_bytes)} GB download · ${Math.round(entry.resident_mb)} MB RAM${slowOnCpu ? " · slow on CPU" : ""}`
         : "";
     const option: PickerOption = { value: entry.id, label: `${name}${cost}` };
     if (group) group.options.push(option);
@@ -732,6 +796,7 @@ export function useModelSetup() {
     sttDlId,
     testState,
     testError,
+    modelError,
     llm,
     llmOpen,
     setLlmOpen,
@@ -750,6 +815,9 @@ export function useModelSetup() {
     sttChosen,
     sttChosenMissing,
     sttLanguage,
+    sttLanguageGroups,
+    sttLanguageError,
+    pickSttLanguage,
     sttPct,
     kokoroReady,
     ttsDownloading,
@@ -803,6 +871,9 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
     sttChosenId,
     sttGroups,
     sttLanguage,
+    sttLanguageGroups,
+    sttLanguageError,
+    pickSttLanguage,
     cancelSttDownload,
     startSttDownload,
     pickSttModel,
@@ -814,62 +885,75 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
   const refusal = languageRefusal(sttChosen, sttLanguage);
 
   return (
-    <Row
-      label="Speech to text"
-      help={
-        refusal ? (
+    <>
+      <Row
+        label="Speech to text"
+        help={
+          refusal ? (
+            <>
+              Whisper or Parakeet, running on this Mac.{" "}
+              <span className="text-destructive">{refusal}</span>
+            </>
+          ) : (
+            "Whisper or Parakeet, running on this Mac."
+          )
+        }
+        side={
           <>
-            Whisper or Parakeet, running on this Mac.{" "}
-            <span className="text-destructive">{refusal}</span>
-          </>
-        ) : (
-          "Whisper or Parakeet, running on this Mac."
-        )
-      }
-      side={
-        <>
-          <Tag>{`Language: ${languageLabel(sttLanguage)}`}</Tag>
-          {englishOnly(sttChosen) ? <Tag tone="warn">English only</Tag> : null}
-          {sttModels.length > 0 ? (
-            sttDlId !== null ? (
-              <DownloadProgress
-                pct={sttPct}
-                label="Downloading speech to text model"
-                onCancel={cancelSttDownload}
+            <Picker
+              ariaLabel="Speech to text language"
+              value={sttLanguage}
+              onChange={pickSttLanguage}
+              disabled={sttDlId !== null}
+              groups={sttLanguageGroups}
+            />
+            {englishOnly(sttChosen) ? <Tag tone="warn">English only</Tag> : null}
+            {sttModels.length > 0 ? (
+              sttDlId !== null ? (
+                <DownloadProgress
+                  pct={sttPct}
+                  label="Downloading speech to text model"
+                  onCancel={cancelSttDownload}
+                />
+              ) : (
+                <>
+                  {sttChosen ? (
+                    sttChosen.downloaded ? (
+                      <Tag tone="ok">On-Device</Tag>
+                    ) : (
+                      <Tag>Not Installed · {gbValue(sttChosen.size_bytes)} GB</Tag>
+                    )
+                  ) : null}
+                  {sttChosenMissing ? (
+                    <button type="button" onClick={startSttDownload} className={CHANGE_BUTTON}>
+                      Download
+                    </button>
+                  ) : null}
+                </>
+              )
+            ) : null}
+            {sttModels.length > 0 ? (
+              <Picker
+                ariaLabel="Speech to text model"
+                value={sttChosenId}
+                onChange={pickSttModel}
+                disabled={sttDlId !== null}
+                groups={sttGroups}
               />
             ) : (
-              <>
-                {sttChosen ? (
-                  sttChosen.downloaded ? (
-                    <Tag tone="ok">On-Device</Tag>
-                  ) : (
-                    <Tag>Not Installed · {gbValue(sttChosen.size_bytes)} GB</Tag>
-                  )
-                ) : null}
-                {sttChosenMissing ? (
-                  <button type="button" onClick={startSttDownload} className={CHANGE_BUTTON}>
-                    Download
-                  </button>
-                ) : null}
-              </>
-            )
-          ) : null}
-          {sttModels.length > 0 ? (
-            <Picker
-              ariaLabel="Speech to text model"
-              value={sttChosenId}
-              onChange={pickSttModel}
-              disabled={sttDlId !== null}
-              groups={sttGroups}
-            />
-          ) : (
-            <span className="font-ui text-[12px] text-muted-foreground">
-              Available in the desktop app.
-            </span>
-          )}
-        </>
-      }
-    />
+              <span className="font-ui text-[12px] text-muted-foreground">
+                Available in the desktop app.
+              </span>
+            )}
+          </>
+        }
+      />
+      {sttLanguageError ? (
+        <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+          {sttLanguageError}
+        </p>
+      ) : null}
+    </>
   );
 }
 
