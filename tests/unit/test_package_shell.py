@@ -15,6 +15,7 @@ the network.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -84,7 +85,7 @@ def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
     or override the shared build hook."""
     configs = {
         path.name: json.loads(path.read_text())
-        for path in sorted(TAURI_DIR.glob("tauri*.conf.json"))
+        for path in TAURI_DIR.glob("tauri*.conf.json")
     }
 
     assert "tauri.conf.json" in configs
@@ -97,3 +98,11 @@ def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
         assert "build-brain.sh" not in json.dumps(config), name
         if name != "tauri.conf.json":
             assert "beforeBuildCommand" not in config.get("build", {}), name
+
+
+def test_packaging_only_passes_the_swept_bundle_config() -> None:
+    """The hook sweep globs ``tauri*.conf.json`` inside src-tauri, so a config
+    passed from another name or path would bypass it; the packaging script
+    must keep naming only ``tauri.bundle.conf.json``."""
+    configs = re.findall(r"--config\s+(\S+)", SCRIPT.read_text())
+    assert configs == ["tauri.bundle.conf.json"]
