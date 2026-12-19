@@ -182,7 +182,7 @@ pub struct TimelineFilter {
 /// that only report how many captures are gone. The ids come from the same
 /// locked statement that removes the rows, so a sweep of the memory refs never
 /// has to rebuild `cap_…` from a file path.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DeletedCaptures {
     pub capture_ids: Vec<String>,
     pub removed: usize,
@@ -1216,13 +1216,13 @@ pub fn set_pinned_at(
 }
 
 #[tauri::command]
-pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<(), String> {
+pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<ClearedStore, String> {
     use tauri::Manager;
     let data_dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    clear_local_store(&data_dir).map(|_| ())
+    clear_local_store(&data_dir)
 }
 
 /// Deletes the one capture the viewer is showing. The guard is the viewer's
@@ -1244,7 +1244,7 @@ pub fn capture_delete(
 
 /// What clearing the local store did: the captures that went, plus how many
 /// memory entries had a ref swept to `[deleted-capture]`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct ClearedStore {
     pub captures: DeletedCaptures,
     pub marked_memory: usize,
