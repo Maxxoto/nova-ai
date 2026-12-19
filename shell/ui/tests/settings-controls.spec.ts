@@ -409,3 +409,93 @@ test("a fresh voice profile shows the default voice and can be tested", async ({
   );
   expect(synth[synth.length - 1]).toEqual({ text: "", voice: "af_heart" });
 });
+
+/**
+ * The Screen Recording row is where a one-sided meeting sends a person ("allow
+ * Screen Recording", capture-system-audio R3). After they grant it in System
+ * Settings and come back, the row must re-read the shell's status on focus
+ * instead of keeping the "Not Granted" answer from when the window opened.
+ */
+test("returning from System Settings refreshes the Screen Recording permission row", async ({ page }) => {
+  await page.addInitScript(() => {
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    const listeners = new Map<string, number[]>();
+    const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+    let nextId = 1;
+    let screenRecording = false;
+    const settings = {
+      offline: true,
+      pause_captures: false,
+      default_scope: "window",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      fullscreen_display_id: null,
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__calls = calls;
+    (window as unknown as Record<string, unknown>).__setScreenRecording = (value: boolean) => {
+      screenRecording = value;
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          listeners.set(event, [...(listeners.get(event) ?? []), Number(args?.handler ?? 0)]);
+          return nextId++;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "get_settings") return settings;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: screenRecording, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+      transformCallback: (cb: (ev: { payload: unknown }) => void) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__emitTauri = (event: string, payload?: unknown) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const row = page
+    .locator("#access > div.flex.flex-col > div")
+    .filter({ hasText: "Screen Recording" })
+    .first();
+  await expect(row.getByText("Not Granted")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Grant" })).toBeVisible();
+
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__calls as { cmd: string; args?: Record<string, unknown> }[]).some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // The person returns from System Settings with Screen Recording granted.
+  await page.evaluate(() => {
+    const set = (window as unknown as Record<string, unknown>).__setScreenRecording as (value: boolean) => void;
+    set(true);
+    const emit = (window as unknown as Record<string, unknown>).__emitTauri as (
+      event: string,
+      payload?: unknown,
+    ) => void;
+    emit("tauri://focus");
+  });
+
+  await expect(row.getByText("Granted", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Revoke" })).toBeVisible();
+});
