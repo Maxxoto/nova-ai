@@ -9,16 +9,18 @@
 Run from the repository root:
 
 ```bash
-if out=$(uv run pytest -q tests/unit/test_sidecar.py::test_tool_found_citation_survives tests/unit/test_sidecar.py::test_stream_matches_answer tests/unit/test_sidecar.py::test_invented_citation_is_stripped --disable-warnings); then rc=0; else rc=$?; fi; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -1); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 3
+if out=$(uv run pytest -q tests/unit/test_sidecar.py::test_tool_found_citation_survives tests/unit/test_sidecar.py::test_stream_matches_answer tests/unit/test_sidecar.py::test_invented_citation_is_stripped --disable-warnings); then rc=0; else rc=$?; fi; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -1 || true); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 3
 ```
 
 ## Output
+
+Re-run on 2026-12-19 with the updated command on this tree:
 
 ```text
 3
 ```
 
-Exit status `0`.
+Raw pytest summary: `3 passed in 2.18s`. Exit status `0`.
 
 ## Verdict
 

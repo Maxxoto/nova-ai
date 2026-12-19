@@ -81,7 +81,7 @@ answer, the returned answer is identical, and a genuinely invented id is still d
 ## Northstar
 
 - **Metric:** Count of the feature's three end-to-end citation guarantees that hold: a tool-found citation survives, the streamed answer equals the final answer, and an invented citation is removed
-- **Command:** `if out=$(uv run pytest -q tests/unit/test_sidecar.py::test_tool_found_citation_survives tests/unit/test_sidecar.py::test_stream_matches_answer tests/unit/test_sidecar.py::test_invented_citation_is_stripped --disable-warnings); then rc=0; else rc=$?; fi; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -1); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 3` → one number on stdout (even under `set -e`), exit 0 only when pytest succeeded and the count equals the target
+- **Command:** `if out=$(uv run pytest -q tests/unit/test_sidecar.py::test_tool_found_citation_survives tests/unit/test_sidecar.py::test_stream_matches_answer tests/unit/test_sidecar.py::test_invented_citation_is_stripped --disable-warnings); then rc=0; else rc=$?; fi; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -1 || true); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 3` → one number on stdout (even under `set -e`), exit 0 only when pytest succeeded and the count equals the target
 - **Target:** 3
 - **Last measured:** 3 — 2026-12-19
 
@@ -139,3 +139,4 @@ prints `GATE: PASS`.
 - 2026-12-15 — answered #143's second review: added `|| true` inside the command substitution so a missing pytest summary still prints `0` and exits 1 under `set -e` instead of aborting before `echo`; ran the command end to end on this Mac (`3`, exit 0).
 - 2026-12-19 — northstar measured again: 3/3 citation guarantees hold (tool-found citation survives, stream matches final answer, invented citation stripped), no gap found on the user-visible answer path.
 - 2026-12-19 — answered #178's review: the northstar command now checks pytest's own exit status and takes the first summary count, so an error beside `3 passed` cannot read as a pass; `## Northstar` stays unnumbered because `docs/templates/prd.md` defines it that way.
+- 2026-12-19 — answered #178's second review: restored `|| true` on the count pipeline so a missing pytest summary still prints `0` under `set -euo pipefail` instead of aborting before `echo`, and re-ran the updated command (`3`, exit 0) to refresh the evidence output.
