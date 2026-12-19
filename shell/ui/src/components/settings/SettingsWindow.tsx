@@ -1021,6 +1021,15 @@ export default function SettingsWindow({
     );
   };
 
+  /* The store changes while this window sits in the background — a capture's
+     insert trims it, or the tray forgets a day — so the size line re-reads the
+     store on focus instead of showing the count from when the window opened. */
+  useEffect(() => {
+    const onFocus = () => refreshStats();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, []);
+
   useEffect(() => {
     let off: (() => void) | null = null;
     void (async () => {

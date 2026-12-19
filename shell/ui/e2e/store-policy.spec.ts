@@ -260,3 +260,29 @@ test("shows the zero window without offering it", async ({ page }) => {
   expect((await settingsWrites(page))[0].retention_days).toBe(7);
   await expect(window.locator('option[value="0"]')).toHaveCount(0);
 });
+
+test("re-reads the store size when the window regains focus", async ({ page }) => {
+  await openSettings(page, { quota_gb: 5 }, { count: 2, bytes: 2 * GIB, oldest_ms: null });
+  await expect(localStoreHelp(page)).toContainText(
+    "2.0 GB of 5.0 GB across 2 captures · encrypted at rest.",
+  );
+
+  // A capture lands and the trim takes the older one while Settings sits in the
+  // background: the shell's next `capture_store_stats` answers the shrunken
+  // store. The row must re-read it on focus instead of keeping the old lie.
+  await page.evaluate(() => {
+    const internals = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ as {
+      invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
+    const original = internals.invoke;
+    internals.invoke = async (cmd, args) =>
+      cmd === "capture_store_stats"
+        ? { count: 1, bytes: 1024 ** 3, oldest_ms: null }
+        : original(cmd, args);
+  });
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+
+  await expect(localStoreHelp(page)).toContainText(
+    "1.0 GB of 5.0 GB across 1 capture · encrypted at rest.",
+  );
+});

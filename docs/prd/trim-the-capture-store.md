@@ -121,7 +121,7 @@ is never above its quota by more than the one capture that was just written.
 - **Metric:** Count of the feature's five retention and quota guarantees that hold: settings default to keep everything under a 5 GiB cap, a retention window selects only older unpinned captures, the planner trims the oldest until the store fits, trim deletes the planned files and reports their ids, and an insert trims to the policy while keeping the new capture
 - **Command:** `n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in settings::tests::retention_defaults_keep_everything_under_a_five_gib_cap capture_store::tests::a_retention_window_selects_only_older_unpinned_captures capture_store::tests::the_planner_trims_the_oldest_until_the_store_fits capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids capture_store::tests::an_insert_trims_what_the_policy_selects; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; echo "$n"; test "$n" -eq 5` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts)
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-15
+- **Last measured:** 5 — 2026-12-19
 
 ## 3. Requirements
 
@@ -216,3 +216,4 @@ above is a narrower run of the same suite.
   and reaches back to 2026-09-30.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — northstar job: defined the metric as the five retention and quota guarantees (defaults keep everything under 5 GiB, a window selects only older unpinned captures, the planner trims oldest until the store fits, trim deletes the planned files and reports ids, and an insert trims to the policy while keeping the new capture), ran the command on this Mac and measured `5` against the target `5`.
+- 2026-12-19 — measure job: re-ran the command (`5`, target `5`) and audited the visible path (Settings `Local store` row and tray `last_trim` line). All controls were wired, but the row fetched `capture_store_stats` only on mount and after `Delete all…`, so a background capture's trim left the size stale; it now refreshes on window focus, pinned by a red-then-green e2e test in `shell/ui/e2e/store-policy.spec.ts`. Evidence: `docs/evidence/2026-12-19/trim-the-capture-store/northstar.md`.
