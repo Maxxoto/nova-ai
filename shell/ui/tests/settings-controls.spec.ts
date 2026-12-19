@@ -263,3 +263,60 @@ test("the Speech to text language picker pins the language and restores it", asy
   await page.reload();
   await expect(page.getByLabel("Speech to text language")).toHaveValue("id");
 });
+
+/**
+ * A rejected `stt_save_language` must not leave the picker showing a language
+ * the shell never stored, and the reason has to land in an alert like the
+ * Launch at login failure does.
+ */
+test("a rejected language write puts the picker back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "id" },
+      tts: { voice: "", rate: 1 },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const catalog = [
+      {
+        id: "whisper-base-q5",
+        kind: "stt",
+        family: "whisper",
+        name: "Whisper Base",
+        file: "whisper-base-q5.bin",
+        size_bytes: 100,
+        zh: "none",
+        note: "",
+        languages: ["auto", "en", "id"],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, stt: { ...state.stt } };
+        if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
+        if (cmd === "stt_save_language") {
+          throw new Error("settings.json is read-only");
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Speech to text language");
+  await expect(picker).toHaveValue("id");
+  await picker.selectOption("en");
+
+  await expect(picker).toHaveValue("id");
+  await expect(page.getByRole("alert")).toContainText("settings.json is read-only");
+});

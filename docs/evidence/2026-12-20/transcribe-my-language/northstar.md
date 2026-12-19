@@ -9,8 +9,12 @@
 Run from the repository root:
 
 ```bash
-n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'transcribe-my-language northstar: cargo test --list failed, so none of the four rust legs ran\n' >&2; for t in models::tests::the_model_row_reports_its_languages settings::tests::stt_language_round_trips_and_rejects_unknown voice::tests::parakeet_refuses_a_language_it_cannot_serve voice::tests::the_setting_reaches_the_whisper_params; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'transcribe-my-language northstar leg failed: %s\n' "$t" >&2; fi; done; if out=$(uv run pytest -q tests/unit/test_meeting_note.py::test_the_note_records_its_language --disable-warnings 2>/dev/null) && printf '%s\n' "$out" | grep -q '^1 passed'; then n=$((n+1)); else printf 'transcribe-my-language northstar leg failed: tests/unit/test_meeting_note.py::test_the_note_records_its_language\n' >&2; fi; if test -s docs/evidence/2026-12-10/transcribe-my-language/ui-language-row.png; then n=$((n+1)); else printf 'transcribe-my-language northstar leg failed: ui-language-row.png\n' >&2; fi; echo "$n"; test "$n" -eq 6
+bash scripts/northstar/transcribe-my-language.sh
 ```
+
+The command lives in `scripts/northstar/transcribe-my-language.sh` (the same six legs;
+the image leg checks the fresh `docs/evidence/2026-12-20/transcribe-my-language/ui-language-row.png`
+captured below).
 
 ## Output
 
