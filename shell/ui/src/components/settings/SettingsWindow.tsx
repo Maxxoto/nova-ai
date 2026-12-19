@@ -1009,7 +1009,10 @@ export default function SettingsWindow({
     setField({ retention_days: value === "forever" ? null : Number(value) });
   };
 
-  const refreshStats = () => {
+  /* Stable across renders: it closes over only the invoke guard and the
+     `setStats` setter, so the focus listener registered once never reads a
+     stale closure. */
+  const refreshStats = useCallback(() => {
     const pending = invokeTauriAsync("capture_store_stats");
     if (!pending) {
       setStats({ count: 0, bytes: 0, oldest_ms: null });
@@ -1019,16 +1022,22 @@ export default function SettingsWindow({
       (raw) => setStats(normalizeStats(raw)),
       () => undefined,
     );
-  };
+  }, []);
 
   /* The store changes while this window sits in the background — a capture's
      insert trims it, or the tray forgets a day — so the size line re-reads the
-     store on focus instead of showing the count from when the window opened. */
+     store when the shell reports the window focused (`tauri://focus` follows
+     the OS window, including a title-bar click that never hands the webview
+     DOM focus) instead of showing the count from when the window opened. */
   useEffect(() => {
-    const onFocus = () => refreshStats();
-    window.addEventListener("focus", onFocus);
-    return () => window.removeEventListener("focus", onFocus);
-  }, []);
+    let off: (() => void) | null = null;
+    void (async () => {
+      off = await listenTauri("tauri://focus", () => refreshStats());
+    })();
+    return () => {
+      off?.();
+    };
+  }, [refreshStats]);
 
   useEffect(() => {
     let off: (() => void) | null = null;
