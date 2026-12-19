@@ -497,6 +497,11 @@ pub fn stop_capture() {
 /// The voice seam is an argument rather than a call so the pill's stop can be
 /// driven without a running app; `meeting_stop` is the shell's only caller and
 /// fills it in with [`file_note`].
+///
+/// This function takes no app handle and does not emit [`notify_state`] itself:
+/// every caller that changes the meeting state must call [`notify_state`] so an
+/// open panel redraws its recording band now instead of waiting for its
+/// five-second poll.
 pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> MeetingState {
     stop_capture();
     let closing = meeting_recorder::stop_active(ended_ms);
