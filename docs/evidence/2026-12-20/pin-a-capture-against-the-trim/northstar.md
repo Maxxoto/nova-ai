@@ -9,7 +9,7 @@
 Run from the repository root:
 
 ```bash
-n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in capture_store::tests::a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone capture_store::tests::a_pin_survives_a_rebuild_from_the_sidecars timeline::tests::a_row_reports_whether_its_capture_is_pinned capture_store::tests::the_pin_command_answers_an_unknown_capture capture_store::tests::an_insert_time_trim_keeps_the_pinned_capture; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; awk '/generate_handler!\[/{f=1} f{print} f&&/^[[:space:]]*\]\)/{exit}' shell/src-tauri/src/lib.rs | grep -q 'capture_store::capture_set_pinned' && n=$((n+1)); echo "$n"; test "$n" -eq 6
+n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in capture_store::tests::a_pin_flips_the_retention_and_an_unknown_capture_is_left_alone capture_store::tests::a_pin_survives_a_rebuild_from_the_sidecars timeline::tests::a_row_reports_whether_its_capture_is_pinned capture_store::tests::the_pin_command_answers_an_unknown_capture capture_store::tests::an_insert_time_trim_keeps_the_pinned_capture; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet -- --exact "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; awk '/generate_handler!\[/{f=1} f{print} f&&/^[[:space:]]*\]\)/{exit}' shell/src-tauri/src/lib.rs | grep -q 'capture_store::capture_set_pinned' && n=$((n+1)); echo "$n"; test "$n" -eq 6
 ```
 
 ## Output
@@ -36,6 +36,17 @@ and no pin button or placeholder exists in `shell/ui/src`. No dead control or fr
 found, so no production change was made.
 
 ## Gate
+
+### Review response (PR #186, nova-ruoxi on `7379a88`)
+
+- Finding 4: the Cargo legs now run `cargo test --lib --quiet -- --exact "$t"`, so a
+  future test whose longer name contains one of the five names cannot inflate a leg.
+- Findings 1–3 concern `SettingsWindow.tsx` (`tauri://focus` delivery, listener cleanup
+  race, and `invokeTauriAsync` stability); those are answered in the pull request with
+  the Tauri 2.11.5 crate evidence and fixed in the same commit.
+- Finding 5 (trim northstar sixth leg): the leg now runs the Playwright focus test
+  itself instead of grepping the spec, and is recorded in
+  `docs/evidence/2026-12-19/trim-the-capture-store/northstar.md`.
 
 ```text
 
