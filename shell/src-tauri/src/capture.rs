@@ -905,13 +905,12 @@ fn live() {
             .expect_err("an ungated capture_image call with arguments must trip the guard");
         assert!(error.contains("live"), "unexpected guard report: {error}");
 
-        let longer_name = r#"
-fn live(cap: &Admitted) {
-    recapture_image();
-    capture_imageé();
-}
-"#;
-        let (producers, grabs) = check_gate("synthetic.rs", longer_name).expect("no real call");
+        let longer_name = format!(
+            "fn live(cap: &Admitted) {{\n    recapture_image();\n    capture_image{}();\n}}\n",
+            '\u{00e9}'
+        );
+        let (producers, grabs) =
+            check_gate("synthetic.rs", &longer_name).expect("no real call");
         assert_eq!(producers, 0, "a longer identifier is not a producer");
         assert_eq!(grabs, 0, "a longer identifier is not a grab");
 
@@ -996,7 +995,7 @@ fn returns_array() -> [u8; 4] {
     /// counts. The token check deliberately over-matches the definition, a
     /// `use` import and a bare function reference, treating any of them as a
     /// call so a new ungated reference fails closed.
-    fn capture_call_offsets(source: &str) -> Vec<usize> {
+    fn capture_token_offsets(source: &str) -> Vec<usize> {
         let code = code_mask(source);
         let is_ident = |c: char| c.is_alphanumeric() || c == '_';
         source
@@ -1032,7 +1031,7 @@ fn returns_array() -> [u8; 4] {
             // is not enough (`capture_region_commit` returns `()`), and the
             // return type alone is not either (`encode_monitor_image`
             // encodes a bitmap it was handed).
-            let takes_bitmap = !capture_call_offsets(function.body).is_empty()
+            let takes_bitmap = !capture_token_offsets(function.body).is_empty()
                 || function.body.contains("/usr/sbin/screencapture")
                 || (function.name.starts_with("capture_")
                     && function.signature.contains("Result<Captured"));
@@ -1046,7 +1045,7 @@ fn returns_array() -> [u8; 4] {
                 }
             }
         }
-        for at in capture_call_offsets(&production) {
+        for at in capture_token_offsets(&production) {
             grabs += 1;
             let Some(owner) = spans.iter().find(|f| f.start <= at && at < f.end) else {
                 return Err(format!(
