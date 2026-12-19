@@ -76,6 +76,25 @@ fetched one at a time — so a page costs one query, not one decode per row.
 | A day picker that queries `day = …` per click | The day is a filter, not the order: it cannot answer "keep going older", and it makes the person guess the day — the same problem one step later |
 | A background loop that loads the store until it is exhausted | A 20 000-row store would make the window open slower than the app starts, for rows nobody asked to see |
 
+## Northstar
+
+- **Metric:** Count of the feature's seven reach guarantees that hold: the timeline query
+  carries the offset it was asked for to the store, an absent offset still asks for the
+  first page, the filter's offset reaches the store's paged statement, the window asks for
+  the next page at the offset it already holds, a page shorter than it asked for ends the
+  list on both the first and the older page, the count line names the rows still on disk and
+  offers the control that loads them and says "every" once exhausted, and the shipped
+  screenshot of the window past its first page is still in the repository
+- **Command:** `n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; if out=$(cd shell/src-tauri && cargo test --lib --quiet timeline::tests::the_query_carries_the_offset_it_was_asked_for 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'northstar leg failed: the query carries the offset it was asked for\n' >&2; fi; if [ "$(grep -c 'offset: u64::from(query.offset.unwrap_or(0))' shell/src-tauri/src/timeline.rs)" -eq 1 ] && [ "$(grep -c 'i64::try_from(filter.offset)' shell/src-tauri/src/capture_store.rs)" -eq 1 ] && grep -q 'LIMIT ?4 OFFSET ?5' shell/src-tauri/src/capture_store.rs; then n=$((n+1)); else printf 'northstar leg failed: the filter offset reaches the statement\n' >&2; fi; if [ "$(grep -cF 'filter: { limit: LOAD_LIMIT, offset: rows.length }' shell/ui/src/components/timeline/TimelineView.tsx)" -eq 1 ]; then n=$((n+1)); else printf 'northstar leg failed: the next page is asked at the loaded offset\n' >&2; fi; if grep -qF 'if (older.length < LOAD_LIMIT) setExhausted(true);' shell/ui/src/components/timeline/TimelineView.tsx && grep -qF 'setExhausted(page.length < LOAD_LIMIT);' shell/ui/src/components/timeline/TimelineView.tsx; then n=$((n+1)); else printf 'northstar leg failed: a short page ends the list\n' >&2; fi; if grep -qF 'Counts cover the newest ${loaded} of ${total} captures' shell/ui/src/components/timeline/TimelineView.tsx && grep -qF 'Load ${remaining} older' shell/ui/src/components/timeline/TimelineView.tsx && grep -qF 'Counts cover every one of your' shell/ui/src/components/timeline/TimelineView.tsx; then n=$((n+1)); else printf 'northstar leg failed: the count line names what is left\n' >&2; fi; if grep -qF 'loads the next page of captures older than the newest page' shell/ui/e2e/timeline.spec.ts && grep -qF 'says how many are left and loads them without walking the list' shell/ui/e2e/timeline.spec.ts; then n=$((n+1)); else printf 'northstar leg failed: the e2e harness pins both paging behaviours\n' >&2; fi; if test -s docs/evidence/2026-12-10/reach-the-older-captures/ui-timeline.png; then n=$((n+1)); else printf 'northstar leg failed: the shipped screenshot is missing\n' >&2; fi; echo "$n"; test "$n" -eq 7` → one number on stdout, exit 0 only when the count equals the target
+  (anchors itself to the repo root and prints `0` with a non-zero status when it cannot find
+  it; the Rust leg requires `test result: ok. 1 passed; 0 failed` for the exact test name,
+  and the five UI legs read the shipping `TimelineView.tsx`, `timeline.rs`, `capture_store.rs`
+  and `e2e/timeline.spec.ts` at the lines that do the work, because a browser leg needs
+  `pnpm install` and the feature worktree carries no `node_modules`; a leg that fails is
+  named on stderr, so a short count says which guarantee broke)
+- **Target:** 7
+- **Last measured:** 7 — 2026-12-20
+
 ## 3. Requirements
 
 - [x] R1 — When a caller asks the timeline for a page, the shell shall pass that page's offset
@@ -155,3 +174,13 @@ group of `capture-design-screens.mjs` seeds one through the same
   `capture-design-screens.mjs`, which seeds the store through the invoke boundary the e2e
   harness already stubs.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: the seven reach guarantees — the query carries its offset, an
+  absent offset stays page one, the filter's offset reaches `LIMIT ?4 OFFSET ?5`, the window
+  asks at the offset it holds, a short page ends the list, the count line names what is left
+  and loads it, and the shipped screenshot exists — all hold, measured `7` against target
+  `7`.
+- 2026-12-20 — measured `7` against target `7`; evidence in
+  `docs/evidence/2026-12-20/reach-the-older-captures/northstar.md`. The audit of the paging
+  path found the count line kept the pre-delete total after a capture was deleted from the
+  viewer, leaving a false "older captures on disk" line and a dead Load control once the list
+  was exhausted; the viewer now refreshes the store stats and a regression test pins it.

@@ -47,15 +47,22 @@ function store(count: number): StubRow[] {
 }
 
 /** Serve `rows` through the shell's invoke boundary and open the timeline. */
-async function openTimeline(page: Page, rows: StubRow[]): Promise<void> {
+async function openTimeline(
+  page: Page,
+  rows: StubRow[],
+  { failListAfter = 0 }: { failListAfter?: number } = {},
+): Promise<void> {
   await page.addInitScript(
-    ({ rows }: { rows: StubRow[] }) => {
+    ({ rows, failListAfter }: { rows: StubRow[]; failListAfter: number }) => {
       const calls: StubCall[] = [];
+      let listCalls = 0;
       (window as unknown as Record<string, unknown>).__STORE_CALLS__ = calls;
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
         invoke: async (cmd: string, args?: Record<string, unknown>) => {
           calls.push({ cmd, args });
           if (cmd === "timeline_list") {
+            listCalls += 1;
+            if (failListAfter > 0 && listCalls > failListAfter) throw new Error("store unavailable");
             const filter = (args?.filter ?? {}) as { limit?: number; offset?: number };
             const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
             const offset = typeof filter.offset === "number" ? filter.offset : 0;
@@ -68,11 +75,20 @@ async function openTimeline(page: Page, rows: StubRow[]): Promise<void> {
               oldest_ms: rows.length > 0 ? rows[rows.length - 1].ts_ms : null,
             };
           }
+          if (cmd === "capture_delete") {
+            const captureId = (args as { captureId?: string } | undefined)?.captureId;
+            const index = rows.findIndex((row) => row.capture_id === captureId);
+            if (index >= 0) rows.splice(index, 1);
+            return null;
+          }
+          if (cmd === "capture_original") {
+            return "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==";
+          }
           return null;
         },
       };
     },
-    { rows },
+    { rows, failListAfter },
   );
   await page.goto("/?view=timeline");
 }
@@ -148,4 +164,62 @@ test("says how many are left and loads them without walking the list", async ({ 
   await expect(page.getByText("Counts cover every one of your 1010 captures.")).toBeVisible();
   await expect(load).toHaveCount(0);
   expect((await timelineCalls(page)).length).toBe(2);
+});
+
+test("caps the count-row control at one page when more than a page is left", async ({ page }) => {
+  const rows = store(PAGE * 2 + 10);
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  // Two pages are left, but a press reads one page, so the label asks for one
+  // page instead of promising the whole remainder.
+  const load = page.getByRole("button", { name: "Load 1000 older captures (next page)" });
+  await expect(load).toBeVisible();
+  await load.click();
+
+  await expect(
+    page.getByText("Counts cover the newest 2000 of 2010 captures — 10 older captures are still on disk."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Load 10 older captures" })).toBeVisible();
+  const lists = await timelineCalls(page);
+  expect(lists.length).toBe(2);
+  expect((lists[1].args?.filter as Record<string, unknown>).offset).toBe(PAGE);
+});
+
+test("keeps the older control usable when a page cannot be read", async ({ page }) => {
+  const rows = store(PAGE + 10);
+  await openTimeline(page, rows, { failListAfter: 1 });
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  const load = page.getByRole("button", { name: "Load 10 older captures" });
+  await load.click();
+
+  await expect(page.getByRole("status")).toHaveText("Could not read older captures. Nothing was changed.");
+  await expect(load).toBeEnabled();
+  await expect(load).toHaveText("Load 10 older captures");
+  expect((await timelineCalls(page)).length).toBe(2);
+});
+
+test("keeps the count line honest after deleting a capture in the viewer", async ({ page }) => {
+  const rows = store(PAGE + 10);
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  // Bring the whole store in so the count line reads "every", then delete one
+  // loaded capture through the viewer the Timeline opens.
+  await page.getByRole("button", { name: "Load 10 older captures" }).click();
+  await expect(page.getByText("Counts cover every one of your 1010 captures.")).toBeVisible();
+
+  await page.locator('[data-capture-id="cap-0"]').click();
+  const viewer = page.getByRole("dialog", { name: "Capture 0" });
+  await expect(viewer).toBeVisible();
+  await viewer.getByRole("button", { name: "Delete capture" }).click();
+  const confirm = page.locator('[data-confirm-delete="true"]');
+  await confirm.getByRole("textbox").fill("DELETE");
+  await confirm.getByRole("button", { name: "Delete capture" }).click();
+
+  // The row is gone from the list, so the line that counts what is loaded must
+  // follow the store instead of claiming a capture that was just deleted.
+  await expect(page.getByText("Counts cover every one of your 1009 captures.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Load \d+ older/ })).toHaveCount(0);
 });
