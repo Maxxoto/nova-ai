@@ -43,6 +43,11 @@ export default function ModelsStep({
             {setup.testError}
           </p>
         ) : null}
+        {setup.modelError ? (
+          <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+            {setup.modelError}
+          </p>
+        ) : null}
         <LlmRow setup={setup} />
       </div>
 

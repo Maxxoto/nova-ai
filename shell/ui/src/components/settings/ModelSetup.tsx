@@ -36,6 +36,11 @@ export function ModelsSection({
             {setup.testError}
           </p>
         ) : null}
+        {setup.modelError ? (
+          <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+            {setup.modelError}
+          </p>
+        ) : null}
         <Row
           label="Speaking rate"
           help="How fast answers are read."

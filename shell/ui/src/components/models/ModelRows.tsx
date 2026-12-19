@@ -272,6 +272,7 @@ export function useModelSetup() {
   const [ttsRequested, setTtsRequested] = useState(false);
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
+  const [modelError, setModelError] = useState<string>();
 
   const [llm, setLlm] = useState<LlmConfig | null>(null);
   const [llmOpen, setLlmOpen] = useState(false);
@@ -395,6 +396,7 @@ export function useModelSetup() {
       );
       track(
         await listenTauri<{ id: string }>("model:done", (p) => {
+          setModelError(undefined);
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p.id];
@@ -415,6 +417,8 @@ export function useModelSetup() {
       );
       track(
         await listenTauri<{ id: string; message: string }>("model:error", (p) => {
+          const message = p?.message?.trim();
+          setModelError(message ? `Download failed — ${message}` : "The model download failed.");
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p?.id ?? ""];
@@ -474,6 +478,7 @@ export function useModelSetup() {
   const startSttDownload = () => {
     const id = sttChosen?.id;
     if (!id) return;
+    setModelError(undefined);
     setSttDownload(id);
     invokeTauriAsync("stt_download", { id })?.catch(() => setSttDownload(null));
   };
@@ -528,6 +533,7 @@ export function useModelSetup() {
 
   const downloadKokoro = () => {
     setTtsRequested(true);
+    setModelError(undefined);
     const voicePackIds = ttsModels.filter((m) => m.kind === "tts_voices").map((m) => m.id);
     invokeTauriAsync("tts_download_kokoro")?.then(
       (raw) => {
@@ -732,6 +738,7 @@ export function useModelSetup() {
     sttDlId,
     testState,
     testError,
+    modelError,
     llm,
     llmOpen,
     setLlmOpen,
