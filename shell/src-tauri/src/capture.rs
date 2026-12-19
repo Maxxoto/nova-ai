@@ -908,6 +908,7 @@ fn live() {
         let longer_name = r#"
 fn live(cap: &Admitted) {
     recapture_image();
+    capture_imageé();
 }
 "#;
         let (producers, grabs) = check_gate("synthetic.rs", longer_name).expect("no real call");
@@ -928,13 +929,15 @@ capture_image();
 
     #[test]
     fn prose_and_strings_naming_capture_image_do_not_trip_the_guard() {
-        let source = r#"
+        let source = r##"
 fn live() {
     let note = "capture_image";
+    let raw = r#"capture_image"#;
     work(); // wraps capture_image
     // capture_image
+    /* capture_image(&mut buf) */
 }
-"#;
+"##;
         let (producers, grabs) =
             check_gate("synthetic.rs", source).expect("prose is not a call");
         assert_eq!((producers, grabs), (0, 0));
@@ -986,22 +989,24 @@ fn returns_array() -> [u8; 4] {
         );
     }
 
-    /// Byte offsets of every real `capture_image` call in `source`: the token
-    /// must be code (not a comment or string literal) and stand as a whole
-    /// identifier, so `recapture_image()` and prose naming the call are skipped
-    /// while `capture_image(&mut buf)` still counts.
+    /// Byte offsets of every whole code token `capture_image` in `source`: the
+    /// token must be code (not a comment or string literal) and stand as a
+    /// whole identifier, so `recapture_image()`, `capture_imageé()` and prose
+    /// naming the call are skipped while `capture_image(&mut buf)` still
+    /// counts. The token check deliberately over-matches the definition, a
+    /// `use` import and a bare function reference, treating any of them as a
+    /// call so a new ungated reference fails closed.
     fn capture_call_offsets(source: &str) -> Vec<usize> {
         let code = code_mask(source);
-        let bytes = source.as_bytes();
-        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
         source
             .match_indices("capture_image")
             .filter_map(|(at, _)| {
                 if !code.get(at).copied().unwrap_or(false) {
                     return None; // comment or literal, not code
                 }
-                let before = at.checked_sub(1).and_then(|i| bytes.get(i)).copied();
-                let after = bytes.get(at + "capture_image".len()).copied();
+                let before = source[..at].chars().next_back();
+                let after = source[at + "capture_image".len()..].chars().next();
                 if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
                     return None; // part of a longer name, not the call
                 }
