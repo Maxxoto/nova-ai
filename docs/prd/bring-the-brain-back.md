@@ -166,7 +166,7 @@ while a generation is alive.
 - **Metric:** Count of the feature's nine shipped recovery guarantees whose proof holds on this tree: the supervisor announces the link leaving and returning, the wire event names and payloads match what the panel listens for, a restart after giving up supervises again with a fresh budget, the resting banner shows both phases in their own words above the answer with the coming-back action disabled and the stopped action live, the spent-budget banner's Restart asks the shell for a restart, a refused ask ends in the resting banner with Retry requesting a restart and no queued ask, a Retry while a restart is scheduled sends nothing, an error that merely contains the refusal keeps the model's banner, and the shipped screenshot of the resting states exists. The three supervisor legs run their Rust tests; the five UI legs pin the assertions inside each named test block of the shipping e2e specs — they check that the specs still carry the assertions, not that a browser ran them — and the screenshot leg checks the committed image exists
 - **Command:** `bash scripts/northstar/bring-the-brain-back.sh` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each Rust leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output; each UI leg extracts the named `test("…")` block from the spec and requires the assertions inside that block, so a matcher elsewhere in the file cannot satisfy it; a failed leg is named on stderr, and a `--list` failure is named once; the screenshot leg checks the committed image exists)
 - **Target:** 9
-- **Last measured:** 9 — 2026-12-16
+- **Last measured:** 9 — 2026-12-20
 
 ## 3. Requirements
 
@@ -298,3 +298,11 @@ image, with a `### History` line naming the date.
   legs pin spec assertions rather than claiming a browser ran; re-measured 9/9
   on the branch tree. `## Northstar` stays unnumbered because
   `docs/templates/prd.md` defines it that way.
+- 2026-12-20 — re-measured the northstar at 9/9 on the stage-synced tree
+  (`bash scripts/northstar/bring-the-brain-back.sh` printed `9`, exit 0).
+  Audited the feature's user-visible path after the stage merge — the resting
+  banner in both phases, the stopped phase's `Restart`, the spent-budget
+  `degraded` banner's `Restart`, and the refused-ask `Retry` — each is wired to
+  `brain_restart` or `session_ask` as its phase allows and covered by the
+  resting e2e specs; no dead control or friction found. Evidence:
+  `docs/evidence/2026-12-20/bring-the-brain-back/northstar.md`.
