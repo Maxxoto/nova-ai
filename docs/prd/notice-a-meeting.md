@@ -187,10 +187,14 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   one script; cargo diagnostics stay on stderr, the wiring leg ignores commented lines
   and the image leg checks the PNG signature and 1398 x 654 size; the section moved
   below the numbered sections.
+- 2026-12-20 — measured 7 of 7 again; the user-visible path was audited at target and a
+  stop now answers the meeting still on screen like a **Not now** does, so the next poll
+  no longer immediately asks to record the meeting just stopped
+  (`stopping_a_meeting_does_not_ask_about_it_again`).
 
 ## Northstar
 
 - **Metric:** Count of the feature's seven guarantees that hold: a match offers a prompt and starts nothing, the indicator names the meeting, counts and stops, **Not now** is remembered per rule for the session, no offer is raised while paused or offline, the pill's **Stop** keeps the partial transcript, neither notice window takes focus, and both windows reach the shipping app — the four notice commands registered in the invoke handler, the watcher started at setup, and the image that shows them in the tree
 - **Command:** `bash scripts/verify-northstar-notice-a-meeting.sh` → one number on stdout, exit 0 only when the count equals the target (the script anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts, the wiring leg reads the four commands inside the `generate_handler!` block and the live `meeting_notice::watch` call in setup, and the image leg requires R7's 1398 x 654 PNG)
 - **Target:** 7
-- **Last measured:** 7 — 2026-12-15
+- **Last measured:** 7 — 2026-12-20

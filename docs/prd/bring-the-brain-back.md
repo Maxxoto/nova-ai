@@ -163,10 +163,10 @@ while a generation is alive.
 
 ## Northstar
 
-- **Metric:** Count of the feature's nine shipped recovery guarantees that hold: the supervisor announces the link leaving and returning, the wire event names and payloads match what the panel listens for, a restart after giving up supervises again with a fresh budget, the resting banner shows both phases in their own words above the answer with the coming-back action disabled and the stopped action live, the spent-budget banner's Restart asks the shell for a restart, a refused ask ends in the resting banner with Retry requesting a restart and no queued ask, a Retry while a restart is scheduled sends nothing, an error that merely contains the refusal keeps the model's banner, and the shipped screenshot of the resting states exists
-- **Command:** `n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'bring-the-brain-back northstar: cargo test --list failed, so none of the three rust legs ran\n' >&2; for t in supervisor::tests::the_panel_hears_the_brain_leave_and_return supervisor::tests::the_announcement_names_the_events_the_panel_listens_for supervisor::tests::a_restart_after_giving_up_supervises_again; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'bring-the-brain-back northstar leg failed: %s\n' "$t" >&2; fi; done; sp=shell/ui/e2e/resting.spec.ts; ak=shell/ui/e2e/resting-ask.spec.ts; if grep -qF "the coming-back phase keeps the answer and holds the action disabled" "$sp" && grep -qF "the stopped phase says so and its action asks the shell for a restart" "$sp" && grep -qF "Ruoxi is resting — the assistant core is coming back." "$sp" && grep -qF "Ruoxi is resting — the assistant core is not running." "$sp" && grep -qF "toBeDisabled()" "$sp" && grep -qF "toBeEnabled()" "$sp"; then n=$((n+1)); else printf 'bring-the-brain-back northstar leg failed: resting banner phases\n' >&2; fi; if grep -qF "the spent-budget panel's own banner asks the shell for a restart" "$sp" && grep -qF "brain_restart" "$sp"; then n=$((n+1)); else printf 'bring-the-brain-back northstar leg failed: spent-budget banner action\n' >&2; fi; if grep -qF "a refused ask rests the panel, and Retry asks for a restart" "$ak" && grep -qF "brain_restart" "$ak" && grep -qF 'not.toContain("session_ask")' "$ak"; then n=$((n+1)); else printf 'bring-the-brain-back northstar leg failed: refused ask and Retry\n' >&2; fi; if grep -qF "a Retry while a restart is already scheduled sends nothing" "$ak" && grep -qF 'not.toContain("brain_restart")' "$ak"; then n=$((n+1)); else printf 'bring-the-brain-back northstar leg failed: Retry while restarting\n' >&2; fi; if grep -qF "the refusal keeps the model's banner" "$ak" && grep -qF "brain offline, but the request was never queued" "$ak"; then n=$((n+1)); else printf 'bring-the-brain-back northstar leg failed: model banner on prose refusal\n' >&2; fi; if test -s docs/evidence/2026-12-11/bring-the-brain-back/ui-resting-banner.png; then n=$((n+1)); else printf 'bring-the-brain-back northstar leg failed: ui-resting-banner.png\n' >&2; fi; echo "$n"; test "$n" -eq 9` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each Rust leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, a failed leg is named on stderr, and a `--list` failure is named once; the five UI legs read the shipping e2e specs at the assertions that pin the behaviour, because a browser leg needs a built UI server and the specs already stand in for the shell's process and events)
+- **Metric:** Count of the feature's nine shipped recovery guarantees whose proof holds on this tree: the supervisor announces the link leaving and returning, the wire event names and payloads match what the panel listens for, a restart after giving up supervises again with a fresh budget, the resting banner shows both phases in their own words above the answer with the coming-back action disabled and the stopped action live, the spent-budget banner's Restart asks the shell for a restart, a refused ask ends in the resting banner with Retry requesting a restart and no queued ask, a Retry while a restart is scheduled sends nothing, an error that merely contains the refusal keeps the model's banner, and the shipped screenshot of the resting states exists. The three supervisor legs run their Rust tests; the five UI legs require `shell/ui` to type-check, pin the assertions inside each named test block of the shipping e2e specs, and pin the implementation wiring tokens in `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` and `PanelBanner.tsx` on non-comment source lines — they check that the specs still carry the assertions and the UI still wires them, not that a browser ran them — and the screenshot leg checks the committed image exists
+- **Command:** `bash scripts/northstar/bring-the-brain-back.sh` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each Rust leg requires the exact test name in `cargo test --lib -- --list` and runs it with `--exact`, requiring `1 passed; 0 failed` in its run output, and cargo's output is printed on a failed leg; `shell/ui` must type-check before any UI leg counts; each UI leg extracts the named `test("…")` block from the spec — at any indentation, ending at the next test declaration — and requires the assertions inside that block plus the stable implementation wiring tokens on non-comment lines, so a matcher elsewhere in the file or a commented-out copy cannot satisfy it; a failed leg is named on stderr, and a `--list` failure is named once; the screenshot leg checks the committed image exists)
 - **Target:** 9
-- **Last measured:** 9 — 2026-12-16
+- **Last measured:** 9 — 2026-12-20
 
 ## 3. Requirements
 
@@ -292,3 +292,28 @@ image, with a `### History` line naming the date.
   `a_restart_after_giving_up_supervises_again`) pass, the resting e2e harness
   pins both phases and the refused-ask Retry path, and the shipped screenshot
   exists. Evidence: `docs/evidence/2026-12-16/bring-the-brain-back/northstar.md`.
+- 2026-12-16 — answered #173's review: the command moved to
+  `scripts/northstar/bring-the-brain-back.sh`, the UI legs now extract each
+  named test block before matching its assertions, and the metric says the UI
+  legs pin spec assertions rather than claiming a browser ran; re-measured 9/9
+  on the branch tree. `## Northstar` stays unnumbered because
+  `docs/templates/prd.md` defines it that way.
+- 2026-12-20 — re-measured the northstar at 9/9 on the stage-synced tree
+  (`bash scripts/northstar/bring-the-brain-back.sh` printed `9`, exit 0).
+  Audited the feature's user-visible path after the stage merge — the resting
+  banner in both phases, the stopped phase's `Restart`, the spent-budget
+  `degraded` banner's `Restart`, and the refused-ask `Retry` — each is wired to
+  `brain_restart` or `session_ask` as its phase allows and covered by the
+  resting e2e specs; no dead control or friction found. Evidence:
+  `docs/evidence/2026-12-20/bring-the-brain-back/northstar.md`.
+- 2026-12-20 — answered #205's review: the northstar script now type-checks
+  `shell/ui` before any UI leg counts, checks the implementation wiring in
+  `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` and `PanelBanner.tsx`
+  alongside the spec assertions, prints cargo output on a failed leg, matches
+  test blocks at any indentation, and uses here-strings instead of pipelines;
+  the 2026-12-20 evidence carries the honest UI-leg wording. Re-measured 9/9.
+- 2026-12-20 — answered #205's second review: restored `set -o pipefail`, runs
+  each Rust leg with `--exact`, matches stable UI wiring tokens on non-comment
+  source lines, pins the restarting-phase guard independently in the Retry
+  leg, and spells out the type-check and source pins in the metric wording.
+  Re-measured 9/9.
