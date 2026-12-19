@@ -151,3 +151,31 @@ test("a successful insertion offers Undo, which calls the shell and reports a re
   await expect(page.getByRole("alert")).toContainText(refusal);
   expect((await shellCalls(page)).map((call) => call.cmd)).toContain("undo_insertion");
 });
+
+test("a second answer clears the previous refusal and hides Undo", async ({ page }) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+  await emit(page, "panel:complete", { answer: ANSWER });
+
+  const refusal =
+    "There is nothing to undo — Ruoxi has not written into that app since it answered.";
+  await page.evaluate((text) => {
+    ((window as unknown as Record<string, unknown>).__FLAGS__ as { insertRefusal: string }).insertRefusal =
+      text;
+  }, refusal);
+  await page.getByRole("button", { name: "Insert" }).click();
+  await expect(page.getByRole("alert")).toContainText(refusal);
+
+  await page.evaluate(() => {
+    ((window as unknown as Record<string, unknown>).__FLAGS__ as { insertRefusal: string }).insertRefusal =
+      "";
+  });
+  await emit(page, "panel:complete", { answer: "a different answer" });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Insert" }).click();
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await emit(page, "panel:complete", { answer: "a third answer" });
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+});

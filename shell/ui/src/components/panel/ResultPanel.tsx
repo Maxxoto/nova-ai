@@ -229,10 +229,14 @@ export default function ResultPanel({
   const [inserted, setInserted] = useState(false);
   const [writeNotice, setWriteNotice] = useState<string | null>(null);
   const copyTimer = useRef<number | null>(null);
+  /* Bumped whenever a new answer/capture renders so a promise from the old
+     write cannot mark the new answer as inserted or show its refusal. */
+  const writeEpoch = useRef(0);
 
   /* A new answer is a new write: the undo target and the previous refusal
      belong to the capture the ask was made from, not to the next one. */
   useEffect(() => {
+    writeEpoch.current += 1;
     setInserted(false);
     setWriteNotice(null);
   }, [state, capture?.id, answer]);
@@ -282,11 +286,20 @@ export default function ResultPanel({
       copyAnswer();
       return;
     }
+    const epoch = writeEpoch.current;
     setWriteNotice(null);
-    Promise.resolve(onInsert?.(answer)).then(
-      () => setInserted(true),
-      (error) => setWriteNotice(refusalMessage(error)),
-    );
+    /* Chained through `then` so a synchronous throw from the callback is a
+       refusal like a rejected promise, never an uncaught click-handler error. */
+    Promise.resolve()
+      .then(() => onInsert?.(answer))
+      .then(
+        () => {
+          if (writeEpoch.current === epoch) setInserted(true);
+        },
+        (error) => {
+          if (writeEpoch.current === epoch) setWriteNotice(refusalMessage(error));
+        },
+      );
   }, [affordance, answer, copyAnswer, onInsert, state]);
 
   /* The panel's undo (R6): put back the text the last insertion replaced, in
@@ -295,11 +308,18 @@ export default function ResultPanel({
      the same reason the ⌘⏎ chord was withdrawn. */
   const runUndo = useCallback(() => {
     if (!onUndo) return;
+    const epoch = writeEpoch.current;
     setWriteNotice(null);
-    Promise.resolve(onUndo()).then(
-      () => setInserted(false),
-      (error) => setWriteNotice(refusalMessage(error)),
-    );
+    Promise.resolve()
+      .then(() => onUndo())
+      .then(
+        () => {
+          if (writeEpoch.current === epoch) setInserted(false);
+        },
+        (error) => {
+          if (writeEpoch.current === epoch) setWriteNotice(refusalMessage(error));
+        },
+      );
   }, [onUndo]);
 
   /* The trust chip is the one place the panel says why it cannot write. It
