@@ -1106,17 +1106,30 @@ export default function SettingsWindow({
     );
   }, []);
 
+  /* The permission rows point at System Settings, so the answer changes while
+     this window sits in the background — a tap refused for Screen Recording
+     starts working the moment it is granted there. Re-read the shell's status
+     on focus instead of keeping the "Not Granted" answer from when the window
+     opened. */
+  const refreshPermissions = useCallback(() => {
+    getPermissionsStatus().then(setPermissions, () => undefined);
+  }, []);
+
   /* The store changes while this window sits in the background — a capture's
      insert trims it, or the tray forgets a day — so the size line re-reads the
      store when the shell reports the window focused (`tauri://focus` follows
      the OS window, including a title-bar click that never hands the webview
-     DOM focus) instead of showing the count from when the window opened. */
+     DOM focus) instead of showing the count from when the window opened. The
+     permission rows re-read with it for the same reason. */
   useEffect(() => {
     let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
       const unsubscribe = await listenTauri("tauri://focus", () => {
-        if (!cancelled) refreshStats();
+        if (!cancelled) {
+          refreshStats();
+          refreshPermissions();
+        }
       });
       if (cancelled) unsubscribe();
       else off = unsubscribe;
@@ -1125,7 +1138,7 @@ export default function SettingsWindow({
       cancelled = true;
       off?.();
     };
-  }, [refreshStats]);
+  }, [refreshStats, refreshPermissions]);
 
   useEffect(() => {
     let cancelled = false;
