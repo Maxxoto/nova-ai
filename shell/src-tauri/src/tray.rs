@@ -327,7 +327,8 @@ pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
 /// The forget-today line's words and enabled state for the store at `root`,
 /// read through the same `today_count` a capture insert counts with. Kept free
 /// of Tauri so a test can hold a delete from another surface to the line it
-/// leaves behind.
+/// leaves behind. A failed count falls back to zero — the empty-day label,
+/// disabled — so a broken count cannot arm the destructive control.
 pub(crate) fn forget_line_at(root: &std::path::Path) -> (String, bool) {
     let count = match crate::capture_store::today_count(root) {
         Ok(count) => count,
@@ -347,8 +348,9 @@ pub(crate) fn forget_line_at(root: &std::path::Path) -> (String, bool) {
 /// a line promising three captures while seven sit behind it, or seven while
 /// none do, is the same lie as a delete that takes the wrong day. The store
 /// root is resolved here (the tray's own handle) and the menu is written on the
-/// main thread like [`note_trim`]; a failure is logged and the previous words
-/// stay rather than the line going blank.
+/// main thread like [`note_trim`]; a missing app data dir or a failed menu write
+/// is logged and the previous words stay, while a failed count installs the
+/// disabled empty-day line.
 pub fn refresh_forget_line(app: &tauri::AppHandle) {
     use tauri::Manager;
     let root = match app.path().app_data_dir() {
