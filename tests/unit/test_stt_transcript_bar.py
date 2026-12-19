@@ -56,6 +56,13 @@ def test_a_joined_word_boundary_fails_the_bar() -> None:
     )
     assert ("engine", "EngineStart") in result["differing"]
 
+    hyphen = compare_transcripts.compare("the back end search", "the back-end search")
+    assert not hyphen["pass"], (
+        "the hyphen joins two tokens into one; stripping punctuation only at token "
+        "edges does not split `back-end`, so it is a word-boundary change too"
+    )
+    assert hyphen["differing"] == [("back", "back-end"), ("end", "")]
+
 
 def test_a_punctuation_only_token_disappears() -> None:
     """A comma on its own is punctuation, not a word."""

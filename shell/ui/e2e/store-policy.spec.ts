@@ -164,6 +164,17 @@ test("refuses a cap the store cannot hold", async ({ page }) => {
   await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
   expect((await settingsWrites(page))[0].quota_gb).toBe(2 ** 34);
   await expect(refusal).toHaveCount(0);
+  // The accepted boundary renders as a finite size line, not `Infinity TB`.
+  await expect(localStoreHelp(page)).toContainText("of 16777216.0 TB");
+});
+
+test("clamps a hand-edited cap to what the store can hold", async ({ page }) => {
+  await openSettings(page, { quota_gb: 1e300 }, { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null });
+
+  // A cap larger than `MAX_QUOTA_GB` in settings.json is clamped on load to the
+  // ceiling `quota_bytes()` saturates at, so the row names what the store trims to.
+  await expect(page.getByLabel("Storage cap in GB")).toHaveValue(String(2 ** 34));
+  await expect(localStoreHelp(page)).toContainText("of 16777216.0 TB");
 });
 
 test("persists the window through set_settings", async ({ page }) => {
