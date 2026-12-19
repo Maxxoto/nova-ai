@@ -499,3 +499,73 @@ test("returning from System Settings refreshes the Screen Recording permission r
   await expect(row.getByText("Granted", { exact: true })).toBeVisible();
   await expect(row.getByRole("button", { name: "Revoke" })).toBeVisible();
 });
+
+/**
+ * `answer-length` (docs/prd/make-the-answer-length-count.md R1/R3): the
+ * Answer length control must be drawn from the saved profile, send the chosen
+ * value through `set_settings`, and restore it when Settings is reopened —
+ * not merely carry a label and a caption.
+ */
+test("the saved Answer length control is drawn in Settings and persists through set_settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("answer-length-state");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          answer_length: "short",
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__calls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("answer-length-state", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const group = page.getByRole("group", { name: "Answer length" });
+  await expect(group).toBeVisible();
+  const shortButton = group.getByRole("button", { name: "Short", exact: true });
+  const normalButton = group.getByRole("button", { name: "Normal", exact: true });
+  await expect(shortButton).toHaveAttribute("aria-pressed", "true");
+  await expect(normalButton).toHaveAttribute("aria-pressed", "false");
+
+  await normalButton.click();
+  await expect(normalButton).toHaveAttribute("aria-pressed", "true");
+  await expect(shortButton).toHaveAttribute("aria-pressed", "false");
+
+  const writes = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__calls as { cmd: string; args?: { settings?: Record<string, unknown> } }[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => call.args?.settings ?? {}),
+  );
+  expect(writes.length).toBeGreaterThan(0);
+  expect(writes[writes.length - 1].answer_length).toBe("normal");
+
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Answer length" }).getByRole("button", { name: "Normal", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
