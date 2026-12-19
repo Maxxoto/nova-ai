@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import {
+  CLEAR_FAILED_NOTICE,
+  CLEAR_FALLBACK_NOTICE,
+  clearedStoreNotice,
+  parseClearedStore,
+} from "../../clearedStore";
+import {
   SAMPLE_ROWS,
   formatAge,
   formatBytes,
@@ -371,11 +377,16 @@ export default function TimelineView({
       return;
     }
     pending.then(
-      () => {
-        setNotice("Local store cleared. Nothing left the machine at any point.");
+      (raw) => {
+        const cleared = parseClearedStore(raw);
+        setNotice(
+          cleared
+            ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
+            : CLEAR_FALLBACK_NOTICE,
+        );
         setReloadKey((key) => key + 1);
       },
-      () => setNotice("Could not clear the local store. Nothing was removed."),
+      () => setNotice(CLEAR_FAILED_NOTICE),
     );
   };
 
