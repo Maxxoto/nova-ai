@@ -1,0 +1,501 @@
+import { expect, test } from "@playwright/test";
+
+/**
+ * Refinement gate for the Settings window (LOOP.md *Refinement first*): every
+ * section shown there must be a control that exists and works. A "Coming Soon"
+ * placeholder is not a finished feature, so the capture tab must not advertise
+ * an auto-capture list that is neither stored nor enforced by the shell.
+ */
+
+test("settings shows no Coming Soon placeholder for an unbuilt capture list", async ({ page }) => {
+  await page.addInitScript(() => {
+    const settings = {
+      offline: true,
+      pause_captures: false,
+      default_scope: "window",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      fullscreen_display_id: null,
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return settings;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  await expect(page.getByRole("heading", { name: "Settings." })).toBeVisible();
+  await expect(page.getByText("Coming Soon")).toHaveCount(0);
+  await expect(page.locator("#autocapture")).toHaveCount(0);
+});
+
+/**
+ * The launch-at-login switch has to exist in Settings, not only in onboarding:
+ * the onboarding caption promises "All four are also in Settings", and the
+ * window already parses `launch_at_login` (R5, `docs/prd/launch-at-login.md`).
+ * The shell applies the saved value through `set_settings`, so the UI only has
+ * to draw the saved state and send the whole profile back unchanged elsewhere.
+ */
+test("the saved Launch at login switch is drawn in Settings and persists through set_settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("settings-controls-state");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          launch_at_login: true,
+          theme: "night",
+          panel_open_as: "panel",
+          answer_length: "short",
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__calls = calls;
+    (window as unknown as Record<string, unknown>).__state = state;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("settings-controls-state", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Launch at login" });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+
+  const writes = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__calls as { cmd: string; args?: { settings?: Record<string, unknown> } }[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => call.args?.settings ?? {}),
+  );
+  expect(writes.length).toBeGreaterThan(0);
+  expect(writes[writes.length - 1].launch_at_login).toBe(false);
+  expect(writes[writes.length - 1].theme).toBe("night");
+  expect(writes[writes.length - 1].panel_open_as).toBe("panel");
+  expect(writes[writes.length - 1].stt).toEqual({ language: "auto" });
+
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Launch at login" })).toHaveAttribute("aria-checked", "false");
+
+  await page.getByRole("switch", { name: "Launch at login" }).click();
+  await expect(page.getByRole("switch", { name: "Launch at login" })).toHaveAttribute("aria-checked", "true");
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Launch at login" })).toHaveAttribute("aria-checked", "true");
+});
+
+/**
+ * The shell's `set_settings` runs `login_item::sync` and returns the error when
+ * the login agent cannot be installed or removed, so a refused write must not
+ * leave the switch claiming a state that was never applied.
+ */
+test("a rejected Launch at login write puts the switch back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      launch_at_login: true,
+      theme: "dawn",
+      answer_length: "short",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1 },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (next.launch_at_login === false) {
+            throw new Error("com.ruoxi.shell login agent could not be removed from LaunchAgents");
+          }
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Launch at login" });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await toggle.click();
+
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("alert")).toContainText("com.ruoxi.shell");
+});
+
+/**
+ * `transcribe-my-language` lets a person pin the language a transcript is
+ * taken in, but the Settings row only rendered the stored value as a Tag: the
+ * control to change it was missing, so pinning `id` meant editing
+ * `settings.json` by hand. The row now picks `auto` | `en` | `id` through the
+ * shell's `stt_save_language`, restores it on reopen, and still shows the
+ * Parakeet refusal for a pair that cannot work.
+ */
+test("the Speech to text language picker pins the language and restores it", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("stt-language-state");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+        };
+    const catalog = [
+      {
+        id: "whisper-base-q5",
+        kind: "stt",
+        family: "whisper",
+        name: "Whisper Base",
+        file: "whisper-base-q5.bin",
+        size_bytes: 100,
+        zh: "none",
+        note: "",
+        languages: ["auto", "en", "id"],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "parakeet-tdt-0.6b",
+        kind: "stt",
+        family: "parakeet",
+        name: "Parakeet 0.6B",
+        file: "parakeet-tdt-0.6b.bin",
+        size_bytes: 200,
+        zh: "none",
+        note: "",
+        languages: ["auto", "en"],
+        downloaded: true,
+        selected: false,
+      },
+    ];
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__sttCalls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
+        if (cmd === "stt_save_language") {
+          const next = (state.stt ?? {}) as Record<string, unknown>;
+          next.language = String(args?.language ?? "auto");
+          state.stt = next;
+          window.localStorage.setItem("stt-language-state", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "stt_select") {
+          const picked = String(args?.id ?? "");
+          for (const row of catalog) row.selected = row.id === picked;
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Speech to text language");
+  await expect(picker).toHaveValue("auto");
+  await picker.selectOption("id");
+
+  const saves = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__sttCalls as {
+      cmd: string;
+      args?: Record<string, unknown>;
+    }[])
+      .filter((call) => call.cmd === "stt_save_language")
+      .map((call) => call.args),
+  );
+  expect(saves[saves.length - 1]).toEqual({ language: "id" });
+  await expect(picker).toHaveValue("id");
+
+  await page.getByLabel("Speech to text model").selectOption("parakeet-tdt-0.6b");
+  await expect(page.getByText(/Parakeet 0\.6B cannot transcribe Indonesian/)).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByLabel("Speech to text language")).toHaveValue("id");
+});
+
+/**
+ * A rejected `stt_save_language` must not leave the picker showing a language
+ * the shell never stored, and the reason has to land in an alert like the
+ * Launch at login failure does.
+ */
+test("a rejected language write puts the picker back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "id" },
+      tts: { voice: "", rate: 1 },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const catalog = [
+      {
+        id: "whisper-base-q5",
+        kind: "stt",
+        family: "whisper",
+        name: "Whisper Base",
+        file: "whisper-base-q5.bin",
+        size_bytes: 100,
+        zh: "none",
+        note: "",
+        languages: ["auto", "en", "id"],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, stt: { ...state.stt } };
+        if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
+        if (cmd === "stt_save_language") {
+          throw new Error("settings.json is read-only");
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Speech to text language");
+  await expect(picker).toHaveValue("id");
+  await picker.selectOption("en");
+
+  await expect(picker).toHaveValue("id");
+  await expect(page.getByRole("alert")).toContainText("settings.json is read-only");
+});
+
+/**
+ * `kokoro-one-voice` measure audit: a fresh profile stores `tts.voice = ""` and
+ * the shell speaks the language default (`af_heart`). Settings used to show a
+ * disabled "Choose a voice" placeholder and hide the Test button until a voice
+ * was picked, so the voice actually speaking was invisible and untestable.
+ */
+test("a fresh voice profile shows the default voice and can be tested", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1, language: "en", backend: "metal", flash_attn: "on" },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const voices = [
+      { id: "af_heart", label: "Heart", group: "Female English", description: "Warm and natural — the default narration voice." },
+      { id: "af_bella", label: "Bella", group: "Female English", description: "Energetic and expressive delivery." },
+      { id: "am_adam", label: "Adam", group: "Male English", description: "Steady, general-purpose narration." },
+    ];
+    const models = [
+      {
+        id: "kokoro-onnx-fp32",
+        kind: "tts_model",
+        family: "kokoro",
+        name: "Kokoro 82M",
+        file: "kokoro-tiny.onnx",
+        size_bytes: 325_532_387,
+        zh: "",
+        note: "neural TTS",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "kokoro-voices",
+        kind: "tts_voices",
+        family: "kokoro",
+        name: "Kokoro voices v1.0",
+        file: "voices-v1.0.bin",
+        size_bytes: 28_200_000,
+        zh: "",
+        note: "54 voices",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__ttsCalls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state, tts: { ...state.tts } };
+        if (cmd === "tts_model_catalog") return models.map((row) => ({ ...row }));
+        if (cmd === "tts_kokoro_voices") return voices.map((row) => ({ ...row }));
+        if (cmd === "tts_flash") return { nodes: 0, not_used: null };
+        if (cmd === "tts_synthesize") return null;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Text to speech voice");
+  await expect(picker).toHaveValue("af_heart");
+
+  const test = page.getByRole("button", { name: "Test" });
+  await expect(test).toBeVisible();
+  await test.click();
+
+  const synth = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__ttsCalls as {
+      cmd: string;
+      args?: Record<string, unknown>;
+    }[])
+      .filter((call) => call.cmd === "tts_synthesize")
+      .map((call) => call.args),
+  );
+  expect(synth[synth.length - 1]).toEqual({ text: "", voice: "af_heart" });
+});
+
+/**
+ * The Screen Recording row is where a one-sided meeting sends a person ("allow
+ * Screen Recording", capture-system-audio R3). After they grant it in System
+ * Settings and come back, the row must re-read the shell's status on focus
+ * instead of keeping the "Not Granted" answer from when the window opened.
+ */
+test("returning from System Settings refreshes the Screen Recording permission row", async ({ page }) => {
+  await page.addInitScript(() => {
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    const listeners = new Map<string, number[]>();
+    const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+    let nextId = 1;
+    let screenRecording = false;
+    const settings = {
+      offline: true,
+      pause_captures: false,
+      default_scope: "window",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      fullscreen_display_id: null,
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__calls = calls;
+    (window as unknown as Record<string, unknown>).__setScreenRecording = (value: boolean) => {
+      screenRecording = value;
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          listeners.set(event, [...(listeners.get(event) ?? []), Number(args?.handler ?? 0)]);
+          return nextId++;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "get_settings") return settings;
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: screenRecording, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+      transformCallback: (cb: (ev: { payload: unknown }) => void) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__emitTauri = (event: string, payload?: unknown) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const row = page
+    .locator("#access > div.flex.flex-col > div")
+    .filter({ hasText: "Screen Recording" })
+    .first();
+  await expect(row.getByText("Not Granted")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Grant" })).toBeVisible();
+
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__calls as { cmd: string; args?: Record<string, unknown> }[]).some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // The person returns from System Settings with Screen Recording granted.
+  await page.evaluate(() => {
+    const set = (window as unknown as Record<string, unknown>).__setScreenRecording as (value: boolean) => void;
+    set(true);
+    const emit = (window as unknown as Record<string, unknown>).__emitTauri as (
+      event: string,
+      payload?: unknown,
+    ) => void;
+    emit("tauri://focus");
+  });
+
+  await expect(row.getByText("Granted", { exact: true })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Revoke" })).toBeVisible();
+});
