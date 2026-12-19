@@ -42,7 +42,7 @@ for command in \
   meeting_prompt_answer \
   meeting_indicator_state \
   meeting_indicator_stop; do
-  if ! printf '%s\n' "$handlers" | grep -q "meeting_notice::${command}"; then
+  if ! printf '%s\n' "$handlers" | grep -Eq "^[[:space:]]*meeting_notice::${command}[[:space:]]*,?[[:space:]]*$"; then
     printf 'northstar: invoke handler is missing meeting_notice::%s\n' "$command" >&2
     wired=0
   fi

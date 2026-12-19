@@ -300,19 +300,6 @@ impl SessionDeclines {
         self.rules.insert(rule.to_string());
     }
 
-    /// Remember a stop for every rule whose meeting is still on screen: the
-    /// user ended the recording of this meeting, so it is not asked about
-    /// again until the window that matched goes away (the same expiry a *Not
-    /// now* has).
-    pub fn decline_matches(&mut self, windows: &[WindowMeta], rules: &[MeetingRule]) {
-        for rule in windows
-            .iter()
-            .filter_map(|window| matching_rule(&window.app, &window.title, rules))
-        {
-            self.decline(&rule);
-        }
-    }
-
     /// Whether the user already said **Not now** about this rule's meeting.
     pub fn is_declined(&self, rule: &str) -> bool {
         self.rules.contains(rule)
@@ -355,12 +342,6 @@ fn decline_rule(rule: &str) {
         .decline(rule);
 }
 
-fn decline_matches(windows: &[WindowMeta], rules: &[MeetingRule]) {
-    declines_slot()
-        .get_or_insert_with(SessionDeclines::default)
-        .decline_matches(windows, rules);
-}
-
 fn prune_declines(windows: &[WindowMeta], rules: &[MeetingRule]) {
     if let Some(held) = declines_slot().as_mut() {
         held.prune(windows, rules);
@@ -392,22 +373,53 @@ fn offered() -> Option<MeetingPrompt> {
     offer_slot().clone()
 }
 
+/// The recording rule the poll loop carries between passes, so the first pass
+/// after a recording stops can answer exactly the meeting that was recording —
+/// not another meeting window that opened meanwhile and was never offered.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct RecordingStop {
+    was_recording: bool,
+    rule: Option<String>,
+}
+
+impl RecordingStop {
+    /// Observe one poll's recording state. Returns the rule whose recording just
+    /// stopped, if any. The indicator names the rule while the recording runs;
+    /// stopping clears the recorder, so the rule is remembered here.
+    fn observe(&mut self, recording: bool, indicator: &MeetingIndicator) -> Option<String> {
+        if recording {
+            self.was_recording = true;
+            if !indicator.rule.is_empty() {
+                self.rule = Some(indicator.rule.clone());
+            }
+            return None;
+        }
+        if self.was_recording {
+            self.was_recording = false;
+            return self.rule.take();
+        }
+        None
+    }
+}
+
 /// Starts the poll that turns a match into a prompt. One thread for the life of
 /// the shell; a list that cannot be read (no Screen Recording permission) is
 /// reported once rather than every five seconds.
 pub fn watch(app: tauri::AppHandle) {
     std::thread::spawn(move || {
         let mut reported = false;
-        // Whether the last poll saw a recording. When a recording we saw stop,
-        // the stop answers the meeting still on screen (see below).
-        let mut was_recording = false;
+        // The meeting that was recording, carried over so a stop answers it and
+        // not every meeting window that happens to be on screen (see below).
+        let mut stop = RecordingStop::default();
         // The switch the last poll stated, so a held match is written once
         // instead of every five seconds, and cleared when it stops holding.
         let mut stated: Option<NoticeHold> = None;
         loop {
             std::thread::sleep(POLL_INTERVAL);
-            if crate::meeting_recorder::is_recording() {
-                was_recording = true;
+            let recording = crate::meeting_recorder::is_recording();
+            let indicator = crate::meeting_recorder::indicator();
+            if recording {
+                stop.observe(true, &indicator);
                 // A recording started through some other route — the tray, the
                 // panel — takes the prompt with it: an offer still on screen
                 // would ask to record the meeting that already runs (R6).
@@ -416,7 +428,6 @@ pub fn watch(app: tauri::AppHandle) {
                 }
                 continue;
             }
-            let indicator = crate::meeting_recorder::indicator();
             // The same switches the tray draws (R4): a paused or offline shell
             // asks nothing, and says which of the two it was.
             let settings = crate::settings::load(&app);
@@ -425,13 +436,12 @@ pub fn watch(app: tauri::AppHandle) {
                 Ok(windows) => {
                     reported = false;
                     // A recording just stopped (the pill's Stop, the tray, the
-                    // panel). That stop answers the meeting its window still
-                    // names, so the next poll does not immediately ask to
-                    // record the meeting the user just stopped; the answer
-                    // expires, like a *Not now*, when that window goes away.
-                    if was_recording {
-                        was_recording = false;
-                        decline_matches(&windows, &[]);
+                    // panel). That stop answers the meeting it recorded, so the
+                    // next poll does not immediately ask to record the meeting
+                    // the user just stopped; the answer expires, like a *Not
+                    // now*, when that window goes away.
+                    if let Some(rule) = stop.observe(false, &indicator) {
+                        decline_rule(&rule);
                     }
                     // A decline expires with the meeting it declined, so the
                     // prune runs on every list and the offer sees the result.
@@ -1158,22 +1168,58 @@ mod tests {
             "Google Chrome",
             "Meet - abc-defg-hij - Google Chrome",
         )];
-        let none = [window("Finder", "Documents")];
-        let mut declines = SessionDeclines::default();
+        let zoom = [window("zoom.us", "Zoom Meeting")];
+        let both = [
+            window("Google Chrome", "Meet - abc-defg-hij - Google Chrome"),
+            window("zoom.us", "Zoom Meeting"),
+        ];
 
         // An open meeting nobody has answered is offered.
+        let mut declines = SessionDeclines::default();
         assert!(prompt_for_with(&meet, &[], false, &declines).is_some());
 
-        // Stopping its recording answers it too: the rule matching the window
-        // still on screen is held for the session, so the next poll does not
-        // immediately ask to record the meeting the user just stopped.
-        declines.decline_matches(&meet, &[]);
+        // The watch transition carries the recording's own rule: an ordinary
+        // non-recording poll answers nothing, and starting a recording does not
+        // answer it while it still runs.
+        let mut stop = RecordingStop::default();
+        let recording = MeetingIndicator {
+            active: true,
+            title: "Meet - abc-defg-hij - Google Chrome".to_string(),
+            rule: "Google Meet".to_string(),
+            ..MeetingIndicator::idle()
+        };
+        let idle = MeetingIndicator::idle();
+        assert_eq!(stop.observe(false, &idle), None);
+        assert_eq!(stop.observe(true, &recording), None);
+
+        // Stopping its recording answers exactly the rule that was recording,
+        // so the next poll does not immediately ask to record the meeting the
+        // user just stopped.
+        let stopped = stop
+            .observe(false, &idle)
+            .expect("a stop answers the rule it was recording");
+        assert_eq!(stopped, "Google Meet");
+        declines.decline(&stopped);
+        declines.prune(&meet, &[]);
         assert!(declines.is_declined("Google Meet"));
         assert!(prompt_for_with(&meet, &[], false, &declines).is_none());
 
+        // A second meeting window that opened during the recording was never
+        // offered, so the stop must not silence it: only the recording rule is
+        // declined.
+        declines.prune(&both, &[]);
+        assert!(declines.is_declined("Google Meet"));
+        assert!(!declines.is_declined("Zoom"));
+        assert_eq!(
+            prompt_for_with(&both, &[], false, &declines).map(|p| p.rule),
+            Some("Zoom".to_string()),
+            "the other meeting still asks"
+        );
+        assert_eq!(stop.observe(false, &idle), None, "the stop is answered once");
+
         // The hold expires with that meeting, exactly like a *Not now*: once
         // the window goes away, a new meeting asks again.
-        declines.prune(&none, &[]);
+        declines.prune(&zoom, &[]);
         assert_eq!(declines.len(), 0);
         assert!(prompt_for_with(&meet, &[], false, &declines).is_some());
     }
