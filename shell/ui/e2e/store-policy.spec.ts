@@ -21,14 +21,29 @@ const GIB = 1024 ** 3;
 
 type Call = { cmd: string; args?: Record<string, unknown> };
 
+type OpenOptions = { rejectSetSettings?: string };
+
 /**
  * Serve `settings` and `stats` through the shell's invoke boundary, and keep
  * every call the window makes on `window.__calls` so a test can read back what
  * was written to `set_settings` — the write path R2 and R3 must go through.
  */
-async function openSettings(page: Page, settings: Profile, stats: Stats): Promise<void> {
+async function openSettings(
+  page: Page,
+  settings: Profile,
+  stats: Stats,
+  options: OpenOptions = {},
+): Promise<void> {
   await page.addInitScript(
-    ({ settings, stats }: { settings: Profile; stats: Stats }) => {
+    ({
+      settings,
+      stats,
+      options,
+    }: {
+      settings: Profile;
+      stats: Stats;
+      options: OpenOptions;
+    }) => {
       const calls: Call[] = [];
       const listeners = new Map<string, number[]>();
       const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
@@ -43,6 +58,9 @@ async function openSettings(page: Page, settings: Profile, stats: Stats): Promis
             return nextId++;
           }
           if (cmd === "plugin:event|unlisten") return null;
+          if (cmd === "set_settings" && options.rejectSetSettings) {
+            throw options.rejectSetSettings;
+          }
           if (cmd === "get_settings") return settings;
           if (cmd === "capture_store_stats") return stats;
           if (cmd === "list_displays") {
@@ -63,7 +81,7 @@ async function openSettings(page: Page, settings: Profile, stats: Stats): Promis
         for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
       };
     },
-    { settings, stats },
+    { settings, stats, options },
   );
   await page.goto("/?view=settings");
 }
@@ -278,6 +296,34 @@ test("shows the zero window without offering it", async ({ page }) => {
   await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
   expect((await settingsWrites(page))[0].retention_days).toBe(7);
   await expect(window.locator('option[value="0"]')).toHaveCount(0);
+});
+
+test("rolls back the cap and window when the shell refuses the write", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, retention_days: null },
+    { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null },
+    { rejectSetSettings: "settings.json is read-only" },
+  );
+
+  const cap = page.getByLabel("Storage cap in GB");
+  const window = page.getByLabel("Keep captures");
+  const refusal = page.locator("#privacy [role='alert']");
+
+  // A refused cap write restores the saved cap and says why, instead of
+  // showing a ceiling the store never received.
+  await cap.fill("0.5");
+  await page.getByRole("button", { name: "Save cap" }).click();
+  await expect(refusal).toContainText("Couldn't save the storage cap");
+  await expect(refusal).toContainText("settings.json is read-only");
+  await expect(cap).toHaveValue("5");
+  await expect(localStoreHelp(page)).toContainText("of 5.0 GB");
+
+  // The Keep captures window rolls back the same way when its write fails.
+  await window.selectOption("30");
+  await expect(refusal).toContainText("Couldn't save the Keep captures window");
+  await expect(window).toHaveValue("forever");
+  expect(await settingsWrites(page)).toHaveLength(2);
 });
 
 test("re-reads the store size when the window regains focus", async ({ page }) => {

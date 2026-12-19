@@ -1071,6 +1071,27 @@ export default function SettingsWindow({
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
 
+  /* The store policy updates optimistically, then persists the FULL object.
+     If the shell rejects the write, the old value is restored and the row says
+     why instead of showing a policy the store never received. */
+  const commitStorePolicy = async (patch: Partial<Settings>, failureLabel: string) => {
+    const previous = settingsRef.current;
+    const next = { ...previous, ...patch };
+    apply(next);
+    setStoreNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: next });
+    if (!write) return;
+    try {
+      await write;
+    } catch (error) {
+      if (settingsRef.current === next) apply(previous);
+      setStoreNote({
+        tone: "error",
+        message: `Couldn't save ${failureLabel} — ${settingsErrorMessage(error)}`,
+      });
+    }
+  };
+
   const commitCap = () => {
     const raw = capDraft ?? String(settingsRef.current.quota_gb);
     const problem = capProblem(raw);
@@ -1080,14 +1101,17 @@ export default function SettingsWindow({
     }
     setCapNote(null);
     setCapDraft(null);
-    setField({ quota_gb: Number(raw.trim()) });
+    void commitStorePolicy({ quota_gb: Number(raw.trim()) }, "the storage cap");
   };
 
   /* R3 — the `Keep captures` window. Picking one persists `retention_days`
      through `set_settings`, with `Forever` sent as `null` so the shell stores
      the key's absence (`settings.rs:268-269`). */
   const commitRetention = (value: string) => {
-    setField({ retention_days: value === "forever" ? null : Number(value) });
+    void commitStorePolicy(
+      { retention_days: value === "forever" ? null : Number(value) },
+      "the Keep captures window",
+    );
   };
 
   /* Stable across renders: it closes over only `invokeTauriAsync` (a
