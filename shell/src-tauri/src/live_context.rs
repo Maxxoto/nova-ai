@@ -428,9 +428,10 @@ impl LiveContext {
         }
     }
 
-    /// Throws every held frame away — what turning the live-context switch off
-    /// does, so stopping the watch does not leave the last minute of screen in
-    /// memory (R3, R5).
+    /// Throws every held frame away. Turning the live-context switch off is
+    /// the only caller, through `retune`, so no held screen outlives the
+    /// person's consent (R3, R5). Pausing, low power and a sleeping display
+    /// keep the buffer so waking can resume over what it held.
     pub fn clear(&mut self) {
         self.entries.clear();
     }
