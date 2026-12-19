@@ -688,13 +688,13 @@ export function useModelSetup() {
     // English only says so before it is picked (PRD `transcribe-my-language` R5).
     const name = englishOnly(entry) ? `${entry.name} · English only` : entry.name;
     // A row that carries a measured resident cost says it in the list, beside
-    // its download size, so the price of the big multilingual model is on the
-    // choice instead of arriving as a slow transcript (PRD
-    // `offer-whisper-large-v3-turbo` R2). A row nobody measured stays a plain
-    // name.
+    // its download size and the latency it was measured to miss, so the price
+    // of the big multilingual model is on the choice instead of arriving as a
+    // slow transcript (PRD `offer-whisper-large-v3-turbo` R2; R5 measured
+    // 7031 ms p50 on CPU). A row nobody measured stays a plain name.
     const cost =
       entry.resident_mb != null
-        ? ` · ${gbValue(entry.size_bytes)} GB download · ${Math.round(entry.resident_mb)} MB RAM`
+        ? ` · ${gbValue(entry.size_bytes)} GB download · ${Math.round(entry.resident_mb)} MB RAM · slow on CPU`
         : "";
     const option: PickerOption = { value: entry.id, label: `${name}${cost}` };
     if (group) group.options.push(option);

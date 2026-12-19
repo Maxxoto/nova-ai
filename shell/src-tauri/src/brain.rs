@@ -86,11 +86,14 @@ pub fn session_ask(
 ) -> Result<(), String> {
     // R1: the typed ask carries the same length the voice ask does. The app
     // handle is injected by Tauri, so the WebView's `invoke` args are unchanged.
-    let length = crate::settings::load(&app).answer_length;
-    let params = crate::ask::with_answer_length(
+    let settings = crate::settings::load(&app);
+    let mut params = crate::ask::with_answer_length(
         json!({ "transcript": transcript, "capture_ids": capture_ids }),
-        &length,
+        &settings.answer_length,
     );
+    // R2 of `docs/prd/live-companion.md`: a typed ask with no capture is
+    // grounded in the live buffer when it holds frames.
+    crate::live_context::attach_to_ask(&mut params, settings.live_context.enabled);
     brain.send("session.ask", params)
 }
 

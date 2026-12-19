@@ -297,6 +297,11 @@ pub struct Settings {
     pub tts: TtsSettings,
     #[serde(default = "default_llm")]
     pub llm: LlmSettings,
+    /// What the person has been looking at (R1 of `docs/prd/live-companion.md`):
+    /// the rolling window of recent frames, off until they turn it on. Absent
+    /// from an older `settings.json` reads as off, with a 60 s window.
+    #[serde(default)]
+    pub live_context: crate::live_context::LiveContextSettings,
     /// How the answer's drawings are painted — colour, stroke width and
     /// lifetime (R5 of `docs/prd/annotate-the-screen.md`). Absent from an
     /// older `settings.json` reads as the built-in defaults: red, medium,
@@ -411,6 +416,7 @@ impl Settings {
         if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
             self.quota_gb = default_quota_gb();
         }
+        self.live_context.normalize();
         self.annotation.normalize();
     }
 
@@ -461,6 +467,7 @@ impl Default for Settings {
             stt: default_stt(),
             tts: default_tts(),
             llm: default_llm(),
+            live_context: crate::live_context::LiveContextSettings::default(),
             annotation: crate::annotations::AnnotationSettings::default(),
             retention_days: None,
             quota_gb: default_quota_gb(),
@@ -839,6 +846,14 @@ mod tests {
             settings.vault_path, None,
             "a fresh profile has no vault until the person picks one"
         );
+        assert!(
+            !settings.live_context.enabled,
+            "live context is opt-in: a fresh profile keeps no recent context"
+        );
+        assert_eq!(
+            settings.live_context.window_secs, 60,
+            "the recent-context window is one minute until the person changes it"
+        );
     }
 
     #[test]
@@ -937,6 +952,11 @@ mod tests {
                 vision_model: "vision-test".to_string(),
                 api_key_set: true,
             },
+            live_context: crate::live_context::LiveContextSettings {
+                enabled: true,
+                window_secs: 90,
+                off_list: vec!["1Password".to_string()],
+            },
             annotation: crate::annotations::AnnotationSettings {
                 color: "amber".to_string(),
                 width: "thick".to_string(),
@@ -975,6 +995,15 @@ mod tests {
         assert_eq!(back.llm.base_url, "https://api.example.com/v1");
         assert_eq!(back.llm.model, "gpt-test");
         assert!(back.llm.api_key_set);
+        assert_eq!(
+            back.live_context,
+            crate::live_context::LiveContextSettings {
+                enabled: true,
+                window_secs: 90,
+                off_list: vec!["1Password".to_string()],
+            },
+            "the live-context switch, window and off-list survive the round-trip"
+        );
         assert_eq!(back.retention_days, Some(14));
         assert_eq!(back.quota_bytes(), 2_684_354_560);
         assert_eq!(

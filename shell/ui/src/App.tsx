@@ -60,7 +60,10 @@ type CapturePayload = {
 };
 type TranscriptPayload = { text: string };
 type TokenPayload = { delta: string };
-type CompletePayload = { answer: string };
+type CompletePayload = {
+  answer: string;
+  live_source?: { window?: string; seconds?: number; refs?: string[]; context_row?: string };
+};
 type ErrorPayload = { message: string };
 type ResearchPlanPayload = { questions?: string[] };
 type ToolStepPayload = { step?: number; of?: number; tool?: string };
@@ -306,6 +309,13 @@ export default function App() {
   const [panelVisible, setPanelVisible] = useState(true);
   const [liveState, setLiveState] = useState<PanelState>("idle");
   const [liveAnswer, setLiveAnswer] = useState("");
+  /* R5 of `docs/prd/live-companion.md`: the frames this answer was read
+     from, named but never carried. The panel keeps them so a save records
+     which frames the answer used. */
+  const [liveRefs, setLiveRefs] = useState<string[]>([]);
+  /* R6 of `docs/prd/live-companion.md`: the context row's words while the
+     answer came from the live buffer — e.g. `Terminal — last 40 s`. */
+  const [liveContextRow, setLiveContextRow] = useState<string>("");
   const [liveTranscript, setLiveTranscript] = useState("");
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
@@ -375,6 +385,12 @@ export default function App() {
       }
     : undefined;
   const panelViewMeetingNow = meetingNowParam ? parseDimension(meetingNowParam, Date.now()) : undefined;
+  /* Dev QA (`?live_context=Terminal — last 40 s`): the browser harness has no
+     live buffer or `panel:complete` event, so the context row R6 renders is
+     seeded here. */
+  const rawLiveContext = params.get("live_context");
+  const panelViewLiveContextRow =
+    rawLiveContext && rawLiveContext.trim() ? rawLiveContext : undefined;
   const vaultParam = params.get("vault");
   const rawStep = params.get("step");
   const onboardingStep: RitualStep = parseRitualStep(rawStep);
@@ -504,6 +520,8 @@ export default function App() {
             height: typeof p.height === "number" && p.height > 0 ? p.height : dim.height,
           });
           setLiveAnswer("");
+          setLiveRefs([]);
+          setLiveContextRow("");
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
           setLiveState("ask");
@@ -512,6 +530,8 @@ export default function App() {
       track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
+          setLiveRefs([]);
+          setLiveContextRow("");
           setLiveResearch(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
@@ -540,6 +560,8 @@ export default function App() {
       track(
         await listenTauri<CompletePayload>("panel:complete", (p) => {
           setLiveAnswer(p.answer);
+          setLiveRefs(p.live_source?.refs ?? []);
+          setLiveContextRow(p.live_source?.context_row ?? "");
           setLiveState("complete");
         }),
       );
@@ -761,6 +783,8 @@ export default function App() {
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
+          liveRefs={isTauri ? liveRefs : undefined}
+          liveContextRow={isTauri ? liveContextRow : panelViewLiveContextRow}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
           capture={isTauri ? liveCapture : panelViewCapture}
           hotkeyLabel={hotkeyLabel}
