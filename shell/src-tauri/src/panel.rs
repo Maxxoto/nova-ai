@@ -828,6 +828,29 @@ fn persist_custom_origin(app: &AppHandle, origin: (f64, f64)) {
     }
 }
 
+/// What a visible panel does when Esc lands. Split from the event tap so the
+/// mapping — including "an in-flight ask is a turn Esc aborts" — is pinned
+/// without a CGEvent or an AppHandle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscAction {
+    CancelVoiceAsk,
+    AbortTurn,
+    StopSpeech,
+    Ignore,
+}
+
+fn esc_action(voice_ask_active: bool, turn_active: bool, bare: bool) -> EscAction {
+    if voice_ask_active {
+        EscAction::CancelVoiceAsk
+    } else if turn_active {
+        EscAction::AbortTurn
+    } else if bare {
+        EscAction::StopSpeech
+    } else {
+        EscAction::Ignore
+    }
+}
+
 /// The esc tap body, kept panic-free at the boundary by the wrapper in
 /// [`spawn_esc_dismiss`].
 fn esc_tap_event(
@@ -857,27 +880,34 @@ fn esc_tap_event(
         eprintln!("ruoxi: esc tap {ty:?} keycode={keycode} flags={flags:?}");
     }
     if keycode == ESC_KEYCODE && PANEL_VISIBLE.load(Ordering::Relaxed) {
-        if crate::ask::is_active() {
-            // Accepted with the ⌥⇧V chord still held — chord + Esc is the
-            // design's cancel gesture.
-            crate::ask::cancel_ask(app);
-        } else if crate::supervisor::research_is_active() {
-            // Esc stops the job, not the panel: what it has already found stays
-            // on screen (`docs/prd/research-assistant.md` R6). Hiding here
-            // would throw the findings away with the window.
-            crate::supervisor::abort_research(app);
-        } else {
-            let modifier_mask = F::CGEventFlagCommand
-                | F::CGEventFlagShift
-                | F::CGEventFlagAlternate
-                | F::CGEventFlagControl;
-            let bare = (flags & modifier_mask) == F::CGEventFlagNull;
-            if bare {
+        let modifier_mask = F::CGEventFlagCommand
+            | F::CGEventFlagShift
+            | F::CGEventFlagAlternate
+            | F::CGEventFlagControl;
+        let bare = (flags & modifier_mask) == F::CGEventFlagNull;
+        match esc_action(
+            crate::ask::is_active(),
+            crate::supervisor::turn_is_active(),
+            bare,
+        ) {
+            EscAction::CancelVoiceAsk => {
+                // Accepted with the ⌥⇧V chord still held — chord + Esc is the
+                // design's cancel gesture.
+                crate::ask::cancel_ask(app);
+            }
+            EscAction::AbortTurn => {
+                // Esc stops the ask or job, not the panel: a research job's
+                // findings stay on screen (`docs/prd/research-assistant.md`
+                // R6), and an ask settles ABORTED (abort-cancels-the-turn).
+                crate::supervisor::abort_active_turn(app);
+            }
+            EscAction::StopSpeech => {
                 // Esc stops the read-aloud; the dismiss hotkey owns hiding, so
                 // Esc can never leave the panel unshown.
                 eprintln!("ruoxi: esc -> stop read-aloud");
                 crate::tts::stop_speaking();
             }
+            EscAction::Ignore => {}
         }
     }
     CallbackResult::Keep
@@ -1009,6 +1039,18 @@ mod tests {
     const VIS: Rect = (0.0, 0.0, 1920.0, 1080.0);
     const WIN: (f64, f64) = (PANEL_W, PANEL_H);
     const CENTRED: (f64, f64) = (748.0, 300.0);
+
+    #[test]
+    fn esc_aborts_an_in_flight_ask_turn_not_just_read_aloud() {
+        // The footer promises "Esc aborts" for every turn, not only research.
+        assert_eq!(esc_action(false, true, true), EscAction::AbortTurn);
+        assert_eq!(esc_action(false, true, false), EscAction::AbortTurn);
+        // A voice take still cancels the recording first.
+        assert_eq!(esc_action(true, false, true), EscAction::CancelVoiceAsk);
+        // Nothing in flight: bare Esc stops the read-aloud, a chord does nothing.
+        assert_eq!(esc_action(false, false, true), EscAction::StopSpeech);
+        assert_eq!(esc_action(false, false, false), EscAction::Ignore);
+    }
 
     #[test]
     fn fixed_anchor_grid_covers_all_nine_cells() {
