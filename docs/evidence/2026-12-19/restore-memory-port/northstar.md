@@ -17,7 +17,7 @@ if out=$(uv run pytest -q tests/unit/test_memory_port.py::test_port_resolves_fro
 Re-ran the exact command above on this branch after making it `set -e` safe:
 
 ```bash
-bash -euo pipefail -c '<the Command above>'
+if out=$(uv run pytest -q tests/unit/test_memory_port.py::test_port_resolves_from_domain_ports tests/unit/test_memory_adapter.py::test_adapter_module_imports tests/unit/test_memory_adapter.py::test_clear_conversation_memory_clears_thread tests/unit/test_memory_adapter.py::test_clear_conversation_memory_isolates_other_threads tests/unit/test_memory_adapter.py::test_clear_conversation_memory_is_idempotent --disable-warnings); then rc=0; else rc=$?; fi; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' || true); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 5
 ```
 
 ```text

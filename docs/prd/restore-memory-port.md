@@ -128,3 +128,4 @@ are untouched, and a second clear still reports success.
 - 2026-12-19 — northstar measured again: 5/5 guarantees hold, no gap found in the harness surface.
 - 2026-12-19 — northstar command checks pytest's own exit status as well as the passed count, so a collection or teardown error cannot read as 5/5.
 - 2026-12-19 — northstar command captures pytest's exit status inside an `if` so it still prints a number under `set -e`, and tolerates a missing summary with `|| true`.
+- 2026-12-19 — evidence re-run block records the literal northstar command instead of a placeholder, so the measurement is copy-paste runnable.
