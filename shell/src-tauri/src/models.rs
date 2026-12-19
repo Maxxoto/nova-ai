@@ -483,12 +483,28 @@ pub fn tts_model_catalog(app: tauri::AppHandle) -> Result<Vec<SttModelInfo>, Str
 
 /// Whether a catalog row is the selected one, given the saved setting.
 ///
-/// An empty setting selects nothing: the default (`whisper-base-q5`) is applied
-/// when a recording resolves its file (`voice::resolve_model_path`), not by
-/// ticking a row. So adding a row cannot make it look chosen before anyone
-/// chose it (PRD `offer-whisper-large-v3-turbo` R2).
+/// The saved setting names the chosen row; no catalogue id is empty, so an
+/// empty setting names none (the same answer the earlier `selected == m.id`
+/// gave). The default (`whisper-base-q5`) is applied when a recording resolves
+/// its file (`voice::resolve_model_path`), not by ticking a row, so adding a row
+/// cannot make it look chosen before anyone chose it (PRD
+/// `offer-whisper-large-v3-turbo` R2).
 pub fn row_selected(setting: &str, id: &str) -> bool {
     !setting.is_empty() && setting == id
+}
+
+/// Map a catalogue to the rows the screen receives. `catalog_list` supplies the
+/// filesystem check; keeping the selection rule here lets a test pin the whole
+/// listing, not only `row_selected` on its own.
+fn catalog_rows(
+    catalog: &'static [SttModel],
+    selected: &str,
+    is_downloaded: impl Fn(&SttModel) -> bool,
+) -> Vec<SttModelInfo> {
+    catalog
+        .iter()
+        .map(|m| m.info(is_downloaded(m), row_selected(selected, m.id)))
+        .collect()
 }
 
 fn catalog_list(
@@ -497,10 +513,7 @@ fn catalog_list(
     selected: &str,
 ) -> Result<Vec<SttModelInfo>, String> {
     let dir = models_dir(app)?;
-    Ok(catalog
-        .iter()
-        .map(|m| m.info(dir.join(m.file).is_file(), row_selected(selected, m.id)))
-        .collect())
+    Ok(catalog_rows(catalog, selected, |m| dir.join(m.file).is_file()))
 }
 
 
@@ -820,6 +833,22 @@ mod tests {
         assert_eq!(
             json["selected"], false,
             "an empty setting marks no row selected"
+        );
+        let rows = catalog_rows(CATALOG, "", |_| false);
+        assert!(
+            rows.iter().all(|row| !row.selected),
+            "the listing the screen receives marks no row selected for an empty setting"
+        );
+        let chosen = catalog_rows(CATALOG, "whisper-large-v3-turbo-q5", |_| false);
+        let selected: Vec<&str> = chosen
+            .iter()
+            .filter(|row| row.selected)
+            .map(|row| row.id.as_str())
+            .collect();
+        assert_eq!(
+            selected,
+            vec!["whisper-large-v3-turbo-q5"],
+            "a saved setting marks exactly the row it names, through the listing path"
         );
     }
 

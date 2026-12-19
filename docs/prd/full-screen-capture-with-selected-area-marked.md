@@ -65,6 +65,13 @@ RFC-0003 budget so the wider frame does not become a wider bill.
 | Send the frame only when the model asks for it | Costs an extra round-trip and a tool step against the 3-step budget to reach information the capture already had |
 | Crop in the sidecar from a stored full frame | The frame would then be stored twice (full + crop) and the rectangle is already known at capture time |
 
+## Northstar
+
+- **Metric:** Count of the feature's four end-to-end guarantees that hold: the stored region image is the whole display frame, the selection is marked and the rest dimmed, the timeline thumbnail still shows the selection, and the model-facing image is downscaled to at most 1568 px while the stored file stays untouched
+- **Command:** `n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in overlay::tests::region_keeps_the_whole_display overlay::tests::selection_is_marked_and_the_rest_dimmed timeline::tests::region_thumbnail_shows_the_selection; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; uv run pytest -q tests/unit/test_sidecar.py -k capture_image_is_downscaled_for_the_model >/dev/null 2>&1 && n=$((n+1)); echo "$n"; test "$n" -eq 4` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts)
+- **Target:** 4
+- **Last measured:** 4 — 2026-12-15
+
 ## 3. Requirements
 
 - [x] R1 — When a region capture is committed, the stored image shall be the whole display
@@ -126,3 +133,6 @@ blocker rather than ticking a box.
 - 2026-12-08 — PRD written from the crop at `overlay.rs:251-255` and the un-downscaled handoff
   at `server.py:550-557`.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar job: defined the metric as the four end-to-end guarantees (whole frame stored, selection marked and rest dimmed, thumbnail shows the selection, model image downscaled to 1568 px with the stored file untouched), ran the command on this Mac and measured `4` against the target `4`.
+- 2026-12-15 — northstar command tightened after review: each cargo leg now asserts its exact test name appears in `cargo test --lib -- --list` before counting, so a renamed or missing test can no longer count as passing; and the command anchors itself to `git rev-parse --show-toplevel`, so it no longer depends on the caller's working directory. Re-measured: `4`, exit 0.
+- 2026-12-15 — northstar command tightened again after review: each cargo leg now also requires `test result: ok. 1 passed; 0 failed` in its run output, so an ignored test can no longer count while running nothing, and `n=0` is hoisted above the repo-root anchor so the command prints a number even outside a git work tree. Re-measured: `4`, exit 0.
