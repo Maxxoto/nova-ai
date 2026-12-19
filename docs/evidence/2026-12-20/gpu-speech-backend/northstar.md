@@ -6,6 +6,10 @@
 
 ## Command
 
+Prerequisite: the default Whisper model (`ggml-base-q5_1.bin`, 56.9 MB) must already be
+downloaded by the app to `~/Library/Application Support/com.ruoxi.shell/models/`. On a fresh
+clone the command exits non-zero with empty stdout because the bench's stderr is discarded.
+
 Run from the repository root:
 
 ```bash
@@ -60,15 +64,17 @@ No dead control or friction was found on this path; no code change was needed in
 
 PASS — measured `0.060` against target `≤ 0.25` on 2026-12-20.
 
-The repository gate on the same tree:
+The repository gate on this head, re-run at review on 2026-12-20 to settle the
+recorded Rust test count (an earlier draft recorded `rust: 350 passed`; the run
+on the same head printed `rust: 352 passed`):
 
 ```text
-130 passed, 10 warnings in 23.30s
+130 passed, 10 warnings in 22.62s
 
 Warnings:
   S1: pyyaml missing — regex fallback
 
 ALL CHECKS PASSED
-rust: 350 passed
+rust: 352 passed
 GATE: PASS
 ```
