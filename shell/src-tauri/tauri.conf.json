@@ -11,7 +11,7 @@
       "cwd": "../ui"
     },
     "beforeBuildCommand": {
-      "script": "pnpm build && (../../scripts/build-brain.sh || echo \"brain build skipped\")",
+      "script": "pnpm build",
       "cwd": "../ui"
     }
   },
