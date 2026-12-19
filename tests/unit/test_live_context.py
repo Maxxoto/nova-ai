@@ -306,33 +306,34 @@ def test_resize_png_removes_its_scratch_on_error_and_cancel(
 
     An over-budget live frame is written to a 0700 temp directory only so
     ``sips`` can resample it. The ``TemporaryDirectory`` context must clean it
-    up when the resample fails and when the synchronous resample call is
-    interrupted by an exception, not only on the happy path.
+    up when the resample fails with an ``OSError`` and when the synchronous
+    resample call raises ``asyncio.CancelledError``, not only on the happy path.
     """
     import tempfile
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     oversized = _png_bytes(2_000, 100)
 
-    def fail_run(*args: Any, **kwargs: Any) -> Any:
-        assert list(tmp_path.glob("nova-live-*")), (
-            "the test reached subprocess.run with no nova-live scratch to clean up"
-        )
-        raise OSError("sips missing")
+    def interrupting_run(exc: BaseException):
+        def run(*args: Any, **kwargs: Any) -> Any:
+            assert list(tmp_path.glob("nova-live-*")), (
+                "the test reached subprocess.run with no nova-live scratch to clean up"
+            )
+            raise exc
 
-    monkeypatch.setattr(capture_image.subprocess, "run", fail_run)
+        return run
+
+    monkeypatch.setattr(
+        capture_image.subprocess, "run", interrupting_run(OSError("sips missing"))
+    )
     assert capture_image.resize_png(oversized, max_edge=1024) == oversized
     assert not list(tmp_path.glob("nova-live-*")), (
         "a failed resample left the live scratch directory behind"
     )
 
-    def cancelled_run(*args: Any, **kwargs: Any) -> Any:
-        assert list(tmp_path.glob("nova-live-*")), (
-            "the test reached subprocess.run with no nova-live scratch to clean up"
-        )
-        raise asyncio.CancelledError()
-
-    monkeypatch.setattr(capture_image.subprocess, "run", cancelled_run)
+    monkeypatch.setattr(
+        capture_image.subprocess, "run", interrupting_run(asyncio.CancelledError())
+    )
     try:
         capture_image.resize_png(oversized, max_edge=1024)
         raise AssertionError("a cancelled resample was swallowed")
