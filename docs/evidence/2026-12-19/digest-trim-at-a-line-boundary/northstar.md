@@ -12,7 +12,7 @@
 Run from the repository root:
 
 ```bash
-out=$(uv run pytest -q tests/unit/test_sidecar.py::test_digest_ends_at_a_line_boundary tests/unit/test_sidecar.py::test_digest_marks_what_it_dropped tests/unit/test_sidecar.py::test_digest_under_cap_unchanged --disable-warnings); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 3
+out=$(uv run pytest -q tests/unit/test_sidecar.py::test_digest_ends_at_a_line_boundary tests/unit/test_sidecar.py::test_digest_marks_what_it_dropped tests/unit/test_sidecar.py::test_digest_under_cap_unchanged --disable-warnings); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 3 && printf '%s\n' "$out" | tail -n1 | grep -qE '^3 passed(, [0-9]+ warnings?)? in [0-9.]+s$'
 ```
 
 ## Output
@@ -27,12 +27,15 @@ Exit status `0`.
 
 PASS — measured `3` against target `3` on 2026-12-19.
 
-The three tests named by the metric all pass:
+The three tests named by the metric all pass; the command was re-run as written on 2026-12-19:
 
 ```text
 ...                                                                      [100%]
-3 passed, 8 warnings in 0.23s
+3 passed, 8 warnings in 0.57s
 ```
+
+(`--disable-warnings` still prints the warning count on this pytest; the command's
+anchored final-summary check rejects `skipped`, `deselected`, `failed` and `error`.)
 
 The feature's user-visible path is the sidecar prompt digest; a read of `_trim_digest` and
 `_memory_digest` found no dead control or friction to fix. The repository gate on the same
