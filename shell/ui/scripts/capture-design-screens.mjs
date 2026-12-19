@@ -590,6 +590,63 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
   }
 }
 
+/** Settings → Startup with the saved `launch_at_login` switch drawn
+ *  (`docs/prd/launch-at-login.md`, the Settings gap the refinement pass closes).
+ *  In the app the shell answers `get_settings` and applies `set_settings`
+ *  through the login-item sync; in the browser there is no shell, so the group
+ *  seeds that one saved value through the same `__TAURI_INTERNALS__.invoke`
+ *  boundary the e2e harness stubs. The section and its switch are the shipping
+ *  `SettingsWindow`. */
+async function openStartup(browser, { baseUrl, enabled, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ enabled }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              launch_at_login: enabled,
+              answer_length: "short",
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { enabled },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#startup");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 /** Settings → Privacy with the saved cap and `Keep captures` window the row
  *  must show. In the app the shell answers `get_settings` and
  *  `capture_store_stats`; in the browser there is no shell, so the group seeds
@@ -1156,6 +1213,19 @@ const GROUPS = {
     } finally {
       await page.close();
     }
+  },
+  /** Settings → Startup: the Launch at login switch on, in the dawn theme above
+   *  its night-theme twin (`docs/prd/launch-at-login.md`, the Settings control
+   *  the onboarding caption promises). The shell's `set_settings` is what
+   *  installs/removes the login agent; this image proves the switch is drawn
+   *  with the saved state. */
+  async "launch-at-login"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      openStartup(browser, { baseUrl, enabled: true, colorScheme: "light" }),
+      openStartup(browser, { baseUrl, enabled: true, colorScheme: "dark" }),
+    ]);
+
+    return [{ name: "ui-launch-at-login.png", png: composeRows([[dawn], [night]]) }];
   },
 };
 

@@ -1373,6 +1373,22 @@ export default function SettingsWindow({
         </div>
       </Section>
 
+      <Section id="startup" title="Startup">
+        <div className="flex flex-col">
+          <Row
+            label="Launch at login"
+            help="Ruoxi waits in the menu bar when you sign in. Development builds are never registered."
+            side={
+              <Toggle
+                label="Launch at login"
+                on={settings.launch_at_login}
+                onChange={(next) => setField({ launch_at_login: next })}
+              />
+            }
+          />
+        </div>
+      </Section>
+
       <Section id="voice" title="Voice and answers">
         <div className="flex flex-col">
           <HotkeyRow
