@@ -142,6 +142,13 @@ because that is a broken item the person would have to remove by hand.
 | Remember the resolved path in `settings.json` | The executable moves when the app is reinstalled or the volume is renamed; the plist is generated from the running binary each time and is the only record of the path |
 | Add the missing Settings toggle here | That is the `ui` surface (`shell/ui/src`), a separate PRD; the caption that points at it is named in §4 so it is not lost |
 
+## Northstar
+
+- **Metric:** Count of the feature's seven login-item guarantees that hold: the pure planner follows the switch, a dev binary is never registered, the agent names `com.ruoxi.shell` with `RunAtLoad` and `Aqua` and escapes awkward paths, apply writes/removes only our agent atomically, `sync` applies the saved switch and names the item on failure, saving the switch installs/removes it and returns a failure to the saver, and startup plus `set_settings` both call `login_item`
+- **Command:** `n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in login_item::tests::the_plan_follows_the_switch login_item::tests::a_dev_binary_is_never_registered login_item::tests::the_agent_names_this_app_and_runs_at_load login_item::tests::apply_writes_and_removes_only_our_agent login_item::tests::sync_applies_the_saved_switch_and_names_the_item_when_it_cannot settings::tests::a_failed_login_item_apply_comes_back_to_the_saver; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; if grep -q 'login_item::sync(' shell/src-tauri/src/lib.rs && grep -q 'login_item::sync(' shell/src-tauri/src/settings.rs; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 7` → one number on stdout, exit 0 only at the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts)
+- **Target:** 7
+- **Last measured:** 7 — 2026-12-20
+
 ## 3. Requirements
 
 - [x] R1 — When the shell decides what the login item should be, the decision
@@ -238,3 +245,6 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   and dropping it. An unset `HOME` or an unresolvable executable is an error,
   never a guess, so the agent cannot land where `launchd` will not read it.
 - 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar job: defined the metric as the seven login-item guarantees (six behavior tests plus the startup/save wiring), ran the command on this Mac and measured `7` against the target `7`.
+- 2026-12-20 — measure job: re-ran the command and measured `7` against target `7`; audited the user-visible path and closed the missing Settings `Launch at login` switch (the caption promised it) test-first in `SettingsWindow.tsx` / `settings-controls.spec.ts`, with visual evidence in `docs/evidence/2026-12-20/launch-at-login/`.
+- 2026-12-20 — review answered: no separate `ui` PRD exists, so the refinement pass closed the Settings toggle under this feature's measure job and left the merged non-goals row historical; the northstar wiring leg now anchors to the `login_item::sync(` calls instead of exact source lines, a rejected `set_settings` rolls the switch back with the shell's reason, and the Settings test covers both toggle directions and keeps the full profile.
