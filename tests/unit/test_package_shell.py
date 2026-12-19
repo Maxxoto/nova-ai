@@ -74,13 +74,16 @@ def test_the_brain_mapping_only_reaches_the_packaging_config() -> None:
     assert bundle["bundle"]["resources"] == {"resources/brain": "brain"}
 
 
-def test_the_bundle_config_keeps_the_staged_brain_instead_of_rebuilding_it() -> None:
+def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
     """The packaging command runs its own check for the staged brain, so a
     Tauri build hook that deletes and re-freezes it turns a ready package into
-    a network-bound rebuild and can leave the resource missing if it fails."""
+    a network-bound rebuild and can leave the resource missing if it fails.
+    The development config must run the frontend build only too, and the
+    packaging config must inherit that hook rather than replacing it."""
+    dev = json.loads((TAURI_DIR / "tauri.conf.json").read_text())
     bundle = json.loads((TAURI_DIR / "tauri.bundle.conf.json").read_text())
-    before = bundle["build"]["beforeBuildCommand"]
 
-    assert "build-brain.sh" not in before["script"]
-    assert before["script"].strip() == "pnpm build"
-    assert before["cwd"] == "../ui"
+    assert dev["build"]["beforeBuildCommand"] == {"script": "pnpm build", "cwd": "../ui"}
+    assert "beforeBuildCommand" not in bundle.get("build", {})
+    assert "build-brain.sh" not in json.dumps(dev)
+    assert "build-brain.sh" not in json.dumps(bundle)

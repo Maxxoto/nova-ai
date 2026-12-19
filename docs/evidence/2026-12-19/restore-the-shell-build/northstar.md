@@ -39,10 +39,12 @@ freeze failed, the hook echoed `brain build skipped` and the bundle lost its
 resource.
 
 Fixed test-first: `tests/unit/test_package_shell.py` gained
-`test_the_bundle_config_keeps_the_staged_brain_instead_of_rebuilding_it`, which
-failed before (KeyError: no `build` override in `tauri.bundle.conf.json`) and
-passes after `tauri.bundle.conf.json` overrides `build.beforeBuildCommand` to
-`pnpm build` with cwd `../ui`, leaving the staged brain intact.
+`test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it`, which failed
+before (`tauri.conf.json` still chained `scripts/build-brain.sh`, and
+`tauri.bundle.conf.json` replaced the hook wholesale) and passes after
+`tauri.conf.json` runs `pnpm build` with cwd `../ui` only and the bundle config
+inherits that hook while adding only the brain resource mapping, leaving the
+staged brain intact on both paths.
 
 ```text
 $ uv run pytest -q tests/unit/test_package_shell.py --disable-warnings   # before
