@@ -300,6 +300,17 @@ pub fn show_listening(app: &tauri::AppHandle) {
     apply_variant(app, StateVariant::Listening);
 }
 
+/// The words [`note_trim`] should write for an insert's report: a report
+/// carrying ids rewrites the line, while an empty one (this capture trimmed
+/// nothing) leaves the session's earlier report standing instead of claiming
+/// nothing was ever trimmed.
+fn trim_update(trimmed: &Trimmed) -> Option<String> {
+    if trimmed.capture_ids.is_empty() {
+        return None;
+    }
+    Some(trim_label(trimmed))
+}
+
 /// Puts the last trim in the menu, in the words [`trim_label`] gives it.
 ///
 /// Both capture routes call this with the report their own insert returned, so
@@ -311,7 +322,9 @@ pub fn show_listening(app: &tauri::AppHandle) {
 /// Applied on the main thread like [`apply_variant`]; a failure is logged and
 /// the previous line stays rather than the menu losing its record.
 pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
-    let label = trim_label(trimmed);
+    let Some(label) = trim_update(trimmed) else {
+        return;
+    };
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = LAST_TRIM_ITEM.get() else {
@@ -799,6 +812,17 @@ mod tests {
         assert_ne!(
             trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
             trim_label(&trimmed(&["cap_a", "cap_b"], 9 * 1024 * 1024))
+        );
+    }
+
+    #[test]
+    fn a_capture_that_trims_nothing_keeps_the_last_trim_line() {
+        // An insert that trims nothing must not overwrite the session's last
+        // report with "No captures trimmed this session".
+        assert_eq!(trim_update(&Trimmed::default()), None);
+        assert_eq!(
+            trim_update(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            Some("Last trim — 1 capture · 8.0 MB".to_string())
         );
     }
 
