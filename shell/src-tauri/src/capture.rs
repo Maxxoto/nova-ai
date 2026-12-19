@@ -934,13 +934,19 @@ fn returns_array() -> [u8; 4] {
     /// Check one source file against RFC-0017 §4.2: every function that can
     /// take a bitmap must carry `&Admitted` in its signature, and every
     /// `capture_image()` call must sit inside such a function. `Err` is the
-    /// guard's loud failure, returned with the file and function named.
+    /// guard's loud failure: it names the file and the offending function, or
+    /// the file and byte offset when a call sits outside any function.
     fn check_gate(file: &str, source: &str) -> Result<(usize, usize), String> {
         let production = without_cfg_test(source);
         let spans = functions(&production);
         let mut producers = 0;
         let mut grabs = 0;
         for function in &spans {
+            // A producer either reaches for a bitmap or is one of the
+            // `capture_*` entry points that hands one back. The name alone
+            // is not enough (`capture_region_commit` returns `()`), and the
+            // return type alone is not either (`encode_monitor_image`
+            // encodes a bitmap it was handed).
             let takes_bitmap = function.body.contains("capture_image()")
                 || function.body.contains("/usr/sbin/screencapture")
                 || (function.name.starts_with("capture_")
@@ -1007,11 +1013,6 @@ fn returns_array() -> [u8; 4] {
                 .to_string_lossy()
                 .into_owned();
             let source = std::fs::read_to_string(path).expect("read source");
-            // A producer either reaches for a bitmap or is one of the
-            // `capture_*` entry points that hands one back. The name alone
-            // is not enough (`capture_region_commit` returns `()`), and the
-            // return type alone is not either (`encode_monitor_image`
-            // encodes a bitmap it was handed).
             let (file_producers, file_grabs) =
                 check_gate(&file, &source).unwrap_or_else(|error| panic!("{error}"));
             producers += file_producers;
