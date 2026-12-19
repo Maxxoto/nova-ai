@@ -178,3 +178,23 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   composes them into `ui-meeting-notice.png` beside R7's evidence.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar: the feature's seven guarantees are its one number — six
+  `cargo test --lib` legs and one wiring leg (the four notice commands in the invoke
+  handler, the watcher at setup, R7's image) — measured 7 of 7 against a target of 7,
+  so the record now says how anyone can tell this feature is still worth having.
+- 2026-12-15 — northstar review: the command moved to
+  `scripts/verify-northstar-notice-a-meeting.sh` so the PRD and the dated evidence cite
+  one script; cargo diagnostics stay on stderr, the wiring leg ignores commented lines
+  and the image leg checks the PNG signature and 1398 x 654 size; the section moved
+  below the numbered sections.
+- 2026-12-20 — measured 7 of 7 again; the user-visible path was audited at target and a
+  stop now answers the meeting still on screen like a **Not now** does, so the next poll
+  no longer immediately asks to record the meeting just stopped
+  (`stopping_a_meeting_does_not_ask_about_it_again`).
+
+## Northstar
+
+- **Metric:** Count of the feature's seven guarantees that hold: a match offers a prompt and starts nothing, the indicator names the meeting, counts and stops, **Not now** is remembered per rule for the session, no offer is raised while paused or offline, the pill's **Stop** keeps the partial transcript, neither notice window takes focus, and both windows reach the shipping app — the four notice commands registered in the invoke handler, the watcher started at setup, and the image that shows them in the tree
+- **Command:** `bash scripts/verify-northstar-notice-a-meeting.sh` → one number on stdout, exit 0 only when the count equals the target (the script anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts, the wiring leg reads the four commands inside the `generate_handler!` block and the live `meeting_notice::watch` call in setup, and the image leg requires R7's 1398 x 654 PNG)
+- **Target:** 7
+- **Last measured:** 7 — 2026-12-20

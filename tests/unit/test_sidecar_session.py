@@ -288,6 +288,38 @@ def test_aborted_turn_is_marked_and_never_restored(tmp_path: Path, monkeypatch) 
     )
 
 
+def test_abort_before_the_turn_starts_is_marked(tmp_path: Path, monkeypatch) -> None:
+    """R4, the earliest abort path: Esc lands before `_run_ask` begins.
+
+    The task returned aborted to the shell and wrote nothing, so a restarted
+    process had no record that the user stopped a turn. It must leave the same
+    marker as every other abort: question and captures kept, no answer text.
+    """
+    server = _server(tmp_path, monkeypatch)
+    server._abort.set()
+
+    asyncio.run(
+        server._run_ask(
+            1,
+            "ans_1",
+            AskParams(transcript="show me my notes", capture_ids=["cap_c1"]),
+        )
+    )
+
+    session_path = tmp_path / "sessions" / "panel_desktop.json"
+    assert session_path.exists(), (
+        "an ask aborted before it started left no session record at all"
+    )
+    stored = json.loads(session_path.read_text(encoding="utf-8"))
+    question, marker = stored["messages"][-2:]
+    assert question["content"] == "show me my notes"
+    assert question["capture_ids"] == ["cap_c1"]
+    assert marker["aborted"] is True, (
+        f"the early abort left no abort marker: {marker}"
+    )
+    assert marker["content"] == "[aborted by user: no answer]"
+
+
 def test_cancelled_turn_is_marked(tmp_path: Path, monkeypatch) -> None:
     """R4, the path Esc actually takes: the ask task is cancelled mid-stream.
 
