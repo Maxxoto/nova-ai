@@ -31,6 +31,19 @@ pub fn is_visible() -> bool {
     PANEL_VISIBLE.load(Ordering::Relaxed)
 }
 
+/// What the panel's context row says about the answer on screen (R6 of
+/// `docs/prd/live-companion.md`). A live-context answer names the window it
+/// read and how many seconds it used — `Terminal — last 40 s` — in place of
+/// the capture row; an answer with no live source returns `None` so the panel
+/// keeps showing its capture.
+pub fn live_context_row(window: &str, seconds: u64) -> Option<String> {
+    let window = window.trim();
+    if window.is_empty() {
+        return None;
+    }
+    Some(format!("{window} — last {seconds} s"))
+}
+
 // --- Placement (mini mode + panel placement) -------------------------------
 //
 // Pure geometry only — no ObjC — so the placement contract is unit-testable.
@@ -1211,6 +1224,20 @@ mod tests {
                 (0.0, 0.0, 1440.0, 900.0),
             ),
             (400.0, 120.0)
+        );
+    }
+
+    #[test]
+    fn panel_context_row_names_live_context() {
+        assert_eq!(
+            live_context_row("Terminal", 40),
+            Some("Terminal — last 40 s".to_string()),
+            "the context row names the window and the seconds the answer used"
+        );
+        assert_eq!(
+            live_context_row("   ", 40),
+            None,
+            "no window means no live row, never a blank claim"
         );
     }
 }
