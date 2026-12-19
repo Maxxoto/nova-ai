@@ -1373,37 +1373,6 @@ export default function SettingsWindow({
         </div>
       </Section>
 
-      <Section
-        id="autocapture"
-        title="Off for every app until you say otherwise."
-        headerExtra={<Tag>Coming Soon</Tag>}
-        description="Each row says what would be stored."
-      >
-        <div className="flex flex-col gap-2">
-          <AppRow
-            mark="Sa"
-            name="Safari"
-            caption="Active tab after 30s of stillness · text only"
-            side={<Tag>Off</Tag>}
-          />
-          <AppRow
-            mark="Pv"
-            name="Preview"
-            caption="Highlighted text on the open page"
-            side={<Tag>Off</Tag>}
-          />
-          <AppRow
-            mark="VS"
-            name="VS Code"
-            caption="Visible editor when an error appears"
-            side={<Tag>Off</Tag>}
-          />
-          <p className="pt-1 font-ui text-[12px] leading-[1.5] text-muted-foreground">
-            Capture is off everywhere. The tray glyph stays in the paused state.
-          </p>
-        </div>
-      </Section>
-
       <Section id="voice" title="Voice and answers">
         <div className="flex flex-col">
           <HotkeyRow
