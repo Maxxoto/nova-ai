@@ -48,6 +48,31 @@ type PanelPlacement = (typeof PANEL_PLACEMENTS)[number];
 const PANEL_OPEN_AS = ["panel", "mini"] as const;
 type PanelOpenAs = (typeof PANEL_OPEN_AS)[number];
 
+/** R5 — the fixed palette and width vocabulary `annotations.rs` resolves. */
+const ANNOTATION_COLORS = ["red", "amber", "green", "blue", "white"] as const;
+const ANNOTATION_WIDTHS = ["thin", "medium", "thick"] as const;
+const ANNOTATION_COLOR_LABELS: Record<(typeof ANNOTATION_COLORS)[number], string> = {
+  red: "Red",
+  amber: "Amber",
+  green: "Green",
+  blue: "Blue",
+  white: "White",
+};
+const ANNOTATION_WIDTH_LABELS: Record<(typeof ANNOTATION_WIDTHS)[number], string> = {
+  thin: "Thin",
+  medium: "Medium",
+  thick: "Thick",
+};
+type AnnotationSettings = {
+  color: (typeof ANNOTATION_COLORS)[number];
+  width: (typeof ANNOTATION_WIDTHS)[number];
+  ttl_ms: number;
+};
+const DEFAULT_ANNOTATION: AnnotationSettings = { color: "red", width: "medium", ttl_ms: 6000 };
+const MIN_ANNOTATION_TTL_MS = 500;
+const MAX_ANNOTATION_TTL_MS = 30000;
+const ANNOTATION_LIFETIME_CHOICES = [3000, 6000, 10000, 15000, 30000] as const;
+
 /** The four modifiers the backend hotkey parser accepts (`global-hotkey`). */
 type HotkeyModifier = "Cmd" | "Ctrl" | "Alt" | "Shift";
 
@@ -87,6 +112,9 @@ type Settings = {
    * stored number, so a hand-edited value is shown as it is.
    */
   retention_days: number | null;
+  /** R5 — how the answer's draw ops are painted: palette colour, stroke width
+   *  token and lifetime in ms, mirroring `AnnotationSettings` in the shell. */
+  annotation: AnnotationSettings;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -109,6 +137,7 @@ const DEFAULT_SETTINGS: Settings = {
   vault_path: null,
   quota_gb: 5,
   retention_days: null,
+  annotation: DEFAULT_ANNOTATION,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -375,6 +404,40 @@ function VaultRow({
   );
 }
 
+/** Mirrors `AnnotationSettings::normalize` in the shell: an unknown palette or
+ *  width token reads as the default, and a lifetime the sidecar would refuse is
+ *  clamped to its 500..30000 ms bounds, so the rows show what will be drawn. */
+function normalizeAnnotation(raw: unknown): AnnotationSettings {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  let ttl_ms = DEFAULT_ANNOTATION.ttl_ms;
+  if (typeof record.ttl_ms === "number" && Number.isFinite(record.ttl_ms)) {
+    ttl_ms = Math.min(
+      MAX_ANNOTATION_TTL_MS,
+      Math.max(MIN_ANNOTATION_TTL_MS, Math.trunc(record.ttl_ms)),
+    );
+  }
+  return {
+    color: pick(ANNOTATION_COLORS, record.color, DEFAULT_ANNOTATION.color),
+    width: pick(ANNOTATION_WIDTHS, record.width, DEFAULT_ANNOTATION.width),
+    ttl_ms,
+  };
+}
+
+/** Lifetime choices in the row, with a hand-edited non-listed value shown
+ *  as itself rather than snapped to one of the presets. */
+function annotationLifetimeOptions(storedMs: number): { value: string; label: string }[] {
+  const values = new Set<number>(ANNOTATION_LIFETIME_CHOICES);
+  values.add(storedMs);
+  return [...values]
+    .sort((left, right) => left - right)
+    .map((ms) => {
+      const seconds = ms / 1000;
+      const label =
+        Number.isInteger(seconds) ? `${seconds} second${seconds === 1 ? "" : "s"}` : `${ms} ms`;
+      return { value: String(ms), label };
+    });
+}
+
 function normalizeSettings(raw: unknown): Settings {
   if (!raw || typeof raw !== "object") return DEFAULT_SETTINGS;
   const record = raw as Record<string, unknown>;
@@ -436,6 +499,7 @@ function normalizeSettings(raw: unknown): Settings {
       record.retention_days >= 0
         ? record.retention_days
         : null,
+    annotation: normalizeAnnotation(record.annotation),
   };
 }
 
@@ -1477,6 +1541,93 @@ export default function SettingsWindow({
                   { value: "normal", label: "Normal" },
                 ]}
               />
+            }
+          />
+        </div>
+      </Section>
+
+      <Section
+        id="annotations"
+        title="Annotations"
+        description="How answers draw on screen when they point at something."
+      >
+        <div className="flex flex-col">
+          <Row
+            label="Annotation colour"
+            help="Used when an answer does not name a colour from the fixed palette."
+            side={
+              <select
+                aria-label="Annotation colour"
+                value={settings.annotation.color}
+                onChange={(event) =>
+                  setField({
+                    annotation: {
+                      ...settingsRef.current.annotation,
+                      color: pick(ANNOTATION_COLORS, event.target.value, DEFAULT_ANNOTATION.color),
+                    },
+                  })
+                }
+                className={`h-7 rounded-sm border border-border bg-card px-1 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+              >
+                {ANNOTATION_COLORS.map((token) => (
+                  <option key={token} value={token}>
+                    {ANNOTATION_COLOR_LABELS[token]}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          <Row
+            label="Stroke width"
+            help="Thin for underlines, medium for marks, thick for spotlights."
+            side={
+              <select
+                aria-label="Annotation stroke width"
+                value={settings.annotation.width}
+                onChange={(event) =>
+                  setField({
+                    annotation: {
+                      ...settingsRef.current.annotation,
+                      width: pick(ANNOTATION_WIDTHS, event.target.value, DEFAULT_ANNOTATION.width),
+                    },
+                  })
+                }
+                className={`h-7 rounded-sm border border-border bg-card px-1 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+              >
+                {ANNOTATION_WIDTHS.map((token) => (
+                  <option key={token} value={token}>
+                    {ANNOTATION_WIDTH_LABELS[token]}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          <Row
+            label="Lifetime"
+            help="How long a drawing stays before it fades out. ⌥⇧D clears it immediately."
+            side={
+              <select
+                aria-label="Annotation lifetime"
+                value={String(settings.annotation.ttl_ms)}
+                onChange={(event) =>
+                  setField({
+                    annotation: {
+                      ...settingsRef.current.annotation,
+                      ttl_ms: normalizeAnnotation({
+                        ...settingsRef.current.annotation,
+                        ttl_ms: Number(event.target.value),
+                      }).ttl_ms,
+                    },
+                  })
+                }
+                className={`h-7 rounded-sm border border-border bg-card px-1 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+              >
+                {annotationLifetimeOptions(settings.annotation.ttl_ms).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             }
           />
         </div>
