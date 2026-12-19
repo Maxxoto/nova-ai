@@ -161,3 +161,162 @@ test("a rejected Launch at login write puts the switch back and shows the reason
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   await expect(page.getByRole("alert")).toContainText("com.ruoxi.shell");
 });
+
+/**
+ * `transcribe-my-language` lets a person pin the language a transcript is
+ * taken in, but the Settings row only rendered the stored value as a Tag: the
+ * control to change it was missing, so pinning `id` meant editing
+ * `settings.json` by hand. The row now picks `auto` | `en` | `id` through the
+ * shell's `stt_save_language`, restores it on reopen, and still shows the
+ * Parakeet refusal for a pair that cannot work.
+ */
+test("the Speech to text language picker pins the language and restores it", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("stt-language-state");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+        };
+    const catalog = [
+      {
+        id: "whisper-base-q5",
+        kind: "stt",
+        family: "whisper",
+        name: "Whisper Base",
+        file: "whisper-base-q5.bin",
+        size_bytes: 100,
+        zh: "none",
+        note: "",
+        languages: ["auto", "en", "id"],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "parakeet-tdt-0.6b",
+        kind: "stt",
+        family: "parakeet",
+        name: "Parakeet 0.6B",
+        file: "parakeet-tdt-0.6b.bin",
+        size_bytes: 200,
+        zh: "none",
+        note: "",
+        languages: ["auto", "en"],
+        downloaded: true,
+        selected: false,
+      },
+    ];
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__sttCalls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
+        if (cmd === "stt_save_language") {
+          const next = (state.stt ?? {}) as Record<string, unknown>;
+          next.language = String(args?.language ?? "auto");
+          state.stt = next;
+          window.localStorage.setItem("stt-language-state", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "stt_select") {
+          const picked = String(args?.id ?? "");
+          for (const row of catalog) row.selected = row.id === picked;
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Speech to text language");
+  await expect(picker).toHaveValue("auto");
+  await picker.selectOption("id");
+
+  const saves = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__sttCalls as {
+      cmd: string;
+      args?: Record<string, unknown>;
+    }[])
+      .filter((call) => call.cmd === "stt_save_language")
+      .map((call) => call.args),
+  );
+  expect(saves[saves.length - 1]).toEqual({ language: "id" });
+  await expect(picker).toHaveValue("id");
+
+  await page.getByLabel("Speech to text model").selectOption("parakeet-tdt-0.6b");
+  await expect(page.getByText(/Parakeet 0\.6B cannot transcribe Indonesian/)).toBeVisible();
+
+  await page.reload();
+  await expect(page.getByLabel("Speech to text language")).toHaveValue("id");
+});
+
+/**
+ * A rejected `stt_save_language` must not leave the picker showing a language
+ * the shell never stored, and the reason has to land in an alert like the
+ * Launch at login failure does.
+ */
+test("a rejected language write puts the picker back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "id" },
+      tts: { voice: "", rate: 1 },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const catalog = [
+      {
+        id: "whisper-base-q5",
+        kind: "stt",
+        family: "whisper",
+        name: "Whisper Base",
+        file: "whisper-base-q5.bin",
+        size_bytes: 100,
+        zh: "none",
+        note: "",
+        languages: ["auto", "en", "id"],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, stt: { ...state.stt } };
+        if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
+        if (cmd === "stt_save_language") {
+          throw new Error("settings.json is read-only");
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Speech to text language");
+  await expect(picker).toHaveValue("id");
+  await picker.selectOption("en");
+
+  await expect(picker).toHaveValue("id");
+  await expect(page.getByRole("alert")).toContainText("settings.json is read-only");
+});

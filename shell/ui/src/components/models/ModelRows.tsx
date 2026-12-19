@@ -288,6 +288,7 @@ export function useModelSetup() {
 
   const [sttChoice, setSttChoice] = useState<string | null>(null);
   const [sttLanguage, setSttLanguage] = useState("auto");
+  const [sttLanguageError, setSttLanguageError] = useState<string>();
   const [ttsRequested, setTtsRequested] = useState(false);
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
@@ -494,6 +495,32 @@ export function useModelSetup() {
     }
   };
 
+  // The language the next transcript is taken in (PRD `transcribe-my-language`
+  // R1): the shell stores the closed set, so the picker sends the chosen name
+  // and re-reads the stored value rather than trusting a string this component
+  // guessed.
+  const pickSttLanguage = (picked: string) => {
+    const next = picked === "en" || picked === "id" ? picked : "auto";
+    setSttLanguage(next);
+    setSttLanguageError(undefined);
+    invokeTauriAsync("stt_save_language", { language: next })?.then(
+      () => {
+        setSttLanguageError(undefined);
+        refreshLlm();
+      },
+      (error: unknown) => {
+        const reason =
+          typeof error === "string" && error.trim().length > 0
+            ? error.trim()
+            : error instanceof Error && error.message.trim().length > 0
+              ? error.message.trim()
+              : "the write was refused";
+        setSttLanguageError(`Couldn't change the speech to text language — ${reason}`);
+        refreshLlm();
+      },
+    );
+  };
+
   const startSttDownload = () => {
     const id = sttChosen?.id;
     if (!id) return;
@@ -695,6 +722,16 @@ export function useModelSetup() {
   const languageGroups: PickerGroup[] = [
     { label: "Languages", options: [{ value: "en", label: "English" }] },
   ];
+  const sttLanguageGroups: PickerGroup[] = [
+    {
+      label: "Languages",
+      options: [
+        { value: "auto", label: "Detect automatically" },
+        { value: "en", label: "English" },
+        { value: "id", label: "Indonesian" },
+      ],
+    },
+  ];
   const backendGroups: PickerGroup[] = [
     {
       label: "Devices",
@@ -778,6 +815,9 @@ export function useModelSetup() {
     sttChosen,
     sttChosenMissing,
     sttLanguage,
+    sttLanguageGroups,
+    sttLanguageError,
+    pickSttLanguage,
     sttPct,
     kokoroReady,
     ttsDownloading,
@@ -831,6 +871,9 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
     sttChosenId,
     sttGroups,
     sttLanguage,
+    sttLanguageGroups,
+    sttLanguageError,
+    pickSttLanguage,
     cancelSttDownload,
     startSttDownload,
     pickSttModel,
@@ -842,62 +885,75 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
   const refusal = languageRefusal(sttChosen, sttLanguage);
 
   return (
-    <Row
-      label="Speech to text"
-      help={
-        refusal ? (
+    <>
+      <Row
+        label="Speech to text"
+        help={
+          refusal ? (
+            <>
+              Whisper or Parakeet, running on this Mac.{" "}
+              <span className="text-destructive">{refusal}</span>
+            </>
+          ) : (
+            "Whisper or Parakeet, running on this Mac."
+          )
+        }
+        side={
           <>
-            Whisper or Parakeet, running on this Mac.{" "}
-            <span className="text-destructive">{refusal}</span>
-          </>
-        ) : (
-          "Whisper or Parakeet, running on this Mac."
-        )
-      }
-      side={
-        <>
-          <Tag>{`Language: ${languageLabel(sttLanguage)}`}</Tag>
-          {englishOnly(sttChosen) ? <Tag tone="warn">English only</Tag> : null}
-          {sttModels.length > 0 ? (
-            sttDlId !== null ? (
-              <DownloadProgress
-                pct={sttPct}
-                label="Downloading speech to text model"
-                onCancel={cancelSttDownload}
+            <Picker
+              ariaLabel="Speech to text language"
+              value={sttLanguage}
+              onChange={pickSttLanguage}
+              disabled={sttDlId !== null}
+              groups={sttLanguageGroups}
+            />
+            {englishOnly(sttChosen) ? <Tag tone="warn">English only</Tag> : null}
+            {sttModels.length > 0 ? (
+              sttDlId !== null ? (
+                <DownloadProgress
+                  pct={sttPct}
+                  label="Downloading speech to text model"
+                  onCancel={cancelSttDownload}
+                />
+              ) : (
+                <>
+                  {sttChosen ? (
+                    sttChosen.downloaded ? (
+                      <Tag tone="ok">On-Device</Tag>
+                    ) : (
+                      <Tag>Not Installed · {gbValue(sttChosen.size_bytes)} GB</Tag>
+                    )
+                  ) : null}
+                  {sttChosenMissing ? (
+                    <button type="button" onClick={startSttDownload} className={CHANGE_BUTTON}>
+                      Download
+                    </button>
+                  ) : null}
+                </>
+              )
+            ) : null}
+            {sttModels.length > 0 ? (
+              <Picker
+                ariaLabel="Speech to text model"
+                value={sttChosenId}
+                onChange={pickSttModel}
+                disabled={sttDlId !== null}
+                groups={sttGroups}
               />
             ) : (
-              <>
-                {sttChosen ? (
-                  sttChosen.downloaded ? (
-                    <Tag tone="ok">On-Device</Tag>
-                  ) : (
-                    <Tag>Not Installed · {gbValue(sttChosen.size_bytes)} GB</Tag>
-                  )
-                ) : null}
-                {sttChosenMissing ? (
-                  <button type="button" onClick={startSttDownload} className={CHANGE_BUTTON}>
-                    Download
-                  </button>
-                ) : null}
-              </>
-            )
-          ) : null}
-          {sttModels.length > 0 ? (
-            <Picker
-              ariaLabel="Speech to text model"
-              value={sttChosenId}
-              onChange={pickSttModel}
-              disabled={sttDlId !== null}
-              groups={sttGroups}
-            />
-          ) : (
-            <span className="font-ui text-[12px] text-muted-foreground">
-              Available in the desktop app.
-            </span>
-          )}
-        </>
-      }
-    />
+              <span className="font-ui text-[12px] text-muted-foreground">
+                Available in the desktop app.
+              </span>
+            )}
+          </>
+        }
+      />
+      {sttLanguageError ? (
+        <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+          {sttLanguageError}
+        </p>
+      ) : null}
+    </>
   );
 }
 
