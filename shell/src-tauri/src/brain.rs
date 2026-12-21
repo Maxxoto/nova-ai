@@ -77,16 +77,16 @@ impl BrainLink {
     }
 }
 
-#[tauri::command]
-pub fn session_ask(
-    app: tauri::AppHandle,
-    brain: tauri::State<BrainLink>,
+/// R1: the typed ask carries the same length the voice ask does. The app
+/// handle is injected by Tauri, so the WebView's `invoke` args are unchanged.
+/// Split from the command so a unit test can exercise the route payload
+/// without a live `AppHandle`.
+fn send_session_ask(
+    brain: &BrainLink,
+    settings: &crate::settings::Settings,
     transcript: String,
     capture_ids: Vec<String>,
 ) -> Result<(), String> {
-    // R1: the typed ask carries the same length the voice ask does. The app
-    // handle is injected by Tauri, so the WebView's `invoke` args are unchanged.
-    let settings = crate::settings::load(&app);
     let mut params = crate::ask::with_answer_length(
         json!({ "transcript": transcript, "capture_ids": capture_ids }),
         &settings.answer_length,
@@ -95,6 +95,17 @@ pub fn session_ask(
     // grounded in the live buffer when it holds frames.
     crate::live_context::attach_to_ask(&mut params, settings.live_context.enabled);
     brain.send("session.ask", params)
+}
+
+#[tauri::command]
+pub fn session_ask(
+    app: tauri::AppHandle,
+    brain: tauri::State<BrainLink>,
+    transcript: String,
+    capture_ids: Vec<String>,
+) -> Result<(), String> {
+    let settings = crate::settings::load(&app);
+    send_session_ask(&brain, &settings, transcript, capture_ids)
 }
 
 /// Starts a research job: the sidecar plans, searches and reads pages, and the
@@ -137,5 +148,42 @@ mod tests {
         let request = rx.try_recv().expect("queued request");
         assert_eq!(request.method, "session.ask");
         assert_eq!(request.params["transcript"], "hi");
+    }
+
+    /// R1: the typed `session.ask` command builds its payload through the one
+    /// length helper, so `normal` reaches the brain and an unknown stored value
+    /// leaves as `short`.
+    #[test]
+    fn the_typed_session_ask_route_carries_the_saved_answer_length() {
+        let link = BrainLink::new();
+        link.set_online(true);
+
+        let mut normal = crate::settings::Settings::default();
+        normal.answer_length = "normal".to_string();
+        normal.live_context.enabled = false;
+        send_session_ask(
+            &link,
+            &normal,
+            "why did it fail".to_string(),
+            vec!["cap_1".to_string()],
+        )
+        .expect("normal ask queues");
+
+        let mut unknown = crate::settings::Settings::default();
+        unknown.answer_length = "verbose".to_string();
+        unknown.live_context.enabled = false;
+        send_session_ask(&link, &unknown, "and now".to_string(), Vec::new())
+            .expect("unknown ask queues");
+
+        let mut rx = link.take_receiver().expect("receiver");
+        let first = rx.try_recv().expect("first ask queued");
+        assert_eq!(first.method, "session.ask");
+        assert_eq!(first.params["answer_length"], json!("normal"));
+        assert_eq!(first.params["transcript"], json!("why did it fail"));
+        assert_eq!(first.params["capture_ids"], json!(["cap_1"]));
+
+        let second = rx.try_recv().expect("second ask queued");
+        assert_eq!(second.params["answer_length"], json!("short"));
+        assert_eq!(second.params["transcript"], json!("and now"));
     }
 }
