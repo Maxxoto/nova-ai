@@ -63,3 +63,31 @@ ALL CHECKS PASSED
 rust: 379 passed
 GATE: PASS
 ```
+
+## Review follow-up 2 (2026-12-23)
+
+Addressed the APPROVED review follow-up on head `2cd580b`:
+
+- The tray/panel leg now also catches a bare quoted `"Brief"` menu label, closing the
+  scoped-pattern residual hole.
+- The guard tests now cover the panel leg, the bare `"Brief"` label, and the React and
+  sidecar catch directions.
+
+Re-ran the command on the new head:
+
+```text
+$ bash scripts/verify-northstar-daily-brief.sh
+3
+```
+
+Exit status `0` — measured `3` against target `3`.
+
+Repository gate on the new head:
+
+```text
+$ bash ~/.orca/automations/nova-ai-loop/gate.sh
+148 passed, 10 warnings in 34.17s
+ALL CHECKS PASSED
+rust: 382 passed
+GATE: PASS
+```

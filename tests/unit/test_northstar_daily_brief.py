@@ -51,7 +51,9 @@ def test_the_retirement_northstar_holds_on_this_checkout():
 def test_the_guard_ignores_a_research_brief_in_the_tray_and_panel(tmp_path):
     make_retired_tree(tmp_path)
     tray = tmp_path / "shell" / "src-tauri" / "src" / "tray.rs"
+    panel = tmp_path / "shell" / "src-tauri" / "src" / "panel.rs"
     tray.write_text("// research brief belongs to research-assistant\n")
+    panel.write_text("// research brief belongs to research-assistant\n")
 
     result = run_guard(tmp_path)
 
@@ -63,6 +65,40 @@ def test_the_guard_catches_a_daily_brief_surface_in_the_tray(tmp_path):
     make_retired_tree(tmp_path)
     tray = tmp_path / "shell" / "src-tauri" / "src" / "tray.rs"
     tray.write_text('MenuEntry::new("Daily brief", open_daily_brief)\n')
+
+    result = run_guard(tmp_path)
+
+    assert result.returncode != 0
+    assert result.stdout.strip() == "2"
+
+
+def test_the_guard_catches_a_bare_brief_tray_label(tmp_path):
+    make_retired_tree(tmp_path)
+    tray = tmp_path / "shell" / "src-tauri" / "src" / "tray.rs"
+    tray.write_text('MenuEntry::new("Brief", open_brief)\n')
+
+    result = run_guard(tmp_path)
+
+    assert result.returncode != 0
+    assert result.stdout.strip() == "2"
+
+
+def test_the_guard_catches_a_daily_brief_surface_in_the_react_ui(tmp_path):
+    make_retired_tree(tmp_path)
+    app = tmp_path / "shell" / "ui" / "src" / "App.tsx"
+    app.write_text("export const View = () => <DailyBrief />;\n")
+
+    result = run_guard(tmp_path)
+
+    assert result.returncode != 0
+    assert result.stdout.strip() == "2"
+
+
+def test_the_guard_catches_a_daily_brief_surface_in_the_sidecar(tmp_path):
+    make_retired_tree(tmp_path)
+    server = tmp_path / "src" / "app" / "interfaces" / "sidecar" / "server.py"
+    # Split so this guard test does not itself trip the sidecar tests leg.
+    server.write_text("    async def " + "_brief(self):\n        pass\n")
 
     result = run_guard(tmp_path)
 

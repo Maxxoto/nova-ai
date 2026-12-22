@@ -7,7 +7,8 @@
 #
 # Each leg fails closed: a missing tracked path, a git error, or a match counts
 # the surface as still present. The tray/panel leg is scoped to daily-brief
-# names so the separate research-assistant result brief does not trip it.
+# names plus a bare quoted "Brief" menu label, so the separate research-assistant
+# result brief does not trip it.
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)" || {
@@ -42,7 +43,7 @@ if present shell/src-tauri/src &&
   present shell/src-tauri/src/panel.rs &&
   test ! -e shell/src-tauri/src/brief.rs &&
   nomatch -E -i 'crate::brief|mod brief;|daily[ _-]brief' -- shell/src-tauri/src &&
-  nomatch -E -i 'DailyBrief|BriefCard|daily[ _-]brief|brief[ _-](card|line|window)' -- \
+  nomatch -E -i "DailyBrief|BriefCard|daily[ _-]brief|brief[ _-](card|line|window)|[\"']Brief[\"']" -- \
     shell/src-tauri/src/tray.rs shell/src-tauri/src/panel.rs; then
   n=$((n + 1))
 fi
