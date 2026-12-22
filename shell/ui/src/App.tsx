@@ -309,6 +309,8 @@ export default function App() {
   const [panelVisible, setPanelVisible] = useState(true);
   const [liveState, setLiveState] = useState<PanelState>("idle");
   const [liveAnswer, setLiveAnswer] = useState("");
+  const liveAnswerRef = useRef("");
+  liveAnswerRef.current = liveAnswer;
   /* R5 of `docs/prd/live-companion.md`: the frames this answer was read
      from, named but never carried. The panel keeps them so a save records
      which frames the answer used. */
@@ -491,6 +493,20 @@ export default function App() {
     };
   }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, indicatorView, isTauri]);
 
+  /* R4 of `bring-the-brain-back`: both the typed ask's rejected promise and
+     the voice/PTT ask's `panel:error` refusal end the turn in the link's
+     resting banner — never the model-error banner. No phase heard yet means
+     this panel mounted after the budget was spent; `stopped` is the phase
+     whose action is live, and a revive asked for while a retry is still
+     scheduled is refused by the shell (`brain_restart` answers `brain is
+     running`) rather than spawning a second sidecar, so the guess cannot cost
+     a process. What the person was reading stays: the answer if there is one,
+     and otherwise the capture with the prompt to ask about it. */
+  const leaveOnLinkRefusal = () => {
+    setLiveResting((prev) => prev ?? "stopped");
+    setLiveState(liveAnswerRef.current.trim() ? "complete" : "ask");
+  };
+
   useEffect(() => {
     if (!panelView || !isTauri) return;
     let cancelled = false;
@@ -606,6 +622,10 @@ export default function App() {
           /* Older shell builds reported Esc's abort as `panel:error` with this
              message; a stopped ask must never paint the model-error banner. */
           if (p?.message === "aborted by user") returnToAsk();
+          /* A voice/PTT ask refused by the down link arrives here as the exact
+             `brain offline` message; prose that only contains it is a model
+             error and keeps the model's banner. */
+          else if (isLinkRefusal(p?.message)) leaveOnLinkRefusal();
           else setLiveState("error");
         }),
       );
@@ -705,15 +725,7 @@ export default function App() {
     });
     pending?.catch((reason) => {
       if (!isLinkRefusal(reason)) return;
-      /* No phase heard yet means this panel mounted after the budget was spent;
-         `stopped` is the phase whose action is live, and a revive asked for
-         while a retry is still scheduled is refused by the shell
-         (`brain_restart` answers `brain is running`) rather than spawning a
-         second sidecar, so the guess cannot cost a process. */
-      setLiveResting((prev) => prev ?? "stopped");
-      /* What the person was reading stays: the answer if there is one, and
-         otherwise the capture with the prompt to ask about it. */
-      setLiveState(liveAnswer.trim() ? "complete" : "ask");
+      leaveOnLinkRefusal();
     });
   };
 

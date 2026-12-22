@@ -672,7 +672,16 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
             let asked = unboxed_ask_for(&handle, &transcript);
-            let _ = brain.send("session.ask", asked.params);
+            if let Err(e) = brain.send("session.ask", asked.params) {
+                /* R4 of `bring-the-brain-back`: the panel must hear the link's
+                   own refusal and leave its transcribing state instead of
+                   being dropped in silence. */
+                eprintln!("ruoxi: ask send failed: {e}");
+                let (event, payload) = ask::refused_ask_event(&e);
+                if let Err(emit_err) = handle.emit(event, payload) {
+                    eprintln!("ruoxi: {event} emit failed: {emit_err}");
+                }
+            }
             panel::show(&handle);
         }
         Ok(_) => eprintln!("ruoxi: no speech detected"),
