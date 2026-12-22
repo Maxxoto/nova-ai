@@ -299,6 +299,7 @@ export function useModelSetup() {
   const [ttsRequested, setTtsRequested] = useState(false);
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
+  const [voiceError, setVoiceError] = useState<string>();
   const [modelError, setModelError] = useState<string>();
 
   const [llm, setLlm] = useState<LlmConfig | null>(null);
@@ -561,7 +562,16 @@ export function useModelSetup() {
   const pickVoice = (picked: string) => {
     setVoice(picked);
     setTestError(undefined);
-    invokeTauriAsync("tts_save_voice", { voice: picked });
+    setVoiceError(undefined);
+    invokeTauriAsync("tts_save_voice", { voice: picked })?.then(
+      () => setVoiceError(undefined),
+      (error: unknown) => {
+        setVoiceError(
+          `Couldn't change the voice — ${failureReason(error, "the write was refused")}`,
+        );
+        refreshLlm();
+      },
+    );
   };
 
   // R7: the language row resets the voice to that language's default, in the
@@ -831,6 +841,7 @@ export function useModelSetup() {
     sttDlId,
     testState,
     testError,
+    voiceError,
     modelError,
     llm,
     llmOpen,
@@ -1004,6 +1015,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     voiceValue,
     voiceGroups,
     voiceLine,
+    voiceError,
     cancelKokoroDownload,
     downloadKokoro,
     pickVoice,
@@ -1012,6 +1024,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
   } = setup;
 
   return (
+    <>
     <Row
       label="Text to speech"
       help={
@@ -1069,6 +1082,12 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
         </>
       }
     />
+    {voiceError ? (
+      <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+        {voiceError}
+      </p>
+    ) : null}
+    </>
   );
 }
 
