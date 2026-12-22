@@ -78,7 +78,7 @@ new command for the stored file unchanged, which is the same bytes on disk that
 - **Command:** `bash scripts/northstar/zoom-a-capture.sh` → one number on stdout, exit 0 only
   at the target (anchors itself to the repo root and prints `0` with a non-zero status if it
   cannot find it; runs each Rust test by exact name from `cargo test --lib -- --list` and
-  executes all four `shell/ui/tests/zoom.spec.ts` Playwright tests against the production
+  executes the four northstar legs in `shell/ui/tests/zoom.spec.ts` against the production
   build, installing `shell/ui` dependencies offline from the pnpm store when a fresh worktree
   has no `node_modules`; the visual leg requires the screenshot file and its markdown
   reference in this PRD; a failed leg names itself and includes its diagnostics on stderr)

@@ -129,7 +129,12 @@ export default function CaptureViewer({
           root.querySelectorAll<HTMLElement>(
             'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
           ),
-        ).filter((node) => node.offsetParent !== null);
+        ).filter((node) => {
+          if (typeof node.checkVisibility === "function") {
+            return node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+          }
+          return node.offsetParent !== null;
+        });
         if (focusables.length === 0) {
           event.preventDefault();
           root.focus();
@@ -337,7 +342,7 @@ export default function CaptureViewer({
           </p>
         ) : null}
 
-        <div ref={stageRef} className="min-h-0 flex-1 overflow-auto bg-muted">
+        <div ref={stageRef} data-zoom-stage="true" className="min-h-0 flex-1 overflow-auto bg-muted">
           <div className="grid min-h-full min-w-full place-items-center p-4">
             {failure ? (
               <p className="max-w-[48ch] text-center font-ui text-[13px] leading-[1.45] text-muted-foreground">

@@ -98,7 +98,7 @@ const OTHER_DAY_ROW = { ...ROWS[0], capture_id: "cap_zoom_other_day", ts_ms: DAY
 test("zoom steps and resets", async ({ page }) => {
   const dialog = await openTheViewer(page);
   const image = dialog.getByRole("img");
-  const stage = dialog.locator(".overflow-auto").first();
+  const stage = dialog.locator("[data-zoom-stage]");
 
   /* Fit on open: a 64 px frame in a much larger window is shown at its own
      size — fit scales down, never up. */
@@ -145,7 +145,7 @@ test("zoomed frame keeps its aspect and stays reachable", async ({ page }) => {
   await page.setViewportSize({ width: 380, height: 400 });
   const dialog = await openTheViewer(page);
   const image = dialog.getByRole("img");
-  const stage = dialog.locator(".overflow-auto").first();
+  const stage = dialog.locator("[data-zoom-stage]");
 
   for (let step = 0; step < 3; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
   await expect(dialog.getByLabel("Zoom 8 of 8")).toBeVisible();
@@ -285,6 +285,26 @@ test("the viewer keeps keyboard focus inside the dialog", async ({ page }) => {
     await page.keyboard.press("Shift+Tab");
     expect(await insideViewer()).toBe(true);
   }
+
+  /* While the delete confirmation is open it owns the keyboard too: Tab stays
+     inside the confirmation instead of reaching the viewer or the Timeline
+     behind it. */
+  await dialog.getByRole("button", { name: "Delete capture" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this capture?" });
+  await expect(confirm).toBeVisible();
+  const insideConfirm = () =>
+    page.evaluate(() => document.activeElement?.closest("[data-confirm-delete='true']") !== null);
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(await insideConfirm()).toBe(true);
+  }
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await insideConfirm()).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeHidden();
+  await expect(dialog).toBeVisible();
 
   /* Esc closes it and hands focus back to the card that opened it. */
   await page.keyboard.press("Escape");
