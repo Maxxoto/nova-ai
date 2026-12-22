@@ -56,6 +56,9 @@ pub struct DisplayBounds {
 /// Used only to keep a baseline at the display's top edge from being clamped
 /// to the very pixel the text would spill above.
 pub const LABEL_ASCENT: f64 = 14.0;
+/// Conservative average glyph width, in logical points, for keeping a label's
+/// right edge inside the display when it is anchored near the right side.
+pub const LABEL_GLYPH_WIDTH: f64 = 8.0;
 /// Breathing room kept between a label baseline and the display edge.
 pub const LABEL_PADDING: f64 = 4.0;
 
@@ -338,13 +341,19 @@ pub fn map_point(point: NormalisedPoint, capture_cg: Rect, display: DisplayBound
 }
 
 /// The baseline of a label anchored at `at`: mapped through the same flip as
-/// every other point, then clamped so the baseline (and the text above it)
-/// stays inside the display bounds.
-pub fn label_baseline(at: NormalisedPoint, capture_cg: Rect, display: DisplayBounds) -> Point {
+/// every other point, then clamped so the text (including its rightward
+/// extent and the ascent above the baseline) stays inside the display bounds.
+pub fn label_baseline(
+    text: &str,
+    at: NormalisedPoint,
+    capture_cg: Rect,
+    display: DisplayBounds,
+) -> Point {
     let (x, y) = map_point(at, capture_cg, display);
     let (sx, sy, sw, sh) = display.screen_ns;
+    let text_width = text.chars().count() as f64 * LABEL_GLYPH_WIDTH;
     let min_x = sx + LABEL_PADDING;
-    let max_x = (sx + sw - LABEL_PADDING).max(min_x);
+    let max_x = (sx + sw - LABEL_PADDING - text_width).max(min_x);
     let min_y = sy + LABEL_PADDING;
     // Keep the baseline low enough that the text above it also fits inside
     // the display's top edge.
@@ -390,10 +399,13 @@ pub fn map_op(op: &DrawOp, capture_cg: Rect, display: DisplayBounds) -> Option<M
             center: point(op.center)?,
             radius: radius(op.radius)?,
         }),
-        "label" => Some(MappedOp::Label {
-            baseline: label_baseline(op.at?, capture_cg, display),
-            text: op.text.clone()?,
-        }),
+        "label" => {
+            let text = op.text.clone()?;
+            Some(MappedOp::Label {
+                baseline: label_baseline(&text, op.at?, capture_cg, display),
+                text,
+            })
+        }
         _ => None,
     }
 }
@@ -564,14 +576,11 @@ fn capture_monitor() -> Result<xcap::Monitor, String> {
 pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-    if let Some(win) = app.get_webview_window(ANNOTATION_LAYER_LABEL) {
-        crate::panel::raise_above_fullscreen(app, &win, ANNOTATION_LAYER_LABEL, None);
-        return Ok(());
-    }
-
     // R3: the layer belongs on the display the capture came from, not
     // whichever display the pointer happens to be on now. Fall back to the
     // cursor display when no capture is held (or its id is not a display).
+    // `Monitor` geometry comes from macOS `CGDisplayBounds`, so x/y/width/
+    // height are already the AppKit logical points the window builder takes.
     let monitor = capture_monitor()?;
     let x = monitor.x().map_err(|e| e.to_string())? as f64;
     let y = monitor.y().map_err(|e| e.to_string())? as f64;
@@ -579,6 +588,14 @@ pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
     let h = monitor.height().map_err(|e| e.to_string())? as f64;
 
     let spec = ANNOTATION_LAYER_WINDOW;
+    if let Some(win) = app.get_webview_window(ANNOTATION_LAYER_LABEL) {
+        win.set_position(tauri::LogicalPosition::new(x, y))
+            .map_err(|e| format!("annotations: layer move: {e}"))?;
+        win.set_size(tauri::LogicalSize::new(w, h))
+            .map_err(|e| format!("annotations: layer resize: {e}"))?;
+        crate::panel::raise_above_fullscreen(app, &win, ANNOTATION_LAYER_LABEL, None);
+        return Ok(());
+    }
     let built = WebviewWindowBuilder::new(
         app,
         spec.label,
@@ -773,12 +790,23 @@ mod tests {
         // clamped onto the display bounds, including room for its text above
         // the baseline.
         let full_capture_cg = (100.0, 100.0, 1440.0, 900.0);
-        let top = label_baseline([0.5, 0.0], full_capture_cg, display);
-        let bottom = label_baseline([0.5, 1.0], full_capture_cg, display);
+        let top = label_baseline("the hypotenuse", [0.5, 0.0], full_capture_cg, display);
+        let bottom = label_baseline("the hypotenuse", [0.5, 1.0], full_capture_cg, display);
         assert!(top.0 >= 100.0 && top.0 <= 1540.0);
         assert!(top.1 >= 100.0 && top.1 + LABEL_ASCENT <= 1000.0);
         assert!(bottom.0 >= 100.0 && bottom.0 <= 1540.0);
         assert!(bottom.1 >= 100.0 && bottom.1 + LABEL_ASCENT <= 1000.0);
+
+        // A long label anchored at the right edge is clamped leftward by its
+        // estimated width, not only by its baseline point, so the text still
+        // fits on the display.
+        let long = "this label is long enough to run off the right edge of the display";
+        let right = label_baseline(long, [1.0, 0.5], full_capture_cg, display);
+        assert!(
+            right.0 + long.chars().count() as f64 * LABEL_GLYPH_WIDTH
+                <= 100.0 + 1440.0 - LABEL_PADDING + 1e-9,
+            "label extends past the display's right edge"
+        );
 
         // A capture on a secondary display still flips against that display's
         // own CG bounds and AppKit frame, not the primary's.
