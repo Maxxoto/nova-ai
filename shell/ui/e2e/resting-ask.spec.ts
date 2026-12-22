@@ -230,3 +230,42 @@ test("an aborted ask returns the panel to ready, not the model-error banner", as
   await expect(surface).toHaveAttribute("data-phase", "ask");
   await expect(page.locator(".panel-error-banner")).toHaveCount(0);
 });
+
+test("a refused voice ask leaves transcribing for the resting banner", async ({ page }) => {
+  await openPanelAsShell(page);
+  const surface = page.locator(".panel-surface");
+  await expect(surface).toBeVisible();
+  await waitForListeners(page);
+
+  /* The shell speaks a PTT ask through its own events: listening, transcribing,
+     the transcript, then the link refuses `session.ask` with `brain offline`.
+     The refusal must end the transcribing state instead of leaving
+     “Transcribing…” on screen forever, and it must not blame the model. */
+  await emit(page, "panel:listening");
+  await emit(page, "panel:transcribing");
+  await emit(page, "panel:transcript", { text: "why did the build fail" });
+  await expect(surface).toHaveAttribute("data-phase", "transcribing");
+
+  await emit(page, "panel:error", { message: "brain offline" });
+  await expect(surface).toHaveAttribute("data-phase", "ask");
+  await expect(page.locator('[data-resting-phase="stopped"]')).toBeVisible();
+  await expect(page.locator(".panel-error-banner")).toHaveCount(0);
+  await expect(surface).not.toContainText("Couldn’t reach the model");
+});
+
+test("a voice failure that only contains the refusal keeps the model's banner", async ({ page }) => {
+  await openPanelAsShell(page);
+  const surface = page.locator(".panel-surface");
+  await expect(surface).toBeVisible();
+  await waitForListeners(page);
+
+  await emit(page, "panel:transcribing");
+  await expect(surface).toHaveAttribute("data-phase", "transcribing");
+
+  /* Only the exact refusal string is the link's; prose that merely contains
+     the words is some other failure and keeps the model's banner. */
+  await emit(page, "panel:error", { message: "brain offline, but the request was never queued" });
+  await expect(surface).toHaveAttribute("data-phase", "error");
+  await expect(page.locator(".panel-error-banner")).toBeVisible();
+  await expect(page.locator("[data-resting-phase]")).toHaveCount(0);
+});

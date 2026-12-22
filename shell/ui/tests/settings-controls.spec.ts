@@ -315,7 +315,10 @@ test("the Speech to text language picker pins the language and restores it", asy
   await expect(picker).toHaveValue("id");
 
   await page.getByLabel("Speech to text model").selectOption("parakeet-tdt-0.6b");
+  await expect(page.getByRole("heading", { name: "Models", exact: true })).toBeVisible();
   await expect(page.getByText(/Parakeet 0\.6B cannot transcribe Indonesian/)).toBeVisible();
+  await expect(page.getByText(/Pick a Whisper model in Settings → Models/)).toBeVisible();
+  await expect(page.getByText(/Settings → Voice input/)).toHaveCount(0);
 
   await page.reload();
   await expect(page.getByLabel("Speech to text language")).toHaveValue("id");
@@ -357,7 +360,9 @@ test("a rejected language write puts the picker back and shows the reason", asyn
         if (cmd === "get_settings") return { ...state, stt: { ...state.stt } };
         if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
         if (cmd === "stt_save_language") {
-          throw new Error("settings.json is read-only");
+          // A `Result<(), String>` command rejects with a plain string, not an
+          // Error; match the real transport (review, PR #231 finding 4).
+          return Promise.reject("settings.json is read-only");
         }
         if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
         if (cmd === "list_displays") return [];

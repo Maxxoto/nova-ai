@@ -55,11 +55,15 @@ else
   printf 'transcribe-my-language northstar leg failed: tests/unit/test_meeting_note.py::test_the_note_records_its_language\n%s\n' "$out" >&2
 fi
 
-image="docs/evidence/2026-12-20/transcribe-my-language/ui-language-row.png"
-if test -s "$image"; then
+# The newest capture, not a pinned old date, so a visible change to the row
+# recaptures its evidence and this leg follows it instead of certifying a stale
+# image (review, PR #231 finding 2).
+image="$(find docs/evidence -path '*/transcribe-my-language/ui-language-row.png' \
+  -type f -size +0c 2>/dev/null | sort | tail -n 1)"
+if [ -n "$image" ] && test -s "$image"; then
   n=$((n + 1))
 else
-  printf 'transcribe-my-language northstar leg failed: %s\n' "$image" >&2
+  printf 'transcribe-my-language northstar leg failed: no non-empty docs/evidence/*/transcribe-my-language/ui-language-row.png\n' >&2
 fi
 
 echo "$n"

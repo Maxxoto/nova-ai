@@ -151,7 +151,7 @@ export function languageRefusal(
   const names = pinnedLanguages(entry).map(languageLabel);
   const serves = names.join(" or ");
   const fallback = names[0] ?? "English";
-  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Voice input, or set the language to ${fallback}.`;
+  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Models, or set the language to ${fallback}.`;
 }
 
 export type PickerOption = { value: string; label: string; disabled?: boolean };
@@ -467,8 +467,10 @@ export function useModelSetup() {
             return next;
           });
           if (sttDlRef.current === p?.id) {
+            // Keep the picked row: a failed 574 MB download should leave
+            // Download one click away instead of snapping back to the model
+            // that is already selected.
             setSttDownload(null);
-            setSttChoice(null);
           }
           if (pendingTtsSelectRef.current === p?.id) pendingTtsSelectRef.current = null;
           if (sttDlRef.current !== p?.id) setTtsRequested(false);
@@ -553,7 +555,10 @@ export function useModelSetup() {
     if (!id) return;
     setModelError(undefined);
     setSttDownload(id);
-    invokeTauriAsync("stt_download", { id })?.catch(() => setSttDownload(null));
+    invokeTauriAsync("stt_download", { id })?.catch((error: unknown) => {
+      setSttDownload(null);
+      setModelError(`Download failed — ${failureReason(error, "the shell refused the download")}`);
+    });
   };
 
   const cancelSttDownload = () => {
@@ -1330,8 +1335,8 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
             ) : null}
           </div>
           <span className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
-            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY at startup, so
-            nothing has to be exported in a shell. Saved keys apply on the next start.
+            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY — saving or clearing it
+            recycles the brain at its next quiet point, so nothing needs a shell export or an app restart.
           </span>
         </div>
       ) : null}

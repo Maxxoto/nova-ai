@@ -525,6 +525,14 @@ fn emit(app: &AppHandle, event: &str, payload: Value) {
     }
 }
 
+/// What the panel hears when `BrainLink::send` refuses an ask (RFC-0016 §5,
+/// R4 of `bring-the-brain-back.md`): the exact refusal as `panel:error`, which
+/// the panel recognizes as the link's own (`isLinkRefusal`) instead of blaming
+/// the model and leaving the transcribing state on screen forever.
+pub(crate) fn refused_ask_event(error: &str) -> (&'static str, Value) {
+    ("panel:error", json!({ "message": error }))
+}
+
 /// PTT press while the panel is visible (and `voice_ask_start`): claim the
 /// ask lifecycle, then start the recording and announce it. The phase flips
 /// to `Recording` before the microphone opens, and the state lock is held
@@ -656,6 +664,8 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
             let asked = crate::unboxed_ask_for(app, &utterance.text);
             if let Err(e) = brain.send("session.ask", asked.params) {
                 eprintln!("ruoxi: ask send failed: {e}");
+                let (event, payload) = refused_ask_event(&e);
+                emit(app, event, payload);
             }
         }
         Ok(_) => {
@@ -1564,6 +1574,17 @@ mod tests {
             !GAVE_UP.contains("silence") && !GAVE_UP.contains("no speech"),
             "a failed decode is not reported as silence: {GAVE_UP}"
         );
+    }
+
+    /// R4 of `bring-the-brain-back.md`: a refused voice ask tells the panel the
+    /// link's own refusal as `panel:error`, the exact message `App.tsx` reads
+    /// as `isLinkRefusal`, so the panel leaves `transcribing` for the resting
+    /// banner instead of blaming the model or sitting there forever.
+    #[test]
+    fn a_refused_voice_ask_reports_the_links_own_refusal() {
+        let (event, payload) = refused_ask_event("brain offline");
+        assert_eq!(event, "panel:error");
+        assert_eq!(payload, json!({ "message": "brain offline" }));
     }
     /// PR #140 review finding 1: the shell's ask payload has to carry the
     /// live buffer's frames, and while the buffer is answering an unboxed ask
