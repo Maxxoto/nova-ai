@@ -386,7 +386,13 @@ export default function TimelineView({
         );
         setReloadKey((key) => key + 1);
       },
-      () => setNotice(CLEAR_FAILED_NOTICE),
+      () => {
+        setNotice(CLEAR_FAILED_NOTICE);
+        /* clear_local_store deletes the captures before opening the memory
+           store, so a failure can already have removed them; re-read instead
+           of leaving rows that are gone on screen. */
+        setReloadKey((key) => key + 1);
+      },
     );
   };
 
