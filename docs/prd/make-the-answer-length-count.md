@@ -252,10 +252,14 @@ today. The Settings caption is corrected to describe what the control does.
   and prints `0` with a non-zero status if it cannot find it; runs each Rust test
   by exact name from `cargo test --lib -- --list`, runs each sidecar pytest by
   node id, runs the route-level Rust tests and the Settings control's Playwright
-  test, and checks the screenshot reference; a failed leg names itself and its
-  diagnostics on stderr)
+  test, pins the `lib.rs` voiced-ask helper call and the push-to-talk
+  `session.ask` send, and checks the screenshot reference; a failed leg names
+  itself and its diagnostics on stderr. The offline bootstrap installs
+  `shell/ui/node_modules` from the local pnpm store only; a fresh machine still
+  needs Playwright's browser binaries cached, or leg 6 fails with metric 5 and
+  exit 1)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-20
+- **Last measured:** 6 — 2026-12-22
 
 ## 3. Requirements
 
@@ -397,3 +401,16 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   greps, runs each Rust test with `--exact`, anchors the pytest pass count and
   avoids `grep -q` pipes under `pipefail`; the "no fixed `concise`" clause is
   pinned by `test_answer_length_appears_exactly_once`.
+- 2026-12-22 — measure job: re-ran the northstar command on this Mac and
+  measured `6` against the target `6`; audited the Answer length control's
+  user-visible path (Short/Normal wired to `set_settings`, saved value
+  restored on reopen, and read by every ask route at ask time) and found no
+  dead control or friction, so no code change. Evidence:
+  `docs/evidence/2026-12-22/make-the-answer-length-count/northstar.md`.
+- 2026-12-23 — answered `nova-ruoxi`'s review on PR #245: leg 2 restores the
+  `lib.rs` call-site pin (`ask::voiced_ask(` and the `session.ask` send) so a
+  route bypassing the one helper drops the metric; the PRD command notes the
+  offline bootstrap covers `node_modules` but not Playwright's browser binaries.
+  `test_answer_length_appears_exactly_once` already pins the no-`concise`
+  clause; the reporter-glyph check and screenshot freshness note were left as
+  written.

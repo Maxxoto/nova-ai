@@ -82,7 +82,9 @@ fi
 if rust_test brain::tests::the_typed_session_ask_route_carries_the_saved_answer_length &&
   rust_test ask::tests::the_shared_voiced_ask_carries_the_saved_answer_length &&
   rust_test ask::tests::answer_length_rides_on_the_site_payload_without_touching_it &&
-  rust_test ask::tests::answer_length_reads_an_unknown_stored_value_as_short; then
+  rust_test ask::tests::answer_length_reads_an_unknown_stored_value_as_short &&
+  grep -qF 'ask::voiced_ask(' shell/src-tauri/src/lib.rs &&
+  grep -qF 'brain.send("session.ask", asked.params)' shell/src-tauri/src/lib.rs; then
   n=$((n + 1))
 else
   printf 'make-the-answer-length-count northstar leg failed: all three ask routes carry the setting\n' >&2
