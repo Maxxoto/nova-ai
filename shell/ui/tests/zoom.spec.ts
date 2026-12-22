@@ -265,3 +265,29 @@ test("delete from the viewer runs the same confirm", async ({ page }) => {
      store instead of leaving a hole that opens a missing file. */
   await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toHaveCount(0);
 });
+
+test("the viewer keeps keyboard focus inside the dialog", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+  const insideViewer = () =>
+    page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null);
+
+  /* Opening the viewer moves keyboard focus off the Timeline card and into
+     the dialog, so the next key lands on the viewer's own controls. */
+  await expect.poll(insideViewer).toBe(true);
+
+  /* Tab and Shift+Tab stay inside the viewer instead of walking the Timeline
+     controls behind the modal. */
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(await insideViewer()).toBe(true);
+  }
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await insideViewer()).toBe(true);
+  }
+
+  /* Esc closes it and hands focus back to the card that opened it. */
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toBeFocused();
+});
