@@ -34,7 +34,7 @@ use serde::Serialize;
 
 use crate::capture::WindowMeta;
 use crate::meeting::{matching_rule, MeetingRule};
-use crate::meeting_recorder::{MeetingIndicator, STOP_ACCELERATOR};
+use crate::meeting_recorder::MeetingIndicator;
 
 /// The window's label, the same string the view is built from and the shell
 /// raises — one window for the prompt, never a second copy of the offer.
@@ -616,6 +616,15 @@ impl MeetingPill {
 /// already ended — has nothing on screen, so the pill cannot outlive the audio
 /// it describes.
 pub fn pill_for(indicator: &MeetingIndicator) -> Option<MeetingPill> {
+    pill_for_with_shortcut(indicator, &crate::hotkeys::active_dismiss_hotkey())
+}
+
+/// [`pill_for`] with the shortcut the shell registered, so a rebound dismiss
+/// key is proved without installing a global in the test process.
+pub fn pill_for_with_shortcut(
+    indicator: &MeetingIndicator,
+    shortcut: &str,
+) -> Option<MeetingPill> {
     if !indicator.active || indicator.ended_ms.is_some() {
         return None;
     }
@@ -623,7 +632,7 @@ pub fn pill_for(indicator: &MeetingIndicator) -> Option<MeetingPill> {
         title: indicator.title.clone(),
         started_ms: indicator.started_ms,
         control: STOP_ACTION.to_string(),
-        shortcut: STOP_ACCELERATOR.to_string(),
+        shortcut: shortcut.to_string(),
     })
 }
 
@@ -951,6 +960,26 @@ mod tests {
             ..recording
         };
         assert!(pill_for(&ended).is_none());
+    }
+
+    #[test]
+    fn the_pill_names_the_registered_dismiss_shortcut() {
+        let recording = MeetingIndicator {
+            active: true,
+            id: "meeting-1".to_string(),
+            title: "Meet with Andi".to_string(),
+            rule: "Google Meet".to_string(),
+            started_ms: 1_767_000_000_000,
+            ended_ms: None,
+            transcript_chunks: 0,
+            sources: crate::meeting_recorder::MeetingSources::MicrophoneAndCallAudio,
+        };
+        let pill = pill_for_with_shortcut(&recording, "Ctrl+Shift+M")
+            .expect("a recording is on screen");
+        assert_eq!(
+            pill.shortcut, "Ctrl+Shift+M",
+            "the pill must advertise the shortcut the shell actually registered, not a stale default"
+        );
     }
 
     #[test]
