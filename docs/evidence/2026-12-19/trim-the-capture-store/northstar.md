@@ -9,7 +9,7 @@
 Run from the repository root:
 
 ```bash
-n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in settings::tests::retention_defaults_keep_everything_under_a_five_gib_cap capture_store::tests::a_retention_window_selects_only_older_unpinned_captures capture_store::tests::the_planner_trims_the_oldest_until_the_store_fits capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids capture_store::tests::an_insert_trims_what_the_policy_selects; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet -- --exact "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; if pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g 're-reads the store size when the window regains focus' >/dev/null 2>&1; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 6
+n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in settings::tests::retention_defaults_keep_everything_under_a_five_gib_cap capture_store::tests::a_retention_window_selects_only_older_unpinned_captures capture_store::tests::the_planner_trims_the_oldest_until_the_store_fits capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids capture_store::tests::an_insert_trims_what_the_policy_selects; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet -- --exact "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; spec=shell/ui/e2e/store-policy.spec.ts; if grep -qF 're-reads the store size when the window regains focus' "$spec" && grep -qF 'tauri://focus' "$spec" && grep -qF '1.0 GB of 5.0 GB across 1 capture' "$spec"; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 6
 ```
 
 ## Output
@@ -55,10 +55,11 @@ forget a day), the row kept showing the store size from when the window opened.
 
 ### Review response (PR #186, nova-ruoxi on `7379a88`)
 
-- Finding 5: the sixth northstar leg now runs the shipping Playwright focus test
-  (`pnpm --dir shell/ui exec playwright test e2e/store-policy.spec.ts -g 're-reads the
-  store size when the window regains focus'`) instead of grepping three strings out of
-  the spec, so the leg counts only when the e2e actually passes.
+- Finding 5 (later, trim northstar sixth leg): on 2026-12-20 the sixth leg was tightened
+  to run the shipping Playwright focus test instead of grepping the spec. On 2026-12-22
+  that tightened command was recorded with its own measurement in
+  `docs/evidence/2026-12-22/trim-the-capture-store/northstar.md`; the command above and its
+  `6` remain the ones that actually ran on 2026-12-19.
 
 ## Gate
 

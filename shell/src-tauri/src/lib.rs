@@ -127,6 +127,7 @@ pub fn run() {
             tts::tts_save_flash_attn,
             tts::tts_save_voice,
             tts::tts_save_language,
+            tts::tts_default_voice,
             tts::tts_flash,
             annotations::show_annotation_layer,
             tts::tts_save_rate,
@@ -174,6 +175,10 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+            // Keep the forget line on today's count across midnight: the
+            // tray runs for weeks, and yesterday's number is a lie about the
+            // day a click would remove.
+            tray::spawn_day_rollover_refresh(app.handle().clone());
             // R1–R4 of `docs/prd/live-companion.md`: the pump that fills the
             // live buffer and keeps the tray row truthful, for the life of the
             // process. Off until the person turns the switch on in Settings.
@@ -364,17 +369,19 @@ pub fn run() {
                 let dismiss = settings::load(app.handle()).dismiss_hotkey;
                 match dismiss.parse::<Shortcut>() {
                     Ok(shortcut) => {
-                        if let Err(e) =
-                            app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
+                        match app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
                                     // `on_shortcut` is registered for the one
                                     // configured dismiss shortcut (default ⌥⇧D)
                                     // and no other key, so this callback has no
                                     // second binding to tell `s` apart from.
-                                    if let Some(state) = crate::meeting_capture::dismiss_shortcut(
-                                        crate::capture_store::now_ms(),
-                                        |record| crate::meeting_capture::file_note(app, record),
-                                    ) {
+                                    if let Some(state) =
+                                        crate::meeting_capture::dismiss_shortcut_notified(
+                                            app,
+                                            crate::capture_store::now_ms(),
+                                            |record| crate::meeting_capture::file_note(app, record),
+                                        )
+                                    {
                                         eprintln!("ruoxi: hotkey {s} -> stop meeting");
                                         crate::meeting_notice::settle(
                                             app,
@@ -382,7 +389,6 @@ pub fn run() {
                                             &state.indicator,
                                         );
                                         crate::tray::refresh_meeting_line(app);
-                                        crate::meeting_capture::notify_state(app, &state);
                                     } else {
                                         eprintln!(
                                             "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
@@ -395,7 +401,10 @@ pub fn run() {
                                 }
                             })
                         {
-                            eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}");
+                            Ok(()) => crate::hotkeys::set_active_dismiss_hotkey(&dismiss),
+                            Err(e) => {
+                                eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}")
+                            }
                         }
                     }
                     Err(e) => eprintln!("ruoxi: dismiss hotkey {dismiss:?} invalid: {e}"),

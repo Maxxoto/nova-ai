@@ -251,11 +251,11 @@ today. The Settings caption is corrected to describe what the control does.
   number on stdout, exit 0 only at the target (anchors itself to the repo root
   and prints `0` with a non-zero status if it cannot find it; runs each Rust test
   by exact name from `cargo test --lib -- --list`, runs each sidecar pytest by
-  node id, checks the three ask routes in the shell source and the wired control
-  and screenshot reference; a failed leg names itself and its diagnostics on
-  stderr)
+  node id, runs the route-level Rust tests and the Settings control's Playwright
+  test, and checks the screenshot reference; a failed leg names itself and its
+  diagnostics on stderr)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-16
+- **Last measured:** 6 — 2026-12-20
 
 ## 3. Requirements
 
@@ -385,3 +385,15 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   read, the normal prompt, the short default and one length line, the wired
   Settings control and screenshot); ran the command on this Mac and measured `6`
   against the target `6`.
+- 2026-12-20 — measure job: re-ran the northstar command on this Mac and
+  measured `6` against the target `6`; audited the Answer length control's
+  user-visible path (Short/Normal wired to `set_settings`, saved state restored
+  on reopen, and read by every ask route at ask time) and found no dead control
+  or friction, so no code change. Evidence:
+  `docs/evidence/2026-12-20/make-the-answer-length-count/northstar.md`.
+- 2026-12-20 — answered `nova-ruoxi`'s review on PR #207: the northstar script
+  now runs behavioural tests for the typed and shared voiced ask routes and the
+  Settings Answer length control (Playwright) instead of fixed-string wiring
+  greps, runs each Rust test with `--exact`, anchors the pytest pass count and
+  avoids `grep -q` pipes under `pipefail`; the "no fixed `concise`" clause is
+  pinned by `test_answer_length_appears_exactly_once`.
