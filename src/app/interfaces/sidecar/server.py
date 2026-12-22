@@ -615,6 +615,18 @@ class SidecarServer:
         ordered = sorted(frames, key=lambda frame: frame.at_ms)
         return ordered[-_MAX_LIVE_FRAMES:]
 
+    @classmethod
+    def _ask_live_frames(cls, params: AskParams) -> list[LiveFrame]:
+        """The live frames an ask may use: none when it names a capture (R2).
+
+        The shell's ``attach_frames`` already refuses to mix the two; this is
+        the sidecar's own guard so a direct ask cannot be grounded in a capture
+        and the live buffer while claiming only the live window.
+        """
+        if params.capture_ids:
+            return []
+        return cls._live_frames(params.live_context)
+
     @staticmethod
     def _live_frame_label(frames: list[LiveFrame]) -> str:
         """The newest window in the buffer, as a person names it."""
@@ -828,7 +840,8 @@ class SidecarServer:
                     ),
                 }
             )
-        live = self._live_frames(params.live_context)
+        live = self._ask_live_frames(params)
+        found_image = False
         records: list[dict[str, object]] = []
         for capture_id in params.capture_ids:
             record = await self._lookup_capture_record(capture_id)
@@ -839,6 +852,7 @@ class SidecarServer:
             # never rewritten (``capture_image.for_model`` does the resample).
             image = capture_image_for_model(path) if path else None
             if image is not None:
+                found_image = True
                 encoded = base64.b64encode(image).decode("ascii")
                 content.append(
                     {
@@ -851,6 +865,7 @@ class SidecarServer:
         for frame in live:
             image = self._live_frame_image(frame)
             if image is not None:
+                found_image = True
                 encoded = base64.b64encode(image).decode("ascii")
                 content.append(
                     {
@@ -868,10 +883,10 @@ class SidecarServer:
         # to call the companion "concise" while the switch went unread, so the
         # model read two claims and obeyed the fixed one.
         system = system + "\n\n" + _ANSWER_LENGTH_LINES[params.length]
-        # The drawing channel is advertised to every answer except a rewrite:
-        # that one is text written back over a selection, so an op block there
-        # would land in the user's own words.
-        if not rewrite:
+        # The drawing channel is advertised only when an image is attached, and
+        # never for a rewrite: a rewrite is text written back over a selection,
+        # and draw ops without a capture have no screen to point at.
+        if not rewrite and found_image:
             system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
@@ -987,7 +1002,7 @@ class SidecarServer:
         )
         self._timing["steps"] = float(len(tools_used))
         if text:
-            live = self._live_frames(params.live_context)
+            live = self._ask_live_frames(params)
             if live:
                 # The answer opens with its source, from the frames it was given:
                 # the panel and the transcript both keep it, so a follow-up and a
@@ -1137,6 +1152,9 @@ class SidecarServer:
     ) -> None:
         try:
             if self._abort.is_set():
+                # Esc beat the task: the turn was requested and stopped, so the
+                # session still records the marker instead of losing the turn.
+                self._record_abort(params)
                 await self._send_aborted(request_id)
                 return
             answer = await self._agent_answer(params, answer_id)
@@ -1154,7 +1172,7 @@ class SidecarServer:
                         "answer": answer,
                         "steps": [],
                         "live_source": self._live_source_payload(
-                            self._live_frames(params.live_context)
+                            self._ask_live_frames(params)
                         ),
                         # R1: the answer's second channel, beside its text.
                         # R2: refused ops were dropped and counted, not drawn.

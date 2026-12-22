@@ -1395,6 +1395,31 @@ mod tests {
         assert_eq!(with_length["answer_length"], "short");
     }
 
+    /// R1: the shared voiced-ask entry point used by the voice button and both
+    /// push-to-talk routes reads the saved answer length and sends `normal`
+    /// through, while an unknown stored value leaves as `short`.
+    #[test]
+    fn the_shared_voiced_ask_carries_the_saved_answer_length() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let source = |_: crate::capture_store::Scope|
+         -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            Err(crate::capture::CaptureError::NoTarget)
+        };
+        let mut settings = crate::settings::Settings::default();
+        settings.live_context.enabled = false;
+
+        settings.answer_length = "normal".to_string();
+        let normal = voiced_ask(&settings, "why does it fail?", &source, None);
+        assert_eq!(normal.params["answer_length"], json!("normal"));
+        assert_eq!(normal.params["transcript"], json!("why does it fail?"));
+
+        settings.answer_length = "verbose".to_string();
+        let unknown = voiced_ask(&settings, "and now?", &source, None);
+        assert_eq!(unknown.params["answer_length"], json!("short"));
+        clear_current_capture();
+    }
+
     #[test]
     fn is_active_tracks_recording_and_transcribing() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());

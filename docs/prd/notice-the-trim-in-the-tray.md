@@ -176,7 +176,7 @@ commit, so the design lists the item the menu builds.
 - **Metric:** Count of the feature's four trim-notice guarantees that hold: an insert returns the captures and bytes its trim removed, `trim` still reports the removed ids, the tray renders a trim in words, and both capture routes rewrite the one `last_trim` menu item
 - **Command:** `n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in capture_store::tests::an_insert_reports_what_its_trim_removed capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids tray::tests::the_last_trim_reads_in_words; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; lib=$(grep -c 'tray::note_trim' shell/src-tauri/src/lib.rs); ovl=$(grep -c 'tray::note_trim' shell/src-tauri/src/overlay.rs); tray=$(grep -c 'TRIM_ITEM_ID' shell/src-tauri/src/tray.rs); if [ "$lib" -eq 1 ] && [ "$ovl" -eq 1 ] && [ "$tray" -ge 1 ]; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 4` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, and the wiring leg requires one `tray::note_trim` call in each capture route and the `TRIM_ITEM_ID` item in `tray.rs`)
 - **Target:** 4
-- **Last measured:** 4 — 2026-12-15
+- **Last measured:** 4 — 2026-12-20
 
 ## 3. Requirements
 
@@ -260,3 +260,4 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
 - 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 
 - 2026-12-15 — northstar job: defined the metric as the four trim-notice guarantees (insert reports removed captures and bytes, `trim` keeps its id report, the tray renders the line in words, and both capture routes rewrite the one `last_trim` item), ran the command on this Mac and measured `4` against the target `4`.
+- 2026-12-20 — measure job: re-ran the command (`4`, target `4`) and audited the tray path. Both capture routes called `note_trim` on every insert, so the next capture whose insert trimmed nothing replaced the session's last report with "No captures trimmed this session"; `note_trim` now ignores an empty report and keeps the last trim standing, pinned by a red-then-green test. Evidence: `docs/evidence/2026-12-20/notice-the-trim-in-the-tray/northstar.md`.

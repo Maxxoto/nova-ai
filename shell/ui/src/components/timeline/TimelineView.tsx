@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import {
+  CLEAR_FAILED_NOTICE,
+  CLEAR_FALLBACK_NOTICE,
+  clearedStoreNotice,
+  parseClearedStore,
+} from "../../clearedStore";
+import {
   SAMPLE_ROWS,
   formatAge,
   formatBytes,
@@ -371,11 +377,16 @@ export default function TimelineView({
       return;
     }
     pending.then(
-      () => {
-        setNotice("Local store cleared. Nothing left the machine at any point.");
+      (raw) => {
+        const cleared = parseClearedStore(raw);
+        setNotice(
+          cleared
+            ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
+            : CLEAR_FALLBACK_NOTICE,
+        );
         setReloadKey((key) => key + 1);
       },
-      () => setNotice("Could not clear the local store. Nothing was removed."),
+      () => setNotice(CLEAR_FAILED_NOTICE),
     );
   };
 
@@ -557,6 +568,22 @@ export default function TimelineView({
                leave a hole nobody explained. */
             setViewing(null);
             setRows((prev) => prev.filter((candidate) => candidate.capture_id !== row.capture_id));
+            /* A delete changes the store's count, so the line that names what
+               is left must follow it instead of offering a capture that is gone
+               (or a load control that has nothing to ask for). */
+            setStats((prev) =>
+              prev === null
+                ? prev
+                : {
+                    count: Math.max(prev.count - 1, 0),
+                    bytes: Math.max(prev.bytes - row.bytes, 0),
+                    oldest_ms: prev.oldest_ms,
+                  },
+            );
+            invokeTauriAsync("capture_store_stats")?.then(
+              (raw) => setStats(normalizeCaptureStats(raw)),
+              () => undefined,
+            );
             setNotice("Capture deleted from this Mac. Nothing left the machine.");
           }}
         />

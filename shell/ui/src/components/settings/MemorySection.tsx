@@ -72,7 +72,7 @@ function MemoryList({
  * — the archived list restores it. User-saved answers live here next to the
  * auto-logged asks.
  */
-export default function MemorySection() {
+export default function MemorySection({ refreshKey = 0 }: { refreshKey?: number }) {
   const [rows, setRows] = useState<MemoryRow[] | null>(null);
   const [archived, setArchived] = useState<MemoryRow[]>([]);
   const [query, setQuery] = useState("");
@@ -98,7 +98,7 @@ export default function MemorySection() {
   useEffect(() => {
     const timer = window.setTimeout(() => refresh(query), query.trim().length > 0 ? 250 : 0);
     return () => window.clearTimeout(timer);
-  }, [query, refresh]);
+  }, [query, refresh, refreshKey]);
 
   const archive = async (id: string) => {
     setBusy(id);
