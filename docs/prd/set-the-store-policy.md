@@ -344,3 +344,12 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   field the refused write touched to the last policy the shell confirmed saved,
   with `keeps the saved policy when overlapping writes are refused` added to
   `shell/ui/e2e/store-policy.spec.ts` (failed before, passes after).
+- 2026-12-23 — Review on PR #250 (nova-ruoxi, approved with non-blocking
+  findings): confirmed `VaultRow`'s `onSaved` receives the full profile
+  `set_vault_path` returns from its locked update (`settings.rs:611-624`) and
+  that `set_settings` emits `settings:changed` (`settings.rs:719`) so
+  `applyFromShell` backstops the saved-policy ref. A success confirmation now
+  records only the field the write changed and only while the row still shows
+  its value, so a shell event that lands first keeps its other policy field;
+  `keeps a shell-reported policy when an earlier write resolves late` in
+  `shell/ui/e2e/store-policy.spec.ts` failed before and passes after.

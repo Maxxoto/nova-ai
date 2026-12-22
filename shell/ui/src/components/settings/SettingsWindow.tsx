@@ -1178,10 +1178,21 @@ export default function SettingsWindow({
     if (!write) return;
     try {
       await write;
-      savedPolicyRef.current = {
-        quota_gb: next.quota_gb,
-        retention_days: next.retention_days,
-      };
+      /* Confirm only the field this write changed, and only while the row
+         still shows its value: a shell `settings:changed` for a newer profile
+         can land before this promise resolves, and its other policy field is
+         newer than this write's start snapshot. */
+      const current = settingsRef.current;
+      const confirmed: Partial<Pick<Settings, "quota_gb" | "retention_days">> = {};
+      if ("quota_gb" in patch && current.quota_gb === next.quota_gb) {
+        confirmed.quota_gb = next.quota_gb;
+      }
+      if ("retention_days" in patch && current.retention_days === next.retention_days) {
+        confirmed.retention_days = next.retention_days;
+      }
+      if (Object.keys(confirmed).length > 0) {
+        savedPolicyRef.current = { ...savedPolicyRef.current, ...confirmed };
+      }
       refreshStats();
     } catch (error) {
       /* Restore only the field this write tried to change, and only while the

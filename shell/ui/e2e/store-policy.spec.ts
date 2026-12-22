@@ -443,6 +443,92 @@ test("keeps the saved policy when overlapping writes are refused", async ({ page
   expect(await settingsWrites(page)).toHaveLength(2);
 });
 
+test("keeps a shell-reported policy when an earlier write resolves late", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, retention_days: 7 },
+    { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null },
+  );
+
+  // Park the retention write so the shell's newer `settings:changed` lands
+  // before its invoke resolves.
+  await page.evaluate(() => {
+    const internals = (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ as {
+      invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+    };
+    const original = internals.invoke;
+    const pending: Array<{ resolve: (value: unknown) => void; reject: (reason: string) => void }> =
+      [];
+    (window as unknown as Record<string, unknown>).__pendingSetSettings = pending;
+    internals.invoke = (cmd, args) => {
+      if (cmd === "set_settings") {
+        ((window as unknown as Record<string, unknown>).__calls as Call[]).push({ cmd, args });
+        return new Promise((resolve, reject) => pending.push({ resolve, reject }));
+      }
+      return original(cmd, args);
+    };
+  });
+
+  const windowSelect = page.getByLabel("Keep captures");
+  await windowSelect.selectOption("30");
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          (
+            (window as unknown as Record<string, unknown>).__pendingSetSettings as Array<unknown>
+          ).length,
+      ),
+    )
+    .toBe(1);
+
+  // The shell reports a newer policy: another change lowered the cap to 2 GB
+  // while the 30-day write was still in flight. The event carries the profile
+  // the shell holds now.
+  await page.evaluate(() => {
+    const emit = (window as unknown as Record<string, unknown>).__emitTauri as (
+      event: string,
+      payload?: unknown,
+    ) => void;
+    emit("settings:changed", { quota_gb: 2, retention_days: 30 });
+  });
+  const cap = page.getByLabel("Storage cap in GB");
+  await expect(cap).toHaveValue("2");
+
+  // The parked write resolves confirming retention 30; its start snapshot still
+  // carried the stale 5 GB cap. A refused cap write must roll back to the 2 GB
+  // the shell reported, not to that snapshot's 5 GB.
+  await page.evaluate(() => {
+    const pending = (window as unknown as Record<string, unknown>).__pendingSetSettings as Array<{
+      resolve: (value: unknown) => void;
+    }>;
+    pending[0].resolve(null);
+  });
+
+  const refusal = page.locator("#privacy [role='alert']");
+  await cap.fill("3");
+  await page.getByRole("button", { name: "Save cap" }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          (
+            (window as unknown as Record<string, unknown>).__pendingSetSettings as Array<unknown>
+          ).length,
+      ),
+    )
+    .toBe(2);
+  await page.evaluate(() => {
+    const pending = (window as unknown as Record<string, unknown>).__pendingSetSettings as Array<{
+      reject: (reason: string) => void;
+    }>;
+    pending[1].reject("settings.json is read-only");
+  });
+
+  await expect(refusal).toContainText("Couldn't save the storage cap");
+  await expect(cap).toHaveValue("2");
+});
+
 test("re-reads the store size when the window regains focus", async ({ page }) => {
   await openSettings(page, { quota_gb: 5 }, { count: 2, bytes: 2 * GIB, oldest_ms: null });
   await expect(localStoreHelp(page)).toContainText(
