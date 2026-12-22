@@ -168,9 +168,10 @@ impl MeetingIndicator {
     /// The tray tooltip: the meeting, how long it has run, and how to end it.
     pub fn tooltip(&self, now_ms: u64) -> String {
         format!(
-            "Ruoxi — {} ({}) · {STOP_ACCELERATOR} stops",
+            "Ruoxi — {} ({}) · {} stops",
             self.label(),
-            clock(self.elapsed_seconds(now_ms))
+            clock(self.elapsed_seconds(now_ms)),
+            crate::hotkeys::active_dismiss_hotkey()
         )
     }
 
@@ -190,6 +191,9 @@ pub struct MeetingState {
     pub label: String,
     /// Which sides of the call are being heard, in the words both surfaces show.
     pub sources: String,
+    /// The dismiss/stop accelerator the shell registered this session, so the
+    /// panel advertises the key that actually stops the meeting.
+    pub shortcut: String,
 }
 
 /// One window the model has not read yet: where it sits in the call, and the
@@ -607,6 +611,7 @@ pub fn state_of(indicator: &MeetingIndicator) -> MeetingState {
         indicator: indicator.clone(),
         label: indicator.label(),
         sources: indicator.sources.detail().to_string(),
+        shortcut: crate::hotkeys::active_dismiss_hotkey(),
     }
 }
 
@@ -1212,6 +1217,7 @@ mod tests {
         assert_eq!(json["label"], "Recording — Meet with Andi");
         assert_eq!(json["rule"], "Zoom Meeting");
         assert_eq!(json["sources"], "Microphone + call audio");
+        assert_eq!(json["shortcut"], crate::hotkeys::DISMISS_ACCELERATOR);
         assert!(
             json.get("indicator").is_none(),
             "the panel's fields are the indicator's, not a wrapper's: {json}"
