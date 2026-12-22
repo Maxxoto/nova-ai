@@ -118,6 +118,15 @@ async function settingsWrites(page: Page): Promise<Record<string, unknown>[]> {
   );
 }
 
+/** How many times the row has read the store size; a save must add one read. */
+async function storeStatsReads(page: Page): Promise<number> {
+  return await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__calls as Call[]).filter(
+      (call) => call.cmd === "capture_store_stats",
+    ).length,
+  );
+}
+
 /** The `Local store` row's help line — the sentence R1 extends. */
 function localStoreHelp(page: Page) {
   return page.locator("#privacy p").filter({ hasText: "encrypted at rest" }).first();
@@ -423,9 +432,11 @@ test("saves an unchanged cap without inventing a trim", async ({ page }) => {
     { trimmedStats: { count: 1, bytes: GIB, oldest_ms: null } },
   );
   await expect(localStoreHelp(page)).toContainText("2.0 GB of 5.0 GB across 2 captures");
+  const readsBefore = await storeStatsReads(page);
 
   await page.getByRole("button", { name: "Save cap" }).click();
   await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  await expect.poll(async () => await storeStatsReads(page)).toBe(readsBefore + 1);
   await expect(localStoreHelp(page)).toContainText(
     "2.0 GB of 5.0 GB across 2 captures · encrypted at rest.",
   );

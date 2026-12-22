@@ -648,6 +648,10 @@ impl CaptureStore {
     /// The full report [`trim`] throws away: the removed ids and the bytes
     /// they held, so a policy change saved in Settings can raise the same
     /// tray notice an insert's trim does.
+    ///
+    /// `trim_report` counts only the bytes of the capture rows it deletes,
+    /// pairing each bytes increment with the id pushed in the same iteration,
+    /// so an empty `capture_ids` always means zero bytes freed and no notice is due.
     pub fn trim_report(&self, policy: RetentionPolicy, now_ms: u64) -> Result<Trimmed> {
         let conn = self.conn.lock().unwrap();
         self.trim_locked(&conn, policy, now_ms, None)
@@ -714,10 +718,6 @@ impl CaptureStore {
 /// changed, trims the store now and returns what it took; an unchanged policy
 /// touches nothing. A tighter cap or a shorter window therefore frees the disk
 /// when the person saves it, not only at the next capture.
-///
-/// `trim_report` counts only the bytes of the capture rows it deletes, pairing
-/// each bytes increment with the id pushed in the same iteration, so an empty
-/// `capture_ids` always means zero bytes freed and no notice is due.
 pub fn trim_on_policy_change(
     root: &Path,
     previous: RetentionPolicy,
