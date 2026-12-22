@@ -332,7 +332,7 @@ def test_abort_before_the_turn_starts_is_marked(tmp_path: Path, monkeypatch) -> 
 def test_a_stale_abort_flag_does_not_mark_the_next_ask(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """Finding 1: the ask lifecycle clears `_abort` before spawning the turn.
+    """The ask lifecycle clears `_abort` before spawning the turn.
 
     A flag left set by a previous turn must not make the next ask a phantom
     abort; ``_start_ask`` clears it before the task is created.
