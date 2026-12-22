@@ -249,6 +249,12 @@ pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     abort_turn_if_active(&app.state::<BrainLink>())
 }
 
+/// The event an ask emits when the user aborts it: the panel returns to its
+/// ready-to-ask state instead of painting a model error and offering Retry.
+fn aborted_ask_event() -> (&'static str, Value) {
+    ("panel:ask_cancelled", json!({}))
+}
+
 /// Queues the turn-generic `session.abort` when a turn is active. Split from
 /// `abort_active_turn` so a test can pin that Esc's abort reaches the link
 /// with only an ask active, without an AppHandle. Reads `turn_is_active()`
@@ -519,9 +525,10 @@ async fn stream_ask(
                     return true;
                 }
                 AskSignal::Aborted => {
-                    // An ask has no findings to keep: the panel shows the
-                    // interrupted answer as its error, as it always has.
-                    emit(app, "panel:error", serde_json::json!({ "message": "aborted by user" }));
+                    // The user stopped it: return to ready-to-ask instead of
+                    // claiming the model could not be reached.
+                    let (event, payload) = aborted_ask_event();
+                    emit(app, event, payload);
                     return true;
                 }
                 AskSignal::Failed(message) => {
@@ -1397,6 +1404,11 @@ mod tests {
             matches!(requests.try_recv(), Err(TryRecvError::Empty)),
             "abort queued only while a turn is live"
         );
+    }
+
+    #[test]
+    fn an_aborted_ask_sends_the_panel_back_not_the_error_banner() {
+        assert_eq!(aborted_ask_event(), ("panel:ask_cancelled", json!({})));
     }
 
     #[test]
