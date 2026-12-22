@@ -372,8 +372,12 @@ html.panel-view #root {
     background var(--t-fast) var(--ease-standard),
     transform var(--t-instant) var(--ease-standard);
 }
-.panel-primary-action:hover {
+.panel-primary-action:not(:disabled):hover {
   background: hsl(var(--primary-active));
+}
+.panel-primary-action:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .panel-primary-action:active {
   transform: translateY(1px);
