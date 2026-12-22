@@ -320,7 +320,7 @@ export default function ResultPanel({
       if (!pending) return;
       writeBusy.current = true;
       setWriting(true);
-      void pending.finally(settle);
+      void pending.then(settle, settle);
       return;
     }
     writeBusy.current = true;

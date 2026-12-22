@@ -279,14 +279,14 @@ test("the primary action disables while its write is pending, so a double-click 
   await emit(page, "panel:complete", { answer: ANSWER });
 
   const insert = page.getByRole("button", { name: "Insert" });
-  await insert.click();
-  await expect(insert).toBeDisabled();
   await page.evaluate(() => {
     const button = [...document.querySelectorAll("button")].find((el) =>
       el.textContent?.includes("Insert"),
-    );
-    (button as HTMLButtonElement | undefined)?.click();
+    ) as HTMLButtonElement | undefined;
+    button?.click();
+    button?.click();
   });
+  await expect(insert).toBeDisabled();
   await expect
     .poll(
       async () =>
