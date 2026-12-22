@@ -275,8 +275,10 @@ impl AnnotationSettings {
 
 /// One draw operation as the sidecar emits it (`annotations.py`). Only the
 /// fields the shape uses are populated; the parser has already validated the
-/// vocabulary and ranges before this reaches the shell.
+/// vocabulary and ranges before this reaches the shell. Unknown fields are
+/// refused so the shell's schema stays as closed as the parser's.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct DrawOp {
     pub shape: String,
     #[serde(default = "default_color")]
@@ -819,6 +821,26 @@ mod tests {
             map_point([0.25, 0.25], secondary_capture, secondary),
             (1590.0, 725.0)
         );
+    }
+
+    #[test]
+    fn draw_ops_refuse_unknown_fields() {
+        // The sidecar's parser uses `extra="forbid"`; the shell refuses the
+        // same payloads so an extra key cannot slip past one schema only.
+        let valid: Result<DrawOp, _> = serde_json::from_value(serde_json::json!({
+            "shape": "arrow",
+            "start": [0.1, 0.2],
+            "end": [0.8, 0.9]
+        }));
+        assert!(valid.is_ok());
+
+        let unknown: Result<DrawOp, _> = serde_json::from_value(serde_json::json!({
+            "shape": "arrow",
+            "start": [0.1, 0.2],
+            "end": [0.8, 0.9],
+            "svg": "<svg/>"
+        }));
+        assert!(unknown.is_err(), "an unknown field is refused");
     }
 
     #[test]
