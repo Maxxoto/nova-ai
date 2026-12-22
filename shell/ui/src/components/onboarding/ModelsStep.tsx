@@ -11,7 +11,14 @@
  *   { offline, onTurnOffOffline }
  */
 
-import { LlmConfigPanel, LlmRow, SttRow, TtsRow, useModelSetup } from "../models/ModelRows";
+import {
+  LlmConfigPanel,
+  LlmRow,
+  ModelErrorAlert,
+  SttRow,
+  TtsRow,
+  useModelSetup,
+} from "../models/ModelRows";
 import { BODY, EYEBROW, FOCUS_RING, STEP_HEADING } from "./styles";
 
 export default function ModelsStep({
@@ -43,6 +50,7 @@ export default function ModelsStep({
             {setup.testError}
           </p>
         ) : null}
+        <ModelErrorAlert message={setup.modelError} />
         <LlmRow setup={setup} />
       </div>
 
