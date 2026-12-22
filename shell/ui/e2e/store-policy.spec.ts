@@ -21,17 +21,34 @@ const GIB = 1024 ** 3;
 
 type Call = { cmd: string; args?: Record<string, unknown> };
 
+type OpenOptions = { rejectSetSettings?: string; trimmedStats?: Stats };
+
 /**
  * Serve `settings` and `stats` through the shell's invoke boundary, and keep
  * every call the window makes on `window.__calls` so a test can read back what
  * was written to `set_settings` — the write path R2 and R3 must go through.
  */
-async function openSettings(page: Page, settings: Profile, stats: Stats): Promise<void> {
+async function openSettings(
+  page: Page,
+  settings: Profile,
+  stats: Stats,
+  options: OpenOptions = {},
+): Promise<void> {
   await page.addInitScript(
-    ({ settings, stats }: { settings: Profile; stats: Stats }) => {
+    ({
+      settings,
+      stats,
+      options,
+    }: {
+      settings: Profile;
+      stats: Stats;
+      options: OpenOptions;
+    }) => {
       const calls: Call[] = [];
       const listeners = new Map<string, number[]>();
       const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+      let currentStats = stats;
+      let currentSettings: Profile = { ...settings };
       let nextId = 1;
       (window as unknown as Record<string, unknown>).__calls = calls;
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
@@ -43,8 +60,32 @@ async function openSettings(page: Page, settings: Profile, stats: Stats): Promis
             return nextId++;
           }
           if (cmd === "plugin:event|unlisten") return null;
-          if (cmd === "get_settings") return settings;
-          if (cmd === "capture_store_stats") return stats;
+          if (cmd === "set_settings" && options.rejectSetSettings) {
+            throw options.rejectSetSettings;
+          }
+          if (cmd === "set_settings") {
+            const next = (args?.settings ?? {}) as Profile;
+            // Mirror `Settings::normalize`: a missing, non-finite or non-positive
+            // cap falls back to 5 GiB, and the shell compares the byte value
+            // `quota_bytes()` computes.
+            const capBytes = (profile: Profile) => {
+              const cap = profile.quota_gb;
+              const gb = typeof cap === "number" && Number.isFinite(cap) && cap > 0 ? cap : 5;
+              return Math.round(gb * 1024 ** 3);
+            };
+            const windowOf = (profile: Profile) => profile.retention_days ?? null;
+            const capChanged = capBytes(next) !== capBytes(currentSettings);
+            const windowChanged = windowOf(next) !== windowOf(currentSettings);
+            currentSettings = { ...currentSettings, ...next };
+            // The shipping shell trims the store inside `set_settings` only when
+            // the policy changes; an unchanged save leaves the stats alone.
+            if (options.trimmedStats && (capChanged || windowChanged)) {
+              currentStats = options.trimmedStats;
+            }
+            return null;
+          }
+          if (cmd === "get_settings") return currentSettings;
+          if (cmd === "capture_store_stats") return currentStats;
           if (cmd === "list_displays") {
             return [{ id: "1", name: "Built-in", width: 1512, height: 982, scale: 2, primary: true }];
           }
@@ -63,7 +104,7 @@ async function openSettings(page: Page, settings: Profile, stats: Stats): Promis
         for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
       };
     },
-    { settings, stats },
+    { settings, stats, options },
   );
   await page.goto("/?view=settings");
 }
@@ -280,6 +321,34 @@ test("shows the zero window without offering it", async ({ page }) => {
   await expect(window.locator('option[value="0"]')).toHaveCount(0);
 });
 
+test("rolls back the cap and window when the shell refuses the write", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5, retention_days: null },
+    { count: 1, bytes: 512 * 1024 ** 2, oldest_ms: null },
+    { rejectSetSettings: "settings.json is read-only" },
+  );
+
+  const cap = page.getByLabel("Storage cap in GB");
+  const window = page.getByLabel("Keep captures");
+  const refusal = page.locator("#privacy [role='alert']");
+
+  // A refused cap write restores the saved cap and says why, instead of
+  // showing a ceiling the store never received.
+  await cap.fill("0.5");
+  await page.getByRole("button", { name: "Save cap" }).click();
+  await expect(refusal).toContainText("Couldn't save the storage cap");
+  await expect(refusal).toContainText("settings.json is read-only");
+  await expect(cap).toHaveValue("5");
+  await expect(localStoreHelp(page)).toContainText("of 5.0 GB");
+
+  // The Keep captures window rolls back the same way when its write fails.
+  await window.selectOption("30");
+  await expect(refusal).toContainText("Couldn't save the Keep captures window");
+  await expect(window).toHaveValue("forever");
+  expect(await settingsWrites(page)).toHaveLength(2);
+});
+
 test("re-reads the store size when the window regains focus", async ({ page }) => {
   await openSettings(page, { quota_gb: 5 }, { count: 2, bytes: 2 * GIB, oldest_ms: null });
   await expect(localStoreHelp(page)).toContainText(
@@ -322,5 +391,42 @@ test("re-reads the store size when the window regains focus", async ({ page }) =
 
   await expect(localStoreHelp(page)).toContainText(
     "1.0 GB of 5.0 GB across 1 capture · encrypted at rest.",
+  );
+});
+
+test("trims and re-reads the store when the cap is saved", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5 },
+    { count: 2, bytes: 2 * GIB, oldest_ms: null },
+    { trimmedStats: { count: 1, bytes: GIB, oldest_ms: null } },
+  );
+  await expect(localStoreHelp(page)).toContainText(
+    "2.0 GB of 5.0 GB across 2 captures · encrypted at rest.",
+  );
+
+  // Saving a tighter cap trims the store in the shell; the row must re-read
+  // the store once the write resolves instead of keeping the old count.
+  await page.getByLabel("Storage cap in GB").fill("1");
+  await page.getByRole("button", { name: "Save cap" }).click();
+
+  await expect(localStoreHelp(page)).toContainText(
+    "1.0 GB of 1.0 GB across 1 capture · encrypted at rest.",
+  );
+});
+
+test("saves an unchanged cap without inventing a trim", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5 },
+    { count: 2, bytes: 2 * GIB, oldest_ms: null },
+    { trimmedStats: { count: 1, bytes: GIB, oldest_ms: null } },
+  );
+  await expect(localStoreHelp(page)).toContainText("2.0 GB of 5.0 GB across 2 captures");
+
+  await page.getByRole("button", { name: "Save cap" }).click();
+  await expect.poll(async () => (await settingsWrites(page)).length).toBe(1);
+  await expect(localStoreHelp(page)).toContainText(
+    "2.0 GB of 5.0 GB across 2 captures · encrypted at rest.",
   );
 });
