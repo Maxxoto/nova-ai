@@ -151,7 +151,7 @@ export function languageRefusal(
   const names = pinnedLanguages(entry).map(languageLabel);
   const serves = names.join(" or ");
   const fallback = names[0] ?? "English";
-  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Voice input, or set the language to ${fallback}.`;
+  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Models, or set the language to ${fallback}.`;
 }
 
 export type PickerOption = { value: string; label: string; disabled?: boolean };
