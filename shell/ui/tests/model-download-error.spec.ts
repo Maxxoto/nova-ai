@@ -84,6 +84,9 @@ async function openModels(page: Page): Promise<void> {
           return null;
         }
         if (cmd === "stt_delete") {
+          const refusal = (window as unknown as Record<string, unknown>)
+            .__STT_DELETE_REFUSAL__;
+          if (typeof refusal === "string") throw refusal;
           const row = models.find((model) => model.id === String(args?.id ?? ""));
           if (row) {
             row.downloaded = false;
@@ -294,4 +297,18 @@ test("a downloaded speech model can be removed and downloaded again from Setting
       ),
     )
     .toBe(true);
+});
+
+test("a refused speech model removal says why and keeps the Remove action", async ({ page }) => {
+  await openModels(page);
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__STT_DELETE_REFUSAL__ = "the file is in use";
+  });
+
+  await page.getByRole("button", { name: "Remove" }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn't remove the model — the file is in use",
+  );
+  await expect(page.getByRole("button", { name: "Remove" })).toBeVisible();
 });

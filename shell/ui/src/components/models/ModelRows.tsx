@@ -1021,7 +1021,7 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
                       <Tag>Not Installed · {gbValue(sttChosen.size_bytes)} GB</Tag>
                     )
                   ) : null}
-                  {sttChosen?.downloaded && sttChosen ? (
+                  {sttChosen?.downloaded ? (
                     <button
                       type="button"
                       onClick={removeSttModel}
