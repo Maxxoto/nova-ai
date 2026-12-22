@@ -71,3 +71,21 @@ GATE: PASS
 ## Verdict
 
 PASS — measured `3` against target `3` on 2026-12-22.
+
+## Second review fix (PR #210)
+
+The review asked that a marker alone on its line leave no whitespace-only line
+behind and that an indented line-start marker be pinned. Fixed test-first: the
+fixture now includes `"    [mem_FAKE] indented"` (indentation preserved) and
+`"    [mem_FAKE]"` (cleaned to an empty line) in
+`test_invented_citation_removal_preserves_unrelated_text`. It failed before the
+change with a trailing `"    "` line and passes after.
+
+Repository gate re-run on 2026-12-23:
+
+```text
+128 passed, 10 warnings in 24.61s
+ALL CHECKS PASSED
+rust: 346 passed
+GATE: PASS
+```

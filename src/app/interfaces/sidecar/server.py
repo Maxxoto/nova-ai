@@ -811,7 +811,11 @@ class SidecarServer:
             # A marker that opens a line takes only the space after it, so the
             # line's indentation stays put.
             cleaned = re.sub(
-                rf"(?m)^([ \t]*)\[{marker}\][ \t]*", r"\1", cleaned
+                rf"(?m)^([ \t]*)\[{marker}\][ \t]*(?=\S)", r"\1", cleaned
+            )
+            # A marker alone on its line leaves no whitespace-only line behind.
+            cleaned = re.sub(
+                rf"(?m)^[ \t]*\[{marker}\][ \t]*(?=\r?$)", "", cleaned
             )
             # Anywhere else the marker takes the horizontal gap before it with
             # it, closing space before punctuation or a closing bracket without
