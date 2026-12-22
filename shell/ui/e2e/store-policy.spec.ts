@@ -47,6 +47,7 @@ async function openSettings(
       const calls: Call[] = [];
       const listeners = new Map<string, number[]>();
       const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+      const eventIds = new Map<number, { event: string; handler: number }>();
       let currentStats = stats;
       let currentSettings: Profile = { ...settings };
       let nextId = 1;
@@ -56,10 +57,25 @@ async function openSettings(
           calls.push({ cmd, args });
           if (cmd === "plugin:event|listen") {
             const event = String(args?.event ?? "");
-            listeners.set(event, [...(listeners.get(event) ?? []), Number(args?.handler ?? 0)]);
-            return nextId++;
+            const handler = Number(args?.handler ?? 0);
+            listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+            const eventId = nextId++;
+            eventIds.set(eventId, { event, handler });
+            return eventId;
           }
-          if (cmd === "plugin:event|unlisten") return null;
+          if (cmd === "plugin:event|unlisten") {
+            const eventId = Number(args?.eventId ?? 0);
+            const tracked = eventIds.get(eventId);
+            if (tracked) {
+              eventIds.delete(eventId);
+              callbacks.delete(tracked.handler);
+              listeners.set(
+                tracked.event,
+                (listeners.get(tracked.event) ?? []).filter((id) => id !== tracked.handler),
+              );
+            }
+            return null;
+          }
           if (cmd === "set_settings" && options.rejectSetSettings) {
             throw options.rejectSetSettings;
           }
