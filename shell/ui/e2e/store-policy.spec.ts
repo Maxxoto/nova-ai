@@ -69,10 +69,11 @@ async function openSettings(
             if (tracked) {
               eventIds.delete(eventId);
               callbacks.delete(tracked.handler);
-              listeners.set(
-                tracked.event,
-                (listeners.get(tracked.event) ?? []).filter((id) => id !== tracked.handler),
+              const remaining = (listeners.get(tracked.event) ?? []).filter(
+                (id) => id !== tracked.handler,
               );
+              if (remaining.length === 0) listeners.delete(tracked.event);
+              else listeners.set(tracked.event, remaining);
             }
             return null;
           }

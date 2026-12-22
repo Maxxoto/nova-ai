@@ -42,9 +42,9 @@ found, so no production change was made.
 - Findings 1–3 concern `SettingsWindow.tsx` (`tauri://focus` delivery, listener cleanup
   race, and `invokeTauriAsync` stability); those are answered in the pull request with
   the Tauri 2.11.5 crate evidence and fixed in the same commit.
-- Finding 5 (trim northstar sixth leg): the leg now runs the Playwright focus test
-  itself instead of grepping the spec, and is recorded in
-  `docs/evidence/2026-12-19/trim-the-capture-store/northstar.md`.
+- Finding 5 (later): on 2026-12-20 the sixth leg was tightened to run the Playwright focus
+  test itself instead of grepping the spec; that command and its measurement moved to
+  `docs/evidence/2026-12-22/trim-the-capture-store/northstar.md`.
 
 ## Gate
 
