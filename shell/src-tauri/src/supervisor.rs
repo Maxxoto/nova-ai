@@ -301,6 +301,12 @@ pub fn request_brain_restart() {
     BRAIN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Test seam for code that must prove it requested a recycle.
+#[cfg(test)]
+pub(crate) fn brain_epoch() -> u64 {
+    BRAIN_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 /// One sidecar generation: spawn, pump until it dies, then kill it.
 async fn supervise_once(
     app: &tauri::AppHandle,

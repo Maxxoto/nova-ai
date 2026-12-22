@@ -77,6 +77,7 @@ test("the Web search key saves through search_save_key, restores and clears", as
 
   const field = page.getByLabel(/^Search key/);
   await expect(field).toBeVisible();
+  await expect(page.getByText(/now recycles the brain/)).toBeVisible();
   await field.fill("BSA-test-key-123");
   await page.getByRole("button", { name: "Save", exact: true }).last().click();
 
