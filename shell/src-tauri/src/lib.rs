@@ -174,6 +174,10 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+            // Keep the forget line on today's count across midnight: the
+            // tray runs for weeks, and yesterday's number is a lie about the
+            // day a click would remove.
+            tray::spawn_day_rollover_refresh(app.handle().clone());
             // R1–R4 of `docs/prd/live-companion.md`: the pump that fills the
             // live buffer and keeps the tray row truthful, for the life of the
             // process. Off until the person turns the switch on in Settings.
@@ -371,10 +375,13 @@ pub fn run() {
                                     // configured dismiss shortcut (default ⌥⇧D)
                                     // and no other key, so this callback has no
                                     // second binding to tell `s` apart from.
-                                    if let Some(state) = crate::meeting_capture::dismiss_shortcut(
-                                        crate::capture_store::now_ms(),
-                                        |record| crate::meeting_capture::file_note(app, record),
-                                    ) {
+                                    if let Some(state) =
+                                        crate::meeting_capture::dismiss_shortcut_notified(
+                                            app,
+                                            crate::capture_store::now_ms(),
+                                            |record| crate::meeting_capture::file_note(app, record),
+                                        )
+                                    {
                                         eprintln!("ruoxi: hotkey {s} -> stop meeting");
                                         crate::meeting_notice::settle(
                                             app,
@@ -382,7 +389,6 @@ pub fn run() {
                                             &state.indicator,
                                         );
                                         crate::tray::refresh_meeting_line(app);
-                                        crate::meeting_capture::notify_state(app, &state);
                                     } else {
                                         eprintln!(
                                             "ruoxi: hotkey {s} -> dismiss panel and clear annotations"

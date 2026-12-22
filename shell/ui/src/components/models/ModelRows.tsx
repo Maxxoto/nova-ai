@@ -84,6 +84,13 @@ export function gbValue(bytes: number): string {
   return (Math.round((bytes / 1_000_000_000) * 100) / 100).toString();
 }
 
+/** The shell's own refusal sentence off a rejected invoke, or a plain fallback. */
+function failureReason(error: unknown, fallback: string): string {
+  if (typeof error === "string" && error.trim().length > 0) return error.trim();
+  if (error instanceof Error && error.message.trim().length > 0) return error.message.trim();
+  return fallback;
+}
+
 export function hostLabel(url: string): string {
   try {
     return new URL(url).host;
@@ -309,6 +316,7 @@ export function useModelSetup() {
   const [searchKey, setSearchKey] = useState("");
   const [searchKeySet, setSearchKeySet] = useState(false);
   const [searchSaving, setSearchSaving] = useState(false);
+  const [searchError, setSearchError] = useState<string>();
 
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
@@ -438,7 +446,11 @@ export function useModelSetup() {
       track(
         await listenTauri<{ id: string; message: string }>("model:error", (p) => {
           const message = p?.message?.trim();
-          setModelError(message ? `Download failed — ${message}` : "The model download failed.");
+          // A cancel ends the download thread with `model:error` "cancelled";
+          // the person asked for it, so it is not a failure to report.
+          if ((message ?? "").toLowerCase() !== "cancelled") {
+            setModelError(message ? `Download failed — ${message}` : "The model download failed.");
+          }
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p?.id ?? ""];
@@ -472,6 +484,10 @@ export function useModelSetup() {
     ttsModels.find((m) => m.kind === "tts_model" && m.downloaded);
   const ttsVoicesEntry = ttsModels.find((m) => m.kind === "tts_voices");
   const kokoroReady = Boolean(kokoroModelEntry?.downloaded && ttsVoicesEntry?.downloaded);
+  // A fresh profile stores `tts.voice = ""` and the shell speaks the language
+  // default (`af_heart`, first in the catalogue). Show that effective voice in
+  // the picker and let Test use it instead of waiting for a manual pick.
+  const effectiveVoice = voice || (kokoroVoices[0]?.id ?? "");
   const ttsDownloading = ttsRequested || ttsModels.some((m) => progress[m.id] !== undefined);
   const ttsActiveIds = ttsModels.filter((m) => progress[m.id] !== undefined).map((m) => m.id);
   const ttsPct =
@@ -619,7 +635,7 @@ export function useModelSetup() {
   const testVoice = () => {
     setTestState("testing");
     setTestError(undefined);
-    const pending = invokeTauriAsync("tts_synthesize", { text: "", voice });
+    const pending = invokeTauriAsync("tts_synthesize", { text: "", voice: effectiveVoice });
     if (!pending) {
       setTestState("idle");
       return;
@@ -674,21 +690,40 @@ export function useModelSetup() {
 
   const saveSearchKey = () => {
     setSearchSaving(true);
-    invokeTauriAsync("search_save_key", { key: searchKey })?.then(
+    setSearchError(undefined);
+    const pending = invokeTauriAsync("search_save_key", { key: searchKey });
+    if (!pending) {
+      setSearchSaving(false);
+      return;
+    }
+    pending.then(
       (raw) => {
         setSearchKeySet(Boolean(raw));
         setSearchKey("");
         setSearchSaving(false);
       },
-      () => setSearchSaving(false),
+      (error: unknown) => {
+        setSearchSaving(false);
+        setSearchError(
+          `Couldn't save the search key — ${failureReason(error, "the write was refused")}`,
+        );
+      },
     );
   };
 
   const clearSearchKey = () => {
-    invokeTauriAsync("search_clear_key")?.then((raw) => setSearchKeySet(Boolean(raw)));
+    setSearchError(undefined);
+    invokeTauriAsync("search_clear_key")?.then(
+      (raw) => setSearchKeySet(Boolean(raw)),
+      (error: unknown) => {
+        setSearchError(
+          `Couldn't clear the search key — ${failureReason(error, "the delete was refused")}`,
+        );
+      },
+    );
   };
 
-  const voiceValue = voice;
+  const voiceValue = effectiveVoice;
   // R7 (RFC-0014 §4.6): two headings, five voices each, and every option
   // carries the one line the catalogue owns. A native `<option>` is one line,
   // so the description travels with the name in the list (`Heart — Warm and
@@ -837,6 +872,7 @@ export function useModelSetup() {
     setSearchKey,
     searchKeySet,
     searchSaving,
+    searchError,
     saveSearchKey,
     clearSearchKey,
     voiceValue,
@@ -965,7 +1001,6 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     ttsPct,
     kokoroReady,
     ttsBundleBytes,
-    voice,
     voiceValue,
     voiceGroups,
     voiceLine,
@@ -1021,7 +1056,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
               Available in the desktop app.
             </span>
           )}
-          {voice ? (
+          {voiceValue ? (
             <button
               type="button"
               onClick={testVoice}
@@ -1215,7 +1250,7 @@ export function LlmConfigPanel({ setup }: { setup: ModelSetup }) {
  * no shell export anywhere — can still search.
  */
 export function SearchRow({ setup }: { setup: ModelSetup }) {
-  const { searchKey, setSearchKey, searchKeySet, searchSaving, saveSearchKey, clearSearchKey } =
+  const { searchKey, setSearchKey, searchKeySet, searchSaving, searchError, saveSearchKey, clearSearchKey } =
     setup;
   const [open, setOpen] = useState(false);
 
@@ -1270,6 +1305,11 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
             nothing has to be exported in a shell. Saved keys apply on the next start.
           </span>
         </div>
+      ) : null}
+      {searchError ? (
+        <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+          {searchError}
+        </p>
       ) : null}
     </>
   );

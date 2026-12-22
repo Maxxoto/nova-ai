@@ -271,12 +271,18 @@ impl LiveContext {
     }
 
     /// Re-reads the parts of the settings a change can flip mid-session — the
-    /// switch, `pause_captures` and the off-list — without throwing away what
-    /// the buffer already holds.
+    /// switch, `pause_captures` and the off-list. Pausing, a low-power Mac and
+    /// a sleeping display keep what the buffer holds so waking can resume over
+    /// it; turning the switch off is different, and throws every held frame
+    /// away so no screen outlives the person's consent.
     pub fn retune(&mut self, settings: &Settings) {
+        let was_enabled = self.enabled;
         self.enabled = settings.live_context.enabled;
         self.paused = settings.pause_captures;
         self.off_list = settings.live_context.off_list.clone();
+        if was_enabled && !self.enabled {
+            self.clear();
+        }
     }
 
     /// R4: records what the machine is doing. Being on low power or facing a
@@ -422,7 +428,10 @@ impl LiveContext {
         }
     }
 
-    /// Throws the buffer away — what stopping the watch does (R3, R6).
+    /// Throws every held frame away. Turning the live-context switch off is
+    /// the only caller, through `retune`, so no held screen outlives the
+    /// person's consent (R3, R5). Pausing, low power and a sleeping display
+    /// keep the buffer so waking can resume over what it held.
     pub fn clear(&mut self) {
         self.entries.clear();
     }
@@ -768,6 +777,8 @@ mod tests {
             vec!["1Password".to_string()],
             "the off-list names each app once, trimmed"
         );
+        assert!(settings.live_context.is_off_listed("1password"));
+        assert!(!settings.live_context.is_off_listed("Terminal"));
 
         let mut live = LiveContext::from_settings(&settings);
         assert_eq!(
@@ -843,6 +854,10 @@ mod tests {
         off.live_context.enabled = false;
         live.retune(&off);
         assert_eq!(live.mark(), LiveMark::Off);
+        assert!(
+            live.is_empty(),
+            "turning the feature off throws away what the buffer held"
+        );
         assert_eq!(
             live.admit(&window("Terminal", "make test"), frame(12_000)),
             Err(LiveSkip::Off)

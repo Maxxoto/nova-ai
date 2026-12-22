@@ -296,6 +296,67 @@ pub fn file_sha256(path: &std::path::Path) -> Result<String, String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// The identity a remembered model digest is keyed on: the path, the byte
+/// length, and the modification time (seconds, nanoseconds). A file that was
+/// truncated, replaced or touched changes at least one of the three and is
+/// hashed again; an unchanged file keeps the verdict proved earlier in this
+/// process.
+type DigestKey = (PathBuf, u64, Option<(u64, u32)>);
+
+static VERIFIED_DIGESTS: std::sync::Mutex<Vec<(DigestKey, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn digest_key(path: &std::path::Path) -> Option<DigestKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|when| when.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| (duration.as_secs(), duration.subsec_nanos()));
+    Some((path.to_path_buf(), meta.len(), modified))
+}
+
+/// The digest of a model file, remembered for this process against the file's
+/// path, length and modification time.
+///
+/// Verifying a 574 MB speech model or the 325 MB Kokoro pair on every resolve
+/// costs a full-file read each time: a panel recording resolves twice
+/// (`voice_ask_start` and `transcribe_utterance`), read-aloud resolves on each
+/// call, and the Settings flash census resolves again. Remembering the digest
+/// against size and modification time keeps the check on the load path — the
+/// first resolve of unchanged bytes still hashes them, and a file that was
+/// truncated, replaced or touched is hashed again — without re-reading the same
+/// bytes for a verdict already proved in this process.
+pub fn verified_file_sha256(path: &std::path::Path) -> Result<String, String> {
+    verified_file_sha256_with(path, &file_sha256)
+}
+
+fn verified_file_sha256_with(
+    path: &std::path::Path,
+    digest_of: &dyn Fn(&std::path::Path) -> Result<String, String>,
+) -> Result<String, String> {
+    let Some(key) = digest_key(path) else {
+        // Let the digest itself report the missing or unreadable file.
+        return digest_of(path);
+    };
+    if let Ok(cache) = VERIFIED_DIGESTS.lock() {
+        if let Some((_, digest)) = cache.iter().find(|(cached, _)| cached == &key) {
+            return Ok(digest.clone());
+        }
+    }
+    let digest = digest_of(path)?;
+    // Only remember the verdict when the file did not change while it was read:
+    // a file rewritten mid-hash must not have its old bytes cached under the
+    // new file's size and time.
+    if digest_key(path).as_ref() == Some(&key) {
+        if let Ok(mut cache) = VERIFIED_DIGESTS.lock() {
+            cache.retain(|(cached, _)| cached != &key && cached.0 != key.0);
+            cache.push((key, digest.clone()));
+        }
+    }
+    Ok(digest)
+}
+
 static CANCEL_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
 fn cancel_requested(id: &str) -> bool {
@@ -803,6 +864,47 @@ mod tests {
             file_sha256(&path).expect("hash"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    /// A resolve must not re-read a 574 MB model that has not changed, but a
+    /// file that has changed must be hashed again before it can reach an engine.
+    /// The verdict is remembered against the file's size and modification time,
+    /// so the same bytes resolve once per process and a replaced or truncated
+    /// file is never served from a stale verdict.
+    #[test]
+    fn an_unchanged_model_digest_is_remembered_until_the_file_changes() {
+        use std::cell::Cell;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("remembered.bin");
+        std::fs::write(&path, b"first bytes of the model").expect("write the model file");
+        let calls = Cell::new(0);
+        let counting = |file: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            file_sha256(file)
+        };
+
+        let first = verified_file_sha256_with(&path, &counting).expect("hash the first bytes");
+        let second = verified_file_sha256_with(&path, &counting).expect("read the verdict again");
+        assert_eq!(first, second, "the remembered digest is the file's digest");
+        assert_eq!(
+            calls.get(),
+            1,
+            "an unchanged file is hashed once, not on every resolve"
+        );
+
+        std::fs::write(&path, b"different bytes, a different length").expect("replace the model");
+        let third = verified_file_sha256_with(&path, &counting).expect("hash the new bytes");
+        assert_ne!(
+            third, first,
+            "a changed file has a new digest, not the remembered one"
+        );
+        assert_eq!(
+            calls.get(),
+            2,
+            "a changed file is hashed again before it can reach an engine"
+        );
+        assert_eq!(third, file_sha256(&path).expect("hash on disk"));
     }
 
     /// R1 (`offer-whisper-large-v3-turbo`): the catalogue carries a fourth

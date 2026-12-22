@@ -1210,6 +1210,8 @@ mod tests {
         assert_eq!(json["title"], "Meet with Andi");
         assert_eq!(json["started_ms"], 1_700_000_000_000_u64);
         assert_eq!(json["label"], "Recording — Meet with Andi");
+        assert_eq!(json["rule"], "Zoom Meeting");
+        assert_eq!(json["sources"], "Microphone + call audio");
         assert!(
             json.get("indicator").is_none(),
             "the panel's fields are the indicator's, not a wrapper's: {json}"
