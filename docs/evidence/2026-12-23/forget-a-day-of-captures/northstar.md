@@ -54,3 +54,9 @@ ALL CHECKS PASSED
 rust: 367 passed
 GATE: PASS
 ```
+
+Count note: the gate's `rust: 367 passed` is the trailing summary of the lib suite
+(`367 passed; 0 failed; 2 ignored`), while the exact-run line above shows
+`6 passed; ... 363 filtered out` — `6 + 363 = 369`, the whole suite including the two
+`#[ignore]` tests (`models.rs:1107`, `capture.rs:452`) that cargo lists as filtered when a
+filter is supplied and as ignored in the unfiltered run.

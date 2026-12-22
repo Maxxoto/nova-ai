@@ -138,6 +138,11 @@ fn today_local() -> LocalDay {
     capture_store::local_day(capture_store::now_ms(), capture_store::local_utc_offset_secs())
 }
 
+/// Defensive fallback when the half-open day-range invariant is ever broken:
+/// one minute, not one millisecond, so the refresher waits instead of waking
+/// roughly twice a second.
+const ROLLOVER_FALLBACK_MS: u64 = 60_000;
+
 /// Milliseconds from `now_ms` until the next local midnight — the instant the
 /// tray's forget line starts naming a different day. Pure so a test can pin
 /// the boundary in any offset; never zero, so a scheduler cannot spin.
@@ -145,25 +150,55 @@ pub(crate) fn ms_until_next_local_day(now_ms: u64, offset_secs: i64) -> u64 {
     let day = capture_store::local_day(now_ms, offset_secs);
     let remaining = day.end_ms.saturating_sub(now_ms as i64);
     if remaining <= 0 {
-        1
+        ROLLOVER_FALLBACK_MS
     } else {
         remaining as u64
     }
 }
 
+/// The longest the rollover thread sleeps before re-reading the clock and the
+/// machine's offset. Capping the wait means a timezone or offset change
+/// mid-wait is seen within five minutes instead of pinning the old boundary
+/// for up to a day.
+const ROLLOVER_RECHECK_MS: u64 = 5 * 60 * 1000;
+/// A short margin after the boundary so the next iteration reads a clock that
+/// has actually crossed local midnight.
+const ROLLOVER_MARGIN_MS: u64 = 500;
+
+/// How long one cycle of the rollover thread sleeps before it re-derives the
+/// next local boundary. Capped at [`ROLLOVER_RECHECK_MS`] so the offset is
+/// re-read at least every five minutes, with the crossing margin only applied
+/// when the boundary itself is inside that window.
+pub(crate) fn rollover_wait_ms(now_ms: u64, offset_secs: i64) -> u64 {
+    ms_until_next_local_day(now_ms, offset_secs)
+        .saturating_add(ROLLOVER_MARGIN_MS)
+        .min(ROLLOVER_RECHECK_MS)
+}
+
 /// Keeps the forget line true across midnight: a tray that runs for weeks
 /// would otherwise keep yesterday's count and enabled state, and a click would
-/// forget a day it never named. Sleeps to the local boundary (plus a short
-/// margin so the clock has crossed it), refreshes, and repeats for the life of
-/// the process.
+/// forget a day it never named. Re-reads the day and offset at least every
+/// five minutes, refreshes when either changes (a local midnight or a
+/// timezone change mid-wait), and repeats for the life of the process.
 pub fn spawn_day_rollover_refresh(app: tauri::AppHandle) {
-    std::thread::spawn(move || loop {
-        let delay = ms_until_next_local_day(
-            capture_store::now_ms(),
-            capture_store::local_utc_offset_secs(),
-        );
-        std::thread::sleep(std::time::Duration::from_millis(delay + 500));
-        refresh_forget_line(&app);
+    std::thread::spawn(move || {
+        let mut shown = {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            (capture_store::local_day(now, offset).day, offset)
+        };
+        loop {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            let today = (capture_store::local_day(now, offset).day, offset);
+            if today != shown {
+                refresh_forget_line(&app);
+                shown = today;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(rollover_wait_ms(
+                now, offset,
+            )));
+        }
     });
 }
 
@@ -789,6 +824,33 @@ mod tests {
             ms_until_next_local_day(ny.start_ms as u64, NEW_YORK),
             86_400_000,
             "the boundary follows the machine's own offset, not UTC"
+        );
+
+        // The loop re-reads the clock and the offset at least every five
+        // minutes, so a timezone change mid-wait cannot pin the old boundary
+        // for a day; only a boundary inside that window gets the crossing
+        // margin added.
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 1_000, JAKARTA),
+            1_500,
+            "a second before midnight sleeps through the boundary plus the margin"
+        );
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 500, JAKARTA),
+            1_000,
+            "the margin keeps the sleep above zero at the boundary"
+        );
+        let midday = day.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(midday, JAKARTA),
+            ROLLOVER_RECHECK_MS,
+            "midday sleeps one recheck window, not the rest of the day"
+        );
+        let ny_midday = ny.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(ny_midday, NEW_YORK),
+            ROLLOVER_RECHECK_MS,
+            "a different offset also stays capped until its own boundary nears"
         );
     }
 
