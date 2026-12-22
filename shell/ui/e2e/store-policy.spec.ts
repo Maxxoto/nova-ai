@@ -21,7 +21,7 @@ const GIB = 1024 ** 3;
 
 type Call = { cmd: string; args?: Record<string, unknown> };
 
-type OpenOptions = { rejectSetSettings?: string };
+type OpenOptions = { rejectSetSettings?: string; trimmedStats?: Stats };
 
 /**
  * Serve `settings` and `stats` through the shell's invoke boundary, and keep
@@ -47,6 +47,7 @@ async function openSettings(
       const calls: Call[] = [];
       const listeners = new Map<string, number[]>();
       const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+      let currentStats = stats;
       let nextId = 1;
       (window as unknown as Record<string, unknown>).__calls = calls;
       (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
@@ -61,8 +62,14 @@ async function openSettings(
           if (cmd === "set_settings" && options.rejectSetSettings) {
             throw options.rejectSetSettings;
           }
+          if (cmd === "set_settings" && options.trimmedStats) {
+            // The shipping shell trims the store inside `set_settings` when the
+            // policy changes; answer the next stats call with the trimmed store.
+            currentStats = options.trimmedStats;
+            return null;
+          }
           if (cmd === "get_settings") return settings;
-          if (cmd === "capture_store_stats") return stats;
+          if (cmd === "capture_store_stats") return currentStats;
           if (cmd === "list_displays") {
             return [{ id: "1", name: "Built-in", width: 1512, height: 982, scale: 2, primary: true }];
           }
@@ -368,5 +375,26 @@ test("re-reads the store size when the window regains focus", async ({ page }) =
 
   await expect(localStoreHelp(page)).toContainText(
     "1.0 GB of 5.0 GB across 1 capture · encrypted at rest.",
+  );
+});
+
+test("trims and re-reads the store when the cap is saved", async ({ page }) => {
+  await openSettings(
+    page,
+    { quota_gb: 5 },
+    { count: 2, bytes: 2 * GIB, oldest_ms: null },
+    { trimmedStats: { count: 1, bytes: GIB, oldest_ms: null } },
+  );
+  await expect(localStoreHelp(page)).toContainText(
+    "2.0 GB of 5.0 GB across 2 captures · encrypted at rest.",
+  );
+
+  // Saving a tighter cap trims the store in the shell; the row must re-read
+  // the store once the write resolves instead of keeping the old count.
+  await page.getByLabel("Storage cap in GB").fill("1");
+  await page.getByRole("button", { name: "Save cap" }).click();
+
+  await expect(localStoreHelp(page)).toContainText(
+    "1.0 GB of 1.0 GB across 1 capture · encrypted at rest.",
   );
 });
