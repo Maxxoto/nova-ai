@@ -628,6 +628,20 @@ fn placement_changed(old: &Settings, new: &Settings) -> bool {
     old.panel_placement != new.panel_placement || old.panel_anchor != new.panel_anchor
 }
 
+/// Applies the saved profile's launch-at-login switch before the profile file
+/// is written, so a rejected login-item apply never leaves the stored switch
+/// claiming a state that was never installed.
+fn apply_settings(
+    current: &mut Settings,
+    next: &Settings,
+    apply_login_item: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<Settings, String> {
+    apply_login_item(next.launch_at_login)?;
+    let previous = current.clone();
+    *current = next.clone();
+    Ok(previous)
+}
+
 #[tauri::command]
 pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
     // The whole profile is replaced in one locked write, and the pre-change
@@ -635,15 +649,26 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     // the placement comparison below needs it, and a save that read the file
     // before another writer's write would put its values back (PR #120 review,
     // finding 3).
-    let previous = update(&app, |current| {
-        let previous = current.clone();
-        *current = settings.clone();
-        previous
-    })?;
     // The switch takes effect now, not at the next launch. A failure comes
     // back to the caller that saved instead of being logged and dropped: the
-    // person who flipped the switch is the one who can act on it.
-    login_item::sync(settings.launch_at_login)?;
+    // person who flipped the switch is the one who can act on it, and the
+    // profile keeps the previous value so the switch does not turn back on by
+    // itself when Settings is reopened.
+    let mut failure: Option<String> = None;
+    let previous = update(&app, |current| {
+        match apply_settings(current, &settings, |enabled| {
+            login_item::sync(enabled).map(|_| ())
+        }) {
+            Ok(previous) => previous,
+            Err(error) => {
+                failure = Some(error);
+                current.clone()
+            }
+        }
+    })?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
@@ -1451,6 +1476,45 @@ mod tests {
         };
         valid.normalize();
         assert_eq!(valid.ptt_hotkey, "Cmd+Shift+Space");
+    }
+
+    #[test]
+    fn a_failed_login_item_apply_leaves_the_saved_switch_unchanged() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("settings.json");
+        let initial = Settings {
+            launch_at_login: false,
+            ..Settings::default()
+        };
+        update_path(&path, |current| {
+            *current = initial.clone();
+        })
+        .expect("seed the profile");
+
+        let attempted = Settings {
+            launch_at_login: true,
+            ..Settings::default()
+        };
+        let mut failure = None;
+        update_path(&path, |current| match apply_settings(current, &attempted, |_| {
+            Err("login item com.ruoxi.shell: cannot write".to_string())
+        }) {
+            Ok(_) => (),
+            Err(error) => {
+                failure = Some(error);
+                *current = current.clone();
+            }
+        })
+        .expect("write the profile");
+
+        assert!(
+            failure.expect("the apply error reaches the saver").contains("com.ruoxi.shell"),
+            "the failure names the login item"
+        );
+        assert!(
+            !read_path(&path).launch_at_login,
+            "the saved switch stays off when the login item was not installed"
+        );
     }
 
     #[test]
