@@ -219,7 +219,16 @@ export default function TimelineView({
 }) {
   const isTauri = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__?.invoke;
   const [mode, setMode] = useState<Mode>(demo ? "demo" : isTauri ? "loading" : "fallback");
-  const [rows, setRows] = useState<CaptureRow[]>(demo ? SAMPLE_ROWS : []);
+  /* Rows live in a ref as well as state: an older page that resolves after a
+     capture was inserted must dedup and reveal against the latest list, not the
+     rows captured when the press happened. */
+  const rowsRef = useRef<CaptureRow[]>(demo ? SAMPLE_ROWS : []);
+  const [rows, setRowsState] = useState<CaptureRow[]>(rowsRef.current);
+  const setRows = (next: CaptureRow[] | ((prev: CaptureRow[]) => CaptureRow[])) => {
+    const value = typeof next === "function" ? next(rowsRef.current) : next;
+    rowsRef.current = value;
+    setRowsState(value);
+  };
   const [stats, setStats] = useState<CaptureStats | null>(demo ? sampleStats(SAMPLE_ROWS) : null);
   const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState("");
@@ -236,6 +245,10 @@ export default function TimelineView({
   /* Every reload starts a new generation; a page that was in flight when the
      store was cleared must not land on the fresh first page. */
   const generationRef = useRef(0);
+  const requestReload = () => {
+    generationRef.current += 1;
+    setReloadKey((key) => key + 1);
+  };
   /* The count came from the store, so a full first page that already holds
      every row needs no "load older" control — there is nothing to ask for. */
   const hasOlderOnDisk = stats === null ? true : stats.count > rows.length;
@@ -252,7 +265,7 @@ export default function TimelineView({
       return;
     }
     let active = true;
-    generationRef.current += 1;
+    const generation = (generationRef.current += 1);
     setMode("loading");
     setPaging(false);
     setExhausted(false);
@@ -263,19 +276,19 @@ export default function TimelineView({
     }
     list.then(
       (raw) => {
-        if (!active) return;
+        if (!active || generation !== generationRef.current) return;
         const page = normalizeCaptureRows(raw);
         setRows(page);
         setExhausted(page.length < LOAD_LIMIT);
         setMode("ready");
       },
       () => {
-        if (active) setMode("error");
+        if (active && generation === generationRef.current) setMode("error");
       },
     );
     invokeTauriAsync("capture_store_stats")?.then(
       (raw) => {
-        if (active) setStats(normalizeCaptureStats(raw));
+        if (active && generation === generationRef.current) setStats(normalizeCaptureStats(raw));
       },
       () => undefined,
     );
@@ -351,21 +364,25 @@ export default function TimelineView({
   const loadOlder = () => {
     if (paging || exhausted || !hasOlderOnDisk) return;
     const generation = generationRef.current;
-    const pending = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT, offset: rows.length } });
+    const pending = invokeTauriAsync("timeline_list", {
+      filter: { limit: LOAD_LIMIT, offset: rowsRef.current.length },
+    });
     if (!pending) return;
     setPaging(true);
     pending.then(
       (raw) => {
         if (generation !== generationRef.current) return;
         const older = normalizeCaptureRows(raw);
-        const seen = new Set(rows.map((row) => row.capture_id));
+        const current = rowsRef.current;
+        const seen = new Set(current.map((row) => row.capture_id));
         const fresh = older.filter((row) => !seen.has(row.capture_id));
         if (fresh.length > 0) {
-          setRows((prev) => [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms));
+          const next = [...current, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms);
+          setRows(next);
           /* Reveal the page just read through to its last row, so a press on
              the count-row control does not hide the loaded captures behind a
              thousand "Show more" steps. */
-          setShown((n) => Math.max(n, rows.length + fresh.length));
+          setShown((n) => Math.max(n, next.length));
         }
         if (older.length < LOAD_LIMIT) setExhausted(true);
         setPaging(false);
@@ -397,14 +414,14 @@ export default function TimelineView({
             ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
             : CLEAR_FALLBACK_NOTICE,
         );
-        setReloadKey((key) => key + 1);
+        requestReload();
       },
       () => {
         setNotice(CLEAR_FAILED_NOTICE);
         /* clear_local_store deletes the captures before opening the memory
            store, so a failure can already have removed them; re-read instead
            of leaving rows that are gone on screen. */
-        setReloadKey((key) => key + 1);
+        requestReload();
       },
     );
   };
