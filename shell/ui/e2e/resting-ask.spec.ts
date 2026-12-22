@@ -205,7 +205,6 @@ test("an error that only contains the refusal keeps the model's banner", async (
   await expect(page.locator("[data-resting-phase]")).toHaveCount(0);
 });
 
-
 test("an aborted ask returns the panel to ready, not the model-error banner", async ({ page }) => {
   await openPanelAsShell(page);
   const surface = page.locator(".panel-surface");

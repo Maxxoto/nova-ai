@@ -249,10 +249,14 @@ pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     abort_turn_if_active(&app.state::<BrainLink>())
 }
 
-/// The event an ask emits when the user aborts it: the panel returns to its
+/// The panel event a terminal ask signal emits: an aborted ask returns to its
 /// ready-to-ask state instead of painting a model error and offering Retry.
-fn aborted_ask_event() -> (&'static str, Value) {
-    ("panel:ask_cancelled", json!({}))
+fn ask_terminal_event(signal: &AskSignal) -> Option<(&'static str, Value)> {
+    match signal {
+        AskSignal::Aborted => Some(("panel:ask_cancelled", json!({}))),
+        AskSignal::Failed(message) => Some(("panel:error", json!({ "message": message }))),
+        _ => None,
+    }
 }
 
 /// Queues the turn-generic `session.abort` when a turn is active. Split from
@@ -524,16 +528,15 @@ async fn stream_ask(
                     log_episodic(app, params, &answer);
                     return true;
                 }
-                AskSignal::Aborted => {
-                    // The user stopped it: return to ready-to-ask instead of
+                signal @ (AskSignal::Aborted | AskSignal::Failed(_)) => {
+                    if let AskSignal::Failed(message) = &signal {
+                        eprintln!("ruoxi: ask failed: {message}");
+                    }
+                    // The user stopped an ask: return to ready-to-ask instead of
                     // claiming the model could not be reached.
-                    let (event, payload) = aborted_ask_event();
-                    emit(app, event, payload);
-                    return true;
-                }
-                AskSignal::Failed(message) => {
-                    eprintln!("ruoxi: ask failed: {message}");
-                    emit(app, "panel:error", serde_json::json!({ "message": message }));
+                    if let Some((event, payload)) = ask_terminal_event(&signal) {
+                        emit(app, event, payload);
+                    }
                     return true;
                 }
                 AskSignal::ResearchPlan(_) | AskSignal::Ignored => {}
@@ -1408,7 +1411,18 @@ mod tests {
 
     #[test]
     fn an_aborted_ask_sends_the_panel_back_not_the_error_banner() {
-        assert_eq!(aborted_ask_event(), ("panel:ask_cancelled", json!({})));
+        let line = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
+        let signal = classify_ask_line(line, 7);
+        assert_eq!(signal, AskSignal::Aborted);
+        assert_eq!(
+            ask_terminal_event(&signal),
+            Some(("panel:ask_cancelled", json!({})))
+        );
+        let failed = AskSignal::Failed("boom".to_string());
+        assert_eq!(
+            ask_terminal_event(&failed),
+            Some(("panel:error", json!({ "message": "boom" })))
+        );
     }
 
     #[test]
