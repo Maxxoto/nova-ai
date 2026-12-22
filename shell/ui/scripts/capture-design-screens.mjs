@@ -81,6 +81,12 @@
  *             process to kill, so the link is seeded through the panel's
  *             dev-QA `?resting=` query; the banner and the panel are the
  *             shipping components.
+ *   annotations → ui-annotations-row.png — Settings → Annotations with the
+ *             colour, stroke width and lifetime pickers showing a saved
+ *             non-default style (`docs/prd/annotate-the-screen.md`, R5). The
+ *             browser has no shell behind the window, so the group seeds
+ *             `get_settings` through the same invoke boundary; the section and
+ *             its words are the shipping `SettingsWindow`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -713,6 +719,56 @@ async function openPrivacy(browser, { baseUrl, quotaGb, retentionDays, stats, co
 }
 
 
+/** Settings → Annotations with a saved non-default style — the three controls
+ *  R5's `AnnotationSettings` round-trips, drawn from `get_settings`. */
+async function openAnnotations(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd) => {
+        if (cmd === "get_settings") {
+          return {
+            offline: true,
+            annotation: { color: "blue", width: "thin", ttl_ms: 15000 },
+            quota_gb: 5,
+            retention_days: null,
+            stt: { language: "auto" },
+            tts: { voice: "", rate: 1 },
+            llm: null,
+          };
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "stt_catalog") return [];
+        if (cmd === "tts_model_catalog") return [];
+        if (cmd === "tts_kokoro_voices") return [];
+        if (cmd === "tts_bundle_bytes") return 0;
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#annotations");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 /** Settings → Models with the voice catalogue the app now offers
  *  (`docs/prd/kokoro-one-voice.md`, R7): the *Text to speech* row whose picker
  *  holds the ten voices under `Female English · 5` / `Male English · 5` with a
@@ -1185,6 +1241,13 @@ const GROUPS = {
     });
 
     return [{ name: "ui-store-policy.png", png: compose({ top: [privacy] }) }];
+  },
+
+  /** Settings → Annotations with the saved colour, width and lifetime pickers
+   *  (`docs/prd/annotate-the-screen.md`, R5), in the dawn theme. */
+  async annotations(browser, baseUrl) {
+    const section = await openAnnotations(browser, { baseUrl, colorScheme: "light" });
+    return [{ name: "ui-annotations-row.png", png: compose({ top: [section] }) }];
   },
 
   /** The viewer open on a region capture, fitted to the window and then at 4×

@@ -628,26 +628,109 @@ fn placement_changed(old: &Settings, new: &Settings) -> bool {
     old.panel_placement != new.panel_placement || old.panel_anchor != new.panel_anchor
 }
 
+/// Applies the saved profile's launch-at-login switch only when it changes,
+/// before the profile file is written, so a rejected login-item apply never
+/// leaves the stored switch claiming a state that was never installed and an
+/// unrelated save is never vetoed by an unwritable LaunchAgents directory.
+fn apply_settings(
+    current: &mut Settings,
+    next: &Settings,
+    apply_login_item: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<Settings, String> {
+    let previous = current.clone();
+    if previous.launch_at_login != next.launch_at_login {
+        apply_login_item(next.launch_at_login)?;
+    }
+    *current = next.clone();
+    Ok(previous)
+}
+
+/// Finishes a settings save: an apply error reaches the saver unchanged, while
+/// a failed profile write rolls back the login item that the apply installed so
+/// the plist and settings.json do not disagree until the next launch.
+fn finish_settings_save(
+    result: Result<Result<Settings, String>, String>,
+    applied_from: Option<bool>,
+    rollback_login_item: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<Settings, String> {
+    match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if let Some(previous) = applied_from {
+                if let Err(rollback) = rollback_login_item(previous) {
+                    eprintln!(
+                        "ruoxi: login item rollback after settings write failure failed: {rollback}"
+                    );
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
 #[tauri::command]
-pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
+pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
     // The whole profile is replaced in one locked write, and the pre-change
     // copy comes back from the same locked read the replacement was made on —
     // the placement comparison below needs it, and a save that read the file
     // before another writer's write would put its values back (PR #120 review,
     // finding 3).
-    let previous = update(&app, |current| {
-        let previous = current.clone();
-        *current = settings.clone();
-        previous
-    })?;
     // The switch takes effect now, not at the next launch. A failure comes
     // back to the caller that saved instead of being logged and dropped: the
-    // person who flipped the switch is the one who can act on it.
-    login_item::sync(settings.launch_at_login)?;
+    // person who flipped the switch is the one who can act on it, and the
+    // profile keeps the previous value so the switch does not turn back on by
+    // itself when Settings is reopened.
+    let mut applied_from: Option<bool> = None;
+    let result = update(&app, |current| {
+        let before = current.launch_at_login;
+        let outcome = apply_settings(current, &settings, |enabled| {
+            login_item::sync(enabled).map(|_| ())
+        });
+        if outcome.is_ok() && before != settings.launch_at_login {
+            applied_from = Some(before);
+        }
+        outcome
+    });
+    let previous = finish_settings_save(result, applied_from, |enabled| {
+        login_item::sync(enabled).map(|_| ())
+    })?;
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
-        crate::panel::reposition(&app);
+        // Async commands run off the main thread; reposition keeps its window
+        // calls on the main thread as the sync command used to.
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || crate::panel::reposition(&handle)) {
+            eprintln!("ruoxi: panel reposition dispatch failed: {e}");
+        }
+    }
+    // A tighter cap or a shorter window takes effect when the person saves it,
+    // not only at the next capture: trim the store now and raise the same tray
+    // notice an insert's trim does. The scan runs off the IPC thread; a trim
+    // failure is logged rather than failing a settings write that already saved.
+    let previous_policy = previous.retention_policy();
+    let policy = settings.retention_policy();
+    if previous_policy != policy {
+        use tauri::Manager;
+        match app.path().app_data_dir() {
+            Ok(data_dir) => {
+                let now = crate::capture_store::now_ms();
+                let report = tauri::async_runtime::spawn_blocking(move || {
+                    crate::capture_store::trim_on_policy_change(&data_dir, previous_policy, policy, now)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("trim task failed: {e}")));
+                match report {
+                    Ok(Some(trimmed)) => {
+                        crate::tray::note_trim(&app, &trimmed);
+                        crate::tray::refresh_forget_line(&app);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("ruoxi: store trim after settings change failed: {e}"),
+                }
+            }
+            Err(e) => eprintln!("ruoxi: store trim skipped, app data dir unavailable: {e}"),
+        }
     }
     Ok(())
 }
@@ -1418,6 +1501,84 @@ mod tests {
         };
         valid.normalize();
         assert_eq!(valid.ptt_hotkey, "Cmd+Shift+Space");
+    }
+
+    #[test]
+    fn a_failed_login_item_apply_leaves_the_saved_switch_unchanged() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("settings.json");
+        let initial = Settings {
+            launch_at_login: false,
+            ..Settings::default()
+        };
+        update_path(&path, |current| {
+            *current = initial.clone();
+        })
+        .expect("seed the profile");
+
+        let attempted = Settings {
+            launch_at_login: true,
+            ..Settings::default()
+        };
+        let error = update_path(&path, |current| {
+            apply_settings(current, &attempted, |_| {
+                Err("login item com.ruoxi.shell: cannot write".to_string())
+            })
+        })
+        .expect("write the profile")
+        .expect_err("the apply error reaches the saver");
+
+        assert!(
+            error.contains("com.ruoxi.shell"),
+            "the failure names the login item"
+        );
+        assert!(
+            !read_path(&path).launch_at_login,
+            "the saved switch stays off when the login item was not installed"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_switch_save_never_touches_the_login_item() {
+        let mut current = Settings {
+            launch_at_login: true,
+            theme: "dawn".to_string(),
+            ..Settings::default()
+        };
+        let next = Settings {
+            launch_at_login: true,
+            theme: "night".to_string(),
+            ..Settings::default()
+        };
+
+        let previous = apply_settings(&mut current, &next, |_| {
+            panic!("an unrelated save must not re-apply the login item")
+        })
+        .expect("an unrelated save does not depend on LaunchAgents");
+
+        assert!(previous.launch_at_login);
+        assert_eq!(current.theme, "night");
+    }
+
+    #[test]
+    fn a_failed_profile_write_rolls_back_the_applied_switch() {
+        let mut rollbacks = Vec::new();
+        let error = finish_settings_save(
+            Err("write settings: disk full".to_string()),
+            Some(false),
+            |previous| {
+                rollbacks.push(previous);
+                Ok(())
+            },
+        )
+        .expect_err("the write error still reaches the saver");
+
+        assert!(error.contains("disk full"));
+        assert_eq!(
+            rollbacks,
+            vec![false],
+            "the login item is put back to the switch the profile kept"
+        );
     }
 
     #[test]

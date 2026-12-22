@@ -84,6 +84,13 @@ export function gbValue(bytes: number): string {
   return (Math.round((bytes / 1_000_000_000) * 100) / 100).toString();
 }
 
+/** The shell's own refusal sentence off a rejected invoke, or a plain fallback. */
+function failureReason(error: unknown, fallback: string): string {
+  if (typeof error === "string" && error.trim().length > 0) return error.trim();
+  if (error instanceof Error && error.message.trim().length > 0) return error.message.trim();
+  return fallback;
+}
+
 export function hostLabel(url: string): string {
   try {
     return new URL(url).host;
@@ -309,6 +316,7 @@ export function useModelSetup() {
   const [searchKey, setSearchKey] = useState("");
   const [searchKeySet, setSearchKeySet] = useState(false);
   const [searchSaving, setSearchSaving] = useState(false);
+  const [searchError, setSearchError] = useState<string>();
 
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
@@ -438,7 +446,11 @@ export function useModelSetup() {
       track(
         await listenTauri<{ id: string; message: string }>("model:error", (p) => {
           const message = p?.message?.trim();
-          setModelError(message ? `Download failed — ${message}` : "The model download failed.");
+          // A cancel ends the download thread with `model:error` "cancelled";
+          // the person asked for it, so it is not a failure to report.
+          if ((message ?? "").toLowerCase() !== "cancelled") {
+            setModelError(message ? `Download failed — ${message}` : "The model download failed.");
+          }
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p?.id ?? ""];
@@ -678,18 +690,37 @@ export function useModelSetup() {
 
   const saveSearchKey = () => {
     setSearchSaving(true);
-    invokeTauriAsync("search_save_key", { key: searchKey })?.then(
+    setSearchError(undefined);
+    const pending = invokeTauriAsync("search_save_key", { key: searchKey });
+    if (!pending) {
+      setSearchSaving(false);
+      return;
+    }
+    pending.then(
       (raw) => {
         setSearchKeySet(Boolean(raw));
         setSearchKey("");
         setSearchSaving(false);
       },
-      () => setSearchSaving(false),
+      (error: unknown) => {
+        setSearchSaving(false);
+        setSearchError(
+          `Couldn't save the search key — ${failureReason(error, "the write was refused")}`,
+        );
+      },
     );
   };
 
   const clearSearchKey = () => {
-    invokeTauriAsync("search_clear_key")?.then((raw) => setSearchKeySet(Boolean(raw)));
+    setSearchError(undefined);
+    invokeTauriAsync("search_clear_key")?.then(
+      (raw) => setSearchKeySet(Boolean(raw)),
+      (error: unknown) => {
+        setSearchError(
+          `Couldn't clear the search key — ${failureReason(error, "the delete was refused")}`,
+        );
+      },
+    );
   };
 
   const voiceValue = effectiveVoice;
@@ -841,6 +872,7 @@ export function useModelSetup() {
     setSearchKey,
     searchKeySet,
     searchSaving,
+    searchError,
     saveSearchKey,
     clearSearchKey,
     voiceValue,
@@ -1218,7 +1250,7 @@ export function LlmConfigPanel({ setup }: { setup: ModelSetup }) {
  * no shell export anywhere — can still search.
  */
 export function SearchRow({ setup }: { setup: ModelSetup }) {
-  const { searchKey, setSearchKey, searchKeySet, searchSaving, saveSearchKey, clearSearchKey } =
+  const { searchKey, setSearchKey, searchKeySet, searchSaving, searchError, saveSearchKey, clearSearchKey } =
     setup;
   const [open, setOpen] = useState(false);
 
@@ -1273,6 +1305,11 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
             nothing has to be exported in a shell. Saved keys apply on the next start.
           </span>
         </div>
+      ) : null}
+      {searchError ? (
+        <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+          {searchError}
+        </p>
       ) : null}
     </>
   );
