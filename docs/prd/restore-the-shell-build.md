@@ -125,7 +125,7 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
 ## Northstar
 
 - **Metric:** Count of the four clean-checkout shell build guarantees that hold: the development config declares no bundle resource, packaging refuses a missing brain and reports ready when staged, the Rust unit suite compiles and passes, and the integration test target compiles against the current spawn signature
-- **Command:** `n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --test sidecar_integration --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4` → one number on stdout, exit 0 only at the target
+- **Command:** `n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --tests --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4` → one number on stdout, exit 0 only at the target
 - **Target:** 4
 - **Last measured:** 4 — 2026-12-22
 

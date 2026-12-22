@@ -10,7 +10,7 @@
 Run from the repository root:
 
 ```bash
-n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --test sidecar_integration --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4
+n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --tests --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4
 ```
 
 ## Output
@@ -48,7 +48,8 @@ make: *** [shell-test] Error 101
 Fixed test-first: added
 `tests/unit/test_package_shell.py::test_every_rust_test_target_compiles`, which
 runs `cargo test --tests --no-run` and failed on that stale target before the
-fix:
+fix (the test now lives in `tests/unit/test_rust_test_targets.py` so the
+packaging northstar leg stays independent of Rust compilation):
 
 ```text
 $ uv run pytest -q tests/unit/test_package_shell.py::test_every_rust_test_target_compiles --disable-warnings
@@ -59,14 +60,27 @@ FAILED tests/unit/test_package_shell.py::test_every_rust_test_target_compiles
 
 Then updated `tests/capture_store.rs` to construct `NewCapture` with
 `target_pid: None` and read `InsertOutcome` via struct patterns. The target and
-the advertised command now pass:
+the advertised command now pass; the full `make shell-test` summaries are shown
+because quoting only the final sidecar line hid the library and capture-store
+targets:
 
 ```text
 $ uv run pytest -q tests/unit/test_package_shell.py --disable-warnings
-7 passed in 0.66s
+8 passed in 0.21s
+
+$ uv run pytest -q tests/unit/test_rust_test_targets.py --disable-warnings
+1 passed in 0.84s
 
 $ make shell-test
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.16s
+     Running unittests src/lib.rs (...)
+test result: ok. 359 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.50s
+     Running unittests src/main.rs (...)
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/capture_store.rs (...)
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+     Running tests/sidecar_integration.rs (...)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.84s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 ```
 
 The northstar command was re-run after the fix and still printed `4` with exit

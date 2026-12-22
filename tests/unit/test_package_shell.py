@@ -101,21 +101,6 @@ def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
             assert "beforeBuildCommand" not in config.get("build", {}), name
 
 
-def test_every_rust_test_target_compiles() -> None:
-    """`make shell-test` is the advertised Rust suite, so every integration
-    target under `shell/src-tauri/tests/` must compile against the current
-    crate API — not only the library target and the sidecar target the
-    northstar names. A stale `tests/capture_store.rs` made `make shell-test`
-    fail before a single test ran."""
-    result = subprocess.run(
-        ["cargo", "test", "--tests", "--no-run"],
-        cwd=TAURI_DIR,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-
-
 def test_packaging_only_passes_the_swept_bundle_config() -> None:
     """The hook sweep globs ``tauri*.conf.json`` inside src-tauri, so a config
     passed from another name or path would bypass it; the packaging script
@@ -126,21 +111,26 @@ def test_packaging_only_passes_the_swept_bundle_config() -> None:
     assert all(Path(name).match("tauri*.conf.json") for name in configs)
 
 
-def test_bundling_forwards_no_caller_config_to_tauri(tmp_path: Path) -> None:
-    """Packaging accepts only ``--check`` or ``--bundle`` and must never pass a
-    caller's extra arguments to the Tauri CLI, where another ``--config``
-    would bypass the swept config set."""
-    root = _layout(tmp_path)
-    brain = root / BRAIN_REL
-    brain.parent.mkdir(parents=True)
-    brain.touch()
-
+def _stub_npx(tmp_path: Path) -> tuple[Path, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     args_file = tmp_path / "npx-args.txt"
     npx = bin_dir / "npx"
-    npx.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" > "$NOVA_TEST_ARGS"\n')
+    npx.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@" >> "$NOVA_TEST_ARGS"\n')
     npx.chmod(0o755)
+    return bin_dir, args_file
+
+
+def test_bundling_rejects_extra_arguments_instead_of_forwarding_them(tmp_path: Path) -> None:
+    """Packaging accepts only ``--check`` or ``--bundle`` and must never pass a
+    caller's extra arguments to the Tauri CLI, where another ``--config``
+    would bypass the swept config set. Reject the command instead of silently
+    dropping the flag, so a typo cannot quietly run the wrong mode."""
+    root = _layout(tmp_path)
+    brain = root / BRAIN_REL
+    brain.parent.mkdir(parents=True)
+    brain.touch()
+    bin_dir, args_file = _stub_npx(tmp_path)
 
     result = subprocess.run(
         [
@@ -150,6 +140,47 @@ def test_bundling_forwards_no_caller_config_to_tauri(tmp_path: Path) -> None:
             "--config",
             "evil.conf.json",
         ],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "NOVA_TEST_ARGS": str(args_file),
+        },
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "usage: scripts/package-shell.sh" in result.stderr
+    assert not args_file.exists(), "npx must not run for rejected arguments"
+
+
+def test_unknown_flag_is_rejected(tmp_path: Path) -> None:
+    root = _layout(tmp_path)
+    brain = root / BRAIN_REL
+    brain.parent.mkdir(parents=True)
+    brain.touch()
+
+    result = subprocess.run(
+        ["bash", str(root / "scripts" / "package-shell.sh"), "--bundel"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert "usage: scripts/package-shell.sh" in result.stderr
+
+
+def test_bundling_passes_only_the_swept_config_to_tauri(tmp_path: Path) -> None:
+    root = _layout(tmp_path)
+    brain = root / BRAIN_REL
+    brain.parent.mkdir(parents=True)
+    brain.touch()
+    bin_dir, args_file = _stub_npx(tmp_path)
+
+    result = subprocess.run(
+        ["bash", str(root / "scripts" / "package-shell.sh"), "--bundle"],
         cwd=root,
         capture_output=True,
         text=True,
