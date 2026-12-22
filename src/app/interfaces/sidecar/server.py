@@ -808,6 +808,12 @@ class SidecarServer:
         cleaned = answer
         for bad in bogus:
             cleaned = cleaned.replace(f"[{bad}]", "")
+        if bogus:
+            # Removing an inline marker must not leave the user-visible prose
+            # with a space before punctuation or double spaces.
+            cleaned = re.sub(r"[ \t]+([.,;:!?])", r"\1", cleaned)
+            cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+            cleaned = re.sub(r"[ \t]+$", "", cleaned, flags=re.MULTILINE)
         return cleaned, len(bogus)
 
     async def _build_messages(

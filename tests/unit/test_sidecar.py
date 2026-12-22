@@ -875,6 +875,48 @@ def test_invented_citation_is_stripped(tmp_path: Path) -> None:
         sidecar.close()
 
 
+def test_invented_citation_removal_leaves_clean_prose(tmp_path: Path) -> None:
+    """Removing a fabricated citation must not leave a space before punctuation.
+
+    A user reads the cleaned answer in the panel; stripping `[mem_FAKE]` from
+    "... ATP [mem_FAKE]." must produce "... ATP." rather than "... ATP .".
+    """
+    script = _script_file(tmp_path, [
+        {"content": "Krebs makes ATP [mem_FAKE].", "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do I know about krebs", "capture_ids": []},
+        })
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.search":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"id": "mem_WARM", "kind": "semantic", "snippet": "krebs",
+                     "score": 0.9, "source_refs": []}
+                ]})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert final is not None
+        assert final["result"]["answer"] == "Krebs makes ATP."
+    finally:
+        sidecar.close()
+
+
 def test_agent_loop_caps_tool_budget(tmp_path: Path) -> None:
     import tempfile
     with tempfile.TemporaryDirectory() as td:
