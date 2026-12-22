@@ -138,6 +138,40 @@ test("zoom steps and resets", async ({ page }) => {
   expect(Math.round(reset?.width ?? 0)).toBe(64);
 });
 
+test("zoomed frame keeps its aspect and stays reachable", async ({ page }) => {
+  /* A narrow window makes the 8× frame wider than the stage: the img must not
+     inherit Tailwind's `max-width: 100%` and get squeezed while its height
+     keeps growing, and the overflow must scroll instead of clipping an edge. */
+  await page.setViewportSize({ width: 380, height: 400 });
+  const dialog = await openTheViewer(page);
+  const image = dialog.getByRole("img");
+  const stage = dialog.locator(".overflow-auto").first();
+
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
+  await expect(dialog.getByLabel("Zoom 8 of 8")).toBeVisible();
+
+  /* The source is a 64 × 64 frame, so 8× is 512 × 512 — equal edges, not 322 × 512. */
+  const imageBox = await image.boundingBox();
+  expect(imageBox).not.toBeNull();
+  expect(Math.round(imageBox?.width ?? 0)).toBe(512);
+  expect(Math.round(imageBox?.height ?? 0)).toBe(512);
+
+  /* The frame's left/top edge sits inside the stage at scroll 0 and the rest
+     is reachable by scrolling, so panning never loses part of the capture. */
+  const stageBox = await stage.boundingBox();
+  expect(stageBox).not.toBeNull();
+  expect(imageBox!.x).toBeGreaterThanOrEqual(stageBox!.x - 1);
+  expect(imageBox!.y).toBeGreaterThanOrEqual(stageBox!.y - 1);
+  const overflow = await stage.evaluate((node) => ({
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  }));
+  expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
+  expect(overflow.scrollHeight).toBeGreaterThan(overflow.clientHeight);
+});
+
 test("shows the row metadata and offers reveal", async ({ page }) => {
   const dialog = await openTheViewer(page);
 

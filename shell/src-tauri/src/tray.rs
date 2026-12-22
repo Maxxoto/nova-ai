@@ -337,19 +337,43 @@ pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
     });
 }
 
+/// The forget-today line's words and enabled state for the store at `root`,
+/// read through the same `today_count` a capture insert counts with. Kept free
+/// of Tauri so a test can hold a delete from another surface to the line it
+/// leaves behind. A failed count falls back to zero — the empty-day label,
+/// disabled — so a broken count cannot arm the destructive control.
+pub(crate) fn forget_line_at(root: &std::path::Path) -> (String, bool) {
+    let count = match crate::capture_store::today_count(root) {
+        Ok(count) => count,
+        Err(e) => {
+            eprintln!("ruoxi: today's count failed: {e}");
+            0
+        }
+    };
+    (forget_label(count), forget_enabled(count))
+}
+
 /// Rewrites the forget-today line from the store: the title names today's
 /// count and the line is live only while that count is above zero.
 ///
-/// Called wherever a capture lands, because a count read once at install goes
-/// stale the moment the day fills — a line promising three captures while seven
-/// sit behind it is the same lie as a delete that takes the wrong day. The store
+/// Called wherever a capture lands or a capture leaves the store, because a
+/// count read once at install goes stale the moment the day fills or empties —
+/// a line promising three captures while seven sit behind it, or seven while
+/// none do, is the same lie as a delete that takes the wrong day. The store
 /// root is resolved here (the tray's own handle) and the menu is written on the
-/// main thread like [`note_trim`]; a failure is logged and the previous words
-/// stay rather than the line going blank.
+/// main thread like [`note_trim`]; a missing app data dir or a failed menu write
+/// is logged and the previous words stay, while a failed count installs the
+/// disabled empty-day line.
 pub fn refresh_forget_line(app: &tauri::AppHandle) {
-    let count = today_captures(app);
-    let label = forget_label(count);
-    let enabled = forget_enabled(count);
+    use tauri::Manager;
+    let root = match app.path().app_data_dir() {
+        Ok(root) => root,
+        Err(e) => {
+            eprintln!("ruoxi: today's count skipped: app data dir unavailable: {e}");
+            return;
+        }
+    };
+    let (label, enabled) = forget_line_at(&root);
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = FORGET_ITEM.get() else {
