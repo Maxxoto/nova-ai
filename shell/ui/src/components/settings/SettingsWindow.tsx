@@ -1105,6 +1105,8 @@ export default function SettingsWindow({
   );
   /** Latest settings for event handlers, so writes never race a re-render. */
   const settingsRef = useRef<Settings>(settings);
+  /** Latest Launch at login write; a stale rejection must not undo a newer toggle. */
+  const launchWriteRef = useRef(0);
   const [stats, setStats] = useState<CaptureStats | null>(null);
   const [displays, setDisplays] = useState<Display[] | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);
@@ -1129,9 +1131,27 @@ export default function SettingsWindow({
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
 
+  /* Stable across renders: it closes over only `invokeTauriAsync` (a
+     module-scope function that reads `window.__TAURI_INTERNALS__` on every
+     call) and the `setStats` setter, so the focus listener registered once
+     never reads a stale closure. */
+  const refreshStats = useCallback(() => {
+    const pending = invokeTauriAsync("capture_store_stats");
+    if (!pending) {
+      setStats({ count: 0, bytes: 0, oldest_ms: null });
+      return;
+    }
+    pending.then(
+      (raw) => setStats(normalizeStats(raw)),
+      () => undefined,
+    );
+  }, []);
+
   /* The store policy updates optimistically, then persists the FULL object.
      If the shell rejects the write, the old value is restored and the row says
-     why instead of showing a policy the store never received. */
+     why instead of showing a policy the store never received. A saved policy
+     trims the store inside `set_settings`, so re-read the size line once the
+     write resolves instead of leaving the old count beside the new cap. */
   const commitStorePolicy = async (patch: Partial<Settings>, failureLabel: string) => {
     const previous = settingsRef.current;
     const next = { ...previous, ...patch };
@@ -1141,6 +1161,7 @@ export default function SettingsWindow({
     if (!write) return;
     try {
       await write;
+      refreshStats();
     } catch (error) {
       if (settingsRef.current === next) apply(previous);
       setStoreNote({
@@ -1171,22 +1192,6 @@ export default function SettingsWindow({
       "the Keep captures window",
     );
   };
-
-  /* Stable across renders: it closes over only `invokeTauriAsync` (a
-     module-scope function that reads `window.__TAURI_INTERNALS__` on every
-     call) and the `setStats` setter, so the focus listener registered once
-     never reads a stale closure. */
-  const refreshStats = useCallback(() => {
-    const pending = invokeTauriAsync("capture_store_stats");
-    if (!pending) {
-      setStats({ count: 0, bytes: 0, oldest_ms: null });
-      return;
-    }
-    pending.then(
-      (raw) => setStats(normalizeStats(raw)),
-      () => undefined,
-    );
-  }, []);
 
   /* The permission rows point at System Settings, so the answer changes while
      this window sits in the background — a tap refused for Screen Recording
@@ -1321,6 +1326,7 @@ export default function SettingsWindow({
   const commitLaunchAtLogin = async (next: boolean) => {
     const previous = settingsRef.current.launch_at_login;
     if (next === previous) return;
+    const generation = ++launchWriteRef.current;
     const nextSettings = { ...settingsRef.current, launch_at_login: next };
     apply(nextSettings);
     setStartupNote(null);
@@ -1329,6 +1335,7 @@ export default function SettingsWindow({
     try {
       await write;
     } catch (error) {
+      if (generation !== launchWriteRef.current) return;
       apply({ ...settingsRef.current, launch_at_login: previous });
       setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
     }

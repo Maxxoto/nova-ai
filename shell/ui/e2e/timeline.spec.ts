@@ -186,6 +186,21 @@ test("caps the count-row control at one page when more than a page is left", asy
   expect((lists[1].args?.filter as Record<string, unknown>).offset).toBe(PAGE);
 });
 
+test("does not offer a load control when one full page is the whole store", async ({ page }) => {
+  const rows = store(PAGE);
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  // The count line already says every capture is loaded, and the first page
+  // came back full so `exhausted` is still false — no control may offer to read
+  // rows the count line says do not exist.
+  await expect(page.getByText("Counts cover every one of your 1000 captures.")).toBeVisible();
+  await renderEverythingLoaded(page);
+
+  await expect(page.getByRole("button", { name: /^Load .*older/ })).toHaveCount(0);
+  expect((await timelineCalls(page)).length).toBe(1);
+});
+
 test("keeps the older control usable when a page cannot be read", async ({ page }) => {
   const rows = store(PAGE + 10);
   await openTimeline(page, rows, { failListAfter: 1 });

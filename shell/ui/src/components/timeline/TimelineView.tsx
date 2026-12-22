@@ -69,12 +69,14 @@ function StatsRow({
   rows,
   sample,
   paging,
+  exhausted,
   onLoadOlder,
 }: {
   stats: CaptureStats | null;
   rows: CaptureRow[];
   sample: boolean;
   paging: boolean;
+  exhausted: boolean;
   onLoadOlder: () => void;
 }) {
   const loaded = rows.length;
@@ -123,7 +125,7 @@ function StatsRow({
                 } still on disk.`
               : `Counts cover every one of your ${loaded} captures.`}
         </p>
-        {!sample && remaining > 0 ? (
+        {!sample && remaining > 0 && !exhausted ? (
           <button
             type="button"
             onClick={onLoadOlder}
@@ -231,6 +233,9 @@ export default function TimelineView({
   const [paging, setPaging] = useState(false);
   const [exhausted, setExhausted] = useState(false);
   const requestedRef = useRef<Set<string>>(new Set());
+  /* The count came from the store, so a full first page that already holds
+     every row needs no "load older" control — there is nothing to ask for. */
+  const hasOlderOnDisk = stats === null ? true : stats.count > rows.length;
 
   useEffect(() => {
     if (demo) {
@@ -339,7 +344,7 @@ export default function TimelineView({
      arrive newest-first, so appending keeps the day groups in order; a page that
      comes back short ends the list instead of asking again. */
   const loadOlder = () => {
-    if (paging || exhausted) return;
+    if (paging || exhausted || !hasOlderOnDisk) return;
     const pending = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT, offset: rows.length } });
     if (!pending) return;
     setPaging(true);
@@ -386,7 +391,13 @@ export default function TimelineView({
         );
         setReloadKey((key) => key + 1);
       },
-      () => setNotice(CLEAR_FAILED_NOTICE),
+      () => {
+        setNotice(CLEAR_FAILED_NOTICE);
+        /* clear_local_store deletes the captures before opening the memory
+           store, so a failure can already have removed them; re-read instead
+           of leaving rows that are gone on screen. */
+        setReloadKey((key) => key + 1);
+      },
     );
   };
 
@@ -457,7 +468,14 @@ export default function TimelineView({
         </p>
       </div>
 
-      <StatsRow stats={stats} rows={rows} sample={demo} paging={paging} onLoadOlder={loadOlder} />
+      <StatsRow
+        stats={stats}
+        rows={rows}
+        sample={demo}
+        paging={paging}
+        exhausted={exhausted}
+        onLoadOlder={loadOlder}
+      />
 
       <div className="flex flex-col gap-6" role="region" aria-label="Capture timeline">
         {mode === "loading" ? (
@@ -502,7 +520,7 @@ export default function TimelineView({
               >
                 Show {Math.min(RENDER_STEP, filtered.length - visible.length)} more of {filtered.length}
               </button>
-            ) : !demo && isTauri && rows.length > 0 && !exhausted ? (
+            ) : !demo && isTauri && rows.length > 0 && !exhausted && hasOlderOnDisk ? (
               <button
                 type="button"
                 onClick={loadOlder}

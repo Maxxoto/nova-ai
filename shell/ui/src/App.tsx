@@ -500,6 +500,17 @@ export default function App() {
       if (cancelled) off();
       else unlisteners.push(off);
     };
+    /* A stopped ask is the user's own action, not a model failure: clear the
+       partial turn and return to the capture's ready-to-ask state. */
+    const returnToAsk = () => {
+      setLiveAnswer("");
+      setLiveRefs([]);
+      setLiveContextRow("");
+      setLiveTranscript("");
+      lastSpokenQuestionRef.current = "";
+      setLiveResearch(null);
+      setLiveState("ask");
+    };
     const start = async () => {
       track(
         await listenTauri("panel:transcribing", () => {
@@ -544,13 +555,7 @@ export default function App() {
           lastSpokenQuestionRef.current = p.text;
         }),
       );
-      track(
-        await listenTauri("panel:ask_cancelled", () => {
-          setLiveTranscript("");
-          lastSpokenQuestionRef.current = "";
-          setLiveState("ask");
-        }),
-      );
+      track(await listenTauri("panel:ask_cancelled", returnToAsk));
       track(
         await listenTauri<TokenPayload>("panel:token", (p) => {
           setLiveAnswer((prev) => prev + p.delta);
@@ -596,7 +601,14 @@ export default function App() {
           setLiveState("aborted");
         }),
       );
-      track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
+      track(
+        await listenTauri<ErrorPayload>("panel:error", (p) => {
+          /* Older shell builds reported Esc's abort as `panel:error` with this
+             message; a stopped ask must never paint the model-error banner. */
+          if (p?.message === "aborted by user") returnToAsk();
+          else setLiveState("error");
+        }),
+      );
       /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
          renders what the shell said rather than guessing from a failed ask. */
       track(
@@ -836,10 +848,10 @@ export default function App() {
               ? (text) => {
                   /* R7: the primary action when Accessibility is not granted.
                      The shell owns the pasteboard, so the answer lands there
-                     even if the webview has no clipboard permission. */
-                  invokeTauriAsync("copy_answer", { text })?.catch((error) =>
-                    console.warn("ruoxi: copy failed", error),
-                  );
+                     even if the webview has no clipboard permission. The
+                     promise is returned so a failed write shows in the panel
+                     instead of claiming "Copied". */
+                  return invokeTauriAsync("copy_answer", { text }) ?? undefined;
                 }
               : undefined
           }
