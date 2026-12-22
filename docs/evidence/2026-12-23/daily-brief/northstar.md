@@ -41,3 +41,25 @@ ALL CHECKS PASSED
 rust: 379 passed
 GATE: PASS
 ```
+
+## Review follow-up (2026-12-23)
+
+After review, the guard moved to `scripts/verify-northstar-daily-brief.sh` so it can be
+reviewed, tested and run by the repository gate. The measurement was re-run at the new head
+with the checked-in script:
+
+```text
+$ bash scripts/verify-northstar-daily-brief.sh
+3
+```
+
+Exit status `0` — measured `3` against target `3`.
+
+The repository gate on the new head:
+
+```text
+145 passed, 10 warnings in 24.18s
+ALL CHECKS PASSED
+rust: 379 passed
+GATE: PASS
+```
