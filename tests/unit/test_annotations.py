@@ -59,6 +59,7 @@ def test_the_instructions_name_every_shape() -> None:
         assert shape in DRAW_OPS_INSTRUCTIONS
     assert "normalised 0..1" in DRAW_OPS_INSTRUCTIONS
     assert "pixels" in DRAW_OPS_INSTRUCTIONS
+    assert "Omit" in DRAW_OPS_INSTRUCTIONS
 
 
 def _scripted_ask(items: list[dict]) -> dict[str, object]:
@@ -124,6 +125,26 @@ def _scripted_ask(items: list[dict]) -> dict[str, object]:
         finally:
             proc.kill()
             proc.wait(timeout=10)
+
+
+def test_emits_only_the_style_fields_the_model_named() -> None:
+    """An omitted style is the settings' cue; an explicit red survives them."""
+    answer = """\
+Pointed at it.
+
+```draw
+[
+  {"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]},
+  {"shape": "line", "start": [0.1, 0.1], "end": [0.3, 0.3],
+   "color": "red", "ttl_ms": 6000}
+]
+```"""
+    result = _scripted_ask([{"content": answer, "tool_calls": []}])
+    plain, chosen = result["draw_ops"]
+    assert "color" not in plain and "width" not in plain and "ttl_ms" not in plain
+    assert chosen["color"] == "red"
+    assert chosen["ttl_ms"] == 6000
+    assert "width" not in chosen
 
 
 def test_parses_the_draw_ops_from_the_scripted_answer() -> None:
