@@ -111,6 +111,17 @@ _EPISODIC_CAP_CHARS = 4800
 _MAX_LIVE_FRAMES = 5
 
 
+def _is_digest_fact(line: str) -> bool:
+    """Whether a digest line is a fact rather than structure.
+
+    `refresh_digest` writes facts as `- ` lines under `#`/`##` headings, but
+    this treats any non-blank, non-heading line as a fact so a format change
+    cannot silently undercount dropped lines.
+    """
+    stripped = line.strip()
+    return bool(stripped) and not stripped.startswith("#")
+
+
 def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
     """Keep whole fact lines up to `cap`, and say what did not fit.
 
@@ -119,19 +130,28 @@ def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
     a single line longer than the cap is kept even though it overflows: the cap
     is soft, a partial fact is not. When facts are dropped, the block ends with
     a marker naming how many, so a missing fact is never read as an absent one.
+    Only fact lines are counted — blank lines and `#` headings in the real
+    digest are structure, never dropped facts.
     """
     if len(text) <= cap:
         return text
     lines = text.split("\n")
     kept: list[str] = []
-    dropped = 0
+    # Past-the-end sentinel: the for-else returns before this is read, so a
+    # digest whose first line already overflows is kept whole with no marker.
+    dropped_from = len(lines)
     for index, line in enumerate(lines):
         if kept and len("\n".join([*kept, line])) > cap:
-            dropped = len(lines) - index
+            dropped_from = index
             break
         kept.append(line)
     else:
         return text
+    dropped = sum(1 for line in lines[dropped_from:] if _is_digest_fact(line))
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if dropped == 0:
+        return "\n".join(kept)
     marker = f"[digest truncated: {dropped} more fact line(s) did not fit]"
     return "\n".join([*kept, "", marker])
 
@@ -615,6 +635,18 @@ class SidecarServer:
         ordered = sorted(frames, key=lambda frame: frame.at_ms)
         return ordered[-_MAX_LIVE_FRAMES:]
 
+    @classmethod
+    def _ask_live_frames(cls, params: AskParams) -> list[LiveFrame]:
+        """The live frames an ask may use: none when it names a capture (R2).
+
+        The shell's ``attach_frames`` already refuses to mix the two; this is
+        the sidecar's own guard so a direct ask cannot be grounded in a capture
+        and the live buffer while claiming only the live window.
+        """
+        if params.capture_ids:
+            return []
+        return cls._live_frames(params.live_context)
+
     @staticmethod
     def _live_frame_label(frames: list[LiveFrame]) -> str:
         """The newest window in the buffer, as a person names it."""
@@ -767,22 +799,26 @@ class SidecarServer:
         """
         if not self._turns:
             return ""
+        turns = list(self._turns)
         kept: list[str] = []
         used = 0
         dropped = 0
-        for turn in reversed(self._turns):
+        for turn in reversed(turns):
             entry = f"User: {turn['q']}\nRuoxi: {turn['a']}"
             cost = len(entry) + 1  # the newline that joins it to the block
             if kept and used + cost > _EPISODIC_CAP_CHARS:
-                dropped += 1
-                continue
+                # A turn that does not fit ends the window: older turns are
+                # dropped whole too, so the model never reads two non-adjacent
+                # turns as if they were neighbours.
+                dropped = len(turns) - len(kept)
+                break
             kept.append(entry)
             used += cost
         kept.reverse()
         lines = ["", "Recent conversation (context only):", *kept]
         if dropped:
             lines.append(
-                f"[episodic window truncated: {dropped} older turn(s) did not fit]"
+                f"[episodic window truncated: {dropped} older turn(s) omitted]"
             )
         return "\n".join(lines)
 
@@ -828,7 +864,8 @@ class SidecarServer:
                     ),
                 }
             )
-        live = self._live_frames(params.live_context)
+        live = self._ask_live_frames(params)
+        found_image = False
         records: list[dict[str, object]] = []
         for capture_id in params.capture_ids:
             record = await self._lookup_capture_record(capture_id)
@@ -839,6 +876,7 @@ class SidecarServer:
             # never rewritten (``capture_image.for_model`` does the resample).
             image = capture_image_for_model(path) if path else None
             if image is not None:
+                found_image = True
                 encoded = base64.b64encode(image).decode("ascii")
                 content.append(
                     {
@@ -851,6 +889,7 @@ class SidecarServer:
         for frame in live:
             image = self._live_frame_image(frame)
             if image is not None:
+                found_image = True
                 encoded = base64.b64encode(image).decode("ascii")
                 content.append(
                     {
@@ -868,10 +907,10 @@ class SidecarServer:
         # to call the companion "concise" while the switch went unread, so the
         # model read two claims and obeyed the fixed one.
         system = system + "\n\n" + _ANSWER_LENGTH_LINES[params.length]
-        # The drawing channel is advertised to every answer except a rewrite:
-        # that one is text written back over a selection, so an op block there
-        # would land in the user's own words.
-        if not rewrite:
+        # The drawing channel is advertised only when an image is attached, and
+        # never for a rewrite: a rewrite is text written back over a selection,
+        # and draw ops without a capture have no screen to point at.
+        if not rewrite and found_image:
             system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
@@ -987,7 +1026,7 @@ class SidecarServer:
         )
         self._timing["steps"] = float(len(tools_used))
         if text:
-            live = self._live_frames(params.live_context)
+            live = self._ask_live_frames(params)
             if live:
                 # The answer opens with its source, from the frames it was given:
                 # the panel and the transcript both keep it, so a follow-up and a
@@ -1157,7 +1196,7 @@ class SidecarServer:
                         "answer": answer,
                         "steps": [],
                         "live_source": self._live_source_payload(
-                            self._live_frames(params.live_context)
+                            self._ask_live_frames(params)
                         ),
                         # R1: the answer's second channel, beside its text.
                         # R2: refused ops were dropped and counted, not drawn.
