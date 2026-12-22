@@ -101,6 +101,21 @@ def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
             assert "beforeBuildCommand" not in config.get("build", {}), name
 
 
+def test_every_rust_test_target_compiles() -> None:
+    """`make shell-test` is the advertised Rust suite, so every integration
+    target under `shell/src-tauri/tests/` must compile against the current
+    crate API — not only the library target and the sidecar target the
+    northstar names. A stale `tests/capture_store.rs` made `make shell-test`
+    fail before a single test ran."""
+    result = subprocess.run(
+        ["cargo", "test", "--tests", "--no-run"],
+        cwd=TAURI_DIR,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_packaging_only_passes_the_swept_bundle_config() -> None:
     """The hook sweep globs ``tauri*.conf.json`` inside src-tauri, so a config
     passed from another name or path would bypass it; the packaging script
