@@ -359,7 +359,9 @@ test("a rejected language write puts the picker back and shows the reason", asyn
         if (cmd === "get_settings") return { ...state, stt: { ...state.stt } };
         if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
         if (cmd === "stt_save_language") {
-          throw new Error("settings.json is read-only");
+          // A `Result<(), String>` command rejects with a plain string, not an
+          // Error; match the real transport (review, PR #231 finding 4).
+          return Promise.reject("settings.json is read-only");
         }
         if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
         if (cmd === "list_displays") return [];
