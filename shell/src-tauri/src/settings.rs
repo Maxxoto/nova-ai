@@ -607,6 +607,21 @@ pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Set
     Ok(settings)
 }
 
+/// Writes `stt.language` through the closed set, so a value Settings cannot
+/// serve never lands in the profile (PRD `transcribe-my-language` R1). Kept
+/// pure and named beside the command so a test can assert the stored spelling
+/// without a Tauri app.
+fn save_stt_language(settings: &mut Settings, raw: &str) {
+    settings.stt.language =
+        crate::stt_language::SttLanguage::from_setting(raw).name().to_string();
+}
+
+/// The Settings row's language picker (`auto` | `en` | `id`).
+#[tauri::command]
+pub fn stt_save_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
+    update(&app, |settings| save_stt_language(settings, &language))
+}
+
 /// Whether a settings change moves where a visible panel sits (and so
 /// warrants a reposition). Pure so the decision is unit-testable.
 fn placement_changed(old: &Settings, new: &Settings) -> bool {
@@ -614,7 +629,7 @@ fn placement_changed(old: &Settings, new: &Settings) -> bool {
 }
 
 #[tauri::command]
-pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
+pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
     // The whole profile is replaced in one locked write, and the pre-change
     // copy comes back from the same locked read the replacement was made on —
     // the placement comparison below needs it, and a save that read the file
@@ -632,7 +647,40 @@ pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), Str
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
-        crate::panel::reposition(&app);
+        // Async commands run off the main thread; reposition keeps its window
+        // calls on the main thread as the sync command used to.
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || crate::panel::reposition(&handle)) {
+            eprintln!("ruoxi: panel reposition dispatch failed: {e}");
+        }
+    }
+    // A tighter cap or a shorter window takes effect when the person saves it,
+    // not only at the next capture: trim the store now and raise the same tray
+    // notice an insert's trim does. The scan runs off the IPC thread; a trim
+    // failure is logged rather than failing a settings write that already saved.
+    let previous_policy = previous.retention_policy();
+    let policy = settings.retention_policy();
+    if previous_policy != policy {
+        use tauri::Manager;
+        match app.path().app_data_dir() {
+            Ok(data_dir) => {
+                let now = crate::capture_store::now_ms();
+                let report = tauri::async_runtime::spawn_blocking(move || {
+                    crate::capture_store::trim_on_policy_change(&data_dir, previous_policy, policy, now)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("trim task failed: {e}")));
+                match report {
+                    Ok(Some(trimmed)) => {
+                        crate::tray::note_trim(&app, &trimmed);
+                        crate::tray::refresh_forget_line(&app);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("ruoxi: store trim after settings change failed: {e}"),
+                }
+            }
+            Err(e) => eprintln!("ruoxi: store trim skipped, app data dir unavailable: {e}"),
+        }
     }
     Ok(())
 }
@@ -907,6 +955,20 @@ mod tests {
             alias.stt.language,
             default_stt_language(),
             "a spelling the engine does not take normalises to the default"
+        );
+    }
+
+    #[test]
+    fn stt_save_language_stores_only_the_closed_names() {
+        let mut settings = Settings::default();
+        for (chosen, stored) in [("en", "en"), ("id", "id"), ("auto", "auto")] {
+            save_stt_language(&mut settings, chosen);
+            assert_eq!(settings.stt.language, stored);
+        }
+        save_stt_language(&mut settings, "id-ID");
+        assert_eq!(
+            settings.stt.language, "auto",
+            "a language the engine cannot serve must not be stored by the picker"
         );
     }
 

@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-from app.interfaces.sidecar.envelopes import AskParams
+from app.interfaces.sidecar.envelopes import AskParams, RpcRequest
+from app.interfaces.sidecar.server import _ABORT_MARKER, _EPISODIC_CAP_CHARS
 
 _HITS = [
     {
@@ -165,7 +166,7 @@ def test_episodic_window_is_bounded_and_whole(tmp_path: Path, monkeypatch) -> No
     )
 
     # Bounded in characters, not only in turns: ~1200 tokens plus the header,
-    # the newest turn and the marker naming what did not fit.
+    # the newest turn and the marker naming what was omitted.
     assert len(block) <= 5000, (
         f"the episodic window is unbounded in size: {len(block)} characters for "
         f"{len(server._turns)} turns"
@@ -194,7 +195,7 @@ def test_episodic_window_is_bounded_and_whole(tmp_path: Path, monkeypatch) -> No
     )
 
     # A dropped turn is named, so a missing thread is never read as an empty one.
-    assert "did not fit" in block, (
+    assert "omitted" in block, (
         f"the window silently dropped turns instead of saying so: {block[-120:]!r}"
     )
 
@@ -318,6 +319,53 @@ def test_abort_before_the_turn_starts_is_marked(tmp_path: Path, monkeypatch) -> 
         f"the early abort left no abort marker: {marker}"
     )
     assert marker["content"] == "[aborted by user: no answer]"
+    assert list(server._turns) == [], (
+        f"the aborted turn entered the in-memory window: {server._turns}"
+    )
+
+    restarted = _server(tmp_path, monkeypatch)
+    assert list(restarted._turns) == [], (
+        f"the aborted turn came back as conversation context: {restarted._turns}"
+    )
+    assert restarted._episodic_block() == ""
+
+
+def test_a_stale_abort_flag_does_not_mark_the_next_ask(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The ask lifecycle clears `_abort` before spawning the turn.
+
+    A flag left set by a previous turn must not make the next ask a phantom
+    abort; ``_start_ask`` clears it before the task is created.
+    """
+    server = _server(tmp_path, monkeypatch)
+    server._abort.set()  # stale from a previous turn
+
+    request = RpcRequest(
+        jsonrpc="2.0",
+        id=7,
+        method="session.ask",
+        params={"transcript": "my exam is on Friday", "capture_ids": ["cap_a1"]},
+    )
+
+    async def scenario() -> None:
+        await server._start_ask(request)
+        assert server._ask_task is not None
+        await server._ask_task
+
+    asyncio.run(scenario())
+
+    stored = json.loads(
+        (tmp_path / "sessions" / "panel_desktop.json").read_text(encoding="utf-8")
+    )
+    roles = [m["role"] for m in stored["messages"]]
+    assert roles == ["user", "assistant"], (
+        f"a stale abort flag marked a completed ask as aborted: {stored}"
+    )
+    assert stored["messages"][1].get("aborted") is not True
+    assert _ABORT_MARKER not in stored["messages"][1]["content"], (
+        "the stale abort flag suppressed the answer even though no abort landed"
+    )
 
 
 def test_cancelled_turn_is_marked(tmp_path: Path, monkeypatch) -> None:
@@ -364,4 +412,30 @@ def test_cancelled_turn_is_marked(tmp_path: Path, monkeypatch) -> None:
     )
     assert "Offline" not in str(marker["content"]), (
         "the cancelled turn recorded answer text"
+    )
+
+
+def test_episodic_window_stops_at_the_first_turn_that_does_not_fit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R3: the window is the newest contiguous turns, never a hole in the middle.
+
+    ``_episodic_block`` counted a turn that did not fit and kept scanning older
+    turns, so a tiny old turn was rendered right before the newest turn as if
+    the two were adjacent, while the large turn between them was missing.
+    """
+    server = _server(tmp_path, monkeypatch)
+    server._turns.append({"q": "oldest question", "a": "old fact"})
+    oversized = "detail " * (_EPISODIC_CAP_CHARS // len("detail ") + 50)
+    assert len(oversized) > _EPISODIC_CAP_CHARS
+    server._turns.append({"q": "middle question", "a": oversized})
+    server._turns.append({"q": "newest question", "a": "new fact"})
+
+    block = server._episodic_block()
+    assert "newest question" in block, f"the newest turn was lost: {block!r}"
+    assert "oldest question" not in block, (
+        f"an older turn was kept past a newer turn that did not fit: {block!r}"
+    )
+    assert "2 older turn(s) omitted" in block, (
+        f"both dropped turns must be counted, not only the one that overflowed: {block!r}"
     )

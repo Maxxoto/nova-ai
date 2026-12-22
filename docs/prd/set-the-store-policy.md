@@ -191,7 +191,7 @@ picked.
   diagnostics on stderr name a failed leg and its missing test; the sixth leg
   checks the shipped screenshot and the PRD's embed)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-16
+- **Last measured:** 6 — 2026-12-20
 
 ## 3. Requirements
 
@@ -331,3 +331,9 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   `shell/ui/e2e/store-policy.spec.ts` pass through the production-build
   Playwright harness and the committed Privacy screenshot exists and is embedded
   in §4, all counted by `bash scripts/northstar/set-the-store-policy.sh`.
+- 2026-12-20 — Northstar remeasured at 6/6. Auditing the Local store row while
+  at target found `Save cap` and `Keep captures` persisted optimistically and
+  swallowed a rejected `set_settings`, leaving a refused cap or window shown as
+  saved; both now roll back to the saved value and show the shell's reason, with
+  `rolls back the cap and window when the shell refuses the write` added to
+  `shell/ui/e2e/store-policy.spec.ts` (failed before, passes after).
