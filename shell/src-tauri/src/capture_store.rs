@@ -223,6 +223,10 @@ impl CaptureStore {
     pub fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("captures"))?;
         let conn = Connection::open(root.join("capture_index.sqlite"))?;
+        // A capture insert and a settings-driven trim can open the same index
+        // from two connections; wait for the other writer instead of failing
+        // with SQLITE_BUSY and losing the capture or the trim.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         migrate_index(&conn);
         Ok(Self {
@@ -720,10 +724,14 @@ pub fn trim_on_policy_change(
         return Ok(None);
     }
     let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
-    store
+    let report = store
         .trim_report(next, now_ms)
-        .map(Some)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string())?;
+    Ok(if report.capture_ids.is_empty() {
+        None
+    } else {
+        Some(report)
+    })
 }
 
 /// RFC-0003 §4.7 / RFC-0009 §5: what the store is allowed to keep, in the
@@ -1953,6 +1961,23 @@ mod tests {
         assert_eq!(report.bytes, 3);
         assert!(!dir.path().join(&oldest.path).exists());
         assert!(dir.path().join(&newest.path).exists());
+
+        // Loosening the cap trims nothing and reports no notice.
+        let loosened = trim_on_policy_change(dir.path(), tighter, unchanged, 3_000)
+            .expect("looser policy");
+        assert!(loosened.is_none());
+        assert!(dir.path().join(&newest.path).exists());
+    }
+
+    #[test]
+    fn a_store_connection_waits_for_a_concurrent_writer() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let conn = store.conn.lock().unwrap();
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .expect("read busy_timeout");
+        assert_eq!(timeout, 5_000);
     }
 
     #[test]

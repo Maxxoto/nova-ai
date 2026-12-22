@@ -647,7 +647,12 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
-        crate::panel::reposition(&app);
+        // Async commands run off the main thread; reposition keeps its window
+        // calls on the main thread as the sync command used to.
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || crate::panel::reposition(&handle)) {
+            eprintln!("ruoxi: panel reposition dispatch failed: {e}");
+        }
     }
     // A tighter cap or a shorter window takes effect when the person saves it,
     // not only at the next capture: trim the store now and raise the same tray
@@ -657,21 +662,24 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     let policy = settings.retention_policy();
     if previous_policy != policy {
         use tauri::Manager;
-        if let Ok(data_dir) = app.path().app_data_dir() {
-            let now = crate::capture_store::now_ms();
-            let report = tauri::async_runtime::spawn_blocking(move || {
-                crate::capture_store::trim_on_policy_change(&data_dir, previous_policy, policy, now)
-            })
-            .await
-            .unwrap_or_else(|e| Err(format!("trim task failed: {e}")));
-            match report {
-                Ok(Some(trimmed)) => {
-                    crate::tray::note_trim(&app, &trimmed);
-                    crate::tray::refresh_forget_line(&app);
+        match app.path().app_data_dir() {
+            Ok(data_dir) => {
+                let now = crate::capture_store::now_ms();
+                let report = tauri::async_runtime::spawn_blocking(move || {
+                    crate::capture_store::trim_on_policy_change(&data_dir, previous_policy, policy, now)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("trim task failed: {e}")));
+                match report {
+                    Ok(Some(trimmed)) => {
+                        crate::tray::note_trim(&app, &trimmed);
+                        crate::tray::refresh_forget_line(&app);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("ruoxi: store trim after settings change failed: {e}"),
                 }
-                Ok(None) => {}
-                Err(e) => eprintln!("ruoxi: store trim after settings change failed: {e}"),
             }
+            Err(e) => eprintln!("ruoxi: store trim skipped, app data dir unavailable: {e}"),
         }
     }
     Ok(())
