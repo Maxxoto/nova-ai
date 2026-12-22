@@ -206,7 +206,9 @@ def test_nothing_is_remembered_unless_asked(tmp_path: Path, monkeypatch) -> None
     )
 
     # ... and nothing was captured: the frames are bytes in the buffer, never a
-    # file. Not one frame reached the disk this ask was answered on.
+    # persistent file. This checks the ask's workspace; an over-budget frame is
+    # transiently written to a 0700 scratch directory only so ``sips`` can
+    # resample it, and that directory is removed before the ask returns.
     for path in tmp_path.rglob("*"):
         if not path.is_file():
             continue
@@ -229,3 +231,114 @@ def test_nothing_is_remembered_unless_asked(tmp_path: Path, monkeypatch) -> None
     # save is not given refs it never used.
     plain = server._live_source_payload([])
     assert plain == {}, f"an ask with no buffer claimed a live source: {plain!r}"
+
+
+def test_a_capture_ask_does_not_claim_the_live_window(tmp_path: Path, monkeypatch) -> None:
+    """R2: a capture the person chose wins over the live buffer.
+
+    The shell never attaches both, but the sidecar enforces the same rule so a
+    direct ask cannot be grounded in both and then open naming only the live
+    window: with capture ids present the live frames are ignored, the chosen
+    capture still reaches the model, and no live source is handed back.
+    """
+    server = _server(tmp_path, monkeypatch)
+    client = FakeClient("The capture shows the error.")
+    server._llm_client = lambda: client  # type: ignore[method-assign]
+
+    capture = _png_bytes(120, 90)
+    capture_path = tmp_path / "chosen.png"
+    capture_path.write_bytes(capture)
+
+    async def lookup(capture_id: str) -> dict[str, object]:
+        assert capture_id == "cap_chosen"
+        return {
+            "capture_id": capture_id,
+            "abs_path": str(capture_path),
+            "app": "Finder",
+            "window_title": "Errors",
+            "scope": "window",
+        }
+
+    server._lookup_capture_record = lookup  # type: ignore[method-assign]
+
+    frames = [_frame("Terminal", "make test", at_ms=1_000)]
+    asyncio.run(
+        server._run_ask(
+            8,
+            "ans_capture_and_live",
+            AskParams(
+                transcript="what does this show?",
+                capture_ids=["cap_chosen"],
+                live_context=frames,
+            ),
+        )
+    )
+
+    sent = server._writer.getvalue()  # type: ignore[attr-defined]
+    replies = [json.loads(line) for line in sent.splitlines() if line.strip()]
+    result = next(reply["result"] for reply in replies if reply.get("id") == 8)
+    assert not result["answer"].startswith("Live context:"), (
+        f"a capture ask opened naming the live window: {result['answer']!r}"
+    )
+    assert result["live_source"] == {}, (
+        f"a capture ask claimed a live source: {result['live_source']!r}"
+    )
+    system = str(client.seen[-1][0]["content"])
+    assert "Live context" not in system, (
+        f"live frames leaked into a capture ask: {system!r}"
+    )
+    assert "Captured context" in system and "Finder" in system, (
+        f"the chosen capture did not reach the prompt: {system!r}"
+    )
+    content = client.seen[-1][1]["content"]
+    images = [part for part in content if part.get("type") == "image_url"]
+    assert len(images) == 1, (
+        f"a capture ask attached {len(images)} image(s): {content!r}"
+    )
+    attached = base64.b64decode(images[0]["image_url"]["url"].split(",", 1)[1])
+    assert attached == capture, "the chosen capture did not reach the model"
+
+
+def test_resize_png_removes_its_scratch_on_error_and_cancel(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R5: the transient nova-live scratch directory is gone after failure or cancel.
+
+    An over-budget live frame is written to a 0700 temp directory only so
+    ``sips`` can resample it. The ``TemporaryDirectory`` context must clean it
+    up when the resample fails with an ``OSError`` and when the synchronous
+    resample call raises ``asyncio.CancelledError``, not only on the happy path.
+    """
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    oversized = _png_bytes(2_000, 100)
+
+    def interrupting_run(exc: BaseException):
+        def run(*args: Any, **kwargs: Any) -> Any:
+            assert list(tmp_path.glob("nova-live-*")), (
+                "the test reached subprocess.run with no nova-live scratch to clean up"
+            )
+            raise exc
+
+        return run
+
+    monkeypatch.setattr(
+        capture_image.subprocess, "run", interrupting_run(OSError("sips missing"))
+    )
+    assert capture_image.resize_png(oversized, max_edge=1024) == oversized
+    assert not list(tmp_path.glob("nova-live-*")), (
+        "a failed resample left the live scratch directory behind"
+    )
+
+    monkeypatch.setattr(
+        capture_image.subprocess, "run", interrupting_run(asyncio.CancelledError())
+    )
+    try:
+        capture_image.resize_png(oversized, max_edge=1024)
+        raise AssertionError("a cancelled resample was swallowed")
+    except asyncio.CancelledError:
+        pass
+    assert not list(tmp_path.glob("nova-live-*")), (
+        "a cancelled resample left the live scratch directory behind"
+    )

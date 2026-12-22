@@ -316,7 +316,7 @@ export default function CaptureViewer({
                 }}
                 onDoubleClick={resetZoom}
                 title="Double-click to fit"
-                className="select-none rounded-md shadow-e2"
+                className="max-w-none select-none rounded-md shadow-e2"
               />
             ) : (
               <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">Reading the stored file…</p>
