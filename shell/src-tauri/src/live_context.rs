@@ -197,7 +197,9 @@ impl LiveWindow {
     }
 }
 
-/// One frame of live context: a PNG in memory and the time it was taken.
+/// One frame of live context: a PNG in memory and the wall-clock time it was
+/// taken at, in milliseconds since the Unix epoch (`at_ms`), so the sidecar
+/// can name the time as `HH:MM`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveFrame {
     pub png: Vec<u8>,
@@ -280,8 +282,13 @@ impl LiveContext {
         self.enabled = settings.live_context.enabled;
         self.paused = settings.pause_captures;
         self.off_list = settings.live_context.off_list.clone();
+        self.window_ms = settings.live_context.window_ms().max(1);
         if was_enabled && !self.enabled {
             self.clear();
+        } else {
+            // A shorter window picked in Settings takes effect now, not at the
+            // next launch: drop the frames that no longer fit, oldest first.
+            self.evict_past_bounds();
         }
     }
 
@@ -341,7 +348,13 @@ impl LiveContext {
             window: window.clone(),
             frame,
         });
+        self.evict_past_bounds()
+    }
 
+    /// Drops the oldest frames until the newest fits the configured window and
+    /// bound, keeping at least one. `record` calls it after every frame, and
+    /// `retune` calls it when the person shrinks the window in Settings.
+    fn evict_past_bounds(&mut self) -> Vec<LiveEntry> {
         let mut evicted = Vec::new();
         while self.entries.len() > 1 {
             let newest = self.entries.back().map(|e| e.at_ms()).unwrap_or(0);
@@ -762,6 +775,28 @@ mod tests {
             "Terminal — make test",
             "each frame keeps the window it came from"
         );
+    }
+
+    #[test]
+    fn moving_the_window_in_settings_bound_takes_effect_without_a_relaunch() {
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+        for at_ms in [0u64, 20_000, 40_000, 60_000] {
+            live.record(&window("Terminal", "make test"), frame(at_ms));
+        }
+        assert_eq!(live.len(), 4, "the default 60 s window holds all four frames");
+
+        settings.live_context.window_secs = 15;
+        live.retune(&settings);
+        assert_eq!(live.window_ms(), 15_000);
+        let kept: Vec<u64> = live.entries().iter().map(|e| e.frame.at_ms).collect();
+        assert_eq!(
+            kept,
+            vec![60_000],
+            "the shrunken window drops every frame older than 15 s, oldest first"
+        );
+        assert_eq!(live.dropped(), 3);
     }
 
     #[test]
