@@ -151,7 +151,7 @@ export function languageRefusal(
   const names = pinnedLanguages(entry).map(languageLabel);
   const serves = names.join(" or ");
   const fallback = names[0] ?? "English";
-  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Voice input, or set the language to ${fallback}.`;
+  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Models, or set the language to ${fallback}.`;
 }
 
 export type PickerOption = { value: string; label: string; disabled?: boolean };
@@ -1335,8 +1335,8 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
             ) : null}
           </div>
           <span className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
-            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY at startup, so
-            nothing has to be exported in a shell. Saved keys apply on the next start.
+            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY — saving or clearing it
+            recycles the brain at its next quiet point, so nothing needs a shell export or an app restart.
           </span>
         </div>
       ) : null}

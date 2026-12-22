@@ -19,7 +19,7 @@ bash scripts/northstar/zoom-a-capture.sh
 
 The script executes all three Rust commands (`capture_original_serves_the_stored_bytes_and_refuses_escape`,
 `timeline_row_carries_what_the_viewer_shows`, `delete_one_forgets_only_the_named_capture`)
-and all four Playwright tests in `shell/ui/tests/zoom.spec.ts` against the production build;
+and the four northstar legs in `shell/ui/tests/zoom.spec.ts` against the production build;
 it installs `shell/ui` dependencies offline from the pnpm store when a fresh worktree has no
 `node_modules`, and keeps diagnostics in the leg-failure message on stderr.
 

@@ -78,12 +78,12 @@ new command for the stored file unchanged, which is the same bytes on disk that
 - **Command:** `bash scripts/northstar/zoom-a-capture.sh` → one number on stdout, exit 0 only
   at the target (anchors itself to the repo root and prints `0` with a non-zero status if it
   cannot find it; runs each Rust test by exact name from `cargo test --lib -- --list` and
-  executes all four `shell/ui/tests/zoom.spec.ts` Playwright tests against the production
+  executes the four northstar legs in `shell/ui/tests/zoom.spec.ts` against the production
   build, installing `shell/ui` dependencies offline from the pnpm store when a fresh worktree
   has no `node_modules`; the visual leg requires the screenshot file and its markdown
   reference in this PRD; a failed leg names itself and includes its diagnostics on stderr)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-20
+- **Last measured:** 6 — 2026-12-23
 
 ## 3. Requirements
 
@@ -183,3 +183,10 @@ Captured from the shipping UI once R1 and R2 land.
   a 64 × 64 frame at 8× rendered 322 × 512 instead of 512 × 512. The image now carries
   `max-w-none`, pinned by `zoomed frame keeps its aspect and stays reachable` in
   `shell/ui/tests/zoom.spec.ts` (red at 322, green at 512); re-measured `6`.
+- 2026-12-23 — measure job: ran `scripts/northstar/zoom-a-capture.sh`, measured `6`
+  against target `6` (`docs/evidence/2026-12-23/zoom-a-capture/northstar.md`). At target,
+  audited the viewer's keyboard path and fixed real modal focus friction: opening the viewer
+  left focus on the Timeline card behind the overlay, and Tab walked the Timeline's own
+  controls. The dialog now takes focus on open, traps Tab/Shift+Tab inside, and hands focus
+  back to the opening card on close, pinned by `the viewer keeps keyboard focus inside the
+  dialog` in `shell/ui/tests/zoom.spec.ts`; re-measured `6`.

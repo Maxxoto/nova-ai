@@ -146,24 +146,76 @@ pub fn stored_search_key() -> Option<String> {
     read_key(&KeychainStore::new().ok()?)
 }
 
+/// Put the store back to what it held before a change whose settings record
+/// failed, so the Keychain and the row never disagree about whether a key is set.
+fn restore_key(store: &dyn SecretStore, previous: &Option<String>) -> Result<(), String> {
+    match previous {
+        Some(value) => store.set(value),
+        None => store.delete(),
+    }
+}
+
+fn roll_back(store: &dyn SecretStore, previous: &Option<String>) {
+    if let Err(error) = restore_key(store, previous) {
+        eprintln!("ruoxi: could not restore the search key after a failed settings record: {error}");
+    }
+}
+
+/// Persist a search-key change and recycle the brain so the running sidecar
+/// picks up the new environment now instead of waiting for the next app start.
+/// A failed write or settings record leaves the stored key and the epoch as
+/// they were.
+fn commit_key(
+    store: &dyn SecretStore,
+    raw: &str,
+    record: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<bool, String> {
+    let previous = store.get()?;
+    let set = write_key(store, raw)?;
+    if let Err(error) = record(set) {
+        roll_back(store, &previous);
+        return Err(error);
+    }
+    crate::supervisor::request_brain_restart();
+    Ok(set)
+}
+
+/// The clear half of [`commit_key`]: delete the entry, record the flag, then
+/// recycle the brain without a restart from the user. A failed record keeps
+/// the old key in the store.
+fn commit_clear(
+    store: &dyn SecretStore,
+    record: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let previous = store.get()?;
+    delete_key(store)?;
+    if let Err(error) = record() {
+        roll_back(store, &previous);
+        return Err(error);
+    }
+    crate::supervisor::request_brain_restart();
+    Ok(())
+}
+
 /// Saves the key the user typed and records that one is set, so the row reads
 /// "stored in Keychain" on the next launch without touching the secret.
 #[tauri::command]
 pub fn search_save_key(app: tauri::AppHandle, key: String) -> Result<bool, String> {
     let store = KeychainStore::new()?;
-    let set = write_key(&store, &key)?;
     // The flag is written inside the profile write lock (`settings::update`), so
     // any other settings write that lands while the key is being stored is
     // kept, not overwritten by a snapshot read before it (PR #124).
-    crate::settings::update(&app, |current| current.search_key_set = set)?;
-    Ok(set)
+    commit_key(&store, &key, |set| {
+        crate::settings::update(&app, |current| current.search_key_set = set).map(|_| ())
+    })
 }
 
 #[tauri::command]
 pub fn search_clear_key(app: tauri::AppHandle) -> Result<bool, String> {
     let store = KeychainStore::new()?;
-    delete_key(&store)?;
-    crate::settings::update(&app, |current| current.search_key_set = false)?;
+    commit_clear(&store, || {
+        crate::settings::update(&app, |current| current.search_key_set = false).map(|_| ())
+    })?;
     Ok(false)
 }
 
@@ -233,5 +285,73 @@ mod tests {
 
         // The search key is a second Keychain entry, never the model key's.
         assert_ne!(KEYCHAIN_USER_SEARCH, crate::llm::keychain_user());
+    }
+
+    /// Saving or clearing the key in Settings must recycle the brain so the
+    /// running sidecar picks up BRAVE_API_KEY without an app restart. A failed
+    /// settings record leaves the brain alone. Written before the commit
+    /// helper existed, so the old tree failed to compile this test.
+    #[test]
+    fn saving_or_clearing_a_search_key_recycles_the_brain() {
+        let store = MemoryStore::default();
+        let before = crate::supervisor::brain_epoch();
+        let set = commit_key(&store, "  BSA-live ", |recorded| {
+            assert!(recorded);
+            Ok(())
+        })
+        .unwrap();
+        assert!(set);
+        assert_eq!(read_key(&store).as_deref(), Some("BSA-live"));
+        assert!(
+            crate::supervisor::brain_epoch() > before,
+            "saving a key must request a brain recycle"
+        );
+
+        let before_failure = crate::supervisor::brain_epoch();
+        assert_eq!(
+            commit_key(&store, "BSA-other", |_| Err("settings write failed".to_string())),
+            Err("settings write failed".to_string())
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before_failure,
+            "a failed settings record must not recycle the brain"
+        );
+        assert_eq!(
+            read_key(&store).as_deref(),
+            Some("BSA-live"),
+            "a failed settings record must roll the stored key back"
+        );
+
+        let before_clear_failure = crate::supervisor::brain_epoch();
+        assert_eq!(
+            commit_clear(&store, || Err("settings write failed".to_string())),
+            Err("settings write failed".to_string())
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before_clear_failure);
+        assert_eq!(
+            read_key(&store).as_deref(),
+            Some("BSA-live"),
+            "a failed clear record must keep the stored key"
+        );
+
+        let empty = MemoryStore::default();
+        assert_eq!(
+            commit_key(&empty, "BSA-new", |_| Err("settings write failed".to_string())),
+            Err("settings write failed".to_string())
+        );
+        assert_eq!(
+            read_key(&empty),
+            None,
+            "a failed first save must not leave a key behind"
+        );
+
+        let before_clear = crate::supervisor::brain_epoch();
+        commit_clear(&store, || Ok(())).unwrap();
+        assert_eq!(read_key(&store), None);
+        assert!(
+            crate::supervisor::brain_epoch() > before_clear,
+            "clearing a key must request a brain recycle"
+        );
     }
 }

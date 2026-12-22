@@ -626,16 +626,21 @@ pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Set
 /// Writes `stt.language` through the closed set, so a value Settings cannot
 /// serve never lands in the profile (PRD `transcribe-my-language` R1). Kept
 /// pure and named beside the command so a test can assert the stored spelling
-/// without a Tauri app.
-fn save_stt_language(settings: &mut Settings, raw: &str) {
-    settings.stt.language =
-        crate::stt_language::SttLanguage::from_setting(raw).name().to_string();
+/// without a Tauri app. An unknown spelling is refused loudly rather than
+/// coerced to `auto`, because a write has a caller that can act on the error
+/// (review, PR #231 finding 3).
+fn save_stt_language(settings: &mut Settings, raw: &str) -> Result<(), String> {
+    let parsed = crate::stt_language::SttLanguage::parse(raw)
+        .ok_or_else(|| format!("unknown speech to text language: {raw}"))?;
+    settings.stt.language = parsed.name().to_string();
+    Ok(())
 }
 
 /// The Settings row's language picker (`auto` | `en` | `id`).
 #[tauri::command]
 pub fn stt_save_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
-    update(&app, |settings| save_stt_language(settings, &language))
+    update(&app, |settings| save_stt_language(settings, &language))??;
+    Ok(())
 }
 
 /// Whether a settings change moves where a visible panel sits (and so
@@ -1028,13 +1033,21 @@ mod tests {
     fn stt_save_language_stores_only_the_closed_names() {
         let mut settings = Settings::default();
         for (chosen, stored) in [("en", "en"), ("id", "id"), ("auto", "auto")] {
-            save_stt_language(&mut settings, chosen);
+            save_stt_language(&mut settings, chosen).unwrap();
             assert_eq!(settings.stt.language, stored);
         }
-        save_stt_language(&mut settings, "id-ID");
+        // Start from a pinned language so an implementation that ignored an
+        // unknown value (instead of refusing it) cannot pass by already
+        // holding the default `auto` (review, PR #231 finding 3).
+        save_stt_language(&mut settings, "en").unwrap();
+        let error = save_stt_language(&mut settings, "id-ID").unwrap_err();
+        assert!(
+            error.contains("id-ID"),
+            "the refusal names the value it refused: {error}"
+        );
         assert_eq!(
-            settings.stt.language, "auto",
-            "a language the engine cannot serve must not be stored by the picker"
+            settings.stt.language, "en",
+            "a language the engine cannot serve must be refused, not stored"
         );
     }
 

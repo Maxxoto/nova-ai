@@ -62,6 +62,7 @@ export default function CaptureViewer({
   onDeleted: (row: CaptureRow) => void;
 }) {
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const wheelRef = useRef(0);
   const [source, setSource] = useState<string | null>(null);
@@ -105,12 +106,53 @@ export default function CaptureViewer({
      layer over the list, so nothing behind it is re-laid-out and closing hands
      the reader back the card they opened instead of the top of the list. */
 
-  /* Esc leaves, ← / → walk the day, ⌘+ / ⌘− step the zoom. */
+  /* A modal owns the keyboard: move focus in when it opens, and hand it back to
+     the card that opened it on close, so Tab cannot walk the Timeline behind. */
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogRef.current?.focus();
+    return () => {
+      if (previous && previous.isConnected) previous.focus();
+    };
+  }, []);
+
+  /* Esc leaves, ← / → walk the day, Tab stays inside, ⌘+ / ⌘− step the zoom. */
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       /* The confirmation owns the keyboard while it is open: Esc cancels the
          delete, it does not also dismiss the viewer behind it. */
       if (confirmOpen) return;
+      if (event.key === "Tab") {
+        const root = dialogRef.current;
+        if (!root) return;
+        const focusables = Array.from(
+          root.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((node) => {
+          if (typeof node.checkVisibility === "function") {
+            return node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+          }
+          return node.offsetParent !== null;
+        });
+        if (focusables.length === 0) {
+          event.preventDefault();
+          root.focus();
+          return;
+        }
+        const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        const index = active ? focusables.indexOf(active) : -1;
+        if (event.shiftKey) {
+          if (index <= 0) {
+            event.preventDefault();
+            focusables[focusables.length - 1]?.focus();
+          }
+        } else if (index === -1 || index === focusables.length - 1) {
+          event.preventDefault();
+          focusables[0]?.focus();
+        }
+        return;
+      }
       if (event.key === "Escape") {
         event.preventDefault();
         onClose();
@@ -222,10 +264,12 @@ export default function CaptureViewer({
     <div className="fixed inset-0 z-50 flex flex-col p-3 sm:p-6">
       <div aria-hidden="true" className="absolute inset-0 bg-foreground/40" onClick={onClose} />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="relative mx-auto flex h-full w-full max-w-[1180px] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-e3"
+        tabIndex={-1}
+        className="relative mx-auto flex h-full w-full max-w-[1180px] flex-col overflow-hidden rounded-xl border border-border bg-card shadow-e3 focus:outline-none"
       >
         <header className="flex items-center justify-between gap-3 border-b border-border px-4 py-2.5">
           <div className="flex min-w-0 flex-col">
@@ -298,7 +342,7 @@ export default function CaptureViewer({
           </p>
         ) : null}
 
-        <div ref={stageRef} className="min-h-0 flex-1 overflow-auto bg-muted">
+        <div ref={stageRef} data-zoom-stage="true" className="min-h-0 flex-1 overflow-auto bg-muted">
           <div className="grid min-h-full min-w-full place-items-center p-4">
             {failure ? (
               <p className="max-w-[48ch] text-center font-ui text-[13px] leading-[1.45] text-muted-foreground">
