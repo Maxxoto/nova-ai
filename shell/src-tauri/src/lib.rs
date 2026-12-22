@@ -375,10 +375,13 @@ pub fn run() {
                                     // configured dismiss shortcut (default ⌥⇧D)
                                     // and no other key, so this callback has no
                                     // second binding to tell `s` apart from.
-                                    if let Some(state) = crate::meeting_capture::dismiss_shortcut(
-                                        crate::capture_store::now_ms(),
-                                        |record| crate::meeting_capture::file_note(app, record),
-                                    ) {
+                                    if let Some(state) =
+                                        crate::meeting_capture::dismiss_shortcut_notified(
+                                            app,
+                                            crate::capture_store::now_ms(),
+                                            |record| crate::meeting_capture::file_note(app, record),
+                                        )
+                                    {
                                         eprintln!("ruoxi: hotkey {s} -> stop meeting");
                                         crate::meeting_notice::settle(
                                             app,
@@ -386,7 +389,6 @@ pub fn run() {
                                             &state.indicator,
                                         );
                                         crate::tray::refresh_meeting_line(app);
-                                        crate::meeting_capture::notify_state(app, &state);
                                     } else {
                                         eprintln!(
                                             "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
