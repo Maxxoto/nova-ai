@@ -13,13 +13,13 @@ clone the command exits non-zero and prints the bench's error to stderr.
 Run from the repository root:
 
 ```bash
-root=$(git rev-parse --show-toplevel) && cd "$root" && log=$(mktemp) && { out=$(cd shell/src-tauri && cargo run --release --quiet --example stt_bench -- --audio fixtures/stt/ptt.wav --model "$HOME/Library/Application Support/com.ruoxi.shell/models/ggml-base-q5_1.bin" --backend auto --runs 5 2>"$log") || { cat "$log" >&2; rm -f "$log"; false; }; } && rtf=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: rtf p50=\([0-9.]*\).*/\1/p' | head -n1) && cold=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: pass=1 wall=\([0-9.]*\) ms.*/\1/p' | head -n1) && rm -f "$log" && printf 'cold pass=1 wall=%s ms\n' "$cold" >&2 && printf '%s\n' "$rtf" && test -n "$rtf" && test -n "$cold" && awk "BEGIN{exit !($rtf <= 0.25)}"
+root=$(git rev-parse --show-toplevel) && cd "$root" && log=$(mktemp) && { out=$(cd shell/src-tauri && cargo run --release --quiet --example stt_bench -- --audio fixtures/stt/ptt.wav --model "$HOME/Library/Application Support/com.ruoxi.shell/models/ggml-base-q5_1.bin" --backend auto --runs 5 2>"$log") || { cat "$log" >&2; rm -f "$log"; false; }; } && rtf=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: rtf p50=\([0-9.]*\).*/\1/p' | head -n1) && cold=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: pass=1 wall=\([0-9.]*\) ms.*/\1/p' | head -n1) && { test -n "$rtf" && test -n "$cold" || { printf 'stt_bench report did not match the expected format\nstdout:\n%s\nstderr:\n' "$out"; cat "$log"; rm -f "$log"; false; }; } && rm -f "$log" && printf 'cold pass=1 wall=%s ms\n' "$cold" >&2 && printf '%s\n' "$rtf" && awk "BEGIN{exit !($rtf <= 0.25)}"
 ```
 
 ## Output
 
-Review follow-up re-run on 2026-12-23 on this tree, after the command began teeing the
-bench's stderr and reporting `pass=1` separately:
+Review follow-up re-run on 2026-12-23 on this tree, after the command began capturing the
+bench's stderr to a temp file (printed on failure) and reporting `pass=1` separately:
 
 ```text
 stdout:
