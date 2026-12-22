@@ -461,7 +461,7 @@ impl CaptureStore {
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
                AND (?3 IS NULL OR scope = ?3)
-             ORDER BY ts DESC
+             ORDER BY ts DESC, capture_id DESC
              LIMIT ?4 OFFSET ?5",
         )?;
         let rows = stmt.query_map(params![day, app, scope, limit, offset], row_to_record)?;
@@ -1556,6 +1556,49 @@ mod tests {
             record.target_pid, None,
             "a capture with no window behind it names no target"
         );
+    }
+
+    #[test]
+    fn paging_over_one_timestamp_is_stable_and_never_skips_a_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let InsertOutcome { record, .. } = store
+                .insert(&NewCapture {
+                    scope: Scope::Region,
+                    ts_ms: 1_758_211_353_000,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 4,
+                    h_px: 3,
+                    scale: 1.0,
+                    image: format!("tie-{i}").into_bytes(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert");
+            ids.push(record.capture_id);
+        }
+        // Equal timestamps need a unique tie-break, or OFFSET pages are free to
+        // repeat or skip the boundary rows depending on the query plan.
+        ids.sort();
+        ids.reverse();
+        let mut order = Vec::new();
+        for offset in [0, 2, 4] {
+            let page = store
+                .timeline(&TimelineFilter {
+                    limit: 2,
+                    offset,
+                    ..TimelineFilter::default()
+                })
+                .expect("page");
+            order.extend(page.into_iter().map(|row| row.capture_id));
+        }
+        assert_eq!(order, ids, "paging partitions equal timestamps by id");
     }
 
     #[test]
