@@ -197,7 +197,9 @@ impl LiveWindow {
     }
 }
 
-/// One frame of live context: a PNG in memory and the time it was taken.
+/// One frame of live context: a PNG in memory and the wall-clock time it was
+/// taken at, in milliseconds since the Unix epoch (`at_ms`), so the sidecar
+/// can name the time as `HH:MM`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveFrame {
     pub png: Vec<u8>,
