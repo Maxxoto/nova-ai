@@ -83,6 +83,17 @@ async function openModels(page: Page): Promise<void> {
           if (typeof refusal === "string") throw refusal;
           return null;
         }
+        if (cmd === "stt_delete") {
+          const refusal = (window as unknown as Record<string, unknown>)
+            .__STT_DELETE_REFUSAL__;
+          if (typeof refusal === "string") throw refusal;
+          const row = models.find((model) => model.id === String(args?.id ?? ""));
+          if (row) {
+            row.downloaded = false;
+            row.selected = false;
+          }
+          return null;
+        }
         if (cmd === "search_key_set") return false;
         if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
         if (cmd === "list_displays") return [];
@@ -193,7 +204,6 @@ test("cancelling a download is not reported as a failure", async ({ page }) => {
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-
 test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => {
   await openModels(page);
 
@@ -251,4 +261,54 @@ test("a download the shell refuses says why and stays retryable", async ({ page 
   await expect(page.getByRole("alert")).toContainText("disk is full");
   await expect(picker).toHaveValue("whisper-large-v3-turbo-q5");
   await expect(page.getByRole("button", { name: "Download" })).toBeVisible();
+});
+
+test("a downloaded speech model can be removed and downloaded again from Settings", async ({
+  page,
+}) => {
+  await openModels(page);
+  const calls = () =>
+    page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__CALLS__ as Call[],
+    );
+
+  // A corrupt file is refused by the engine but Settings still reports it
+  // On-Device; Remove gives the person the in-app delete the shell already
+  // exposes instead of hunting for the models directory by hand.
+  const remove = page.getByRole("button", { name: "Remove" });
+  await expect(remove).toBeVisible();
+  await remove.click();
+
+  await expect
+    .poll(async () =>
+      (await calls()).some(
+        (call) => call.cmd === "stt_delete" && call.args?.id === "whisper-base-q5",
+      ),
+    )
+    .toBe(true);
+  await expect(page.getByText(/Not Installed/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Download" }).click();
+  await expect
+    .poll(async () =>
+      (await calls()).some(
+        (call) => call.cmd === "stt_download" && call.args?.id === "whisper-base-q5",
+      ),
+    )
+    .toBe(true);
+});
+
+test("a refused speech model removal says why and keeps the Remove action", async ({ page }) => {
+  await openModels(page);
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__STT_DELETE_REFUSAL__ = "the file is in use";
+  });
+
+  await page.getByRole("button", { name: "Remove" }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn't remove the model — the file is in use",
+  );
+  await expect(page.getByRole("button", { name: "Remove" })).toBeVisible();
 });
