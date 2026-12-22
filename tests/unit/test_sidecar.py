@@ -818,6 +818,9 @@ def test_stream_matches_answer(tmp_path: Path) -> None:
         streamed = "".join(tokens)
         answer = str(final["result"]["answer"])
         assert "[mem_FAKE]" not in answer, "the guard still removes an invented id"
+        assert "[mem_FAKE]" not in streamed, (
+            "the panel must never watch a marker the final answer drops"
+        )
         assert streamed.rstrip() == answer, (
             f"streamed {streamed!r} != answer {answer!r}"
         )
@@ -913,6 +916,69 @@ def test_invented_citation_removal_leaves_clean_prose(tmp_path: Path) -> None:
                 break
         assert final is not None
         assert final["result"]["answer"] == "Krebs makes ATP."
+    finally:
+        sidecar.close()
+
+
+def test_invented_citation_removal_preserves_unrelated_text(tmp_path: Path) -> None:
+    """Only the marker and its own gap go; the rest of the answer is untouched.
+
+    A single fabricated citation used to run global whitespace regexes over the
+    whole answer, collapsing code indentation, stripping markdown hard breaks
+    and squeezing double spaces in prose. A marker at the start of a line also
+    left a leading space, and one before a closing bracket left a space inside.
+    """
+    answer = (
+        "Krebs makes ATP [mem_FAKE].\n"
+        "    if x:\n"
+        "        return 1\n"
+        "(ATP [mem_FAKE])\n"
+        "[mem_FAKE] Krebs\n"
+        "hard break  \n"
+        "next\n"
+        "keep  two  spaces"
+    )
+    script = _script_file(tmp_path, [
+        {"content": answer, "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do I know about krebs", "capture_ids": []},
+        })
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.search":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"id": "mem_WARM", "kind": "semantic", "snippet": "krebs",
+                     "score": 0.9, "source_refs": []}
+                ]})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert final is not None
+        assert final["result"]["answer"] == (
+            "Krebs makes ATP.\n"
+            "    if x:\n"
+            "        return 1\n"
+            "(ATP)\n"
+            "Krebs\n"
+            "hard break  \n"
+            "next\n"
+            "keep  two  spaces"
+        )
     finally:
         sidecar.close()
 

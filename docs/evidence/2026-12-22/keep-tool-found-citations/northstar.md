@@ -48,6 +48,26 @@ The new assertion failed before the change with:
 AssertionError: assert 'Krebs makes ATP .' == 'Krebs makes ATP.'
 ```
 
+## Review fix (PR #210)
+
+The review asked that stripping a marker not rewrite the rest of the answer, and that
+the cleanup also handle a closing bracket and a line-start marker. Fixed test-first:
+`test_invented_citation_removal_preserves_unrelated_text` failed before the change
+(code indentation, hard break and double spaces were rewritten; `(ATP )` and a leading
+space remained) and passes after, and `test_stream_matches_answer` now also asserts the
+streamed delta never carries the dropped marker.
+
+## Repository gate
+
+Run after the review fix:
+
+```text
+128 passed, 10 warnings in 27.89s
+ALL CHECKS PASSED
+rust: 346 passed
+GATE: PASS
+```
+
 ## Verdict
 
 PASS — measured `3` against target `3` on 2026-12-22.
