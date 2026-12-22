@@ -9,7 +9,7 @@
 Run from the repository root:
 
 ```bash
-n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in overlay::tests::region_keeps_the_whole_display overlay::tests::selection_is_marked_and_the_rest_dimmed timeline::tests::region_thumbnail_shows_the_selection; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; uv run pytest -q tests/unit/test_sidecar.py -k capture_image_is_downscaled_for_the_model >/dev/null 2>&1 && n=$((n+1)); echo "$n"; test "$n" -eq 4
+n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in overlay::tests::region_keeps_the_whole_display overlay::tests::selection_is_marked_and_the_rest_dimmed timeline::tests::region_thumbnail_shows_the_selection; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; out=$(uv run pytest -q tests/unit/test_sidecar.py::test_capture_image_is_downscaled_for_the_model 2>/dev/null) && printf '%s\n' "$out" | grep -qE '^1 passed([^0-9]|$)' && n=$((n+1)); echo "$n"; test "$n" -eq 4
 ```
 
 ## Output

@@ -379,7 +379,9 @@ fn px_dim(value: i64) -> u32 {
 }
 
 /// The exact `panel:capture` payload (contract-frozen keys): the record's id
-/// and timestamp plus the scope and pixel size the ask route needs.
+/// and timestamp plus the scope and pixel size the ask route needs. For a
+/// marked region the pixel size is the boxed selection's footprint, not the
+/// stored whole-display frame's size.
 pub fn capture_event(record: &CaptureRecord) -> Value {
     // A marked region frame spans the whole display, but the person boxed a
     // selection; the panel's context row names what they pointed at, not the
@@ -755,6 +757,46 @@ mod tests {
         assert_eq!(event["scope"], json!("region"));
         assert_eq!(event["width"], json!(640));
         assert_eq!(event["height"], json!(480));
+    }
+
+    #[test]
+    fn degenerate_selection_falls_back_to_the_whole_frame() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+
+        let cases: [(i64, i64); 4] = [(0, 300), (400, 0), (-1, 300), (400, -1)];
+        for (w, h) in cases {
+            let mut marked = record("region", 3024, 1964);
+            marked.scale = 2.0;
+            marked.selection = Some(crate::capture_store::Selection {
+                x: 400,
+                y: 300,
+                w,
+                h,
+            });
+
+            let event = capture_event(&marked);
+            assert_eq!(
+                event["width"],
+                json!(3024),
+                "a degenerate selection ({w}x{h}) reports the frame width"
+            );
+            assert_eq!(
+                event["height"],
+                json!(1964),
+                "a degenerate selection ({w}x{h}) reports the frame height"
+            );
+
+            set_current_capture(&marked, (100.0, 200.0));
+            let capture = current_capture().expect("capture is set");
+            assert_eq!(
+                capture.cg_rect(),
+                (100.0, 200.0, 1512.0, 982.0),
+                "a degenerate selection ({w}x{h}) anchors the whole marked frame"
+            );
+        }
+
+        clear_current_capture();
     }
 
     #[test]
