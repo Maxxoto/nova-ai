@@ -34,7 +34,7 @@ async function openSettings(page: Page): Promise<void> {
         if (cmd === "search_key_set") return Boolean(storage.getItem("search-key"));
         if (cmd === "search_save_key") {
           if (flag("search-key-fail-save")) {
-            throw new Error("keychain write failed: the user denied the prompt");
+            throw "keychain write failed: the user denied the prompt";
           }
           const key = String(args?.key ?? "").trim();
           if (!key) {
@@ -46,7 +46,7 @@ async function openSettings(page: Page): Promise<void> {
         }
         if (cmd === "search_clear_key") {
           if (flag("search-key-fail-clear")) {
-            throw new Error("keychain delete failed: the user denied the prompt");
+            throw "keychain delete failed: the user denied the prompt";
           }
           storage.removeItem("search-key");
           return false;
@@ -77,6 +77,7 @@ test("the Web search key saves through search_save_key, restores and clears", as
 
   const field = page.getByLabel(/^Search key/);
   await expect(field).toBeVisible();
+  await expect(page.getByText(/recycles the brain at its next quiet point/)).toBeVisible();
   await field.fill("BSA-test-key-123");
   await page.getByRole("button", { name: "Save", exact: true }).last().click();
 
