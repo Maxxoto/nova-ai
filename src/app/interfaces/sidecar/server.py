@@ -818,9 +818,14 @@ class SidecarServer:
                 rf"(?m)^[ \t]*\[{marker}\][ \t]*(?=\r?$)", "", cleaned
             )
             # Anywhere else the marker takes the horizontal gap before it with
-            # it, closing space before punctuation or a closing bracket without
-            # rewriting unrelated prose, code indentation or hard breaks.
-            cleaned = re.sub(rf"[ \t]*\[{marker}\]", "", cleaned)
+            # it, and the gap after it only when punctuation or a closing
+            # bracket follows, so the artifact stays closed without rewriting
+            # unrelated prose, code indentation or hard breaks.
+            cleaned = re.sub(
+                rf"[ \t]*\[{marker}\][ \t]*(?=[.,;:!?)\]}}])|[ \t]*\[{marker}\]",
+                "",
+                cleaned,
+            )
         return cleaned, len(bogus)
 
     async def _build_messages(
