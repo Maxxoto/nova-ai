@@ -72,11 +72,6 @@ pub const PENDING_WINDOWS: usize = 8;
 /// read, which is what it prints (review 11:52 UTC, finding 3).
 pub const STOP_WAIT: Duration = Duration::from_secs(2);
 
-/// The key that stops a meeting: RFC-0011's dismiss shortcut, read as "stop
-/// the call" while one is recording. Its word in the tray is what tells a
-/// person the shortcut exists.
-pub const STOP_ACCELERATOR: &str = crate::hotkeys::DISMISS_ACCELERATOR;
-
 /// The model seam: one window of 16 kHz mono samples in, what it said out. A
 /// stub in a test, whisper in the shell — the same shape as the Python
 /// `MeetingTranscriber`.
@@ -167,11 +162,17 @@ impl MeetingIndicator {
 
     /// The tray tooltip: the meeting, how long it has run, and how to end it.
     pub fn tooltip(&self, now_ms: u64) -> String {
+        self.tooltip_with_shortcut(now_ms, &crate::hotkeys::active_dismiss_hotkey())
+    }
+
+    /// [`tooltip`] with the shortcut the shell registered, so a rebound key is
+    /// proved without installing a process-wide global in the test.
+    pub fn tooltip_with_shortcut(&self, now_ms: u64, shortcut: &str) -> String {
         format!(
             "Ruoxi — {} ({}) · {} stops",
             self.label(),
             clock(self.elapsed_seconds(now_ms)),
-            crate::hotkeys::active_dismiss_hotkey()
+            crate::hotkeys::accelerator_glyphs(shortcut)
         )
     }
 
@@ -607,11 +608,17 @@ pub fn exclusive_slot() -> std::sync::MutexGuard<'static, ()> {
 /// line the surfaces say it in. The words come from `MeetingIndicator::label`,
 /// never from the view, so the tray and the panel cannot drift apart.
 pub fn state_of(indicator: &MeetingIndicator) -> MeetingState {
+    state_of_with_shortcut(indicator, &crate::hotkeys::active_dismiss_hotkey())
+}
+
+/// [`state_of`] with the shortcut the shell registered, so the rebound path is
+/// proved without installing a process-wide global in the test.
+pub fn state_of_with_shortcut(indicator: &MeetingIndicator, shortcut: &str) -> MeetingState {
     MeetingState {
         indicator: indicator.clone(),
         label: indicator.label(),
         sources: indicator.sources.detail().to_string(),
-        shortcut: crate::hotkeys::active_dismiss_hotkey(),
+        shortcut: crate::hotkeys::accelerator_glyphs(shortcut),
     }
 }
 
@@ -833,12 +840,16 @@ mod tests {
         );
         assert_eq!(indicator.elapsed_seconds(1_700_000_042_000), 42);
         let tooltip = indicator.tooltip(1_700_000_042_000);
+        let stop_keys = crate::hotkeys::accelerator_glyphs(crate::hotkeys::DISMISS_ACCELERATOR);
         assert!(tooltip.contains("Recording — Meet with Andi"), "{tooltip}");
         assert!(tooltip.contains("0:42"), "{tooltip}");
         assert!(
-            tooltip.contains(STOP_ACCELERATOR),
-            "the tooltip says how to stop it: {tooltip}"
+            tooltip.contains(&stop_keys),
+            "the tooltip says how to stop it, in glyphs: {tooltip}"
         );
+        let rebound = indicator.tooltip_with_shortcut(1_700_000_042_000, "Ctrl+Shift+M");
+        assert!(rebound.contains("⌃⇧M stops"), "{rebound}");
+        assert!(!rebound.contains("Alt+Shift"), "{rebound}");
 
         let mut heard = recorder.push_audio(&tone(10.0)).expect("audio");
         heard.extend(recorder.settle());
@@ -1217,10 +1228,12 @@ mod tests {
         assert_eq!(json["label"], "Recording — Meet with Andi");
         assert_eq!(json["rule"], "Zoom Meeting");
         assert_eq!(json["sources"], "Microphone + call audio");
-        assert_eq!(json["shortcut"], crate::hotkeys::DISMISS_ACCELERATOR);
+        assert_eq!(json["shortcut"], "⌥⇧D");
         assert!(
             json.get("indicator").is_none(),
             "the panel's fields are the indicator's, not a wrapper's: {json}"
         );
+        let rebound = state_of_with_shortcut(&running, "Ctrl+Shift+M");
+        assert_eq!(rebound.shortcut, "⌃⇧M");
     }
 }

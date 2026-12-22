@@ -588,7 +588,8 @@ pub struct MeetingPill {
     pub started_ms: u64,
     /// [`STOP_ACTION`], the pill's only control.
     pub control: String,
-    /// The shortcut that does the same thing ([`STOP_ACCELERATOR`]).
+    /// The shortcut that does the same thing, formatted for the keys a person
+    /// reads (`⌥⇧M`, not the raw `Alt+Shift+M`).
     pub shortcut: String,
 }
 
@@ -632,7 +633,7 @@ pub fn pill_for_with_shortcut(
         title: indicator.title.clone(),
         started_ms: indicator.started_ms,
         control: STOP_ACTION.to_string(),
-        shortcut: shortcut.to_string(),
+        shortcut: crate::hotkeys::accelerator_glyphs(shortcut),
     })
 }
 
@@ -803,15 +804,11 @@ pub fn meeting_indicator_state() -> Option<MeetingPill> {
 pub fn meeting_indicator_stop(
     app: tauri::AppHandle,
 ) -> std::result::Result<crate::meeting_recorder::MeetingState, String> {
-    let state = crate::meeting_capture::stop_meeting_notified(
+    let state = crate::meeting_capture::stop_meeting_and_settle(
         &app,
         crate::capture_store::now_ms(),
         |record| crate::meeting_capture::file_note(&app, record),
     );
-    // The meeting this pill named has ended, so the pill goes with it: the same
-    // decision every other stop reads (R6).
-    settle(&app, &MeetingNotice::Idle, &state.indicator);
-    crate::tray::refresh_meeting_line(&app);
     Ok(state)
 }
 
@@ -934,7 +931,7 @@ mod tests {
         // vocabulary for ending a call.
         assert_eq!(pill.control, STOP_ACTION);
         assert_eq!(pill.control, "Stop");
-        assert_eq!(pill.shortcut, crate::meeting_recorder::STOP_ACCELERATOR);
+        assert_eq!(pill.shortcut, "⌥⇧D");
 
         // The window it draws in: above full-screen apps (top level plus the
         // panel's full-screen-auxiliary collection behaviour) and never the
@@ -977,8 +974,8 @@ mod tests {
         let pill = pill_for_with_shortcut(&recording, "Ctrl+Shift+M")
             .expect("a recording is on screen");
         assert_eq!(
-            pill.shortcut, "Ctrl+Shift+M",
-            "the pill must advertise the shortcut the shell actually registered, not a stale default"
+            pill.shortcut, "⌃⇧M",
+            "the pill must advertise the shortcut the shell actually registered, formatted for the keys a person reads"
         );
     }
 

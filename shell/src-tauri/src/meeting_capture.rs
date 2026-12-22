@@ -554,23 +554,37 @@ pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> Me
     meeting_recorder::state_of(&meeting_recorder::indicator())
 }
 
-/// [`stop_meeting`] with the app handle the shell always has: emits the one
-/// `meeting:state` event every stop owes, so an app caller cannot forget it.
-pub fn stop_meeting_notified(
+/// Emits the state every surface redraws from and puts the meeting's windows
+/// away: one post-stop ritual shared by every route that ends a meeting, so a
+/// route cannot forget the panel event, the pill dismissal or the tray line.
+fn settle_stopped(app: &tauri::AppHandle, state: &MeetingState) {
+    notify_state(app, state);
+    crate::meeting_notice::settle(
+        app,
+        &crate::meeting_notice::MeetingNotice::Idle,
+        &state.indicator,
+    );
+    crate::tray::refresh_meeting_line(app);
+}
+
+/// The one stop-and-settle route every app stop calls: stops the meeting,
+/// emits `meeting:state`, settles the notice windows against idle and refreshes
+/// the tray line.
+pub fn stop_meeting_and_settle(
     app: &tauri::AppHandle,
     ended_ms: u64,
     file_note: impl FnOnce(&SessionRecord),
 ) -> MeetingState {
     let state = stop_meeting(ended_ms, file_note);
-    notify_state(app, &state);
+    settle_stopped(app, &state);
     state
 }
 
 /// R8 — the dismiss shortcut's meeting half. While a meeting records, ⌥⇧D
 /// stops it through [`stop_meeting`] (the same stop the tray, the pill and the
 /// panel use: the partial transcript is kept, the session closes and the note
-/// is filed) and answers `true` so the shortcut does not also dismiss the
-/// panel. When nothing records it answers `false`, letting the shortcut fall
+/// is filed) and answers `Some(state)` so the shortcut does not also dismiss
+/// the panel. When nothing records it answers `None`, letting the shortcut fall
 /// through to its RFC-0011 meaning.
 ///
 /// `ended_ms` and `file_note` are arguments so a test can drive the real
@@ -586,15 +600,15 @@ pub fn dismiss_shortcut(
     Some(stop_meeting(ended_ms, file_note))
 }
 
-/// [`dismiss_shortcut`] with the app handle the shell always has: emits the one
-/// `meeting:state` event the stop owes, so an app caller cannot forget it.
-pub fn dismiss_shortcut_notified(
+/// The dismiss shortcut's app route: [`dismiss_shortcut`] followed by the same
+/// settle ritual every stop performs.
+pub fn dismiss_shortcut_and_settle(
     app: &tauri::AppHandle,
     ended_ms: u64,
     file_note: impl FnOnce(&SessionRecord),
 ) -> Option<MeetingState> {
     let state = dismiss_shortcut(ended_ms, file_note)?;
-    notify_state(app, &state);
+    settle_stopped(app, &state);
     Some(state)
 }
 
@@ -621,16 +635,7 @@ pub fn meeting_stop(
     now_ms: Option<u64>,
 ) -> std::result::Result<MeetingState, String> {
     let ended_ms = now_ms.unwrap_or_else(crate::capture_store::now_ms);
-    let state = stop_meeting_notified(&app, ended_ms, |record| file_note(&app, record));
-    // The tray and the panel end a meeting here too, so the pill raised for it
-    // is dismissed from this one place instead of from the pill's own stop only:
-    // a stop that leaves an indicator behind names a meeting nobody is in (R6).
-    crate::meeting_notice::settle(
-        &app,
-        &crate::meeting_notice::MeetingNotice::Idle,
-        &state.indicator,
-    );
-    crate::tray::refresh_meeting_line(&app);
+    let state = stop_meeting_and_settle(&app, ended_ms, |record| file_note(&app, record));
     Ok(state)
 }
 

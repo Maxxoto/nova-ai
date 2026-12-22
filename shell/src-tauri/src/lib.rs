@@ -369,37 +369,30 @@ pub fn run() {
                 match dismiss.parse::<Shortcut>() {
                     Ok(shortcut) => {
                         match app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
-                                if event.state == ShortcutState::Pressed {
-                                    // `on_shortcut` is registered for the one
-                                    // configured dismiss shortcut (default ⌥⇧D)
-                                    // and no other key, so this callback has no
-                                    // second binding to tell `s` apart from.
-                                    if let Some(state) =
-                                        crate::meeting_capture::dismiss_shortcut_notified(
-                                            app,
-                                            crate::capture_store::now_ms(),
-                                            |record| crate::meeting_capture::file_note(app, record),
-                                        )
-                                    {
-                                        eprintln!("ruoxi: hotkey {s} -> stop meeting");
-                                        crate::meeting_notice::settle(
-                                            app,
-                                            &crate::meeting_notice::MeetingNotice::Idle,
-                                            &state.indicator,
-                                        );
-                                        crate::tray::refresh_meeting_line(app);
-                                    } else {
-                                        eprintln!(
-                                            "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
-                                        );
-                                        panel::hide(app);
-                                        if let Err(e) = annotations::clear_layer(app) {
-                                            eprintln!("ruoxi: clear annotations: {e}");
-                                        }
+                            if event.state == ShortcutState::Pressed {
+                                // `on_shortcut` is registered for the one
+                                // configured dismiss shortcut (default ⌥⇧D)
+                                // and no other key, so this callback has no
+                                // second binding to tell `s` apart from.
+                                if crate::meeting_capture::dismiss_shortcut_and_settle(
+                                    app,
+                                    crate::capture_store::now_ms(),
+                                    |record| crate::meeting_capture::file_note(app, record),
+                                )
+                                .is_some()
+                                {
+                                    eprintln!("ruoxi: hotkey {s} -> stop meeting");
+                                } else {
+                                    eprintln!(
+                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                    );
+                                    panel::hide(app);
+                                    if let Err(e) = annotations::clear_layer(app) {
+                                        eprintln!("ruoxi: clear annotations: {e}");
                                     }
                                 }
-                            })
-                        {
+                            }
+                        }) {
                             Ok(()) => crate::hotkeys::set_active_dismiss_hotkey(&dismiss),
                             Err(e) => {
                                 eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}")

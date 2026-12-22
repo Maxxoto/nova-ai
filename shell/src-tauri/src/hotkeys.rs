@@ -42,6 +42,24 @@ pub fn active_dismiss_hotkey() -> String {
         .unwrap_or_else(|| DISMISS_ACCELERATOR.to_string())
 }
 
+/// A Tauri accelerator (`Alt+Shift+M`) as the keys a person reads (`⌥⇧M`).
+/// Shared by every surface that advertises the dismiss shortcut so the tray
+/// tooltip, the pill and the panel never disagree about what key to press.
+pub fn accelerator_glyphs(accel: &str) -> String {
+    accel
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.to_lowercase().as_str() {
+            "alt" | "option" => "⌥",
+            "shift" => "⇧",
+            "ctrl" | "control" => "⌃",
+            "cmd" | "command" | "meta" | "super" => "⌘",
+            _ => part,
+        })
+        .collect()
+}
+
 pub fn accelerator(intent: CaptureIntent) -> &'static str {
     match intent {
         CaptureIntent::Region => ALL_ACCELERATORS[0],
@@ -404,6 +422,14 @@ mod tests {
             assert!(!err.trim().is_empty());
         }
         assert!(validate_ptt_hotkey("F13").unwrap_err().contains("F13"));
+    }
+
+    #[test]
+    fn accelerator_glyphs_formats_modifiers_like_the_panel() {
+        assert_eq!(accelerator_glyphs(DISMISS_ACCELERATOR), "⌥⇧D");
+        assert_eq!(accelerator_glyphs("Ctrl+Shift+M"), "⌃⇧M");
+        assert_eq!(accelerator_glyphs("Cmd+Alt+F8"), "⌘⌥F8");
+        assert_eq!(accelerator_glyphs(""), "");
     }
 
     #[test]
