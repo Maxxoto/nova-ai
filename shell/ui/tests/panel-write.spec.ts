@@ -21,11 +21,21 @@ async function openPanelAsShell(page: Page): Promise<void> {
     const calls: StubCall[] = [];
     const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
-    const flags = { insertRefusal: "", undoRefusal: "", copyAffordance: false, copyRefusal: "" };
+    const flags = {
+      insertRefusal: "",
+      undoRefusal: "",
+      copyAffordance: false,
+      copyRefusal: "",
+      insertThrows: "",
+      holdInsert: false,
+      holdCopy: false,
+    };
+    const pending: Record<string, (() => void)[]> = { insert: [], copy: [] };
     let nextCallback = 1;
 
     scope.__CALLS__ = calls;
     scope.__FLAGS__ = flags;
+    scope.__PENDING__ = pending;
     scope.__LISTENERS__ = listeners;
     scope.__EMIT__ = (event: string, payload: unknown) => {
       for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
@@ -38,51 +48,67 @@ async function openPanelAsShell(page: Page): Promise<void> {
         callbacks.set(id, cb);
         return id;
       },
-      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+      invoke: (cmd: string, args?: Record<string, unknown>) => {
         calls.push({ cmd, args });
         if (cmd === "plugin:event|listen") {
           const event = String(args?.event ?? "");
           const handler = Number(args?.handler ?? 0);
           listeners.set(event, [...(listeners.get(event) ?? []), handler]);
-          return handler;
+          return Promise.resolve(handler);
         }
         if (cmd === "panel_write_affordance") {
           if (flags.copyAffordance) {
-            return {
+            return Promise.resolve({
               primary: "copy",
               label: "Copy",
               trust: "Accessibility is not granted — Copy puts the answer on the clipboard.",
               missing_permission: "accessibility",
               settings_pane: "Privacy_Accessibility",
-            };
+            });
           }
-          return {
+          return Promise.resolve({
             primary: "insert",
             label: "Insert",
             trust: "Accessibility granted — ⌘⏎ writes into the app you captured.",
             missing_permission: null,
             settings_pane: null,
-          };
+          });
         }
         if (cmd === "copy_answer" && flags.copyRefusal) {
-          throw flags.copyRefusal;
+          return Promise.reject(flags.copyRefusal);
         }
         if (cmd === "copy_answer") {
-          return null;
+          if (flags.holdCopy) {
+            return new Promise((resolve) => pending.copy.push(() => resolve(null)));
+          }
+          return Promise.resolve(null);
+        }
+        if (cmd === "insert_answer" && flags.insertThrows) {
+          /* A synchronous throw from the invoke boundary, not a rejected
+             promise: the panel must still turn it into a shown refusal. */
+          throw { reason: "secure_input", message: flags.insertThrows };
         }
         if (cmd === "insert_answer" && flags.insertRefusal) {
-          throw { reason: "secure_input", message: flags.insertRefusal };
+          return Promise.reject({ reason: "secure_input", message: flags.insertRefusal });
         }
         if (cmd === "insert_answer") {
-          return { capture_id: "cap-write", target_pid: 4242, method: "accessibility" };
+          const result = { capture_id: "cap-write", target_pid: 4242, method: "accessibility" };
+          if (flags.holdInsert) {
+            return new Promise((resolve) => pending.insert.push(() => resolve(result)));
+          }
+          return Promise.resolve(result);
         }
         if (cmd === "undo_insertion" && flags.undoRefusal) {
-          throw { reason: "nothing_to_undo", message: flags.undoRefusal };
+          return Promise.reject({ reason: "nothing_to_undo", message: flags.undoRefusal });
         }
         if (cmd === "undo_insertion") {
-          return { capture_id: "cap-write", target_pid: 4242, method: "accessibility" };
+          return Promise.resolve({
+            capture_id: "cap-write",
+            target_pid: 4242,
+            method: "accessibility",
+          });
         }
-        return null;
+        return Promise.resolve(null);
       },
     };
   });
@@ -130,6 +156,16 @@ async function setFlag(page: Page, key: string, value: unknown): Promise<void> {
   );
 }
 
+async function releasePending(page: Page, key: "insert" | "copy"): Promise<void> {
+  await page.evaluate((key) => {
+    const pending = (window as unknown as Record<string, unknown>).__PENDING__ as Record<
+      string,
+      (() => void)[]
+    >;
+    for (const resolve of pending[key].splice(0)) resolve();
+  }, key);
+}
+
 test("a refused insertion says why in the panel instead of failing silently", async ({ page }) => {
   await openPanelAsShell(page);
   await expect(page.locator(".panel-surface")).toBeVisible();
@@ -140,10 +176,7 @@ test("a refused insertion says why in the panel instead of failing silently", as
   await expect(insert).toBeVisible();
   const refusal =
     "A password field has the keyboard in the app that was captured (pid 4242), so Ruoxi did not write there.";
-  await page.evaluate((text) => {
-    ((window as unknown as Record<string, unknown>).__FLAGS__ as { insertRefusal: string }).insertRefusal =
-      text;
-  }, refusal);
+  await setFlag(page, "insertRefusal", refusal);
 
   await insert.click();
   await expect(page.getByRole("alert")).toContainText(refusal);
@@ -167,10 +200,7 @@ test("a successful insertion offers Undo, which calls the shell and reports a re
 
   const refusal =
     "There is nothing to undo — Ruoxi has not written into that app since it answered.";
-  await page.evaluate((text) => {
-    ((window as unknown as Record<string, unknown>).__FLAGS__ as { undoRefusal: string }).undoRefusal =
-      text;
-  }, refusal);
+  await setFlag(page, "undoRefusal", refusal);
 
   await undo.click();
   await expect(page.getByRole("alert")).toContainText(refusal);
@@ -185,17 +215,11 @@ test("a second answer clears the previous refusal and hides Undo", async ({ page
 
   const refusal =
     "There is nothing to undo — Ruoxi has not written into that app since it answered.";
-  await page.evaluate((text) => {
-    ((window as unknown as Record<string, unknown>).__FLAGS__ as { insertRefusal: string }).insertRefusal =
-      text;
-  }, refusal);
+  await setFlag(page, "insertRefusal", refusal);
   await page.getByRole("button", { name: "Insert" }).click();
   await expect(page.getByRole("alert")).toContainText(refusal);
 
-  await page.evaluate(() => {
-    ((window as unknown as Record<string, unknown>).__FLAGS__ as { insertRefusal: string }).insertRefusal =
-      "";
-  });
+  await setFlag(page, "insertRefusal", "");
   await emit(page, "panel:complete", { answer: "a different answer" });
   await expect(page.getByRole("alert")).toHaveCount(0);
 
@@ -203,6 +227,74 @@ test("a second answer clears the previous refusal and hides Undo", async ({ page
   await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
   await emit(page, "panel:complete", { answer: "a third answer" });
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+});
+
+test("a synchronous throw from the insert callback shows a refusal, not an uncaught error", async ({
+  page,
+}) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+  const refusal = "Insertion threw before it could start.";
+  await setFlag(page, "insertThrows", refusal);
+  await emit(page, "panel:complete", { answer: ANSWER });
+
+  const uncaught: string[] = [];
+  page.on("pageerror", (error) => uncaught.push(String(error)));
+  await page.getByRole("button", { name: "Insert" }).click();
+  await expect(page.getByRole("alert")).toContainText(refusal);
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+  expect(uncaught).toEqual([]);
+});
+
+test("a stale insertion that resolves after a new answer does not mark the new answer inserted", async ({
+  page,
+}) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+  await setFlag(page, "holdInsert", true);
+  await emit(page, "panel:complete", { answer: ANSWER });
+
+  const insert = page.getByRole("button", { name: "Insert" });
+  await insert.click();
+  await expect(insert).toBeDisabled();
+  await expect
+    .poll(async () => (await shellCalls(page)).some((call) => call.cmd === "insert_answer"))
+    .toBe(true);
+
+  await emit(page, "panel:complete", { answer: "a newer answer" });
+  await expect(page.getByRole("button", { name: "Insert" })).toBeEnabled();
+  await releasePending(page, "insert");
+  await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+});
+
+test("the primary action disables while its write is pending, so a double-click writes once", async ({
+  page,
+}) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+  await setFlag(page, "holdInsert", true);
+  await emit(page, "panel:complete", { answer: ANSWER });
+
+  const insert = page.getByRole("button", { name: "Insert" });
+  await insert.click();
+  await expect(insert).toBeDisabled();
+  await page.evaluate(() => {
+    const button = [...document.querySelectorAll("button")].find((el) =>
+      el.textContent?.includes("Insert"),
+    );
+    (button as HTMLButtonElement | undefined)?.click();
+  });
+  await expect
+    .poll(
+      async () =>
+        (await shellCalls(page)).filter((call) => call.cmd === "insert_answer").length,
+    )
+    .toBe(1);
+  await releasePending(page, "insert");
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
 });
 
 test("a refused copy says why in the panel instead of claiming Copied", async ({ page }) => {
@@ -227,10 +319,19 @@ test("a successful copy confirms with Copied only after the shell writes it", as
   await expect(page.locator(".panel-surface")).toBeVisible();
   await waitForListeners(page);
   await setFlag(page, "copyAffordance", true);
+  await setFlag(page, "holdCopy", true);
   await emit(page, "panel:complete", { answer: ANSWER });
 
-  await page.getByRole("button", { name: "Copy", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+  const copy = page.getByRole("button", { name: "Copy", exact: true });
+  await copy.click();
+  await expect
+    .poll(async () => (await shellCalls(page)).some((call) => call.cmd === "copy_answer"))
+    .toBe(true);
+  await expect(page.getByRole("button", { name: "Copied", exact: true })).toHaveCount(0);
+  await expect(copy).toBeDisabled();
   const copyCall = (await shellCalls(page)).find((call) => call.cmd === "copy_answer");
   expect(copyCall?.args?.text).toBe(ANSWER);
+
+  await releasePending(page, "copy");
+  await expect(page.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
 });

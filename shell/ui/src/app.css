@@ -375,6 +375,13 @@ html.panel-view #root {
 .panel-primary-action:hover {
   background: hsl(var(--primary-active));
 }
+.panel-primary-action:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.panel-primary-action:disabled:hover {
+  background: hsl(var(--primary));
+}
 .panel-primary-action:active {
   transform: translateY(1px);
 }

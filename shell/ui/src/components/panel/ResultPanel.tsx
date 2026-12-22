@@ -228,15 +228,21 @@ export default function ResultPanel({
   const [copied, setCopied] = useState(false);
   const [inserted, setInserted] = useState(false);
   const [writeNotice, setWriteNotice] = useState<string | null>(null);
+  const [writing, setWriting] = useState(false);
   const copyTimer = useRef<number | null>(null);
   /* Bumped whenever a new answer/capture renders so a promise from the old
      write cannot mark the new answer as inserted or show its refusal. */
   const writeEpoch = useRef(0);
+  /* Synchronous guard for one primary write at a time: the disabled button
+     covers a second click after the render, this covers the same tick. */
+  const writeBusy = useRef(false);
 
   /* A new answer is a new write: the undo target and the previous refusal
      belong to the capture the ask was made from, not to the next one. */
   useEffect(() => {
     writeEpoch.current += 1;
+    writeBusy.current = false;
+    setWriting(false);
     setInserted(false);
     setCopied(false);
     if (copyTimer.current !== null) {
@@ -268,7 +274,7 @@ export default function ResultPanel({
     [],
   );
 
-  const copyAnswer = useCallback(() => {
+  const copyAnswer = useCallback((): Promise<void> | undefined => {
     if (!answer || !answer.trim()) return;
     const epoch = writeEpoch.current;
     setWriteNotice(null);
@@ -285,10 +291,9 @@ export default function ResultPanel({
       if (writeEpoch.current === epoch) setWriteNotice(refusalMessage(error));
     };
     if (onCopy) {
-      Promise.resolve()
+      return Promise.resolve()
         .then(() => onCopy(answer))
         .then(copiedNow, refused);
-      return;
     }
     /* The browser harness has no shell, so the webview pasteboard is the only
        one there. A failed write is a refusal the panel shows, never a false
@@ -297,27 +302,41 @@ export default function ResultPanel({
       refused("This browser has no clipboard to copy into.");
       return;
     }
-    void navigator.clipboard.writeText(answer).then(copiedNow, refused);
+    return navigator.clipboard.writeText(answer).then(copiedNow, refused);
   }, [answer, onCopy]);
 
   const runPrimary = useCallback(() => {
-    if (state !== "complete" || !answer || !answer.trim()) return;
-    if (affordance?.primary === "copy") {
-      copyAnswer();
-      return;
-    }
+    if (state !== "complete" || !answer || !answer.trim() || writeBusy.current) return;
     const epoch = writeEpoch.current;
     setWriteNotice(null);
+    const settle = () => {
+      if (writeEpoch.current !== epoch) return false;
+      writeBusy.current = false;
+      setWriting(false);
+      return true;
+    };
+    if (affordance?.primary === "copy") {
+      const pending = copyAnswer();
+      if (!pending) return;
+      writeBusy.current = true;
+      setWriting(true);
+      void pending.finally(settle);
+      return;
+    }
+    writeBusy.current = true;
+    setWriting(true);
     /* Chained through `then` so a synchronous throw from the callback is a
        refusal like a rejected promise, never an uncaught click-handler error. */
     Promise.resolve()
       .then(() => onInsert?.(answer))
       .then(
         () => {
-          if (writeEpoch.current === epoch) setInserted(true);
+          if (!settle()) return;
+          setInserted(true);
         },
         (error) => {
-          if (writeEpoch.current === epoch) setWriteNotice(refusalMessage(error));
+          if (!settle()) return;
+          setWriteNotice(refusalMessage(error));
         },
       );
   }, [affordance, answer, copyAnswer, onInsert, state]);
@@ -451,6 +470,7 @@ export default function ResultPanel({
                   type="button"
                   onClick={runPrimary}
                   title={affordance.label}
+                  disabled={writing}
                   className={`panel-primary-action ${FOCUS_RING}`}
                 >
                   {affordance.primary === "copy" ? <CopyGlyph /> : <InsertGlyph />}
