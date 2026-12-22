@@ -233,6 +233,9 @@ export default function TimelineView({
   const [paging, setPaging] = useState(false);
   const [exhausted, setExhausted] = useState(false);
   const requestedRef = useRef<Set<string>>(new Set());
+  /* Every reload starts a new generation; a page that was in flight when the
+     store was cleared must not land on the fresh first page. */
+  const generationRef = useRef(0);
   /* The count came from the store, so a full first page that already holds
      every row needs no "load older" control — there is nothing to ask for. */
   const hasOlderOnDisk = stats === null ? true : stats.count > rows.length;
@@ -249,7 +252,9 @@ export default function TimelineView({
       return;
     }
     let active = true;
+    generationRef.current += 1;
     setMode("loading");
+    setPaging(false);
     setExhausted(false);
     const list = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT } });
     if (!list) {
@@ -345,25 +350,28 @@ export default function TimelineView({
      comes back short ends the list instead of asking again. */
   const loadOlder = () => {
     if (paging || exhausted || !hasOlderOnDisk) return;
+    const generation = generationRef.current;
     const pending = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT, offset: rows.length } });
     if (!pending) return;
     setPaging(true);
     pending.then(
       (raw) => {
+        if (generation !== generationRef.current) return;
         const older = normalizeCaptureRows(raw);
-        setRows((prev) => {
-          const seen = new Set(prev.map((row) => row.capture_id));
-          const fresh = older.filter((row) => !seen.has(row.capture_id));
-          if (fresh.length === 0) return prev;
-          return [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms);
-        });
+        const seen = new Set(rows.map((row) => row.capture_id));
+        const fresh = older.filter((row) => !seen.has(row.capture_id));
+        if (fresh.length > 0) {
+          setRows((prev) => [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms));
+          /* Reveal the page just read through to its last row, so a press on
+             the count-row control does not hide the loaded captures behind a
+             thousand "Show more" steps. */
+          setShown((n) => Math.max(n, rows.length + fresh.length));
+        }
         if (older.length < LOAD_LIMIT) setExhausted(true);
-        /* A press at the end of the list reveals the next slice of the page
-           just read, instead of mounting a whole page of cards at once. */
-        setShown((n) => n + RENDER_STEP);
         setPaging(false);
       },
       () => {
+        if (generation !== generationRef.current) return;
         setNotice("Could not read older captures. Nothing was changed.");
         setPaging(false);
       },
