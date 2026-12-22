@@ -95,10 +95,10 @@ record an abort marker instead of an answer, which is never restored as context.
 
 ## Northstar
 
-- **Metric:** Count of the feature's four session guarantees that hold: a finished turn is written with its capture and memory ids, a restarted sidecar restores the thread into the next ask, the episodic window is bounded and keeps turns whole, and an aborted turn is marked and never restored
-- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar_session.py::test_turn_is_written tests/unit/test_sidecar_session.py::test_restart_keeps_the_thread tests/unit/test_sidecar_session.py::test_episodic_window_is_bounded_and_whole tests/unit/test_sidecar_session.py::test_aborted_turn_is_marked_and_never_restored --disable-warnings); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 4` → one number on stdout, exit 0 only at the target. Each named node ID is one non-parametrized test, so the count is one per guarantee; parametrizing one would raise the count and fail the target check.
-- **Target:** 4
-- **Last measured:** 4 — 2026-12-22
+- **Metric:** Count of the feature's six pinned session guarantees that hold: a finished turn is written with its capture and memory ids, a restarted sidecar restores the thread into the next ask, the episodic window is bounded and keeps turns whole, the window stops at the first omitted turn rather than leaving a hole, an aborted turn is marked and never restored, and an abort before the turn starts still leaves its marker
+- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar_session.py::test_turn_is_written tests/unit/test_sidecar_session.py::test_restart_keeps_the_thread tests/unit/test_sidecar_session.py::test_episodic_window_is_bounded_and_whole tests/unit/test_sidecar_session.py::test_episodic_window_stops_at_the_first_turn_that_does_not_fit tests/unit/test_sidecar_session.py::test_aborted_turn_is_marked_and_never_restored tests/unit/test_sidecar_session.py::test_abort_before_the_turn_starts_is_marked --disable-warnings); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+'); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 6` → one number on stdout, exit 0 only at the target. Each named node ID is one non-parametrized test, so the count is one per guarantee; parametrizing one would raise the count and fail the target check.
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-22
 
 ## 3. Requirements
 
@@ -167,5 +167,5 @@ prints `GATE: PASS`.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
 - 2026-12-15 — added the Northstar metric: the four session guarantees are measured by the Northstar command above, which pins their four node IDs in `tests/unit/test_sidecar_session.py`, and all four hold (4/4).
 - 2026-12-19 — measured 4/4 again and closed the pre-start abort gap found while auditing the path: `_run_ask` returned `aborted by user` without recording the abort marker when Esc landed before the task began, so a restart had no record of the stopped turn; it now records the marker, pinned by `test_abort_before_the_turn_starts_is_marked`. Gate: `130 passed`, `rust: 349 passed`, `GATE: PASS`.
-
 - 2026-12-22 — measured 4/4 again and closed a hole in the episodic window found while auditing the path: `_episodic_block` counted an oversized turn and kept scanning older turns, so a tiny old turn could be rendered right before the newest turn while the large turn between them was dropped. The window now ends at the first turn that does not fit and counts every dropped turn, pinned by `test_episodic_window_stops_at_the_first_turn_that_does_not_fit`. Gate: `135 passed`, `rust: 359 passed`, `GATE: PASS`.
+- 2026-12-22 — answered review feedback on #215: the episodic drop marker now says "omitted" rather than "did not fit", since contiguous turns can be dropped without overflowing the cap; the early-abort test pins that the stopped turn stays out of the in-memory window and a new test pins that `_start_ask` clears a stale `_abort` flag; the oversized-turn test derives its length from `_EPISODIC_CAP_CHARS`; the Northstar command now pins six guarantees including early abort and window contiguity (target 6/6). Gate: `136 passed`, `rust: 359 passed`, `GATE: PASS`.

@@ -798,7 +798,7 @@ class SidecarServer:
         lines = ["", "Recent conversation (context only):", *kept]
         if dropped:
             lines.append(
-                f"[episodic window truncated: {dropped} older turn(s) did not fit]"
+                f"[episodic window truncated: {dropped} older turn(s) omitted]"
             )
         return "\n".join(lines)
 
