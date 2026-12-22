@@ -1,7 +1,7 @@
 # Northstar — restore-the-shell-build
 
 - **Requirement:** measure job — the northstar was due a measurement (last measured 2026-12-19).
-- **Metric:** Count of the four clean-checkout shell build guarantees that hold: the development config declares no bundle resource, packaging refuses a missing brain and reports ready when staged, the Rust unit suite compiles and passes, and the integration test target compiles against the current spawn signature
+- **Metric:** Count of the four clean-checkout shell build guarantees that hold: the development config declares no bundle resource, packaging refuses a missing brain and reports ready when staged, the Rust unit suite compiles and passes, and all Rust test targets compile against the current crate API
 - **Target:** 4
 - **Last measured:** 4 — 2026-12-22
 
@@ -73,13 +73,22 @@ $ uv run pytest -q tests/unit/test_rust_test_targets.py --disable-warnings
 
 $ make shell-test
      Running unittests src/lib.rs (...)
-test result: ok. 359 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.50s
+running 361 tests
+test result: ok. 359 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.18s
      Running unittests src/main.rs (...)
+running 0 tests
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
      Running tests/capture_store.rs (...)
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+running 8 tests
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
      Running tests/sidecar_integration.rs (...)
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.84s
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.17s
+
+   Doc-tests nova_shell
+
+running 0 tests
+
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 ```
 
@@ -89,5 +98,8 @@ status `0`.
 ## Repository gate
 
 ```text
+137 passed, 10 warnings in 25.58s
+ALL CHECKS PASSED
+rust: 359 passed
 GATE: PASS
 ```

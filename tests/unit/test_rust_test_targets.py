@@ -19,7 +19,8 @@ def test_every_rust_test_target_compiles() -> None:
     target under `shell/src-tauri/tests/` must compile against the current
     crate API — not only the library target and the sidecar target the
     northstar names. A stale `tests/capture_store.rs` made `make shell-test`
-    fail before a single test ran."""
+    fail before a single test ran. The repository gate's `uv run pytest -q`
+    collects this file from the repository root."""
     result = subprocess.run(
         ["cargo", "test", "--tests", "--no-run"],
         cwd=TAURI_DIR,

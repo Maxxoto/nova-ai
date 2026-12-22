@@ -160,16 +160,23 @@ def test_unknown_flag_is_rejected(tmp_path: Path) -> None:
     brain = root / BRAIN_REL
     brain.parent.mkdir(parents=True)
     brain.touch()
+    bin_dir, args_file = _stub_npx(tmp_path)
 
     result = subprocess.run(
         ["bash", str(root / "scripts" / "package-shell.sh"), "--bundel"],
         cwd=root,
         capture_output=True,
         text=True,
+        env={
+            **os.environ,
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "NOVA_TEST_ARGS": str(args_file),
+        },
     )
 
     assert result.returncode == 2, result.stdout + result.stderr
     assert "usage: scripts/package-shell.sh" in result.stderr
+    assert not args_file.exists(), "npx must not run for a typo flag"
 
 
 def test_bundling_passes_only_the_swept_config_to_tauri(tmp_path: Path) -> None:
