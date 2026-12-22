@@ -1105,6 +1105,8 @@ export default function SettingsWindow({
   );
   /** Latest settings for event handlers, so writes never race a re-render. */
   const settingsRef = useRef<Settings>(settings);
+  /** Latest Launch at login write; a stale rejection must not undo a newer toggle. */
+  const launchWriteRef = useRef(0);
   const [stats, setStats] = useState<CaptureStats | null>(null);
   const [displays, setDisplays] = useState<Display[] | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);
@@ -1324,6 +1326,7 @@ export default function SettingsWindow({
   const commitLaunchAtLogin = async (next: boolean) => {
     const previous = settingsRef.current.launch_at_login;
     if (next === previous) return;
+    const generation = ++launchWriteRef.current;
     const nextSettings = { ...settingsRef.current, launch_at_login: next };
     apply(nextSettings);
     setStartupNote(null);
@@ -1332,6 +1335,7 @@ export default function SettingsWindow({
     try {
       await write;
     } catch (error) {
+      if (generation !== launchWriteRef.current) return;
       apply({ ...settingsRef.current, launch_at_login: previous });
       setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
     }

@@ -162,6 +162,63 @@ test("a rejected Launch at login write puts the switch back and shows the reason
   await expect(page.getByRole("alert")).toContainText("com.ruoxi.shell");
 });
 
+test("a stale rejected Launch at login write does not undo a newer toggle", async ({ page }) => {
+  await page.addInitScript(() => {
+    let writes = 0;
+    const state = {
+      offline: true,
+      launch_at_login: false,
+      theme: "dawn",
+      answer_length: "short",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1 },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          writes += 1;
+          if (writes === 1) {
+            return new Promise((_resolve, reject) => {
+              (window as unknown as Record<string, unknown>).__rejectStaleLaunch = () =>
+                reject(new Error("com.ruoxi.shell: stale login-item failure"));
+            });
+          }
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Launch at login" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await page.waitForFunction(
+    () => typeof (window as unknown as Record<string, unknown>).__rejectStaleLaunch === "function",
+  );
+  await toggle.click();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  await page.evaluate(() => {
+    const reject = (window as unknown as Record<string, unknown>).__rejectStaleLaunch as () => void;
+    reject();
+  });
+  await page.waitForTimeout(150);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 /**
  * `transcribe-my-language` lets a person pin the language a transcript is
  * taken in, but the Settings row only rendered the stored value as a Tag: the
