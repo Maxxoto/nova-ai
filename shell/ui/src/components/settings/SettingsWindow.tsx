@@ -73,6 +73,15 @@ const MIN_ANNOTATION_TTL_MS = 500;
 const MAX_ANNOTATION_TTL_MS = 30000;
 const ANNOTATION_LIFETIME_CHOICES = [3000, 6000, 10000, 15000, 30000] as const;
 
+/** R1/R3 — the bounded buffer and off-list mirror `LiveContextSettings` in
+ *  `shell/src-tauri/src/live_context.rs`: off by default, 5–600 s, trimmed and
+ *  case-insensitively deduplicated app names. */
+type LiveContextSettings = { enabled: boolean; window_secs: number; off_list: string[] };
+const DEFAULT_LIVE_CONTEXT: LiveContextSettings = { enabled: false, window_secs: 60, off_list: [] };
+const MIN_LIVE_CONTEXT_WINDOW_SECS = 5;
+const MAX_LIVE_CONTEXT_WINDOW_SECS = 600;
+const LIVE_CONTEXT_WINDOW_CHOICES = [15, 30, 60, 120, 300] as const;
+
 /** The four modifiers the backend hotkey parser accepts (`global-hotkey`). */
 type HotkeyModifier = "Cmd" | "Ctrl" | "Alt" | "Shift";
 
@@ -115,6 +124,8 @@ type Settings = {
   /** R5 — how the answer's draw ops are painted: palette colour, stroke width
    *  token and lifetime in ms, mirroring `AnnotationSettings` in the shell. */
   annotation: AnnotationSettings;
+  /** `live-context` — the in-memory window and the apps that never enter it. */
+  live_context: LiveContextSettings;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -138,6 +149,7 @@ const DEFAULT_SETTINGS: Settings = {
   quota_gb: 5,
   retention_days: null,
   annotation: DEFAULT_ANNOTATION,
+  live_context: DEFAULT_LIVE_CONTEXT,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -438,6 +450,48 @@ function annotationLifetimeOptions(storedMs: number): { value: string; label: st
     });
 }
 
+function normalizeLiveContext(raw: unknown): LiveContextSettings {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const stored = record.window_secs;
+  const window_secs =
+    typeof stored === "number" && Number.isFinite(stored)
+      ? Math.min(
+          MAX_LIVE_CONTEXT_WINDOW_SECS,
+          Math.max(MIN_LIVE_CONTEXT_WINDOW_SECS, Math.trunc(stored)),
+        )
+      : DEFAULT_LIVE_CONTEXT.window_secs;
+  const seen: string[] = [];
+  const listed = Array.isArray(record.off_list) ? record.off_list : [];
+  for (const item of listed) {
+    if (typeof item !== "string") continue;
+    const app = item.trim();
+    if (!app || seen.some((kept) => kept.toLowerCase() === app.toLowerCase())) continue;
+    seen.push(app);
+  }
+  return { enabled: record.enabled === true, window_secs, off_list: seen };
+}
+
+function liveContextWindowOptions(storedSecs: number): { value: string; label: string }[] {
+  const values = new Set<number>(LIVE_CONTEXT_WINDOW_CHOICES);
+  values.add(storedSecs);
+  return [...values]
+    .sort((left, right) => left - right)
+    .map((secs) => ({
+      value: String(secs),
+      label: secs % 60 === 0 ? `${secs / 60} minute${secs === 60 ? "" : "s"}` : `${secs} seconds`,
+    }));
+}
+
+function parseOffList(raw: string): string[] {
+  const seen: string[] = [];
+  for (const part of raw.split(/[,\n]/)) {
+    const app = part.trim();
+    if (!app || seen.some((kept) => kept.toLowerCase() === app.toLowerCase())) continue;
+    seen.push(app);
+  }
+  return seen;
+}
+
 function normalizeSettings(raw: unknown): Settings {
   if (!raw || typeof raw !== "object") return DEFAULT_SETTINGS;
   const record = raw as Record<string, unknown>;
@@ -500,6 +554,7 @@ function normalizeSettings(raw: unknown): Settings {
         ? record.retention_days
         : null,
     annotation: normalizeAnnotation(record.annotation),
+    live_context: normalizeLiveContext(record.live_context),
   };
 }
 
@@ -1050,6 +1105,8 @@ export default function SettingsWindow({
   );
   /** Latest settings for event handlers, so writes never race a re-render. */
   const settingsRef = useRef<Settings>(settings);
+  /** Latest Launch at login write; a stale rejection must not undo a newer toggle. */
+  const launchWriteRef = useRef(0);
   const [stats, setStats] = useState<CaptureStats | null>(null);
   const [displays, setDisplays] = useState<Display[] | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);
@@ -1065,30 +1122,14 @@ export default function SettingsWindow({
      refused value was not saved. `null` means "show the saved cap". */
   const [capDraft, setCapDraft] = useState<string | null>(null);
   const [capNote, setCapNote] = useState<string | null>(null);
+  /* R3 — the off-list draft while it is being typed; `null` shows the saved
+     list joined so an unrelated toggle never drops an unsaved edit. */
+  const [offListDraft, setOffListDraft] = useState<string | null>(null);
   const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const [startupNote, setStartupNote] = useState<string | null>(null);
   /* Bumped after a successful clear so the mounted Memory section re-reads the
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
-
-  const commitCap = () => {
-    const raw = capDraft ?? String(settingsRef.current.quota_gb);
-    const problem = capProblem(raw);
-    if (problem) {
-      setCapNote(problem);
-      return;
-    }
-    setCapNote(null);
-    setCapDraft(null);
-    setField({ quota_gb: Number(raw.trim()) });
-  };
-
-  /* R3 — the `Keep captures` window. Picking one persists `retention_days`
-     through `set_settings`, with `Forever` sent as `null` so the shell stores
-     the key's absence (`settings.rs:268-269`). */
-  const commitRetention = (value: string) => {
-    setField({ retention_days: value === "forever" ? null : Number(value) });
-  };
 
   /* Stable across renders: it closes over only `invokeTauriAsync` (a
      module-scope function that reads `window.__TAURI_INTERNALS__` on every
@@ -1105,6 +1146,52 @@ export default function SettingsWindow({
       () => undefined,
     );
   }, []);
+
+  /* The store policy updates optimistically, then persists the FULL object.
+     If the shell rejects the write, the old value is restored and the row says
+     why instead of showing a policy the store never received. A saved policy
+     trims the store inside `set_settings`, so re-read the size line once the
+     write resolves instead of leaving the old count beside the new cap. */
+  const commitStorePolicy = async (patch: Partial<Settings>, failureLabel: string) => {
+    const previous = settingsRef.current;
+    const next = { ...previous, ...patch };
+    apply(next);
+    setStoreNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: next });
+    if (!write) return;
+    try {
+      await write;
+      refreshStats();
+    } catch (error) {
+      if (settingsRef.current === next) apply(previous);
+      setStoreNote({
+        tone: "error",
+        message: `Couldn't save ${failureLabel} — ${settingsErrorMessage(error)}`,
+      });
+    }
+  };
+
+  const commitCap = () => {
+    const raw = capDraft ?? String(settingsRef.current.quota_gb);
+    const problem = capProblem(raw);
+    if (problem) {
+      setCapNote(problem);
+      return;
+    }
+    setCapNote(null);
+    setCapDraft(null);
+    void commitStorePolicy({ quota_gb: Number(raw.trim()) }, "the storage cap");
+  };
+
+  /* R3 — the `Keep captures` window. Picking one persists `retention_days`
+     through `set_settings`, with `Forever` sent as `null` so the shell stores
+     the key's absence (`settings.rs:268-269`). */
+  const commitRetention = (value: string) => {
+    void commitStorePolicy(
+      { retention_days: value === "forever" ? null : Number(value) },
+      "the Keep captures window",
+    );
+  };
 
   /* The permission rows point at System Settings, so the answer changes while
      this window sits in the background — a tap refused for Screen Recording
@@ -1221,6 +1308,17 @@ export default function SettingsWindow({
     invokeTauriAsync("set_settings", { settings: next })?.catch(() => undefined);
   };
 
+  const commitOffList = () => {
+    const raw = offListDraft ?? settingsRef.current.live_context.off_list.join(", ");
+    setField({
+      live_context: {
+        ...settingsRef.current.live_context,
+        off_list: parseOffList(raw),
+      },
+    });
+    setOffListDraft(null);
+  };
+
   /* Launch at login also installs/removes the login agent inside the shell's
      `set_settings`. If that write is rejected, settings.json still has the old
      value, so roll the switch back and show the shell's reason rather than
@@ -1228,6 +1326,7 @@ export default function SettingsWindow({
   const commitLaunchAtLogin = async (next: boolean) => {
     const previous = settingsRef.current.launch_at_login;
     if (next === previous) return;
+    const generation = ++launchWriteRef.current;
     const nextSettings = { ...settingsRef.current, launch_at_login: next };
     apply(nextSettings);
     setStartupNote(null);
@@ -1236,6 +1335,7 @@ export default function SettingsWindow({
     try {
       await write;
     } catch (error) {
+      if (generation !== launchWriteRef.current) return;
       apply({ ...settingsRef.current, launch_at_login: previous });
       setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
     }
@@ -1484,6 +1584,80 @@ export default function SettingsWindow({
             label="Send diagnostics"
             help="Off. Crash reports stay on this Mac."
             side={<Tag>Off</Tag>}
+          />
+        </div>
+      </Section>
+
+      <Section
+        id="live-context"
+        title="Live context"
+        description="Keeps the last minute of the frontmost window in memory on this Mac. Nothing is saved unless you ask."
+      >
+        <div className="flex flex-col">
+          <Row
+            label="Live context"
+            help="Watching pauses with Pause captures, and stops on Low Power Mode or a sleeping display."
+            side={
+              <Toggle
+                label="Live context"
+                on={settings.live_context.enabled}
+                onChange={(next) =>
+                  setField({
+                    live_context: { ...settingsRef.current.live_context, enabled: next },
+                  })
+                }
+              />
+            }
+          />
+          <Row
+            label="Window"
+            help="How much recent screen the buffer holds in memory. Older frames are dropped first."
+            side={
+              <select
+                aria-label="Live context window"
+                value={String(settings.live_context.window_secs)}
+                onChange={(event) =>
+                  setField({
+                    live_context: {
+                      ...settingsRef.current.live_context,
+                      window_secs: Number(event.target.value),
+                    },
+                  })
+                }
+                className={`h-7 rounded-sm border border-border bg-card px-1 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+              >
+                {liveContextWindowOptions(settings.live_context.window_secs).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            }
+          />
+          <Row
+            label="Never watch these apps"
+            help="Comma-separated app names. They never enter the buffer, whatever the switch says."
+            side={
+              <>
+                <input
+                  aria-label="Apps to never watch"
+                  spellCheck={false}
+                  autoComplete="off"
+                  value={offListDraft ?? settings.live_context.off_list.join(", ")}
+                  onChange={(event) => setOffListDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      event.preventDefault();
+                      commitOffList();
+                    }
+                  }}
+                  className={`h-7 w-48 rounded-sm border border-border bg-card px-2 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+                />
+                <button type="button" onClick={commitOffList} className={CHANGE_BUTTON}>
+                  Save apps
+                </button>
+              </>
+            }
           />
         </div>
       </Section>

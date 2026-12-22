@@ -77,6 +77,12 @@ async function openModels(page: Page): Promise<void> {
         if (cmd === "tts_model_catalog" || cmd === "tts_kokoro_voices") return [];
         if (cmd === "tts_bundle_bytes") return 0;
         if (cmd === "tts_flash") return null;
+        if (cmd === "stt_download") {
+          const refusal = (window as unknown as Record<string, unknown>)
+            .__STT_DOWNLOAD_REFUSAL__;
+          if (typeof refusal === "string") throw refusal;
+          return null;
+        }
         if (cmd === "search_key_set") return false;
         if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
         if (cmd === "list_displays") return [];
@@ -137,6 +143,56 @@ test("a failed speech model download says why instead of vanishing", async ({ pa
   await expect(page.getByRole("alert")).toContainText("network unreachable");
 });
 
+test("cancelling a download is not reported as a failure", async ({ page }) => {
+  await openModels(page);
+
+  const picker = page.getByLabel("Speech to text model");
+  await picker.selectOption("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__CALLS__ as Call[]).some(
+          (call) =>
+            call.cmd === "stt_download" && call.args?.id === "whisper-large-v3-turbo-q5",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  await emit(page, "model:progress", {
+    id: "whisper-large-v3-turbo-q5",
+    downloaded: 20_000_000,
+    total: 574_041_195,
+  });
+  await expect(
+    page.getByRole("progressbar", { name: "Downloading speech to text model" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__CALLS__ as Call[]).some(
+          (call) =>
+            call.cmd === "download_cancel" && call.args?.id === "whisper-large-v3-turbo-q5",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // The shell ends the cancelled thread with a `model:error` carrying
+  // "cancelled": that is the person's own click, not a failed download.
+  await emit(page, "model:error", {
+    id: "whisper-large-v3-turbo-q5",
+    message: "cancelled",
+  });
+
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 
 test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => {
   await openModels(page);
@@ -149,4 +205,50 @@ test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => 
   expect(base).toContain("MB RAM");
   expect(base).not.toContain("slow on CPU");
   expect(large).toContain("slow on CPU");
+});
+
+test("a failed download keeps the chosen row so Download retries in one click", async ({ page }) => {
+  await openModels(page);
+
+  const picker = page.getByLabel("Speech to text model");
+  const downloads = () =>
+    page.evaluate(
+      () =>
+        ((window as unknown as Record<string, unknown>).__CALLS__ as Call[]).filter(
+          (call) =>
+            call.cmd === "stt_download" &&
+            call.args?.id === "whisper-large-v3-turbo-q5",
+        ).length,
+    );
+
+  await picker.selectOption("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+  await expect.poll(downloads).toBe(1);
+
+  await emit(page, "model:error", {
+    id: "whisper-large-v3-turbo-q5",
+    message: "network unreachable",
+  });
+  await expect(page.getByRole("alert")).toContainText("network unreachable");
+
+  // The picked 574 MB row stays in the picker with its Download button, so
+  // trying again does not start by finding the row in the list once more.
+  await expect(picker).toHaveValue("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+  await expect.poll(downloads).toBe(2);
+});
+
+test("a download the shell refuses says why and stays retryable", async ({ page }) => {
+  await openModels(page);
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__STT_DOWNLOAD_REFUSAL__ = "disk is full";
+  });
+
+  const picker = page.getByLabel("Speech to text model");
+  await picker.selectOption("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+
+  await expect(page.getByRole("alert")).toContainText("disk is full");
+  await expect(picker).toHaveValue("whisper-large-v3-turbo-q5");
+  await expect(page.getByRole("button", { name: "Download" })).toBeVisible();
 });

@@ -197,7 +197,9 @@ impl LiveWindow {
     }
 }
 
-/// One frame of live context: a PNG in memory and the time it was taken.
+/// One frame of live context: a PNG in memory and the wall-clock time it was
+/// taken at, in milliseconds since the Unix epoch (`at_ms`), so the sidecar
+/// can name the time as `HH:MM`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LiveFrame {
     pub png: Vec<u8>,
@@ -271,12 +273,23 @@ impl LiveContext {
     }
 
     /// Re-reads the parts of the settings a change can flip mid-session — the
-    /// switch, `pause_captures` and the off-list — without throwing away what
-    /// the buffer already holds.
+    /// switch, `pause_captures` and the off-list. Pausing, a low-power Mac and
+    /// a sleeping display keep what the buffer holds so waking can resume over
+    /// it; turning the switch off is different, and throws every held frame
+    /// away so no screen outlives the person's consent.
     pub fn retune(&mut self, settings: &Settings) {
+        let was_enabled = self.enabled;
         self.enabled = settings.live_context.enabled;
         self.paused = settings.pause_captures;
         self.off_list = settings.live_context.off_list.clone();
+        self.window_ms = settings.live_context.window_ms().max(1);
+        if was_enabled && !self.enabled {
+            self.clear();
+        } else {
+            // A shorter window picked in Settings takes effect now, not at the
+            // next launch: drop the frames that no longer fit, oldest first.
+            self.evict_past_bounds();
+        }
     }
 
     /// R4: records what the machine is doing. Being on low power or facing a
@@ -335,7 +348,13 @@ impl LiveContext {
             window: window.clone(),
             frame,
         });
+        self.evict_past_bounds()
+    }
 
+    /// Drops the oldest frames until the newest fits the configured window and
+    /// bound, keeping at least one. `record` calls it after every frame, and
+    /// `retune` calls it when the person shrinks the window in Settings.
+    fn evict_past_bounds(&mut self) -> Vec<LiveEntry> {
         let mut evicted = Vec::new();
         while self.entries.len() > 1 {
             let newest = self.entries.back().map(|e| e.at_ms()).unwrap_or(0);
@@ -422,7 +441,10 @@ impl LiveContext {
         }
     }
 
-    /// Throws the buffer away — what stopping the watch does (R3, R6).
+    /// Throws every held frame away. Turning the live-context switch off is
+    /// the only caller, through `retune`, so no held screen outlives the
+    /// person's consent (R3, R5). Pausing, low power and a sleeping display
+    /// keep the buffer so waking can resume over what it held.
     pub fn clear(&mut self) {
         self.entries.clear();
     }
@@ -756,6 +778,28 @@ mod tests {
     }
 
     #[test]
+    fn moving_the_window_in_settings_bound_takes_effect_without_a_relaunch() {
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+        for at_ms in [0u64, 20_000, 40_000, 60_000] {
+            live.record(&window("Terminal", "make test"), frame(at_ms));
+        }
+        assert_eq!(live.len(), 4, "the default 60 s window holds all four frames");
+
+        settings.live_context.window_secs = 15;
+        live.retune(&settings);
+        assert_eq!(live.window_ms(), 15_000);
+        let kept: Vec<u64> = live.entries().iter().map(|e| e.frame.at_ms).collect();
+        assert_eq!(
+            kept,
+            vec![60_000],
+            "the shrunken window drops every frame older than 15 s, oldest first"
+        );
+        assert_eq!(live.dropped(), 3);
+    }
+
+    #[test]
     fn live_context_respects_pause_and_the_off_list() {
         // What the person configured: the feature on, 1Password never watched.
         let mut settings = Settings::default();
@@ -768,6 +812,8 @@ mod tests {
             vec!["1Password".to_string()],
             "the off-list names each app once, trimmed"
         );
+        assert!(settings.live_context.is_off_listed("1password"));
+        assert!(!settings.live_context.is_off_listed("Terminal"));
 
         let mut live = LiveContext::from_settings(&settings);
         assert_eq!(
@@ -843,6 +889,10 @@ mod tests {
         off.live_context.enabled = false;
         live.retune(&off);
         assert_eq!(live.mark(), LiveMark::Off);
+        assert!(
+            live.is_empty(),
+            "turning the feature off throws away what the buffer held"
+        );
         assert_eq!(
             live.admit(&window("Terminal", "make test"), frame(12_000)),
             Err(LiveSkip::Off)

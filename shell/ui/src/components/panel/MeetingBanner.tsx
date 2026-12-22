@@ -47,6 +47,7 @@ export default function MeetingBanner({
   if (!meeting.active) return null;
 
   const elapsed = formatElapsed(meetingElapsedSeconds(meeting, clock));
+  const stopKey = meeting.shortcut || MEETING_STOP_KEY;
 
   return (
     <div
@@ -73,13 +74,13 @@ export default function MeetingBanner({
       <button
         type="button"
         onClick={onStop}
-        title={`Stop recording · ${MEETING_STOP_KEY}`}
-        aria-label={`Stop recording · ${MEETING_STOP_KEY}`}
+        title={`Stop recording · ${stopKey}`}
+        aria-label={`Stop recording · ${stopKey}`}
         className={`panel-meeting-stop ${FOCUS_RING}`}
       >
         <StopGlyph />
         <span>Stop</span>
-        <kbd>{MEETING_STOP_KEY}</kbd>
+        <kbd>{stopKey}</kbd>
       </button>
     </div>
   );

@@ -162,6 +162,63 @@ test("a rejected Launch at login write puts the switch back and shows the reason
   await expect(page.getByRole("alert")).toContainText("com.ruoxi.shell");
 });
 
+test("a stale rejected Launch at login write does not undo a newer toggle", async ({ page }) => {
+  await page.addInitScript(() => {
+    let writes = 0;
+    const state = {
+      offline: true,
+      launch_at_login: false,
+      theme: "dawn",
+      answer_length: "short",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1 },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          writes += 1;
+          if (writes === 1) {
+            return new Promise((_resolve, reject) => {
+              (window as unknown as Record<string, unknown>).__rejectStaleLaunch = () =>
+                reject(new Error("com.ruoxi.shell: stale login-item failure"));
+            });
+          }
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Launch at login" });
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await page.waitForFunction(
+    () => typeof (window as unknown as Record<string, unknown>).__rejectStaleLaunch === "function",
+  );
+  await toggle.click();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  await page.evaluate(() => {
+    const reject = (window as unknown as Record<string, unknown>).__rejectStaleLaunch as () => void;
+    reject();
+  });
+  await page.waitForTimeout(150);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 /**
  * `transcribe-my-language` lets a person pin the language a transcript is
  * taken in, but the Settings row only rendered the stored value as a Tag: the
@@ -411,6 +468,151 @@ test("a fresh voice profile shows the default voice and can be tested", async ({
 });
 
 /**
+ * PR #233 review, finding 3: the picker fallback has to ask the shell for the
+ * language's default voice instead of assuming `kokoroVoices[0]`, which only
+ * matches while the catalogue's first entry is that default.
+ */
+test("the picker falls back to the shell's language default, not catalogue order", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1, language: "id", backend: "metal", flash_attn: "on" },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const voices = [
+      { id: "af_bella", label: "Bella", group: "Female English", description: "Energetic and expressive delivery." },
+      { id: "af_heart", label: "Heart", group: "Female English", description: "Warm and natural — the default narration voice." },
+    ];
+    const models = [
+      {
+        id: "kokoro-onnx-fp32",
+        kind: "tts_model",
+        family: "kokoro",
+        name: "Kokoro 82M",
+        file: "kokoro-tiny.onnx",
+        size_bytes: 325_532_387,
+        zh: "",
+        note: "neural TTS",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "kokoro-voices",
+        kind: "tts_voices",
+        family: "kokoro",
+        name: "Kokoro voices v1.0",
+        file: "voices-v1.0.bin",
+        size_bytes: 28_200_000,
+        zh: "",
+        note: "54 voices",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, tts: { ...state.tts } };
+        if (cmd === "tts_model_catalog") return models.map((row) => ({ ...row }));
+        if (cmd === "tts_kokoro_voices") return voices.map((row) => ({ ...row }));
+        if (cmd === "tts_default_voice") return "af_heart";
+        if (cmd === "tts_flash") return { nodes: 0, not_used: null };
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Text to speech voice");
+  await expect(picker).toHaveValue("af_heart");
+});
+
+/**
+ * `kokoro-one-voice` measure audit: the voice picker updated itself before
+ * `tts_save_voice` answered, so a refused write left Settings showing a voice
+ * the shell never stored and reported nothing. It must roll back to the stored
+ * voice and show the shell's reason like the other Settings controls do.
+ */
+test("a rejected voice write puts the picker back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "auto" },
+      tts: { voice: "af_heart", rate: 1, language: "en", backend: "metal", flash_attn: "on" },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const voices = [
+      { id: "af_heart", label: "Heart", group: "Female English", description: "Warm and natural — the default narration voice." },
+      { id: "af_bella", label: "Bella", group: "Female English", description: "Energetic and expressive delivery." },
+    ];
+    const models = [
+      {
+        id: "kokoro-onnx-fp32",
+        kind: "tts_model",
+        family: "kokoro",
+        name: "Kokoro 82M",
+        file: "kokoro-tiny.onnx",
+        size_bytes: 325_532_387,
+        zh: "",
+        note: "neural TTS",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "kokoro-voices",
+        kind: "tts_voices",
+        family: "kokoro",
+        name: "Kokoro voices v1.0",
+        file: "voices-v1.0.bin",
+        size_bytes: 28_200_000,
+        zh: "",
+        note: "54 voices",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, tts: { ...state.tts } };
+        if (cmd === "tts_model_catalog") return models.map((row) => ({ ...row }));
+        if (cmd === "tts_kokoro_voices") return voices.map((row) => ({ ...row }));
+        if (cmd === "tts_flash") return { nodes: 0, not_used: null };
+        if (cmd === "tts_save_voice") throw new Error("settings.json is read-only");
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Text to speech voice");
+  await expect(picker).toHaveValue("af_heart");
+  await picker.selectOption("af_bella");
+
+  await expect(page.getByRole("alert")).toContainText("settings.json is read-only");
+  await expect(picker).toHaveValue("af_heart");
+});
+
+/**
  * The Screen Recording row is where a one-sided meeting sends a person ("allow
  * Screen Recording", capture-system-audio R3). After they grant it in System
  * Settings and come back, the row must re-read the shell's status on focus
@@ -498,4 +700,171 @@ test("returning from System Settings refreshes the Screen Recording permission r
 
   await expect(row.getByText("Granted", { exact: true })).toBeVisible();
   await expect(row.getByRole("button", { name: "Revoke" })).toBeVisible();
+});
+
+/**
+ * `answer-length` (docs/prd/make-the-answer-length-count.md R1/R3): the
+ * Answer length control must be drawn from the saved profile, send the chosen
+ * value through `set_settings`, and restore it when Settings is reopened —
+ * not merely carry a label and a caption.
+ */
+test("the saved Answer length control is drawn in Settings and persists through set_settings", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("answer-length-state");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          answer_length: "short",
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__calls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("answer-length-state", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const group = page.getByRole("group", { name: "Answer length" });
+  await expect(group).toBeVisible();
+  const shortButton = group.getByRole("button", { name: "Short", exact: true });
+  const normalButton = group.getByRole("button", { name: "Normal", exact: true });
+  await expect(shortButton).toHaveAttribute("aria-pressed", "true");
+  await expect(normalButton).toHaveAttribute("aria-pressed", "false");
+
+  await normalButton.click();
+  await expect(normalButton).toHaveAttribute("aria-pressed", "true");
+  await expect(shortButton).toHaveAttribute("aria-pressed", "false");
+
+  const writes = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__calls as { cmd: string; args?: { settings?: Record<string, unknown> } }[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => call.args?.settings ?? {}),
+  );
+  expect(writes.length).toBeGreaterThan(0);
+  expect(writes[writes.length - 1].answer_length).toBe("normal");
+
+  await page.reload();
+  await expect(page.getByRole("group", { name: "Answer length" }).getByRole("button", { name: "Normal", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+});
+
+/**
+ * `live-companion` measure audit: the shell reads `live_context.enabled`,
+ * `window_secs` and `off_list` from settings and `lib.rs` says the switch is
+ * turned on "in Settings", but the Settings window had no live-context
+ * controls at all — enabling the feature or naming an app to never watch
+ * meant hand-editing `settings.json`. The section now flips the switch, picks
+ * the window and saves the off-list through `set_settings`, and restores the
+ * saved state on reopen.
+ */
+test("Live context settings turn it on, pick the window and save the off-list", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("live-context-settings");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          pause_captures: false,
+          stt: { language: "auto" },
+          tts: { voice: "", rate: 1 },
+          llm: null,
+          quota_gb: 5,
+          retention_days: null,
+          live_context: { enabled: false, window_secs: 60, off_list: [] },
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__liveCalls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return JSON.parse(JSON.stringify(state));
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          for (const [key, value] of Object.entries(next)) state[key] = value;
+          window.localStorage.setItem("live-context-settings", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Live context" });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  const lastWrite = async () =>
+    page.evaluate(() => {
+      const calls = (window as unknown as Record<string, unknown>).__liveCalls as {
+        cmd: string;
+        args?: { settings?: Record<string, unknown> };
+      }[];
+      const writes = calls.filter((call) => call.cmd === "set_settings");
+      return writes[writes.length - 1]?.args?.settings;
+    });
+
+  expect((await lastWrite())?.live_context).toEqual({
+    enabled: true,
+    window_secs: 60,
+    off_list: [],
+  });
+
+  const windowPicker = page.getByLabel("Live context window");
+  await expect(windowPicker).toHaveValue("60");
+  await windowPicker.selectOption("120");
+  await expect(windowPicker).toHaveValue("120");
+  expect((await lastWrite())?.live_context).toEqual({
+    enabled: true,
+    window_secs: 120,
+    off_list: [],
+  });
+
+  const offList = page.getByLabel("Apps to never watch");
+  await expect(offList).toHaveValue("");
+  await offList.fill("1Password, Slack, 1password,  ");
+  await page.getByRole("button", { name: "Save apps" }).click();
+  expect((await lastWrite())?.live_context).toEqual({
+    enabled: true,
+    window_secs: 120,
+    off_list: ["1Password", "Slack"],
+  });
+  await expect(offList).toHaveValue("1Password, Slack");
+
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Live context" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByLabel("Live context window")).toHaveValue("120");
+  await expect(page.getByLabel("Apps to never watch")).toHaveValue("1Password, Slack");
 });

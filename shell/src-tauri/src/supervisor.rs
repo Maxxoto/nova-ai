@@ -249,6 +249,16 @@ pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     abort_turn_if_active(&app.state::<BrainLink>())
 }
 
+/// The panel event a terminal ask signal emits: an aborted ask returns to its
+/// ready-to-ask state instead of painting a model error and offering Retry.
+fn ask_terminal_event(signal: &AskSignal) -> Option<(&'static str, Value)> {
+    match signal {
+        AskSignal::Aborted => Some(("panel:ask_cancelled", json!({}))),
+        AskSignal::Failed(message) => Some(("panel:error", json!({ "message": message }))),
+        _ => None,
+    }
+}
+
 /// Queues the turn-generic `session.abort` when a turn is active. Split from
 /// `abort_active_turn` so a test can pin that Esc's abort reaches the link
 /// with only an ask active, without an AppHandle. Reads `turn_is_active()`
@@ -518,15 +528,15 @@ async fn stream_ask(
                     log_episodic(app, params, &answer);
                     return true;
                 }
-                AskSignal::Aborted => {
-                    // An ask has no findings to keep: the panel shows the
-                    // interrupted answer as its error, as it always has.
-                    emit(app, "panel:error", serde_json::json!({ "message": "aborted by user" }));
-                    return true;
-                }
-                AskSignal::Failed(message) => {
-                    eprintln!("ruoxi: ask failed: {message}");
-                    emit(app, "panel:error", serde_json::json!({ "message": message }));
+                signal @ (AskSignal::Aborted | AskSignal::Failed(_)) => {
+                    if let AskSignal::Failed(message) = &signal {
+                        eprintln!("ruoxi: ask failed: {message}");
+                    }
+                    // The user stopped an ask: return to ready-to-ask instead of
+                    // claiming the model could not be reached.
+                    if let Some((event, payload)) = ask_terminal_event(&signal) {
+                        emit(app, event, payload);
+                    }
                     return true;
                 }
                 AskSignal::ResearchPlan(_) | AskSignal::Ignored => {}
@@ -870,13 +880,10 @@ impl RequestRouter for ChainedRouter {
     }
 }
 
-/// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
-/// entry referencing its captures. Never agent-writable.
-///
-/// R5 of `docs/prd/live-companion.md` closes the door on one kind of turn: an
-/// answer grounded in the live buffer is the user's own screen, and it is not a
-/// record until they ask for it. Its provenance rides with the answer instead,
-/// so a save records which frames it used.
+/// R5 of `docs/prd/live-companion.md`: an answer grounded in the live buffer is
+/// the user's own screen, and it is not a record until they ask for it. Its
+/// provenance rides with the answer instead, so a save records which frames it
+/// used.
 fn remembers_turn(params: &Value) -> bool {
     match params.get("live_context").and_then(Value::as_array) {
         Some(frames) => frames.is_empty(),
@@ -884,6 +891,8 @@ fn remembers_turn(params: &Value) -> bool {
     }
 }
 
+/// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
+/// entry referencing its captures. Never agent-writable.
 fn log_episodic(app: &tauri::AppHandle, params: &Value, answer: &str) {
     if !remembers_turn(params) {
         return;
@@ -1397,6 +1406,22 @@ mod tests {
         assert!(
             matches!(requests.try_recv(), Err(TryRecvError::Empty)),
             "abort queued only while a turn is live"
+        );
+    }
+
+    #[test]
+    fn an_aborted_ask_sends_the_panel_back_not_the_error_banner() {
+        let line = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
+        let signal = classify_ask_line(line, 7);
+        assert_eq!(signal, AskSignal::Aborted);
+        assert_eq!(
+            ask_terminal_event(&signal),
+            Some(("panel:ask_cancelled", json!({})))
+        );
+        let failed = AskSignal::Failed("boom".to_string());
+        assert_eq!(
+            ask_terminal_event(&failed),
+            Some(("panel:error", json!({ "message": "boom" })))
         );
     }
 

@@ -76,9 +76,14 @@ async function waitForListeners(page: Page): Promise<void> {
       | Map<string, number[]>
       | undefined;
     if (!listeners) return false;
-    return ["panel:complete", "panel:error", "panel:resting", "panel:ready"].every(
-      (event) => (listeners.get(event) ?? []).length > 0,
-    );
+    return [
+      "panel:complete",
+      "panel:error",
+      "panel:resting",
+      "panel:ready",
+      "panel:token",
+      "panel:ask_cancelled",
+    ].every((event) => (listeners.get(event) ?? []).length > 0);
   });
 }
 
@@ -198,4 +203,30 @@ test("an error that only contains the refusal keeps the model's banner", async (
      banner is invented. */
   await expect(surface).toHaveAttribute("data-phase", "thinking");
   await expect(page.locator("[data-resting-phase]")).toHaveCount(0);
+});
+
+test("an aborted ask returns the panel to ready, not the model-error banner", async ({ page }) => {
+  await openPanelAsShell(page);
+  const surface = page.locator(".panel-surface");
+  await expect(surface).toBeVisible();
+  await waitForListeners(page);
+
+  /* A turn is streaming when the user presses Esc. */
+  await emit(page, "panel:token", { delta: "half an answer" });
+  await expect(surface).toHaveAttribute("data-phase", "streaming");
+
+  /* The shell's abort reply used to arrive as a model error; a stopped ask
+     must return to the ready-to-ask state instead of claiming the model could
+     not be reached and offering Retry. */
+  await emit(page, "panel:error", { message: "aborted by user" });
+  await expect(surface).toHaveAttribute("data-phase", "ask");
+  await expect(page.locator(".panel-error-banner")).toHaveCount(0);
+  await expect(surface).not.toContainText("Couldn’t reach the model");
+
+  /* The dedicated cancel event the supervisor now emits does the same. */
+  await emit(page, "panel:token", { delta: "another half" });
+  await expect(surface).toHaveAttribute("data-phase", "streaming");
+  await emit(page, "panel:ask_cancelled");
+  await expect(surface).toHaveAttribute("data-phase", "ask");
+  await expect(page.locator(".panel-error-banner")).toHaveCount(0);
 });
