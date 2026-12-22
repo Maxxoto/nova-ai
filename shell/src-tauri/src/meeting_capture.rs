@@ -391,6 +391,26 @@ pub fn meeting_start(
     app: tauri::AppHandle,
     title: Option<String>,
 ) -> std::result::Result<MeetingState, String> {
+    meeting_start_with_rule(app, title, None)
+}
+
+/// The rule a recording carries: the rule the prompt matched when a person
+/// answered **Record**, otherwise the manual start's own rule. A stop reads it
+/// back off the indicator to answer the meeting it recorded, so the prompt does
+/// not immediately ask about the call the user just stopped.
+pub fn recorded_rule(rule: Option<&str>) -> &str {
+    rule.map(str::trim)
+        .filter(|rule| !rule.is_empty())
+        .unwrap_or(MANUAL_RULE)
+}
+
+/// [`meeting_start`] with the rule the offer matched, so a meeting recorded from
+/// the prompt keeps the prompt's rule instead of the manual default.
+pub fn meeting_start_with_rule(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    rule: Option<String>,
+) -> std::result::Result<MeetingState, String> {
     if meeting_recorder::is_recording() {
         return Err("a meeting is already recording".to_string());
     }
@@ -416,8 +436,13 @@ pub fn meeting_start(
         }
     });
 
-    let recorder =
-        MeetingRecorder::start(&root, MANUAL_RULE, title.clone(), started_ms, transcribe)?;
+    let recorder = MeetingRecorder::start(
+        &root,
+        recorded_rule(rule.as_deref()),
+        title.clone(),
+        started_ms,
+        transcribe,
+    )?;
     meeting_recorder::install(recorder)?;
     remember_title(&title);
 

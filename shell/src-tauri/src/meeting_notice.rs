@@ -348,15 +348,16 @@ fn prune_declines(windows: &[WindowMeta], rules: &[MeetingRule]) {
     }
 }
 
-/// What an answer means, as the start path reads it: **Record** chooses to
-/// record the meeting the prompt named (the title the note is filed under), and
+/// What an answer starts, as the start path reads it: **Record** chooses to
+/// record the meeting the prompt named — the title the note is filed under and
+/// the rule the recording carries so a stop can answer this meeting — and
 /// **Not now** chooses nothing at all. The answer still starts nothing — the
 /// shell's `answer` performs the start, and only for `Some`.
-pub fn chosen_title(offer: Option<&MeetingPrompt>, record: bool) -> Option<String> {
+pub fn chosen_start(offer: Option<&MeetingPrompt>, record: bool) -> Option<(String, String)> {
     if !record {
         return None;
     }
-    offer.map(|prompt| prompt.title.clone())
+    offer.map(|prompt| (prompt.title.clone(), prompt.rule.clone()))
 }
 
 /// The offer currently on screen, if any: written before the window is built so
@@ -840,10 +841,10 @@ pub fn meeting_prompt_answer(
         decline_rule(&prompt.rule);
     }
 
-    let Some(title) = chosen_title(offer.as_ref(), record) else {
+    let Some((title, rule)) = chosen_start(offer.as_ref(), record) else {
         return Ok(None);
     };
-    crate::meeting_capture::meeting_start(app.clone(), Some(title))?;
+    crate::meeting_capture::meeting_start_with_rule(app.clone(), Some(title), Some(rule))?;
     crate::tray::refresh_meeting_line(&app);
     Ok(None)
 }
@@ -968,14 +969,15 @@ mod tests {
             "offering a prompt opens nothing; only Record does"
         );
 
-        // And only Record is a decision to record: Not now chooses no title at
-        // all, so the start path has nothing to start.
-        assert_eq!(chosen_title(Some(&prompt), false), None);
+        // And only Record is a decision to record: Not now chooses no start at
+        // all, while Record carries both the title and the matched rule so the
+        // stop can answer the meeting it recorded.
+        assert_eq!(chosen_start(Some(&prompt), false), None);
         assert_eq!(
-            chosen_title(Some(&prompt), true).as_deref(),
-            Some(prompt.title.as_str())
+            chosen_start(Some(&prompt), true),
+            Some((prompt.title.clone(), prompt.rule.clone()))
         );
-        assert_eq!(chosen_title(None, true), None, "no offer, nothing to start");
+        assert_eq!(chosen_start(None, true), None, "no offer, nothing to start");
 
         // A user rule names itself, so the prompt can say why it asked.
         let rules = [MeetingRule::new("Whereby", "")];
@@ -1223,6 +1225,50 @@ mod tests {
         declines.prune(&zoom, &[]);
         assert_eq!(declines.len(), 0);
         assert!(prompt_for_with(&meet, &[], false, &declines).is_some());
+    }
+
+    #[test]
+    fn a_prompt_started_meeting_stops_without_asking_again() {
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+
+        let meet = [window(
+            "Google Chrome",
+            "Meet - abc-defg-hij - Google Chrome",
+        )];
+        let prompt = prompt_for(&meet, &[], false).expect("a meeting window is offered");
+
+        // Answering Record carries the rule the prompt matched into the
+        // recording, so the stop can answer the meeting that was recorded.
+        let (title, rule) =
+            chosen_start(Some(&prompt), true).expect("Record starts the offered meeting");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = crate::meeting_recorder::MeetingRecorder::start(
+            dir.path(),
+            crate::meeting_capture::recorded_rule(Some(&rule)),
+            title,
+            1_700_000_000_000,
+            Box::new(|_| String::new()),
+        )
+        .expect("start");
+        let recording = recorder.indicator().clone();
+        assert_eq!(
+            recording.rule, "Google Meet",
+            "the recording carries the prompt's rule, not the manual default"
+        );
+
+        let mut stop = RecordingStop::default();
+        assert_eq!(stop.observe(true, &recording), None);
+        let stopped = stop
+            .observe(false, &MeetingIndicator::idle())
+            .expect("the stop names the meeting it recorded");
+        let mut declines = SessionDeclines::default();
+        declines.decline(&stopped);
+        declines.prune(&meet, &[]);
+        assert!(
+            prompt_for_with(&meet, &[], false, &declines).is_none(),
+            "stopping the meeting that was just offered does not ask about it again"
+        );
     }
 
     #[test]
