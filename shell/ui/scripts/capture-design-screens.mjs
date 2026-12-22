@@ -81,6 +81,12 @@
  *             process to kill, so the link is seeded through the panel's
  *             dev-QA `?resting=` query; the banner and the panel are the
  *             shipping components.
+ *   annotations → ui-annotations-row.png — Settings → Annotations with the
+ *             colour, stroke width and lifetime pickers showing a saved
+ *             non-default style (`docs/prd/annotate-the-screen.md`, R5). The
+ *             browser has no shell behind the window, so the group seeds
+ *             `get_settings` through the same invoke boundary; the section and
+ *             its words are the shipping `SettingsWindow`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -313,6 +319,7 @@ const LANGUAGE_MODELS = [
     zh: "marginal",
     note: "RFC-0004 default for M1 bring-up",
     languages: ["auto", "en", "id"],
+    cpu_p50_ms: 536,
     downloaded: true,
   },
   {
@@ -325,6 +332,7 @@ const LANGUAGE_MODELS = [
     zh: "decent",
     note: "quality option; larger RAM envelope",
     languages: ["auto", "en", "id"],
+    cpu_p50_ms: 1435,
     downloaded: false,
   },
   {
@@ -340,6 +348,7 @@ const LANGUAGE_MODELS = [
     // The one row `models.rs` measures, so the one whose cost is stated
     // (`docs/prd/offer-whisper-large-v3-turbo.md`, R2 and R6).
     resident_mb: 101.5,
+    cpu_p50_ms: 7031,
     downloaded: false,
   },
   {
@@ -590,6 +599,64 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
   }
 }
 
+/** Settings → Startup with the saved `launch_at_login` switch drawn
+ *  (`docs/prd/launch-at-login.md`, the Settings gap the refinement pass closes).
+ *  In the app the shell answers `get_settings` and applies `set_settings`
+ *  through the login-item sync; in the browser there is no shell, so the group
+ *  seeds that one saved value through the same `__TAURI_INTERNALS__.invoke`
+ *  boundary the e2e harness stubs. The section and its switch are the shipping
+ *  `SettingsWindow`. */
+async function openStartup(browser, { baseUrl, enabled, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ enabled, theme }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              launch_at_login: enabled,
+              theme,
+              answer_length: "short",
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { enabled, theme: colorScheme === "dark" ? "night" : "dawn" },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#startup");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 /** Settings → Privacy with the saved cap and `Keep captures` window the row
  *  must show. In the app the shell answers `get_settings` and
  *  `capture_store_stats`; in the browser there is no shell, so the group seeds
@@ -651,6 +718,56 @@ async function openPrivacy(browser, { baseUrl, quotaGb, retentionDays, stats, co
   }
 }
 
+
+/** Settings → Annotations with a saved non-default style — the three controls
+ *  R5's `AnnotationSettings` round-trips, drawn from `get_settings`. */
+async function openAnnotations(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    window.__TAURI_INTERNALS__ = {
+      invoke: async (cmd) => {
+        if (cmd === "get_settings") {
+          return {
+            offline: true,
+            annotation: { color: "blue", width: "thin", ttl_ms: 15000 },
+            quota_gb: 5,
+            retention_days: null,
+            stt: { language: "auto" },
+            tts: { voice: "", rate: 1 },
+            llm: null,
+          };
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "stt_catalog") return [];
+        if (cmd === "tts_model_catalog") return [];
+        if (cmd === "tts_kokoro_voices") return [];
+        if (cmd === "tts_bundle_bytes") return 0;
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#annotations");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
 
 /** Settings → Models with the voice catalogue the app now offers
  *  (`docs/prd/kokoro-one-voice.md`, R7): the *Text to speech* row whose picker
@@ -1126,6 +1243,13 @@ const GROUPS = {
     return [{ name: "ui-store-policy.png", png: compose({ top: [privacy] }) }];
   },
 
+  /** Settings → Annotations with the saved colour, width and lifetime pickers
+   *  (`docs/prd/annotate-the-screen.md`, R5), in the dawn theme. */
+  async annotations(browser, baseUrl) {
+    const section = await openAnnotations(browser, { baseUrl, colorScheme: "light" });
+    return [{ name: "ui-annotations-row.png", png: compose({ top: [section] }) }];
+  },
+
   /** The viewer open on a region capture, fitted to the window and then at 4×
    *  (`docs/prd/zoom-a-capture.md`, R6). The frame is seeded through the invoke
    *  boundary because a browser has no capture store; the viewer, its fit and
@@ -1156,6 +1280,19 @@ const GROUPS = {
     } finally {
       await page.close();
     }
+  },
+  /** Settings → Startup: the Launch at login switch on in the dawn theme above
+   *  its off night-theme twin (`docs/prd/launch-at-login.md`, the Settings
+   *  control the onboarding caption promises). The shell's `set_settings` is
+   *  what installs/removes the login agent; this image proves the switch is
+   *  drawn with both saved states. */
+  async "launch-at-login"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      openStartup(browser, { baseUrl, enabled: true, colorScheme: "light" }),
+      openStartup(browser, { baseUrl, enabled: false, colorScheme: "dark" }),
+    ]);
+
+    return [{ name: "ui-launch-at-login.png", png: composeRows([[dawn], [night]]) }];
   },
 };
 
