@@ -286,6 +286,7 @@ export function useModelSetup() {
   const [ttsBundleBytes, setTtsBundleBytes] = useState(0);
 
   const [voice, setVoice] = useState("");
+  const [defaultVoice, setDefaultVoice] = useState("");
   const [rate, setRate] = useState(1);
   const [kokoroVoices, setKokoroVoices] = useState<KokoroVoice[]>([]);
   const [ttsLanguage, setTtsLanguage] = useState("en");
@@ -299,6 +300,7 @@ export function useModelSetup() {
   const [ttsRequested, setTtsRequested] = useState(false);
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
+  const [voiceError, setVoiceError] = useState<string>();
   const [modelError, setModelError] = useState<string>();
 
   const [llm, setLlm] = useState<LlmConfig | null>(null);
@@ -353,7 +355,7 @@ export function useModelSetup() {
       () => setTtsFlash(null),
     );
   };
-  const refreshLlm = () => {
+  const refreshSettings = () => {
     invokeTauriAsync("get_settings")?.then(
       (raw) => {
         const settings = raw as {
@@ -377,6 +379,14 @@ export function useModelSetup() {
           setTtsLanguage("en");
           setTtsBackend(settings.tts.backend === "cpu" ? "cpu" : "metal");
           setFlashAttn(settings.tts.flash_attn === "off" ? "off" : "on");
+          // The shell owns the language default (`default_voice`); asking for
+          // it keeps the picker and the engine speaking the same voice.
+          invokeTauriAsync("tts_default_voice", { language: settings.tts.language ?? "en" })?.then(
+            (raw) => {
+              if (typeof raw === "string" && raw) setDefaultVoice(raw);
+            },
+            () => undefined,
+          );
         }
         const llmConfig = settings?.llm ?? null;
         setLlm(llmConfig);
@@ -404,7 +414,7 @@ export function useModelSetup() {
     refreshStt();
     refreshTtsModels();
     refreshVoices();
-    refreshLlm();
+    refreshSettings();
     invokeTauriAsync("tts_bundle_bytes")?.then(
       (raw) => setTtsBundleBytes(typeof raw === "number" ? raw : 0),
       () => undefined,
@@ -485,9 +495,10 @@ export function useModelSetup() {
   const ttsVoicesEntry = ttsModels.find((m) => m.kind === "tts_voices");
   const kokoroReady = Boolean(kokoroModelEntry?.downloaded && ttsVoicesEntry?.downloaded);
   // A fresh profile stores `tts.voice = ""` and the shell speaks the language
-  // default (`af_heart`, first in the catalogue). Show that effective voice in
-  // the picker and let Test use it instead of waiting for a manual pick.
-  const effectiveVoice = voice || (kokoroVoices[0]?.id ?? "");
+  // default. Show that effective voice in the picker and let Test use it
+  // instead of waiting for a manual pick; the catalogue's first entry is only
+  // the older-shell fallback, not the authority on what speaks.
+  const effectiveVoice = voice || defaultVoice || (kokoroVoices[0]?.id ?? "");
   const ttsDownloading = ttsRequested || ttsModels.some((m) => progress[m.id] !== undefined);
   const ttsActiveIds = ttsModels.filter((m) => progress[m.id] !== undefined).map((m) => m.id);
   const ttsPct =
@@ -522,7 +533,7 @@ export function useModelSetup() {
     invokeTauriAsync("stt_save_language", { language: next })?.then(
       () => {
         setSttLanguageError(undefined);
-        refreshLlm();
+        refreshSettings();
       },
       (error: unknown) => {
         const reason =
@@ -532,7 +543,7 @@ export function useModelSetup() {
               ? error.message.trim()
               : "the write was refused";
         setSttLanguageError(`Couldn't change the speech to text language — ${reason}`);
-        refreshLlm();
+        refreshSettings();
       },
     );
   };
@@ -561,7 +572,16 @@ export function useModelSetup() {
   const pickVoice = (picked: string) => {
     setVoice(picked);
     setTestError(undefined);
-    invokeTauriAsync("tts_save_voice", { voice: picked });
+    setVoiceError(undefined);
+    invokeTauriAsync("tts_save_voice", { voice: picked })?.then(
+      () => undefined,
+      (error: unknown) => {
+        setVoiceError(
+          `Couldn't change the voice — ${failureReason(error, "the write was refused")}`,
+        );
+        refreshSettings();
+      },
+    );
   };
 
   // R7: the language row resets the voice to that language's default, in the
@@ -570,7 +590,7 @@ export function useModelSetup() {
   const pickLanguage = (picked: string) => {
     setTtsLanguage(picked === "en" ? "en" : "en");
     invokeTauriAsync("tts_save_language", { language: picked })?.then(
-      () => refreshLlm(),
+      () => refreshSettings(),
       () => undefined,
     );
   };
@@ -579,8 +599,8 @@ export function useModelSetup() {
     const next = picked === "cpu" ? "cpu" : "metal";
     setTtsBackend(next);
     invokeTauriAsync("tts_save_backend", { backend: next })?.then(
-      () => refreshLlm(),
-      () => refreshLlm(),
+      () => refreshSettings(),
+      () => refreshSettings(),
     );
   };
 
@@ -588,8 +608,8 @@ export function useModelSetup() {
     const next = on ? "on" : "off";
     setFlashAttn(next);
     invokeTauriAsync("tts_save_flash_attn", { flashAttn: next })?.then(
-      () => refreshLlm(),
-      () => refreshLlm(),
+      () => refreshSettings(),
+      () => refreshSettings(),
     );
   };
 
@@ -831,6 +851,7 @@ export function useModelSetup() {
     sttDlId,
     testState,
     testError,
+    voiceError,
     modelError,
     llm,
     llmOpen,
@@ -1004,6 +1025,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     voiceValue,
     voiceGroups,
     voiceLine,
+    voiceError,
     cancelKokoroDownload,
     downloadKokoro,
     pickVoice,
@@ -1012,63 +1034,70 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
   } = setup;
 
   return (
-    <Row
-      label="Text to speech"
-      help={
-        <>
-          {help} {voiceLine}
-        </>
-      }
-      side={
-        <>
-          {ttsModels.length > 0 ? (
-            ttsDownloading ? (
-              <DownloadProgress
-                pct={ttsPct}
-                label="Downloading voice model"
-                onCancel={cancelKokoroDownload}
+    <>
+      <Row
+        label="Text to speech"
+        help={
+          <>
+            {help} {voiceLine}
+          </>
+        }
+        side={
+          <>
+            {ttsModels.length > 0 ? (
+              ttsDownloading ? (
+                <DownloadProgress
+                  pct={ttsPct}
+                  label="Downloading voice model"
+                  onCancel={cancelKokoroDownload}
+                />
+              ) : (
+                <>
+                  {!kokoroReady ? (
+                    <Tag>Not Installed · {gbValue(ttsBundleBytes)} GB</Tag>
+                  ) : (
+                    <Tag tone="ok">On-Device</Tag>
+                  )}
+                  {!kokoroReady ? (
+                    <button type="button" onClick={downloadKokoro} className={CHANGE_BUTTON}>
+                      Download
+                    </button>
+                  ) : null}
+                </>
+              )
+            ) : null}
+            {voiceGroups.length > 0 ? (
+              <Picker
+                ariaLabel="Text to speech voice"
+                value={voiceValue}
+                onChange={pickVoice}
+                disabled={ttsDownloading}
+                groups={voiceGroups}
               />
             ) : (
-              <>
-                {!kokoroReady ? (
-                  <Tag>Not Installed · {gbValue(ttsBundleBytes)} GB</Tag>
-                ) : (
-                  <Tag tone="ok">On-Device</Tag>
-                )}
-                {!kokoroReady ? (
-                  <button type="button" onClick={downloadKokoro} className={CHANGE_BUTTON}>
-                    Download
-                  </button>
-                ) : null}
-              </>
-            )
-          ) : null}
-          {voiceGroups.length > 0 ? (
-            <Picker
-              ariaLabel="Text to speech voice"
-              value={voiceValue}
-              onChange={pickVoice}
-              disabled={ttsDownloading}
-              groups={voiceGroups}
-            />
-          ) : (
-            <span className="font-ui text-[12px] text-muted-foreground">
-              Available in the desktop app.
-            </span>
-          )}
-          {voiceValue ? (
-            <button
-              type="button"
-              onClick={testVoice}
-              disabled={testState === "testing"}
-              className={GHOST_BUTTON_SM}
-            >
-              {testState === "testing" ? "Testing…" : "Test"}
-            </button>
-          ) : null}
-        </>
-      }
-    />
+              <span className="font-ui text-[12px] text-muted-foreground">
+                Available in the desktop app.
+              </span>
+            )}
+            {voiceValue ? (
+              <button
+                type="button"
+                onClick={testVoice}
+                disabled={testState === "testing"}
+                className={GHOST_BUTTON_SM}
+              >
+                {testState === "testing" ? "Testing…" : "Test"}
+              </button>
+            ) : null}
+          </>
+        }
+      />
+      {voiceError ? (
+        <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+          {voiceError}
+        </p>
+      ) : null}
+    </>
   );
 }
 

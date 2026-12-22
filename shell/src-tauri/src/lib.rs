@@ -127,6 +127,7 @@ pub fn run() {
             tts::tts_save_flash_attn,
             tts::tts_save_voice,
             tts::tts_save_language,
+            tts::tts_default_voice,
             tts::tts_flash,
             annotations::show_annotation_layer,
             tts::tts_save_rate,
@@ -368,8 +369,7 @@ pub fn run() {
                 let dismiss = settings::load(app.handle()).dismiss_hotkey;
                 match dismiss.parse::<Shortcut>() {
                     Ok(shortcut) => {
-                        if let Err(e) =
-                            app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
+                        match app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
                                     // `on_shortcut` is registered for the one
                                     // configured dismiss shortcut (default ⌥⇧D)
@@ -401,7 +401,10 @@ pub fn run() {
                                 }
                             })
                         {
-                            eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}");
+                            Ok(()) => crate::hotkeys::set_active_dismiss_hotkey(&dismiss),
+                            Err(e) => {
+                                eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}")
+                            }
                         }
                     }
                     Err(e) => eprintln!("ruoxi: dismiss hotkey {dismiss:?} invalid: {e}"),

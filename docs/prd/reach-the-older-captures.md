@@ -93,7 +93,7 @@ fetched one at a time — so a page costs one query, not one decode per row.
   `pnpm install` and the feature worktree carries no `node_modules`; a leg that fails is
   named on stderr, so a short count says which guarantee broke)
 - **Target:** 7
-- **Last measured:** 7 — 2026-12-20
+- **Last measured:** 7 — 2026-12-23
 
 ## 3. Requirements
 
@@ -184,3 +184,9 @@ group of `capture-design-screens.mjs` seeds one through the same
   path found the count line kept the pre-delete total after a capture was deleted from the
   viewer, leaving a false "older captures on disk" line and a dead Load control once the list
   was exhausted; the viewer now refreshes the store stats and a regression test pins it.
+- 2026-12-23 — measured `7` against target `7`; evidence in
+  `docs/evidence/2026-12-23/reach-the-older-captures/northstar.md`. The audit found the end-of-list
+  "Load older captures" control still offered on a store whose first page was exactly full
+  (1000 rows) and held every row, contradicting the count line's "every one of your 1000
+  captures"; the control now follows the store count and the exhausted flag, with a regression
+  test in `shell/ui/e2e/timeline.spec.ts`.
