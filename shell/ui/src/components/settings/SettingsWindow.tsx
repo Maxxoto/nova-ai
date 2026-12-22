@@ -1105,6 +1105,13 @@ export default function SettingsWindow({
   );
   /** Latest settings for event handlers, so writes never race a re-render. */
   const settingsRef = useRef<Settings>(settings);
+  /** Latest policy the shell confirmed saved. A refused store-policy write
+   *  restores only the field it tried to change to this value, so overlapping
+   *  refusals never roll back to another refused pick. */
+  const savedPolicyRef = useRef<Pick<Settings, "quota_gb" | "retention_days">>({
+    quota_gb: settings.quota_gb,
+    retention_days: settings.retention_days,
+  });
   /** Latest Launch at login write; a stale rejection must not undo a newer toggle. */
   const launchWriteRef = useRef(0);
   const [stats, setStats] = useState<CaptureStats | null>(null);
@@ -1116,6 +1123,16 @@ export default function SettingsWindow({
   const apply = (next: Settings) => {
     settingsRef.current = next;
     setSettings(next);
+  };
+
+  /** Apply a profile the shell returned, so a later refused write restores the
+   *  policy the shell actually holds. */
+  const applyFromShell = (next: Settings) => {
+    savedPolicyRef.current = {
+      quota_gb: next.quota_gb,
+      retention_days: next.retention_days,
+    };
+    apply(next);
   };
 
   /* R2 — the cap field's draft while it is being typed, and the reason a
@@ -1148,22 +1165,38 @@ export default function SettingsWindow({
   }, []);
 
   /* The store policy updates optimistically, then persists the FULL object.
-     If the shell rejects the write, the old value is restored and the row says
-     why instead of showing a policy the store never received. A saved policy
-     trims the store inside `set_settings`, so re-read the size line once the
-     write resolves instead of leaving the old count beside the new cap. */
+     If the shell rejects the write, the field it tried to change is restored
+     to the last saved value and the row says why instead of showing a policy
+     the store never received. A saved policy trims the store inside
+     `set_settings`, so re-read the size line once the write resolves instead
+     of leaving the old count beside the new cap. */
   const commitStorePolicy = async (patch: Partial<Settings>, failureLabel: string) => {
-    const previous = settingsRef.current;
-    const next = { ...previous, ...patch };
+    const next = { ...settingsRef.current, ...patch };
     apply(next);
     setStoreNote(null);
     const write = invokeTauriAsync("set_settings", { settings: next });
     if (!write) return;
     try {
       await write;
+      savedPolicyRef.current = {
+        quota_gb: next.quota_gb,
+        retention_days: next.retention_days,
+      };
       refreshStats();
     } catch (error) {
-      if (settingsRef.current === next) apply(previous);
+      /* Restore only the field this write tried to change, and only while the
+         row still shows the refused value: a newer pick wins over a stale
+         rejection, and an earlier refused pick is never restored as saved. */
+      const current = settingsRef.current;
+      const saved = savedPolicyRef.current;
+      const revert: Partial<Settings> = {};
+      if ("quota_gb" in patch && current.quota_gb === patch.quota_gb) {
+        revert.quota_gb = saved.quota_gb;
+      }
+      if ("retention_days" in patch && current.retention_days === patch.retention_days) {
+        revert.retention_days = saved.retention_days;
+      }
+      if (Object.keys(revert).length > 0) apply({ ...current, ...revert });
       setStoreNote({
         tone: "error",
         message: `Couldn't save ${failureLabel} — ${settingsErrorMessage(error)}`,
@@ -1232,7 +1265,7 @@ export default function SettingsWindow({
     let off: (() => void) | null = null;
     void (async () => {
       const unsubscribe = await listenTauri<unknown>("settings:changed", (payload) => {
-        if (!cancelled) apply(normalizeSettings(payload));
+        if (!cancelled) applyFromShell(normalizeSettings(payload));
       });
       if (cancelled) unsubscribe();
       else off = unsubscribe;
@@ -1253,7 +1286,7 @@ export default function SettingsWindow({
           if (!active) return;
           const next = normalizeSettings(raw);
           applyThemeClass(next.theme);
-          apply(next);
+          applyFromShell(next);
         },
         () => undefined,
       );
@@ -1831,7 +1864,7 @@ export default function SettingsWindow({
         title="Meetings"
         description="A meeting is transcribed on this Mac. What it writes down goes into your own Obsidian vault."
       >
-        <VaultRow vaultPath={settings.vault_path} onSaved={apply} />
+        <VaultRow vaultPath={settings.vault_path} onSaved={applyFromShell} />
       </Section>
 
       <Section id="displays" title="Displays">

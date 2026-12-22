@@ -191,7 +191,7 @@ picked.
   diagnostics on stderr name a failed leg and its missing test; the sixth leg
   checks the shipped screenshot and the PRD's embed)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-20
+- **Last measured:** 6 — 2026-12-23
 
 ## 3. Requirements
 
@@ -336,4 +336,11 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   swallowed a rejected `set_settings`, leaving a refused cap or window shown as
   saved; both now roll back to the saved value and show the shell's reason, with
   `rolls back the cap and window when the shell refuses the write` added to
+  `shell/ui/e2e/store-policy.spec.ts` (failed before, passes after).
+- 2026-12-23 — Northstar remeasured at 6/6. Auditing the Local store row while
+  at target found two overlapping refused policy writes rolled back to the
+  first refused pick instead of the saved policy (a second refusal could show
+  `7 days` while the store still held `Forever`). The row now restores only the
+  field the refused write touched to the last policy the shell confirmed saved,
+  with `keeps the saved policy when overlapping writes are refused` added to
   `shell/ui/e2e/store-policy.spec.ts` (failed before, passes after).
