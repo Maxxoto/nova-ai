@@ -21,7 +21,7 @@ async function openPanelAsShell(page: Page): Promise<void> {
     const calls: StubCall[] = [];
     const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
-    const flags = { insertRefusal: "", undoRefusal: "" };
+    const flags = { insertRefusal: "", undoRefusal: "", copyAffordance: false, copyRefusal: "" };
     let nextCallback = 1;
 
     scope.__CALLS__ = calls;
@@ -47,6 +47,15 @@ async function openPanelAsShell(page: Page): Promise<void> {
           return handler;
         }
         if (cmd === "panel_write_affordance") {
+          if (flags.copyAffordance) {
+            return {
+              primary: "copy",
+              label: "Copy",
+              trust: "Accessibility is not granted — Copy puts the answer on the clipboard.",
+              missing_permission: "accessibility",
+              settings_pane: "Privacy_Accessibility",
+            };
+          }
           return {
             primary: "insert",
             label: "Insert",
@@ -54,6 +63,12 @@ async function openPanelAsShell(page: Page): Promise<void> {
             missing_permission: null,
             settings_pane: null,
           };
+        }
+        if (cmd === "copy_answer" && flags.copyRefusal) {
+          throw flags.copyRefusal;
+        }
+        if (cmd === "copy_answer") {
+          return null;
         }
         if (cmd === "insert_answer" && flags.insertRefusal) {
           throw { reason: "secure_input", message: flags.insertRefusal };
@@ -102,6 +117,16 @@ async function emit(page: Page, event: string, payload: unknown = {}): Promise<v
 async function shellCalls(page: Page): Promise<StubCall[]> {
   return page.evaluate(
     () => ((window as unknown as Record<string, unknown>).__CALLS__ as StubCall[]) ?? [],
+  );
+}
+
+async function setFlag(page: Page, key: string, value: unknown): Promise<void> {
+  await page.evaluate(
+    ({ key, value }) => {
+      ((window as unknown as Record<string, unknown>).__FLAGS__ as Record<string, unknown>)[key] =
+        value;
+    },
+    { key, value },
   );
 }
 
@@ -178,4 +203,34 @@ test("a second answer clears the previous refusal and hides Undo", async ({ page
   await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
   await emit(page, "panel:complete", { answer: "a third answer" });
   await expect(page.getByRole("button", { name: "Undo" })).toHaveCount(0);
+});
+
+test("a refused copy says why in the panel instead of claiming Copied", async ({ page }) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+  await setFlag(page, "copyAffordance", true);
+  const refusal = "The pasteboard could not be written.";
+  await setFlag(page, "copyRefusal", refusal);
+  await emit(page, "panel:complete", { answer: ANSWER });
+
+  const copy = page.getByRole("button", { name: "Copy", exact: true });
+  await expect(copy).toBeVisible();
+  await copy.click();
+  await expect(page.getByRole("alert")).toContainText(refusal);
+  await expect(page.getByRole("button", { name: "Copied", exact: true })).toHaveCount(0);
+  expect((await shellCalls(page)).map((call) => call.cmd)).toContain("copy_answer");
+});
+
+test("a successful copy confirms with Copied only after the shell writes it", async ({ page }) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+  await setFlag(page, "copyAffordance", true);
+  await emit(page, "panel:complete", { answer: ANSWER });
+
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Copied", exact: true })).toBeVisible();
+  const copyCall = (await shellCalls(page)).find((call) => call.cmd === "copy_answer");
+  expect(copyCall?.args?.text).toBe(ANSWER);
 });

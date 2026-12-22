@@ -848,10 +848,10 @@ export default function App() {
               ? (text) => {
                   /* R7: the primary action when Accessibility is not granted.
                      The shell owns the pasteboard, so the answer lands there
-                     even if the webview has no clipboard permission. */
-                  invokeTauriAsync("copy_answer", { text })?.catch((error) =>
-                    console.warn("ruoxi: copy failed", error),
-                  );
+                     even if the webview has no clipboard permission. The
+                     promise is returned so a failed write shows in the panel
+                     instead of claiming "Copied". */
+                  return invokeTauriAsync("copy_answer", { text }) ?? undefined;
                 }
               : undefined
           }

@@ -87,7 +87,7 @@ The research note ranks three alternatives and rejects them for this iteration
   n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in capture_store::tests::target_pid_survives_the_capture_record insert::tests::insert_targets_the_captured_pid_not_the_frontmost_app insert::tests::insert_falls_back_to_clipboard_and_restores_it insert::tests::transform_replaces_the_selected_range_only insert::tests::insertion_refuses_secure_input insert::tests::undo_restores_the_replaced_text insert::tests::without_accessibility_the_primary_action_is_copy insert::tests::insertion_records_capture_target_and_method insert::tests::insertion_does_not_activate_the_panel; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t") && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; echo "$n"; test "$n" -eq 9
   ```
 - **Target:** 9
-- **Last measured:** 9 — 2026-12-20
+- **Last measured:** 9 — 2026-12-23
 
 ## 3. Requirements
 
@@ -265,3 +265,8 @@ runs `cd shell/ui && pnpm build`.
   listener was unreachable because the panel window never takes keyboard focus. Proven by
   `shell/ui/tests/panel-write.spec.ts` (2 failed before, 2 passed after) and the Rust wire test
   `a_refusal_reaches_the_panel_with_its_sentence`.
+- 2026-12-23 — `measure` job: re-measured `9` against the target `9` (`docs/evidence/2026-12-23/write-the-answer-in-place/northstar.md`).
+  Refinement at target: Copy (the primary action without Accessibility) no longer claims `Copied`
+  when the shell rejects `copy_answer`; the panel shows the refusal sentence in its alert and only
+  confirms after the pasteboard write resolves, proven by `shell/ui/tests/panel-write.spec.ts`
+  (1 failed before, 5 passed after).

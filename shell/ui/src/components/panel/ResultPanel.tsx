@@ -102,7 +102,7 @@ export type ResultPanelProps = {
   onCollapse?: () => void;
   onRetry?: () => void;
   onInsert?: (answer: string) => Promise<unknown> | void;
-  onCopy?: (answer: string) => void;
+  onCopy?: (answer: string) => Promise<unknown> | void;
   onUndo?: () => Promise<unknown> | void;
   onPttStart?: () => void;
   onPttStop?: () => void;
@@ -238,6 +238,11 @@ export default function ResultPanel({
   useEffect(() => {
     writeEpoch.current += 1;
     setInserted(false);
+    setCopied(false);
+    if (copyTimer.current !== null) {
+      window.clearTimeout(copyTimer.current);
+      copyTimer.current = null;
+    }
     setWriteNotice(null);
   }, [state, capture?.id, answer]);
 
@@ -265,19 +270,34 @@ export default function ResultPanel({
 
   const copyAnswer = useCallback(() => {
     if (!answer || !answer.trim()) return;
-    setCopied(true);
-    if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
-    copyTimer.current = window.setTimeout(() => {
-      copyTimer.current = null;
-      setCopied(false);
-    }, 2000);
+    const epoch = writeEpoch.current;
+    setWriteNotice(null);
+    const copiedNow = () => {
+      if (writeEpoch.current !== epoch) return;
+      setCopied(true);
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+      copyTimer.current = window.setTimeout(() => {
+        copyTimer.current = null;
+        setCopied(false);
+      }, 2000);
+    };
+    const refused = (error: unknown) => {
+      if (writeEpoch.current === epoch) setWriteNotice(refusalMessage(error));
+    };
     if (onCopy) {
-      onCopy(answer);
+      Promise.resolve()
+        .then(() => onCopy(answer))
+        .then(copiedNow, refused);
       return;
     }
     /* The browser harness has no shell, so the webview pasteboard is the only
-       one there. A rejection (no clipboard permission) leaves the label alone. */
-    void navigator.clipboard?.writeText(answer).catch(() => undefined);
+       one there. A failed write is a refusal the panel shows, never a false
+       "Copied" label. */
+    if (!navigator.clipboard?.writeText) {
+      refused("This browser has no clipboard to copy into.");
+      return;
+    }
+    void navigator.clipboard.writeText(answer).then(copiedNow, refused);
   }, [answer, onCopy]);
 
   const runPrimary = useCallback(() => {
