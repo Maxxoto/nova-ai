@@ -156,12 +156,26 @@ const BLOCK_WAIT_MS: u64 = 40;
 /// same device. A tap that will not open is *not* an error: the meeting records
 /// the microphone and says which side it hears.
 pub fn start() -> Result<MeetingCapture, String> {
-    start_with(system_audio::start)
+    start_with_app(system_audio::start, None)
+}
+
+/// [`start`] with the app handle that receives a `meeting:state` event whenever
+/// the sources change mid-meeting, so the panel redraws now instead of waiting
+/// for its five-second poll.
+pub fn start_notifying(app: tauri::AppHandle) -> Result<MeetingCapture, String> {
+    start_with_app(system_audio::start, Some(app))
 }
 
 /// [`start`] with the tap given as a seam, so the timeline and the refused-tap
 /// path are proven by `cargo test --lib` instead of by a real meeting.
 pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
+    start_with_app(tap, None)
+}
+
+fn start_with_app(
+    tap: TapFactory,
+    app: Option<tauri::AppHandle>,
+) -> Result<MeetingCapture, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let host = cpal::default_host();
@@ -226,7 +240,7 @@ pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     let stopped_for_thread = Arc::clone(&stopped);
     let forwarder = std::thread::Builder::new()
         .name("meeting-audio".to_string())
-        .spawn(move || forward(rx, tap_rx, timeline, &stopped_for_thread, stream))
+        .spawn(move || forward(rx, tap_rx, timeline, &stopped_for_thread, stream, app))
         .map_err(|e| format!("meeting audio thread: {e}"))?;
 
     Ok(MeetingCapture {
@@ -281,6 +295,22 @@ fn sources_for(hears_system_audio: bool, written_off: bool) -> MeetingSources {
     }
 }
 
+/// Reports a source transition once: updates `reported`, runs `on_change`, and
+/// returns whether the state moved. A steady state stays quiet so the panel is
+/// not re-rendered on every block.
+fn report_source_transition(
+    reported: &mut MeetingSources,
+    next: MeetingSources,
+    mut on_change: impl FnMut(MeetingSources),
+) -> bool {
+    if next == *reported {
+        return false;
+    }
+    *reported = next;
+    on_change(next);
+    true
+}
+
 /// Moves every mixed block to the recorder until the capture is stopped.
 ///
 /// The microphone and the call arrive on two channels at two rates, and the
@@ -298,6 +328,7 @@ fn forward(
     mut timeline: MeetingAudio,
     stopped: &AtomicBool,
     stream: cpal::Stream,
+    app: Option<tauri::AppHandle>,
 ) {
     // What the shell was last told, so a transition is reported once and a
     // steady state is not re-reported every block. The seed is the state
@@ -340,9 +371,8 @@ fn forward(
         // Mac cannot hear), or it spoke again after such a spell. Either way the
         // state follows the audio instead of claiming a call it never heard.
         let sources = sources_for(tap_heard, timeline.call_has_gone_quiet());
-        if sources != reported {
-            reported = sources;
-            match sources {
+        report_source_transition(&mut reported, sources, |next| {
+            match next {
                 MeetingSources::MicrophoneOnly => eprintln!(
                     "ruoxi: meeting call audio has said nothing — recording the microphone alone"
                 ),
@@ -350,8 +380,12 @@ fn forward(
                     eprintln!("ruoxi: meeting call audio is being heard again")
                 }
             }
-            meeting_recorder::set_sources(sources);
-        }
+            meeting_recorder::set_sources(next);
+            if let Some(app) = app.as_ref() {
+                let state = meeting_recorder::state_of(&meeting_recorder::indicator());
+                notify_state(app, &state);
+            }
+        });
     }
     // Still holding the last blocks queued before the stop: the seconds a person
     // spoke just before pressing stop are the seconds they will look for. The
@@ -459,7 +493,7 @@ pub fn meeting_start_with_rule(
     // Installed only once the recorder is in place: a microphone that cannot be
     // opened leaves a recording nobody can feed, so the start is undone rather
     // than reported as running.
-    match start() {
+    match start_notifying(app.clone()) {
         Ok(capture) => {
             meeting_recorder::set_sources(MeetingSources::from_hears_system_audio(
                 capture.hears_system_audio(),
@@ -744,6 +778,47 @@ mod tests {
                 "the seed is the state the start already reported"
             );
         }
+    }
+
+    #[test]
+    fn a_source_transition_notifies_once_and_a_steady_state_is_quiet() {
+        // The panel listens for `meeting:state`; a mid-meeting change from both
+        // sides to the microphone alone (or back) must notify it at once instead
+        // of waiting for the five-second poll.
+        let mut reported = MeetingSources::MicrophoneAndCallAudio;
+        let mut notified: Vec<MeetingSources> = Vec::new();
+        assert!(!report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneAndCallAudio,
+            |sources| notified.push(sources),
+        ));
+        assert!(notified.is_empty(), "a steady state must not re-notify");
+
+        assert!(report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneOnly,
+            |sources| notified.push(sources),
+        ));
+        assert_eq!(reported, MeetingSources::MicrophoneOnly);
+        assert_eq!(notified, vec![MeetingSources::MicrophoneOnly]);
+
+        assert!(!report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneOnly,
+            |sources| notified.push(sources),
+        ));
+        assert!(report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneAndCallAudio,
+            |sources| notified.push(sources),
+        ));
+        assert_eq!(
+            notified,
+            vec![
+                MeetingSources::MicrophoneOnly,
+                MeetingSources::MicrophoneAndCallAudio
+            ]
+        );
     }
 
     #[test]
