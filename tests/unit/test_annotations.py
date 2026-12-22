@@ -179,6 +179,19 @@ def test_strips_a_truncated_draw_block_from_the_prose() -> None:
     assert "```" not in drawn.text and "shape" not in drawn.text
 
 
+def test_strips_an_unclosed_draw_block_with_prose_after_it() -> None:
+    """An unclosed block takes trailing prose with it instead of leaking JSON."""
+    unclosed = (
+        'The arrow points here.\n\n```draw\n[{"shape": "arrow", '
+        '"start": [0.1, 0.1], "end": [0.2, 0.2]}\nand then some prose.'
+    )
+    drawn = parse_draw_ops(unclosed)
+    assert drawn.text == "The arrow points here."
+    assert drawn.ops == ()
+    assert drawn.dropped == 1
+    assert "```" not in drawn.text and "shape" not in drawn.text
+
+
 def test_drops_an_op_outside_the_screen() -> None:
     """R2: malformed, out-of-range and unknown ops are dropped and counted."""
     drawn = parse_draw_ops(BAD_ANSWER)
