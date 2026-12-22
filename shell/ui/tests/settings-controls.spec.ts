@@ -315,6 +315,7 @@ test("the Speech to text language picker pins the language and restores it", asy
   await expect(picker).toHaveValue("id");
 
   await page.getByLabel("Speech to text model").selectOption("parakeet-tdt-0.6b");
+  await expect(page.getByRole("heading", { name: "Models", exact: true })).toBeVisible();
   await expect(page.getByText(/Parakeet 0\.6B cannot transcribe Indonesian/)).toBeVisible();
   await expect(page.getByText(/Pick a Whisper model in Settings → Models/)).toBeVisible();
   await expect(page.getByText(/Settings → Voice input/)).toHaveCount(0);
