@@ -715,7 +715,7 @@ pub(crate) fn resolve_model_path_in(
     models_dir: &std::path::Path,
     selected: &str,
 ) -> Result<std::path::PathBuf, String> {
-    resolve_verified_model_path(models_dir, selected, &crate::models::file_sha256, &|line| {
+    resolve_verified_model_path(models_dir, selected, &crate::models::verified_file_sha256, &|line| {
         eprintln!("ruoxi: {line}")
     })
 }

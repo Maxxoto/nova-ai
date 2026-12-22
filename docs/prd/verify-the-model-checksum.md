@@ -183,7 +183,7 @@ satisfied.
   stderr, and stops with one `--list` report (including cargo's stderr) when the
   list itself fails)
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-16
+- **Last measured:** 5 — 2026-12-20
 
 ## 3. Requirements
 
@@ -308,3 +308,15 @@ that gate already.
   leg, folds cargo's stderr into the single `--list` failure report, and stops
   before the five legs when `--list` itself fails; the Northstar section stays
   between Solution and Requirements like every other PRD.
+- 2026-12-20 — measure: re-measured 5/5 on this branch. Auditing the Models
+  download path found that clicking Cancel left `Download failed — cancelled`
+  in the red alert because the shell's cancelled thread reports on
+  `model:error`; the person's own cancel is now cleared silently, covered by
+  `shell/ui/tests/model-download-error.spec.ts`.
+- 2026-12-20 — measure audit, second finding: every resolve re-hashed the
+  whole model (a panel recording resolved twice, read-aloud on every call, the
+  Settings census again: 574 MB, or 325 MB + 28 MB for the voice pair). Unchanged
+  bytes are now remembered for the process against path, length and modification
+  time (`models::verified_file_sha256`), while a truncated, replaced or touched
+  file is still hashed again; covered by
+  `models::tests::an_unchanged_model_digest_is_remembered_until_the_file_changes`.
