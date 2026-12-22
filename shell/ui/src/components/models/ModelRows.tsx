@@ -457,8 +457,10 @@ export function useModelSetup() {
             return next;
           });
           if (sttDlRef.current === p?.id) {
+            // Keep the picked row: a failed 574 MB download should leave
+            // Download one click away instead of snapping back to the model
+            // that is already selected.
             setSttDownload(null);
-            setSttChoice(null);
           }
           if (pendingTtsSelectRef.current === p?.id) pendingTtsSelectRef.current = null;
           if (sttDlRef.current !== p?.id) setTtsRequested(false);
@@ -542,7 +544,10 @@ export function useModelSetup() {
     if (!id) return;
     setModelError(undefined);
     setSttDownload(id);
-    invokeTauriAsync("stt_download", { id })?.catch(() => setSttDownload(null));
+    invokeTauriAsync("stt_download", { id })?.catch((error: unknown) => {
+      setSttDownload(null);
+      setModelError(`Download failed — ${failureReason(error, "the shell refused the download")}`);
+    });
   };
 
   const cancelSttDownload = () => {
