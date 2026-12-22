@@ -246,7 +246,7 @@ pub struct LlmSettings {
     pub api_key_set: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
     #[serde(default)]
     pub launch_at_login: bool,
@@ -567,18 +567,34 @@ fn update_path<T>(
 ) -> Result<T, String> {
     let _writing = write_lock();
     let mut settings = read_path(path);
+    let before = settings.clone();
     let out = change(&mut settings);
-    write_path(path, &settings)?;
+    if settings != before {
+        write_path(path, &settings)?;
+    }
     Ok(out)
 }
 
 /// The write half of the seam. Callers hold [`PROFILE_WRITE`] already.
+///
+/// The profile is replaced atomically: the serialized JSON goes to a sibling
+/// temp file first, then a rename puts it in place, so a crash (or a bare
+/// `load` racing the write) never sees a truncated file the parse fallback
+/// would silently reset to defaults (PR #233 review, finding 2).
 fn write_path(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create data dir: {e}"))?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, text).map_err(|e| format!("write settings: {e}"))
+    let mut temp_name = path.as_os_str().to_os_string();
+    temp_name.push(".tmp");
+    let temp = PathBuf::from(temp_name);
+    fs::write(&temp, text).map_err(|e| format!("write settings: {e}"))?;
+    if let Err(e) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("replace settings: {e}"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -792,10 +808,10 @@ pub fn hide_onboarding(app: tauri::AppHandle) {
     use tauri::Manager;
     // Completing the ritual is what clears the first-run gate; a quit part
     // way through leaves it set, so the next launch opens the ritual again.
-    if load(&app).needs_onboarding {
-        if let Err(e) = update(&app, |settings| settings.needs_onboarding = false) {
-            eprintln!("ruoxi: failed to persist onboarding completion: {e}");
-        }
+    // The check belongs inside the locked update: an unchanged profile is not
+    // rewritten, and a concurrent writer cannot be read around.
+    if let Err(e) = update(&app, |settings| settings.needs_onboarding = false) {
+        eprintln!("ruoxi: failed to persist onboarding completion: {e}");
     }
     if let Some(win) = app.get_webview_window(ONBOARDING_LABEL) {
         let _ = win.hide();
@@ -1704,6 +1720,74 @@ mod tests {
             stale.tts.backend, "cpu",
             "the snapshot the old shape would have written is the lost update"
         );
+    }
+
+    /// PR #233 review, finding 2: write_path is the only profile writer, so it
+    /// replaces the file atomically through a temp file and rename instead of
+    /// truncating it in place, where a crash or a racing read could see a
+    /// truncated file the parse fallback silently resets to defaults.
+    #[test]
+    fn a_profile_write_replaces_the_file_atomically() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let seed = Settings::default();
+        write_path(&path, &seed).expect("seed the profile");
+        let before = fs::metadata(&path).expect("seed metadata").ino();
+
+        let mut next = seed.clone();
+        next.tts.rate = 1.25;
+        write_path(&path, &next).expect("rewrite the profile");
+
+        let after = fs::metadata(&path).expect("rewritten metadata").ino();
+        assert_ne!(
+            before, after,
+            "the rewrite must replace the inode through rename, not truncate in place"
+        );
+        assert_eq!(read_path(&path).tts.rate, 1.25);
+        let leftovers: Vec<String> = fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "settings.json")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no temp file may remain after the rename: {leftovers:?}"
+        );
+    }
+
+    /// PR #233 review, finding 5: an update that changes nothing must not
+    /// write, so deleting a model that is not selected never touches the
+    /// profile (and cannot fail after its files are already gone).
+    #[test]
+    fn an_unchanged_update_does_not_write_the_profile() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let original = "{\n  \"extra\": \"kept\"\n}\n";
+        fs::write(&path, original).expect("seed the profile");
+
+        let unchanged = update_path(&path, |settings| {
+            if settings.stt.model == "unrelated" {
+                settings.stt.model.clear();
+            }
+            "ok"
+        });
+
+        assert_eq!(
+            unchanged.expect("an unchanged update is not an error"),
+            "ok"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).expect("read the profile"),
+            original,
+            "an unchanged update must leave the profile file untouched"
+        );
+        update_path(&path, |settings| {
+            settings.tts.rate = 1.5;
+        })
+        .expect("a real change still writes");
+        assert_eq!(read_path(&path).tts.rate, 1.5);
     }
 
     /// The other half of finding 3: only one function may open the profile for

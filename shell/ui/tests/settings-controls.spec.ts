@@ -468,6 +468,76 @@ test("a fresh voice profile shows the default voice and can be tested", async ({
 });
 
 /**
+ * PR #233 review, finding 3: the picker fallback has to ask the shell for the
+ * language's default voice instead of assuming `kokoroVoices[0]`, which only
+ * matches while the catalogue's first entry is that default.
+ */
+test("the picker falls back to the shell's language default, not catalogue order", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1, language: "id", backend: "metal", flash_attn: "on" },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const voices = [
+      { id: "af_bella", label: "Bella", group: "Female English", description: "Energetic and expressive delivery." },
+      { id: "af_heart", label: "Heart", group: "Female English", description: "Warm and natural — the default narration voice." },
+    ];
+    const models = [
+      {
+        id: "kokoro-onnx-fp32",
+        kind: "tts_model",
+        family: "kokoro",
+        name: "Kokoro 82M",
+        file: "kokoro-tiny.onnx",
+        size_bytes: 325_532_387,
+        zh: "",
+        note: "neural TTS",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "kokoro-voices",
+        kind: "tts_voices",
+        family: "kokoro",
+        name: "Kokoro voices v1.0",
+        file: "voices-v1.0.bin",
+        size_bytes: 28_200_000,
+        zh: "",
+        note: "54 voices",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, tts: { ...state.tts } };
+        if (cmd === "tts_model_catalog") return models.map((row) => ({ ...row }));
+        if (cmd === "tts_kokoro_voices") return voices.map((row) => ({ ...row }));
+        if (cmd === "tts_default_voice") return "af_heart";
+        if (cmd === "tts_flash") return { nodes: 0, not_used: null };
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Text to speech voice");
+  await expect(picker).toHaveValue("af_heart");
+});
+
+/**
  * `kokoro-one-voice` measure audit: the voice picker updated itself before
  * `tts_save_voice` answered, so a refused write left Settings showing a voice
  * the shell never stored and reported nothing. It must roll back to the stored
