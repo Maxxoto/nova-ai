@@ -798,6 +798,7 @@ pub fn meeting_indicator_stop(
     // decision every other stop reads (R6).
     settle(&app, &MeetingNotice::Idle, &state.indicator);
     crate::tray::refresh_meeting_line(&app);
+    crate::meeting_capture::notify_state(&app, &state);
     Ok(state)
 }
 
