@@ -148,26 +148,22 @@ impl Drop for MeetingCapture {
 const BLOCK_WAIT_MS: u64 = 40;
 
 /// Opens the default input device, the system-audio tap, and the one timeline
-/// they are mixed into.
+/// they are mixed into, and sends `meeting:state` to `app` whenever the
+/// sources change mid-meeting, so the panel redraws now instead of waiting
+/// for its five-second poll.
 ///
 /// `Err` when there is no microphone, the device will not provide f32 input, or
 /// the stream cannot be opened — the same failures `voice::Recording::start`
 /// reports in the same words, because a person reading them is looking at the
 /// same device. A tap that will not open is *not* an error: the meeting records
 /// the microphone and says which side it hears.
-pub fn start() -> Result<MeetingCapture, String> {
-    start_with_app(system_audio::start, None)
-}
-
-/// [`start`] with the app handle that receives a `meeting:state` event whenever
-/// the sources change mid-meeting, so the panel redraws now instead of waiting
-/// for its five-second poll.
 pub fn start_notifying(app: tauri::AppHandle) -> Result<MeetingCapture, String> {
     start_with_app(system_audio::start, Some(app))
 }
 
-/// [`start`] with the tap given as a seam, so the timeline and the refused-tap
-/// path are proven by `cargo test --lib` instead of by a real meeting.
+/// [`start_notifying`] with the tap given as a seam and no app handle, so the
+/// timeline and the refused-tap path are proven by `cargo test --lib` instead
+/// of by a real meeting.
 pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     start_with_app(tap, None)
 }
@@ -295,20 +291,29 @@ fn sources_for(hears_system_audio: bool, written_off: bool) -> MeetingSources {
     }
 }
 
-/// Reports a source transition once: updates `reported`, runs `on_change`, and
-/// returns whether the state moved. A steady state stays quiet so the panel is
-/// not re-rendered on every block.
+/// Reports a source transition once: updates `reported`, sets the recorder's
+/// sources, and hands the resulting state to `notify`. A steady state stays
+/// quiet so the panel is not re-rendered on every block.
 fn report_source_transition(
     reported: &mut MeetingSources,
     next: MeetingSources,
-    mut on_change: impl FnMut(MeetingSources),
-) -> bool {
+    mut notify: impl FnMut(&MeetingState),
+) {
     if next == *reported {
-        return false;
+        return;
     }
     *reported = next;
-    on_change(next);
-    true
+    match next {
+        MeetingSources::MicrophoneOnly => eprintln!(
+            "ruoxi: meeting call audio has said nothing — recording the microphone alone"
+        ),
+        MeetingSources::MicrophoneAndCallAudio => {
+            eprintln!("ruoxi: meeting call audio is being heard again")
+        }
+    }
+    meeting_recorder::set_sources(next);
+    let state = meeting_recorder::state_of(&meeting_recorder::indicator());
+    notify(&state);
 }
 
 /// Moves every mixed block to the recorder until the capture is stopped.
@@ -371,19 +376,9 @@ fn forward(
         // Mac cannot hear), or it spoke again after such a spell. Either way the
         // state follows the audio instead of claiming a call it never heard.
         let sources = sources_for(tap_heard, timeline.call_has_gone_quiet());
-        report_source_transition(&mut reported, sources, |next| {
-            match next {
-                MeetingSources::MicrophoneOnly => eprintln!(
-                    "ruoxi: meeting call audio has said nothing — recording the microphone alone"
-                ),
-                MeetingSources::MicrophoneAndCallAudio => {
-                    eprintln!("ruoxi: meeting call audio is being heard again")
-                }
-            }
-            meeting_recorder::set_sources(next);
+        report_source_transition(&mut reported, sources, |state| {
             if let Some(app) = app.as_ref() {
-                let state = meeting_recorder::state_of(&meeting_recorder::indicator());
-                notify_state(app, &state);
+                notify_state(app, state);
             }
         });
     }
@@ -784,41 +779,69 @@ mod tests {
     fn a_source_transition_notifies_once_and_a_steady_state_is_quiet() {
         // The panel listens for `meeting:state`; a mid-meeting change from both
         // sides to the microphone alone (or back) must notify it at once instead
-        // of waiting for the five-second poll.
+        // of waiting for the five-second poll. Drive the same notifier seam the
+        // forwarder hands its app handle to, so the state the panel receives is
+        // proven, not just the dedupe decision.
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = MeetingRecorder::start(
+            dir.path(),
+            "Google Meet",
+            "Meet with Andi",
+            1_700_000_000_000,
+            Box::new(|_| "hello".to_string()),
+        )
+        .expect("start");
+        crate::meeting_recorder::install(recorder).expect("install");
+
         let mut reported = MeetingSources::MicrophoneAndCallAudio;
-        let mut notified: Vec<MeetingSources> = Vec::new();
-        assert!(!report_source_transition(
+        let mut notified: Vec<String> = Vec::new();
+
+        report_source_transition(
             &mut reported,
             MeetingSources::MicrophoneAndCallAudio,
-            |sources| notified.push(sources),
-        ));
+            |state| notified.push(state.sources.clone()),
+        );
         assert!(notified.is_empty(), "a steady state must not re-notify");
 
-        assert!(report_source_transition(
+        report_source_transition(
             &mut reported,
             MeetingSources::MicrophoneOnly,
-            |sources| notified.push(sources),
-        ));
+            |state| notified.push(state.sources.clone()),
+        );
         assert_eq!(reported, MeetingSources::MicrophoneOnly);
-        assert_eq!(notified, vec![MeetingSources::MicrophoneOnly]);
+        assert_eq!(
+            notified,
+            vec!["Microphone only — allow Screen Recording".to_string()],
+            "one event carrying the state the panel draws"
+        );
+        assert_eq!(
+            crate::meeting_recorder::indicator().sources,
+            MeetingSources::MicrophoneOnly,
+            "the recorder and the emitted state agree"
+        );
 
-        assert!(!report_source_transition(
+        report_source_transition(
             &mut reported,
             MeetingSources::MicrophoneOnly,
-            |sources| notified.push(sources),
-        ));
-        assert!(report_source_transition(
+            |state| notified.push(state.sources.clone()),
+        );
+        assert_eq!(notified.len(), 1, "a steady state stays silent");
+
+        report_source_transition(
             &mut reported,
             MeetingSources::MicrophoneAndCallAudio,
-            |sources| notified.push(sources),
-        ));
+            |state| notified.push(state.sources.clone()),
+        );
         assert_eq!(
             notified,
             vec![
-                MeetingSources::MicrophoneOnly,
-                MeetingSources::MicrophoneAndCallAudio
+                "Microphone only — allow Screen Recording".to_string(),
+                "Microphone + call audio".to_string(),
             ]
         );
+        let _ = crate::meeting_recorder::take_active();
     }
 
     #[test]

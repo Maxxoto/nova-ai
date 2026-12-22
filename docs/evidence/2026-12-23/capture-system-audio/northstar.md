@@ -54,6 +54,9 @@ test meeting_capture::tests::a_source_transition_notifies_once_and_a_steady_stat
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 378 filtered out; finished in 0.00s
 ```
 
+The 378 filtered tests plus this one are 379 listed; two of the crate's lib tests are
+`#[ignore]`d, so the repository gate reports `rust: 377 passed` on the same tree.
+
 ## Repository gate
 
 ```bash
