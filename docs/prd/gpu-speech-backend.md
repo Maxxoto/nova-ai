@@ -72,7 +72,7 @@ this PRD asks for a defensible number, not for Metal.
 - **Metric:** Real-time factor (p50) of transcribing the committed 3.219 s push-to-talk clip on the shipping default build with `--backend auto`, the default Whisper model (`ggml-base-q5_1.bin`) and the recorded verdict — lower is faster, 1.0 is real time
 - **Command:** `root=$(git rev-parse --show-toplevel) && cd "$root" && out=$(cd shell/src-tauri && cargo run --release --quiet --example stt_bench -- --audio fixtures/stt/ptt.wav --model "$HOME/Library/Application Support/com.ruoxi.shell/models/ggml-base-q5_1.bin" --backend auto --runs 5 2>/dev/null) && rtf=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: rtf p50=\([0-9.]*\).*/\1/p' | head -n1) && echo "$rtf" && test -n "$rtf" && awk "BEGIN{exit !($rtf <= 0.25)}"` → one number on stdout, exit 0 only when the value clears the target (anchors itself to the repo root; runs the app's own `auto` resolver on the default Metal-enabled build so the number measures the path `auto` actually selects)
 - **Target:** ≤ 0.25 RTF p50 (RFC-0004 §4.6's ≤ 800 ms p50 budget for this 3.219 s clip, expressed as real-time factor)
-- **Last measured:** 0.061 — 2026-12-15
+- **Last measured:** 0.060 — 2026-12-20
 
 ## 3. Requirements
 
@@ -187,3 +187,4 @@ shipped.
   keeps Parakeet on the CPU. This supersedes R2's "without changing the default
   build" clause; R3's resolution and R7's verdict are unchanged.
 - 2026-12-15 — northstar job: defined the metric as the real-time factor p50 of `stt_bench --backend auto` on the committed 3.219 s push-to-talk clip with the shipping default Whisper model and recorded verdict, ran it on this Mac (`backend=metal`, `wall p50=207 ms`) and measured `0.061` against the target `0.25`.
+- 2026-12-20 — measure job: re-ran the northstar command on this Mac (`backend=metal`, `wall p50=192 ms`), measured `0.060` against the target `≤ 0.25` (PASS), wrote `docs/evidence/2026-12-20/gpu-speech-backend/northstar.md`, and audited the feature's user-visible path (profile setting → resolver → both loaders → log line); no dead control or friction was found.
