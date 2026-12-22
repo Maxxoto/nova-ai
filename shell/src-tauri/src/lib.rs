@@ -174,6 +174,10 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+            // Keep the forget line on today's count across midnight: the
+            // tray runs for weeks, and yesterday's number is a lie about the
+            // day a click would remove.
+            tray::spawn_day_rollover_refresh(app.handle().clone());
             // R1–R4 of `docs/prd/live-companion.md`: the pump that fills the
             // live buffer and keeps the tray row truthful, for the life of the
             // process. Off until the person turns the switch on in Settings.
