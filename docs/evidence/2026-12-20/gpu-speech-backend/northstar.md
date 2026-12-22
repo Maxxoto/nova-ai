@@ -1,19 +1,22 @@
 # Northstar — gpu-speech-backend
 
 - **Requirement:** `measure` job — the northstar was due a measurement (5 days since 2026-12-15).
-- **Metric:** Real-time factor (p50) of transcribing the committed 3.219 s push-to-talk clip on the shipping default build with `--backend auto`, the default Whisper model (`ggml-base-q5_1.bin`) and the recorded verdict — lower is faster, 1.0 is real time
+- **Metric:** Real-time factor (p50) of transcribing the committed 3.219 s push-to-talk clip on the shipping default build with `--backend auto`, the default Whisper model (`ggml-base-q5_1.bin`) — lower is faster, 1.0 is real time
 - **Target:** ≤ 0.25 RTF p50
 
 ## Command
 
 Prerequisite: the default Whisper model (`ggml-base-q5_1.bin`, 56.9 MB) must already be
 downloaded by the app to `~/Library/Application Support/com.ruoxi.shell/models/`. On a fresh
-clone the command exits non-zero with empty stdout because the bench's stderr is discarded.
+clone the command exits non-zero and prints the bench's error to stderr.
+
+This file records the 2026-12-20 measurement with the command form used then; the command
+block is kept aligned with the PRD after the 2026-12-23 review follow-up.
 
 Run from the repository root:
 
 ```bash
-root=$(git rev-parse --show-toplevel) && cd "$root" && out=$(cd shell/src-tauri && cargo run --release --quiet --example stt_bench -- --audio fixtures/stt/ptt.wav --model "$HOME/Library/Application Support/com.ruoxi.shell/models/ggml-base-q5_1.bin" --backend auto --runs 5 2>/dev/null) && rtf=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: rtf p50=\([0-9.]*\).*/\1/p' | head -n1) && echo "$rtf" && test -n "$rtf" && awk "BEGIN{exit !($rtf <= 0.25)}"
+root=$(git rev-parse --show-toplevel) && cd "$root" && log=$(mktemp) && { out=$(cd shell/src-tauri && cargo run --release --quiet --example stt_bench -- --audio fixtures/stt/ptt.wav --model "$HOME/Library/Application Support/com.ruoxi.shell/models/ggml-base-q5_1.bin" --backend auto --runs 5 2>"$log") || { cat "$log" >&2; rm -f "$log"; false; }; } && rtf=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: rtf p50=\([0-9.]*\).*/\1/p' | head -n1) && cold=$(printf '%s\n' "$out" | sed -n 's/^stt_bench: pass=1 wall=\([0-9.]*\) ms.*/\1/p' | head -n1) && rm -f "$log" && printf 'cold pass=1 wall=%s ms\n' "$cold" >&2 && printf '%s\n' "$rtf" && test -n "$rtf" && test -n "$cold" && awk "BEGIN{exit !($rtf <= 0.25)}"
 ```
 
 ## Output
