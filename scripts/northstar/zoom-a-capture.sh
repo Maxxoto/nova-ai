@@ -2,8 +2,8 @@
 # Northstar for zoom-a-capture (docs/prd/zoom-a-capture.md).
 #
 # Prints one number on stdout: how many of the feature's six shipped checks
-# hold — five behavioural guarantees (the Rust commands and the four Playwright
-# tests in shell/ui/tests/zoom.spec.ts, actually executed) plus the committed
+# hold — five behavioural guarantees (the Rust commands and the four northstar
+# legs in shell/ui/tests/zoom.spec.ts, actually executed) plus the committed
 # visual proof referenced by the PRD. Exits 0 only at the target (6). Build
 # and test diagnostics stay in the leg-failure message on stderr.
 set -uo pipefail

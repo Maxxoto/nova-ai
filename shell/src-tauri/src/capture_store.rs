@@ -461,7 +461,7 @@ impl CaptureStore {
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
                AND (?3 IS NULL OR scope = ?3)
-             ORDER BY ts DESC
+             ORDER BY ts DESC, capture_id DESC
              LIMIT ?4 OFFSET ?5",
         )?;
         let rows = stmt.query_map(params![day, app, scope, limit, offset], row_to_record)?;
@@ -1082,6 +1082,7 @@ CREATE TABLE IF NOT EXISTS captures (
     sel_h INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_captures_ts ON captures (ts);
+CREATE INDEX IF NOT EXISTS idx_captures_ts_id ON captures (ts DESC, capture_id DESC);
 CREATE INDEX IF NOT EXISTS idx_captures_day ON captures (day);
 CREATE INDEX IF NOT EXISTS idx_captures_app ON captures (app);
 ";
@@ -1555,6 +1556,101 @@ mod tests {
         assert_eq!(
             record.target_pid, None,
             "a capture with no window behind it names no target"
+        );
+    }
+
+    #[test]
+    fn paging_over_one_timestamp_is_stable_and_never_skips_a_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let InsertOutcome { record, .. } = store
+                .insert(&NewCapture {
+                    scope: Scope::Region,
+                    ts_ms: 1_758_211_353_000,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 4,
+                    h_px: 3,
+                    scale: 1.0,
+                    image: format!("tie-{i}").into_bytes(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert");
+            ids.push(record.capture_id);
+        }
+        // Equal timestamps need a unique tie-break, or OFFSET pages are free to
+        // repeat or skip the boundary rows depending on the query plan.
+        ids.sort();
+        ids.reverse();
+        let mut order = Vec::new();
+        for offset in [0, 2, 4] {
+            let page = store
+                .timeline(&TimelineFilter {
+                    limit: 2,
+                    offset,
+                    ..TimelineFilter::default()
+                })
+                .expect("page");
+            order.extend(page.into_iter().map(|row| row.capture_id));
+        }
+        assert_eq!(order, ids, "paging partitions equal timestamps by id");
+    }
+
+    #[test]
+    fn timeline_order_uses_the_two_column_index_and_capture_id_is_unique() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let conn = store.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT capture_id FROM captures
+                 WHERE (?1 IS NULL OR day = ?1)
+                   AND (?2 IS NULL OR app = ?2)
+                   AND (?3 IS NULL OR scope = ?3)
+                 ORDER BY ts DESC, capture_id DESC
+                 LIMIT ?4 OFFSET ?5",
+            )
+            .expect("prepare plan");
+        let plan: Vec<String> = stmt
+            .query_map(
+                params![
+                    Option::<String>::None,
+                    Option::<String>::None,
+                    Option::<String>::None,
+                    1000i64,
+                    0i64
+                ],
+                |row| row.get::<_, String>(3),
+            )
+            .expect("query plan")
+            .map(|row| row.expect("plan row"))
+            .collect();
+        let joined = plan.join(" | ");
+        assert!(
+            joined.contains("idx_captures_ts_id"),
+            "the timeline order should use the composite index, got: {joined}"
+        );
+        assert!(
+            !joined.to_uppercase().contains("TEMP B-TREE"),
+            "paging over equal timestamps should not temp-sort, got: {joined}"
+        );
+        let primary_key_columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('captures') WHERE name = 'capture_id' AND pk = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("primary key lookup");
+        assert_eq!(
+            primary_key_columns, 1,
+            "capture_id must be unique so the tie-break is a total order"
         );
     }
 
