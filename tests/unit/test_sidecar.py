@@ -384,6 +384,39 @@ def test_digest_marks_what_it_dropped() -> None:
     assert "\n\n[digest truncated" in got, "the marker is not one of the facts"
 
 
+def test_digest_marker_counts_only_dropped_facts() -> None:
+    """A real digest has headings and blank lines; only `- ` lines are facts."""
+    import asyncio
+
+    # Scenario 1: every fact fits; only trailing blank lines cross the cap.
+    fact = "- 2026-12-01 — " + "x" * (1599 - len("- 2026-12-01 — "))
+    assert len(fact) == 1599
+    only_blanks_over_cap = fact + "\n\n"
+    assert len(only_blanks_over_cap) == 1601
+    got = asyncio.run(_server_with_digest(only_blanks_over_cap)._memory_digest())
+    assert "truncated" not in got, (
+        "no fact was dropped, so no truncation marker may claim one: " + repr(got[-120:])
+    )
+    assert got.strip() == fact, "the whole fact survives"
+
+    # Scenario 2: the dropped tail has blank/heading lines around two facts.
+    prefix = "# Memory digest (generated — do not edit)\n\n## semantic\n\n"
+    first = "- 2026-11-30 — " + "x" * (1600 - len(prefix) - len("- 2026-11-30 — "))
+    body = prefix + first
+    assert len(body) == 1600, "the boundary lands right after the whole first fact"
+    friday = "- 2026-12-02 — User ships on Fridays."
+    monday = "- 2026-12-03 — User runs on Mondays."
+    digest = body + "\n\n## procedural\n\n" + friday + "\n" + monday + "\n\n"
+
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+    assert friday not in got and monday not in got
+    assert f"[digest truncated: 2 more fact line(s) did not fit]" in got, (
+        "the marker must count the two dropped facts, not the blank lines or `##` heading: "
+        + repr(got[-160:])
+    )
+    assert got.split("\n\n[digest truncated", 1)[0] == body
+
+
 def test_strip_bogus_citations_keeps_valid_ids() -> None:
     from app.interfaces.sidecar.server import SidecarServer
 
