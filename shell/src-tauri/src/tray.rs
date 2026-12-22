@@ -300,6 +300,17 @@ pub fn show_listening(app: &tauri::AppHandle) {
     apply_variant(app, StateVariant::Listening);
 }
 
+/// The words [`note_trim`] should write for an insert's report: a report
+/// carrying ids rewrites the line, while an empty one (this capture trimmed
+/// nothing) leaves the session's earlier report standing instead of claiming
+/// nothing was ever trimmed.
+fn trim_update(trimmed: &Trimmed) -> Option<String> {
+    if trimmed.capture_ids.is_empty() {
+        return None;
+    }
+    Some(trim_label(trimmed))
+}
+
 /// Puts the last trim in the menu, in the words [`trim_label`] gives it.
 ///
 /// Both capture routes call this with the report their own insert returned, so
@@ -311,7 +322,9 @@ pub fn show_listening(app: &tauri::AppHandle) {
 /// Applied on the main thread like [`apply_variant`]; a failure is logged and
 /// the previous line stays rather than the menu losing its record.
 pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
-    let label = trim_label(trimmed);
+    let Some(label) = trim_update(trimmed) else {
+        return;
+    };
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = LAST_TRIM_ITEM.get() else {
@@ -324,19 +337,43 @@ pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
     });
 }
 
+/// The forget-today line's words and enabled state for the store at `root`,
+/// read through the same `today_count` a capture insert counts with. Kept free
+/// of Tauri so a test can hold a delete from another surface to the line it
+/// leaves behind. A failed count falls back to zero — the empty-day label,
+/// disabled — so a broken count cannot arm the destructive control.
+pub(crate) fn forget_line_at(root: &std::path::Path) -> (String, bool) {
+    let count = match crate::capture_store::today_count(root) {
+        Ok(count) => count,
+        Err(e) => {
+            eprintln!("ruoxi: today's count failed: {e}");
+            0
+        }
+    };
+    (forget_label(count), forget_enabled(count))
+}
+
 /// Rewrites the forget-today line from the store: the title names today's
 /// count and the line is live only while that count is above zero.
 ///
-/// Called wherever a capture lands, because a count read once at install goes
-/// stale the moment the day fills — a line promising three captures while seven
-/// sit behind it is the same lie as a delete that takes the wrong day. The store
+/// Called wherever a capture lands or a capture leaves the store, because a
+/// count read once at install goes stale the moment the day fills or empties —
+/// a line promising three captures while seven sit behind it, or seven while
+/// none do, is the same lie as a delete that takes the wrong day. The store
 /// root is resolved here (the tray's own handle) and the menu is written on the
-/// main thread like [`note_trim`]; a failure is logged and the previous words
-/// stay rather than the line going blank.
+/// main thread like [`note_trim`]; a missing app data dir or a failed menu write
+/// is logged and the previous words stay, while a failed count installs the
+/// disabled empty-day line.
 pub fn refresh_forget_line(app: &tauri::AppHandle) {
-    let count = today_captures(app);
-    let label = forget_label(count);
-    let enabled = forget_enabled(count);
+    use tauri::Manager;
+    let root = match app.path().app_data_dir() {
+        Ok(root) => root,
+        Err(e) => {
+            eprintln!("ruoxi: today's count skipped: app data dir unavailable: {e}");
+            return;
+        }
+    };
+    let (label, enabled) = forget_line_at(&root);
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = FORGET_ITEM.get() else {
@@ -799,6 +836,17 @@ mod tests {
         assert_ne!(
             trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
             trim_label(&trimmed(&["cap_a", "cap_b"], 9 * 1024 * 1024))
+        );
+    }
+
+    #[test]
+    fn a_capture_that_trims_nothing_keeps_the_last_trim_line() {
+        // An insert that trims nothing must not overwrite the session's last
+        // report with "No captures trimmed this session".
+        assert_eq!(trim_update(&Trimmed::default()), None);
+        assert_eq!(
+            trim_update(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            Some("Last trim — 1 capture · 8.0 MB".to_string())
         );
     }
 

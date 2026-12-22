@@ -249,6 +249,24 @@ impl InsertRefusal {
     }
 }
 
+/// The refusal as the panel receives it: the structured `reason` the UI can
+/// branch on plus the sentence `message()` built from the same fields. Tauri
+/// serialises a command's `Err` value, so without the message the panel would
+/// have to re-phrase the refusal and could drift from the shell's words.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct InsertFailure {
+    #[serde(flatten)]
+    pub refusal: InsertRefusal,
+    pub message: String,
+}
+
+impl From<InsertRefusal> for InsertFailure {
+    fn from(refusal: InsertRefusal) -> Self {
+        let message = refusal.message();
+        Self { refusal, message }
+    }
+}
+
 /// What the Accessibility layer reports when it cannot write.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AxFailure {
@@ -640,7 +658,7 @@ pub fn copy_answer(text: String) -> Result<(), String> {
 pub fn insert_answer(
     app: tauri::AppHandle,
     text: String,
-) -> Result<Insertion, InsertRefusal> {
+) -> Result<Insertion, InsertFailure> {
     let insertion = insert_text_with(
         &platform::Writer,
         &platform::Clipboard,
@@ -648,7 +666,8 @@ pub fn insert_answer(
         &platform::Focus,
         crate::ask::current_capture(),
         &text,
-    )?;
+    )
+    .map_err(InsertFailure::from)?;
     // R8: the write leaves a record on the capture it was written for. A cache
     // that cannot take it must not turn a write that happened into a refusal —
     // the text is in the user's editor either way — so the failure is reported
@@ -831,13 +850,14 @@ fn undo_point(insertion: &Insertion, landing: &Selection, answer: &str) -> UndoP
 /// The range is selected again first — the user may have moved the caret while
 /// reading — and a range that cannot be selected writes nothing at all.
 #[tauri::command]
-pub fn undo_insertion() -> Result<Insertion, InsertRefusal> {
+pub fn undo_insertion() -> Result<Insertion, InsertFailure> {
     undo_with(
         &platform::Writer,
         &platform::SecureKeyboard,
         crate::ask::current_capture(),
         &mut undo_slot(),
     )
+    .map_err(InsertFailure::from)
 }
 
 fn undo_with(
@@ -1442,6 +1462,7 @@ mod tests {
             scale: 2.0,
             display_id: "1".to_string(),
             target_pid,
+            selection: None,
             held_by_user: false,
         }
     }
@@ -2165,6 +2186,25 @@ mod tests {
         }
         .message()
         .is_empty());
+    }
+
+    #[test]
+    fn a_refusal_reaches_the_panel_with_its_sentence() {
+        let failure = InsertFailure::from(InsertRefusal::SecureInput {
+            capture_id: "cap-1".to_string(),
+            pid: 4242,
+        });
+        let wire = serde_json::to_value(&failure).expect("a refusal must serialise for the panel");
+        assert_eq!(wire["reason"], "secure_input");
+        assert_eq!(
+            wire["message"], failure.message,
+            "the panel receives the shell's own sentence, not a reason code alone"
+        );
+        assert!(
+            failure.message.to_lowercase().contains("password"),
+            "the sentence names the field the user can act on: {}",
+            failure.message
+        );
     }
 
     #[test]
