@@ -138,6 +138,35 @@ fn today_local() -> LocalDay {
     capture_store::local_day(capture_store::now_ms(), capture_store::local_utc_offset_secs())
 }
 
+/// Milliseconds from `now_ms` until the next local midnight — the instant the
+/// tray's forget line starts naming a different day. Pure so a test can pin
+/// the boundary in any offset; never zero, so a scheduler cannot spin.
+pub(crate) fn ms_until_next_local_day(now_ms: u64, offset_secs: i64) -> u64 {
+    let day = capture_store::local_day(now_ms, offset_secs);
+    let remaining = day.end_ms.saturating_sub(now_ms as i64);
+    if remaining <= 0 {
+        1
+    } else {
+        remaining as u64
+    }
+}
+
+/// Keeps the forget line true across midnight: a tray that runs for weeks
+/// would otherwise keep yesterday's count and enabled state, and a click would
+/// forget a day it never named. Sleeps to the local boundary (plus a short
+/// margin so the clock has crossed it), refreshes, and repeats for the life of
+/// the process.
+pub fn spawn_day_rollover_refresh(app: tauri::AppHandle) {
+    std::thread::spawn(move || loop {
+        let delay = ms_until_next_local_day(
+            capture_store::now_ms(),
+            capture_store::local_utc_offset_secs(),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(delay + 500));
+        refresh_forget_line(&app);
+    });
+}
+
 /// Forgets `day` in the store at `root` and answers what the click should say.
 ///
 /// Kept free of Tauri so a test can hold the whole click to its report: the day
@@ -734,6 +763,33 @@ mod tests {
         // Its own id: the trim record rewrites `last_trim` in place, so a shared
         // id would let a trim replace a live control with a report of itself.
         assert_ne!(FORGET_ITEM_ID, TRIM_ITEM_ID);
+    }
+
+    #[test]
+    fn the_forget_line_refreshes_when_the_local_day_rolls_over() {
+        // An always-running tray line left on screen overnight would keep
+        // yesterday's count and enabled state, then click into a new day with
+        // nothing in it. The refresher sleeps until this boundary, never zero
+        // (which would spin) and never negative (which would panic).
+        const JAKARTA: i64 = 25_200;
+        let day = crate::capture_store::local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64 - 1_000, JAKARTA),
+            1_000,
+            "one second before local midnight waits one second"
+        );
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64, JAKARTA),
+            86_400_000,
+            "at the boundary the wait is the whole next day, never zero"
+        );
+        const NEW_YORK: i64 = -18_000;
+        let ny = crate::capture_store::local_day(1_758_132_000_000, NEW_YORK);
+        assert_eq!(
+            ms_until_next_local_day(ny.start_ms as u64, NEW_YORK),
+            86_400_000,
+            "the boundary follows the machine's own offset, not UTC"
+        );
     }
 
     #[test]
