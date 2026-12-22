@@ -419,7 +419,8 @@ def test_digest_marker_counts_only_dropped_facts() -> None:
     # Scenario 3: the cap lands on a blank separator while a later fact drops;
     # the kept block must not end on that blank line before the marker.
     fact_one = "- 2026-12-04 — " + "y" * (1598 - len("- 2026-12-04 — "))
-    assert len(fact_one) == 1598
+    # 1598 plus the separator newline is 1599, still under the 1600 cap, so the
+    # blank separator lands in `kept` and the post-loop strip is what removes it.
     late = "- 2026-12-05 — User walks on Tuesdays."
     digest = fact_one + "\n\n" + late
     assert len(digest) > 1600
@@ -428,6 +429,13 @@ def test_digest_marker_counts_only_dropped_facts() -> None:
     assert got == (
         fact_one + "\n\n[digest truncated: 1 more fact line(s) did not fit]"
     )
+
+    # Scenario 4: one line longer than the cap is kept whole and no marker may
+    # claim it was dropped, even though the loop never breaks.
+    overlong = "- 2026-12-06 — " + "z" * 1600
+    got = asyncio.run(_server_with_digest(overlong)._memory_digest())
+    assert got == overlong
+    assert "truncated" not in got
 
 
 def test_strip_bogus_citations_keeps_valid_ids() -> None:

@@ -137,7 +137,9 @@ def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
         return text
     lines = text.split("\n")
     kept: list[str] = []
-    dropped_from = 0
+    # Past-the-end sentinel: the for-else returns before this is read, so a
+    # digest whose first line already overflows is kept whole with no marker.
+    dropped_from = len(lines)
     for index, line in enumerate(lines):
         if kept and len("\n".join([*kept, line])) > cap:
             dropped_from = index

@@ -51,7 +51,8 @@ Fixed test-first:
   non-heading lines as dropped facts, never emits a marker when zero facts were dropped, and
   strips trailing blank lines before appending the marker. `_is_digest_fact`'s docstring now
   states that any non-blank, non-heading line counts as a fact; `dropped_from` is
-  initialised to `0`.
+  initialised to the past-the-end sentinel `len(lines)`, so a single over-cap line stays
+  whole with no marker and scenario 4 pins that.
 
 The repository gate on the same tree:
 
