@@ -62,7 +62,7 @@ are untouched, and a second clear still reports success.
 - **Metric:** Count of the feature's five guarantees that hold: the port resolves from the domain ports package, the adapter imports, a cleared thread reads back empty, other threads stay intact, and clearing twice succeeds
 - **Command:** `if out=$(uv run pytest -q tests/unit/test_memory_port.py::test_port_resolves_from_domain_ports tests/unit/test_memory_adapter.py::test_adapter_module_imports tests/unit/test_memory_adapter.py::test_clear_conversation_memory_clears_thread tests/unit/test_memory_adapter.py::test_clear_conversation_memory_isolates_other_threads tests/unit/test_memory_adapter.py::test_clear_conversation_memory_is_idempotent --disable-warnings); then rc=0; else rc=$?; fi; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' || true); n="${n:-0}"; echo "$n"; test "$rc" -eq 0 && test "$n" -eq 5` → one number on stdout, exit 0 only at the target with pytest passing
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-19
+- **Last measured:** 5 — 2026-12-22
 
 ## 3. Requirements
 
@@ -129,3 +129,4 @@ are untouched, and a second clear still reports success.
 - 2026-12-19 — northstar command checks pytest's own exit status as well as the passed count, so a collection or teardown error cannot read as 5/5.
 - 2026-12-19 — northstar command captures pytest's exit status inside an `if` so it still prints a number under `set -e`, and tolerates a missing summary with `|| true`.
 - 2026-12-19 — evidence re-run block records the literal northstar command instead of a placeholder, so the measurement is copy-paste runnable.
+- 2026-12-22 — northstar measured again: 5/5 guarantees hold on the synced base; no dead path or friction found in the harness surface.
