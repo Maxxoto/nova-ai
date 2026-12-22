@@ -260,7 +260,7 @@ fn kokoro_paths(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, std::path
     resolve_kokoro_paths_in(
         &dir,
         &settings.tts.model,
-        &crate::models::file_sha256,
+        &crate::models::verified_file_sha256,
         &|line| eprintln!("ruoxi: {line}"),
     )
 }

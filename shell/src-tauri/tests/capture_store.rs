@@ -6,7 +6,7 @@ use std::path::Path;
 
 use nova_shell::RequestRouter;
 use nova_shell::capture_store::{
-    CaptureRouter, CaptureStore, NewCapture, Scope, StoreError, TimelineFilter,
+    CaptureRouter, CaptureStore, InsertOutcome, NewCapture, Scope, StoreError, TimelineFilter,
 };
 
 fn temp_root() -> tempfile::TempDir {
@@ -27,6 +27,7 @@ fn capture(ts_ms: u64, image: Vec<u8>, app: Option<&str>) -> NewCapture {
         ext: "png".to_string(),
         auto: false,
         selection: None,
+        target_pid: None,
     }
 }
 
@@ -35,7 +36,7 @@ fn insert_then_lookup_roundtrip() {
     let root = temp_root();
     let store = CaptureStore::open(root.path()).expect("open");
 
-    let (record, created) = store
+    let InsertOutcome { record, created, .. } = store
         .insert(&capture(1_758_211_353_000, vec![1, 2, 3, 4], Some("Preview")))
         .expect("insert");
     assert!(created);
@@ -61,10 +62,10 @@ fn identical_bytes_dedupe_to_same_id() {
     let store = CaptureStore::open(root.path()).expect("open");
 
     let bytes = vec![9, 9, 9, 9];
-    let (first, created_first) = store
+    let InsertOutcome { record: first, created: created_first, .. } = store
         .insert(&capture(1_000, bytes.clone(), Some("Firefox")))
         .expect("insert 1");
-    let (second, created_second) = store
+    let InsertOutcome { record: second, created: created_second, .. } = store
         .insert(&capture(2_000, bytes, Some("Firefox")))
         .expect("insert 2");
 
@@ -140,10 +141,10 @@ fn delete_day_removes_rows_and_files() {
     let root = temp_root();
     let store = CaptureStore::open(root.path()).expect("open");
 
-    let (keep, _) = store
+    let InsertOutcome { record: keep, .. } = store
         .insert(&capture(1_758_211_353_000, vec![1], Some("Preview")))
         .expect("keep");
-    let (drop, _) = store
+    let InsertOutcome { record: drop, .. } = store
         .insert(&capture(1_758_121_353_000, vec![2], Some("Preview")))
         .expect("drop");
     assert_ne!(keep.day, drop.day);
@@ -207,7 +208,7 @@ fn index_rebuilds_from_sidecars() {
 fn router_lookup_returns_abs_path_for_real_files() {
     let root = temp_root();
     let store = CaptureStore::open(root.path()).expect("open");
-    let (record, _) = store
+    let InsertOutcome { record, .. } = store
         .insert(&capture(1_758_211_353_000, vec![4, 2], Some("Preview")))
         .expect("insert");
     let router = CaptureRouter::new(store);
