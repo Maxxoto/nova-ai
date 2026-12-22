@@ -9,7 +9,7 @@
 Run from the repository root:
 
 ```bash
-n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list)" && for t in capture_store::tests::an_insert_reports_what_its_trim_removed capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids tray::tests::the_last_trim_reads_in_words; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet -- --exact "$t") && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; lib=$(grep -c 'tray::note_trim' shell/src-tauri/src/lib.rs); ovl=$(grep -c 'tray::note_trim' shell/src-tauri/src/overlay.rs); st=$(grep -c 'trim_on_policy_change' shell/src-tauri/src/settings.rs); tray=$(grep -c 'TRIM_ITEM_ID' shell/src-tauri/src/tray.rs); if [ "$lib" -eq 1 ] && [ "$ovl" -eq 1 ] && [ "$st" -ge 1 ] && [ "$tray" -ge 1 ]; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 4
+n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list)" && for t in capture_store::tests::an_insert_reports_what_its_trim_removed capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids tray::tests::the_last_trim_reads_in_words; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet -- --exact "$t") && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; lib=$(grep -c 'tray::note_trim' shell/src-tauri/src/lib.rs); ovl=$(grep -c 'tray::note_trim' shell/src-tauri/src/overlay.rs); st=$(grep -c 'trim_on_policy_change' shell/src-tauri/src/settings.rs); snt=$(grep -c 'tray::note_trim' shell/src-tauri/src/settings.rs); tray=$(grep -c 'TRIM_ITEM_ID' shell/src-tauri/src/tray.rs); if [ "$lib" -eq 1 ] && [ "$ovl" -eq 1 ] && [ "$st" -ge 1 ] && [ "$snt" -ge 1 ] && [ "$tray" -ge 1 ]; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 4
 ```
 
 ## Output
@@ -43,7 +43,7 @@ At target, the run audited the trim-notice path for dead controls or friction:
   `cargo test --lib capture_store::tests::a_policy_change_trims_the_store_now`
   → `1 passed; 0 failed`.
 - PR #220 review response: the wiring leg now also requires
-  `trim_on_policy_change` in `settings.rs`, the cargo run legs use `--exact`
+  `trim_on_policy_change` and a `tray::note_trim` call in `settings.rs`, the cargo run legs use `--exact`
   with stderr visible, and the unchanged-cap e2e polls for the post-save
   `capture_store_stats` read (`1 passed`). No dead control or friction found.
 
