@@ -12,6 +12,9 @@
   ships the wired Answer length control with its committed screenshot
 - **Target:** 6
 
+Re-run after answering PR #245's review (restored the `lib.rs` call-site pin in
+leg 2): `6`, exit status `0` on 2026-12-23.
+
 ## Command
 
 Run from the repository root:
@@ -52,13 +55,13 @@ code change was needed. Re-measured after the audit: `6`, exit status `0`.
 ## Gate
 
 ```text
-142 passed, 10 warnings in 23.26s
+142 passed, 10 warnings in 37.47s
 
 Warnings:
   S1: pyyaml missing — regex fallback
 
 ALL CHECKS PASSED
-rust: 379 passed
+rust: 381 passed
 GATE: PASS
 ```
 
