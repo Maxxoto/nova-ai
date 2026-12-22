@@ -255,7 +255,7 @@ today. The Settings caption is corrected to describe what the control does.
   test, and checks the screenshot reference; a failed leg names itself and its
   diagnostics on stderr)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-20
+- **Last measured:** 6 — 2026-12-22
 
 ## 3. Requirements
 
@@ -397,3 +397,9 @@ node shell/ui/scripts/capture-design-screens.mjs --only answer-length \
   greps, runs each Rust test with `--exact`, anchors the pytest pass count and
   avoids `grep -q` pipes under `pipefail`; the "no fixed `concise`" clause is
   pinned by `test_answer_length_appears_exactly_once`.
+- 2026-12-22 — measure job: re-ran the northstar command on this Mac and
+  measured `6` against the target `6`; audited the Answer length control's
+  user-visible path (Short/Normal wired to `set_settings`, saved value
+  restored on reopen, and read by every ask route at ask time) and found no
+  dead control or friction, so no code change. Evidence:
+  `docs/evidence/2026-12-22/make-the-answer-length-count/northstar.md`.
