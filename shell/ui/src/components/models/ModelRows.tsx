@@ -1336,7 +1336,7 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
           </div>
           <span className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
             Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY — saving or clearing it
-            now recycles the brain, so nothing has to be exported in a shell or wait for a restart.
+            recycles the brain at its next quiet point, so nothing needs a shell export or an app restart.
           </span>
         </div>
       ) : null}
