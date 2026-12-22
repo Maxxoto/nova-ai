@@ -1582,9 +1582,12 @@ mod tests {
     /// banner instead of blaming the model or sitting there forever.
     #[test]
     fn a_refused_voice_ask_reports_the_links_own_refusal() {
-        let (event, payload) = refused_ask_event("brain offline");
+        let (event, payload) = refused_ask_event(crate::brain::BRAIN_OFFLINE);
         assert_eq!(event, "panel:error");
-        assert_eq!(payload, json!({ "message": "brain offline" }));
+        assert_eq!(
+            payload,
+            json!({ "message": crate::brain::BRAIN_OFFLINE })
+        );
     }
     /// PR #140 review finding 1: the shell's ask payload has to carry the
     /// live buffer's frames, and while the buffer is answering an unboxed ask

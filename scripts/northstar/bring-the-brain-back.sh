@@ -59,7 +59,7 @@ block() {
   local file="$1" name="$2"
   awk -v needle_dq="test(\"$name\"" -v needle_sq="test('$name'" '
     function is_test(line) {
-      return line ~ /^[[:space:]]*test[[:space:]]*\(/
+      return line ~ /^[[:space:]]*test[[:space:]]*[.(]/
     }
     !found && is_test($0) && (index($0, needle_dq) || index($0, needle_sq)) {
       found = 1; print; next

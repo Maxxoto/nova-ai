@@ -326,3 +326,8 @@ image, with a `### History` line naming the date.
   resting banner through the same branch as the typed ask, never the
   model-error banner; pinned by new e2e and Rust tests. Evidence:
   `docs/evidence/2026-12-23/bring-the-brain-back/northstar.md`.
+- 2026-12-23 — answered #246’s review: the hidden-panel PTT route now raises
+  the panel before emitting a refusal, `BRAIN_OFFLINE` is the one Rust-side
+  source of the exact refusal string (the panel test derives from it), and
+  the northstar block extractor also ends a block at `test.describe(` /
+  `test.skip(`; re-ran the gate and the northstar at 9/9.

@@ -9,6 +9,12 @@ use std::sync::{Arc, Mutex};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
+/// The exact refusal `BrainLink::send` returns while the link is down. The
+/// panel recognizes this exact string (`LINK_REFUSAL` in `App.tsx`) as the
+/// link's own, not a model error, so the Rust test and the panel must derive
+/// the message from here rather than repeating the wording.
+pub const BRAIN_OFFLINE: &str = "brain offline";
+
 pub struct BrainRequest {
     pub method: String,
     pub params: Value,
@@ -50,7 +56,7 @@ impl BrainLink {
 
     pub fn send(&self, method: &str, params: Value) -> Result<(), String> {
         if !self.is_online() {
-            return Err("brain offline".to_string());
+            return Err(BRAIN_OFFLINE.to_string());
         }
         self.tx
             .send(BrainRequest {
@@ -58,7 +64,7 @@ impl BrainLink {
                 params,
                 reply: None,
             })
-            .map_err(|_| "brain offline".to_string())
+            .map_err(|_| BRAIN_OFFLINE.to_string())
     }
 
     /// Blocking request/response round-trip through the sidecar pump.
@@ -70,7 +76,7 @@ impl BrainLink {
                 params,
                 reply: Some(reply),
             })
-            .map_err(|_| "brain offline".to_string())?;
+            .map_err(|_| BRAIN_OFFLINE.to_string())?;
         inbox
             .recv_timeout(std::time::Duration::from_secs(20))
             .map_err(|_| "request timed out".to_string())?
@@ -134,7 +140,7 @@ mod tests {
         let link = BrainLink::new();
         assert_eq!(
             link.send("session.ask", json!({})),
-            Err("brain offline".to_string())
+            Err(BRAIN_OFFLINE.to_string())
         );
     }
 
