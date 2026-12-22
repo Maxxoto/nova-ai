@@ -24,7 +24,7 @@ tests=(
   tests/unit/test_memory_adapter.py::test_clear_conversation_memory_is_idempotent
 )
 
-if out="$(uv run pytest -q "${tests[@]}" --disable-warnings 2>&1)"; then
+if out="$(uv run pytest -q "${tests[@]}" --disable-warnings)"; then
   rc=0
 else
   rc=$?
