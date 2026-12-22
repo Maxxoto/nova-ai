@@ -188,7 +188,7 @@ satisfied.
   stderr, and stops with one `--list` report (including cargo's stderr) when the
   list itself fails)
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-20
+- **Last measured:** 5 — 2026-12-23
 
 ## 3. Requirements
 
@@ -332,3 +332,11 @@ that gate already.
   cancel message the Models screen filters is a shared `DOWNLOAD_CANCELLED`
   constant pinned by a Rust test (both STT and Kokoro downloads emit it), and
   the spec block's stray blank line is removed.
+- 2026-12-23 — measure: re-measured 5/5 with
+  `bash scripts/northstar/verify-the-model-checksum.sh`. Auditing the recovery
+  path found that a corrupt speech model was refused while Settings still showed
+  the row On-Device with no way to delete it; the shell's existing `stt_delete`
+  command was unwired. The speech row now exposes Remove, which calls it and
+  keeps the removed row picked so Download is one click away; covered by
+  `shell/ui/tests/model-download-error.spec.ts` and recorded in
+  `docs/evidence/2026-12-23/verify-the-model-checksum/northstar.md`.
