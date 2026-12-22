@@ -242,11 +242,11 @@ const TIMELINE_SIZE = { width: 1040, height: 760 };
 /** `LOAD_LIMIT` in `TimelineView.tsx`: the page the window asks for. */
 const TIMELINE_PAGE = 1000;
 const TIMELINE_TOTAL = TIMELINE_PAGE + 10;
-/** Fixed clock, so a day header never depends on the day the capture runs. The
- *  phase puts a local midnight between `cap-999` and `cap-1000`, so the day
- *  older than the first page starts at `cap-1000` and its header is what the
- *  scrolled shot shows above rows the second page brought in. */
-const TIMELINE_ANCHOR = Date.UTC(2026, 11, 7, 15, 30, 0);
+/** Fixed clock, so a day header never depends on the day the capture runs.
+ *  `cap-999` lands exactly on a local midnight and rows older than it step ten
+ *  minutes back into the previous local day, so `cap-1000` starts the older
+ *  day in any timezone instead of only on UTC+7. */
+const TIMELINE_ANCHOR = new Date(2026, 11, 1, 0, 0, 0).getTime() + 999 * 600_000;
 
 /** A store of `count` rows, newest first, one capture every ten minutes. */
 function timelineStore(count) {

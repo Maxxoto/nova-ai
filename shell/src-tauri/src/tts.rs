@@ -144,6 +144,16 @@ pub fn tts_save_language(app: tauri::AppHandle, language: String) -> Result<(), 
     })
 }
 
+/// The voice a language speaks when the profile stores an empty `tts.voice`.
+/// Settings asks the shell instead of assuming the catalogue's first entry, so
+/// the picker and the engine cannot disagree about what is speaking (PR #233
+/// review, finding 3).
+#[tauri::command]
+pub fn tts_default_voice(language: String) -> String {
+    let language = crate::tts_voice::TtsLanguage::from_setting(&language);
+    crate::tts_voice::default_voice(language).to_string()
+}
+
 /// Whether `text` carries a CJK character — Han, Hiragana, Katakana, Hangul or
 /// the CJK compatibility block — which an English voice phonemizes as English.
 fn has_cjk(text: &str) -> bool {
@@ -260,7 +270,7 @@ fn kokoro_paths(app: &tauri::AppHandle) -> Result<(std::path::PathBuf, std::path
     resolve_kokoro_paths_in(
         &dir,
         &settings.tts.model,
-        &crate::models::file_sha256,
+        &crate::models::verified_file_sha256,
         &|line| eprintln!("ruoxi: {line}"),
     )
 }

@@ -1462,6 +1462,7 @@ mod tests {
             scale: 2.0,
             display_id: "1".to_string(),
             target_pid,
+            selection: None,
             held_by_user: false,
         }
     }
