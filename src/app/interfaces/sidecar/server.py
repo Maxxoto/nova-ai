@@ -112,7 +112,12 @@ _MAX_LIVE_FRAMES = 5
 
 
 def _is_digest_fact(line: str) -> bool:
-    """A fact line carries a fact; blank lines and `#` headings are structure."""
+    """Whether a digest line is a fact rather than structure.
+
+    `refresh_digest` writes facts as `- ` lines under `#`/`##` headings, but
+    this treats any non-blank, non-heading line as a fact so a format change
+    cannot silently undercount dropped lines.
+    """
     stripped = line.strip()
     return bool(stripped) and not stripped.startswith("#")
 
@@ -132,7 +137,7 @@ def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
         return text
     lines = text.split("\n")
     kept: list[str] = []
-    dropped_from = len(lines)
+    dropped_from = 0
     for index, line in enumerate(lines):
         if kept and len("\n".join([*kept, line])) > cap:
             dropped_from = index

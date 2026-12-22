@@ -410,11 +410,24 @@ def test_digest_marker_counts_only_dropped_facts() -> None:
 
     got = asyncio.run(_server_with_digest(digest)._memory_digest())
     assert friday not in got and monday not in got
-    assert f"[digest truncated: 2 more fact line(s) did not fit]" in got, (
+    assert "[digest truncated: 2 more fact line(s) did not fit]" in got, (
         "the marker must count the two dropped facts, not the blank lines or `##` heading: "
         + repr(got[-160:])
     )
     assert got.split("\n\n[digest truncated", 1)[0] == body
+
+    # Scenario 3: the cap lands on a blank separator while a later fact drops;
+    # the kept block must not end on that blank line before the marker.
+    fact_one = "- 2026-12-04 — " + "y" * (1598 - len("- 2026-12-04 — "))
+    assert len(fact_one) == 1598
+    late = "- 2026-12-05 — User walks on Tuesdays."
+    digest = fact_one + "\n\n" + late
+    assert len(digest) > 1600
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+    assert late not in got
+    assert got == (
+        fact_one + "\n\n[digest truncated: 1 more fact line(s) did not fit]"
+    )
 
 
 def test_strip_bogus_citations_keeps_valid_ids() -> None:
