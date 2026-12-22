@@ -5,8 +5,9 @@
 //! is never in the shot (drag → commit → overlay hides → capture).
 //!
 //! The display is resolved once in [`start`] and remembered in [`OverlayState`]
-//! so [`capture_region_commit`] crops exactly the viewport the user saw.
-//! Multi-monitor picking (F-14) is post-v0: the display under the cursor wins.
+//! so [`capture_region_commit`] marks the selection on exactly the display the
+//! user saw. Multi-monitor picking (F-14) is post-v0: the display under the
+//! cursor wins.
 
 use std::sync::Mutex;
 
@@ -361,12 +362,14 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
         "ruoxi: region {sw}x{sh} at {sx},{sy} marked on the whole display {w_px}x{h_px}"
     );
 
-    // The selection is CSS px in the overlay viewport, and the overlay window
-    // sits at the monitor's CG origin sized to the monitor — so viewport
-    // coords shift directly into CG global logical points.
+    // The stored image is the whole display frame, so its origin in CG global
+    // logical points is the monitor's own origin; the selection rect (physical
+    // pixels inside that frame) is what the panel anchors beside, and what the
+    // context row names. Adding `x`/`y` here would count the selection twice
+    // once `CurrentCapture::cg_rect` offsets it by the selection.
     let origin = (
-        monitor.x().map(|v| v as f64).unwrap_or(0.0) + x,
-        monitor.y().map(|v| v as f64).unwrap_or(0.0) + y,
+        monitor.x().map(|v| v as f64).unwrap_or(0.0),
+        monitor.y().map(|v| v as f64).unwrap_or(0.0),
     );
 
     let captured = crate::capture::Captured {

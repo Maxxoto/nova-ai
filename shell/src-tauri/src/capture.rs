@@ -51,9 +51,11 @@ pub struct Captured {
     pub app: Option<String>,
     pub title: Option<String>,
     pub display_id: Option<u32>,
-    /// Capture origin in CG global top-left logical points — what the panel's
-    /// "near" placement anchors against. Set by each capture path; `(0, 0)`
-    /// means unknown and the panel falls back to centred.
+    /// Stored image frame origin in CG global top-left logical points — the
+    /// reference the model's normalised coordinates map onto, with the boxed
+    /// selection stored beside it as the panel's "near" anchor. Set by each
+    /// capture path; `(0, 0)` means unknown and the panel falls back to
+    /// centred.
     pub origin_x: f64,
     pub origin_y: f64,
     /// The box the user dragged, when this path knew it. `None` for window and

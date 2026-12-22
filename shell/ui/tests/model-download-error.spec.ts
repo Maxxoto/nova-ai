@@ -137,6 +137,56 @@ test("a failed speech model download says why instead of vanishing", async ({ pa
   await expect(page.getByRole("alert")).toContainText("network unreachable");
 });
 
+test("cancelling a download is not reported as a failure", async ({ page }) => {
+  await openModels(page);
+
+  const picker = page.getByLabel("Speech to text model");
+  await picker.selectOption("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__CALLS__ as Call[]).some(
+          (call) =>
+            call.cmd === "stt_download" && call.args?.id === "whisper-large-v3-turbo-q5",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  await emit(page, "model:progress", {
+    id: "whisper-large-v3-turbo-q5",
+    downloaded: 20_000_000,
+    total: 574_041_195,
+  });
+  await expect(
+    page.getByRole("progressbar", { name: "Downloading speech to text model" }),
+  ).toBeVisible();
+
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__CALLS__ as Call[]).some(
+          (call) =>
+            call.cmd === "download_cancel" && call.args?.id === "whisper-large-v3-turbo-q5",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // The shell ends the cancelled thread with a `model:error` carrying
+  // "cancelled": that is the person's own click, not a failed download.
+  await emit(page, "model:error", {
+    id: "whisper-large-v3-turbo-q5",
+    message: "cancelled",
+  });
+
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
 
 test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => {
   await openModels(page);

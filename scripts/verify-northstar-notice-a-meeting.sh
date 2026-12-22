@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Northstar for notice-a-meeting (docs/prd/notice-a-meeting.md).
 #
-# Prints one number on stdout: how many of the feature's seven guarantees hold.
-# Exits 0 only when the count equals the target (7). Cargo diagnostics stay on
+# Prints one number on stdout: how many of the feature's eleven guarantees hold.
+# Exits 0 only when the count equals the target (11). Cargo diagnostics stay on
 # stderr so a red build or a failing test can be diagnosed.
 set -uo pipefail
 
@@ -19,6 +19,10 @@ tests=(
   meeting_notice::tests::no_offer_while_paused_or_offline
   meeting_notice::tests::indicator_stop_keeps_the_partial_transcript
   meeting_notice::tests::the_notice_windows_never_take_focus
+  meeting_notice::tests::stopping_a_meeting_does_not_ask_about_it_again
+  meeting_notice::tests::a_prompt_started_meeting_stops_without_asking_again
+  meeting_capture::tests::a_manual_start_carries_the_matching_rule
+  meeting_capture::tests::the_dismiss_shortcut_stops_a_running_meeting
 )
 
 for t in "${tests[@]}"; do
@@ -42,14 +46,15 @@ for command in \
   meeting_prompt_answer \
   meeting_indicator_state \
   meeting_indicator_stop; do
-  if ! printf '%s\n' "$handlers" | grep -q "meeting_notice::${command}"; then
+  if ! printf '%s\n' "$handlers" | grep -Eq "^[[:space:]]*meeting_notice::${command}[[:space:]]*,?[[:space:]]*$"; then
     printf 'northstar: invoke handler is missing meeting_notice::%s\n' "$command" >&2
     wired=0
   fi
 done
 
 if ! awk '
-  /\.setup\(/ { in_setup = 1 }
+  /\.setup\(/ { in_setup = 1; next }
+  in_setup && /^        \}\)[[:space:]]*$/ { in_setup = 0 }
   in_setup && $0 ~ /^[[:space:]]*meeting_notice::watch\(app\.handle\(\)\.clone\(\)\);[[:space:]]*$/ { found = 1 }
   END { exit !found }
 ' shell/src-tauri/src/lib.rs; then
@@ -75,4 +80,4 @@ if [ "$wired" -eq 1 ]; then
 fi
 
 echo "$n"
-test "$n" -eq 7
+test "$n" -eq 11
