@@ -65,9 +65,17 @@ async function openSettings(
           }
           if (cmd === "set_settings") {
             const next = (args?.settings ?? {}) as Profile;
-            const capChanged = (next.quota_gb ?? 5) !== (currentSettings.quota_gb ?? 5);
-            const windowChanged =
-              (next.retention_days ?? null) !== (currentSettings.retention_days ?? null);
+            // Mirror `Settings::normalize`: a missing, non-finite or non-positive
+            // cap falls back to 5 GiB, and the shell compares the byte value
+            // `quota_bytes()` computes.
+            const capBytes = (profile: Profile) => {
+              const cap = profile.quota_gb;
+              const gb = typeof cap === "number" && Number.isFinite(cap) && cap > 0 ? cap : 5;
+              return Math.round(gb * 1024 ** 3);
+            };
+            const windowOf = (profile: Profile) => profile.retention_days ?? null;
+            const capChanged = capBytes(next) !== capBytes(currentSettings);
+            const windowChanged = windowOf(next) !== windowOf(currentSettings);
             currentSettings = { ...currentSettings, ...next };
             // The shipping shell trims the store inside `set_settings` only when
             // the policy changes; an unchanged save leaves the stats alone.

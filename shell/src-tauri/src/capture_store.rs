@@ -714,6 +714,10 @@ impl CaptureStore {
 /// changed, trims the store now and returns what it took; an unchanged policy
 /// touches nothing. A tighter cap or a shorter window therefore frees the disk
 /// when the person saves it, not only at the next capture.
+///
+/// `trim_report` counts only the bytes of the capture rows it deletes, pairing
+/// each bytes increment with the id pushed in the same iteration, so an empty
+/// `capture_ids` always means zero bytes freed and no notice is due.
 pub fn trim_on_policy_change(
     root: &Path,
     previous: RetentionPolicy,
@@ -1970,7 +1974,7 @@ mod tests {
     }
 
     #[test]
-    fn a_store_connection_waits_for_a_concurrent_writer() {
+    fn a_store_connection_sets_a_five_second_busy_timeout() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
         let conn = store.conn.lock().unwrap();
@@ -1978,6 +1982,23 @@ mod tests {
             .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
             .expect("read busy_timeout");
         assert_eq!(timeout, 5_000);
+    }
+
+    #[test]
+    fn a_trim_report_with_nothing_to_remove_has_no_ids_or_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let report = store
+            .trim_report(
+                RetentionPolicy {
+                    window_days: None,
+                    quota_bytes: 1024,
+                },
+                1_000,
+            )
+            .expect("trim");
+        assert!(report.capture_ids.is_empty());
+        assert_eq!(report.bytes, 0);
     }
 
     #[test]
