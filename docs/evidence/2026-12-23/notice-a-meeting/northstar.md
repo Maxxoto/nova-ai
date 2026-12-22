@@ -1,8 +1,8 @@
 # Northstar — notice-a-meeting
 
 - **Requirement:** measure job — the northstar was due a measurement (3 days since 2026-12-20).
-- **Metric:** Count of the feature's seven guarantees that hold: a match offers a prompt and starts nothing, the indicator names the meeting, counts and stops, **Not now** is remembered per rule for the session, no offer is raised while paused or offline, the pill's **Stop** keeps the partial transcript, neither notice window takes focus, and both windows reach the shipping app — the four notice commands registered in the invoke handler, the watcher started at setup, and the image that shows them in the tree
-- **Target:** 7
+- **Metric:** Count of the feature's eleven guarantees that hold: a match offers a prompt and starts nothing, the indicator names the meeting, counts and stops, **Not now** is remembered per rule for the session, no offer is raised while paused or offline, the pill's **Stop** keeps the partial transcript, neither notice window takes focus, a stopped meeting is not asked about again (whether started from the prompt or manually), stopping a prompt-started meeting does not re-offer it, a manual start carries the matching window's rule, **⌥⇧D** stops a running meeting, and both windows reach the shipping app — the four notice commands registered in the invoke handler, the watcher started at setup, and the image that shows them in the tree
+- **Target:** 11
 
 ## Command
 
@@ -17,7 +17,7 @@ bash scripts/verify-northstar-notice-a-meeting.sh
 Re-run on 2026-12-23 on this tree (cargo diagnostics on stderr):
 
 ```text
-7
+11
 ```
 
 Exit status `0`.
@@ -53,6 +53,25 @@ test meeting_notice::tests::a_prompt_started_meeting_stops_without_asking_again 
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 372 filtered out; finished in 0.01s
 ```
 
+## Review answer (2026-12-23)
+
+The non-blocking findings on PR #225 were answered in the same day's follow-up commit:
+
+- a tray- or panel-started meeting now records the matching window's rule
+  (`recorded_rule` scans open windows when no prompt rule was supplied), so stopping it
+  declines the rule that would have re-offered it rather than the unrelated `manual` label;
+- `RecordingStop` keeps every rule seen while recording, so a second meeting started
+  between two polls does not overwrite the stopped meeting's rule;
+- the prompt answer hand-off is extracted into `answer_choice` and the test drives that
+  seam, so a wrong rule at the call site fails the test;
+- `stop_meeting_notified` / `dismiss_shortcut_notified` are the app-handle wrappers every
+  shell stop uses, making the `notify_state` invariant impossible to forget;
+- the setup wiring leg now stops at the closing `})` of `.setup(`, and
+  `meeting:state`'s flattened payload is pinned to include the panel's `sources` string;
+- the northstar counts the four stop guarantees as legs (10 test legs + the wiring/image
+  leg = 11), and the dated meeting-secretary evidence uses the PRD's stderr-preserving
+  command.
+
 ## Gate
 
 ```bash
@@ -60,15 +79,15 @@ bash ~/.orca/automations/nova-ai-loop/gate.sh
 ```
 
 ```text
-140 passed, 10 warnings in 31.40s
+140 passed, 10 warnings in 28.14s
 
 Warnings:
   S1: pyyaml missing — regex fallback
 
 ALL CHECKS PASSED
-rust: 371 passed
+rust: 372 passed
 GATE: PASS
 ```
 
-Verdict: PASS — 7/7 guarantees hold and stopping a meeting started from the prompt does
-not ask about it again.
+Verdict: PASS — 11/11 guarantees hold; stopping any meeting started from the prompt or
+manually does not ask about it again, and ⌥⇧D stops a running meeting.

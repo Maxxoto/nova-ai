@@ -374,32 +374,34 @@ fn offered() -> Option<MeetingPrompt> {
     offer_slot().clone()
 }
 
-/// The recording rule the poll loop carries between passes, so the first pass
+/// The recording rules the poll loop carries between passes, so the first pass
 /// after a recording stops can answer exactly the meeting that was recording —
 /// not another meeting window that opened meanwhile and was never offered.
+/// Every rule seen while a recording runs is kept, so a second meeting started
+/// between two polls does not overwrite the one whose stop was not observed.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct RecordingStop {
     was_recording: bool,
-    rule: Option<String>,
+    rules: BTreeSet<String>,
 }
 
 impl RecordingStop {
-    /// Observe one poll's recording state. Returns the rule whose recording just
-    /// stopped, if any. The indicator names the rule while the recording runs;
-    /// stopping clears the recorder, so the rule is remembered here.
-    fn observe(&mut self, recording: bool, indicator: &MeetingIndicator) -> Option<String> {
+    /// Observe one poll's recording state. Returns the rules whose recordings
+    /// just stopped, if any. The indicator names the rule while the recording
+    /// runs; stopping clears the recorder, so the rules are remembered here.
+    fn observe(&mut self, recording: bool, indicator: &MeetingIndicator) -> Vec<String> {
         if recording {
             self.was_recording = true;
             if !indicator.rule.is_empty() {
-                self.rule = Some(indicator.rule.clone());
+                self.rules.insert(indicator.rule.clone());
             }
-            return None;
+            return Vec::new();
         }
         if self.was_recording {
             self.was_recording = false;
-            return self.rule.take();
+            return std::mem::take(&mut self.rules).into_iter().collect();
         }
-        None
+        Vec::new()
     }
 }
 
@@ -441,7 +443,7 @@ pub fn watch(app: tauri::AppHandle) {
                     // next poll does not immediately ask to record the meeting
                     // the user just stopped; the answer expires, like a *Not
                     // now*, when that window goes away.
-                    if let Some(rule) = stop.observe(false, &indicator) {
+                    for rule in stop.observe(false, &indicator) {
                         decline_rule(&rule);
                     }
                     // A decline expires with the meeting it declined, so the
@@ -792,14 +794,15 @@ pub fn meeting_indicator_state() -> Option<MeetingPill> {
 pub fn meeting_indicator_stop(
     app: tauri::AppHandle,
 ) -> std::result::Result<crate::meeting_recorder::MeetingState, String> {
-    let state = stop_from_pill(crate::capture_store::now_ms(), |record| {
-        crate::meeting_capture::file_note(&app, record)
-    });
+    let state = crate::meeting_capture::stop_meeting_notified(
+        &app,
+        crate::capture_store::now_ms(),
+        |record| crate::meeting_capture::file_note(&app, record),
+    );
     // The meeting this pill named has ended, so the pill goes with it: the same
     // decision every other stop reads (R6).
     settle(&app, &MeetingNotice::Idle, &state.indicator);
     crate::tray::refresh_meeting_line(&app);
-    crate::meeting_capture::notify_state(&app, &state);
     Ok(state)
 }
 
@@ -823,9 +826,33 @@ pub fn meeting_prompt_state() -> Option<MeetingPrompt> {
     offered()
 }
 
-/// The user's answer. **Record** starts the meeting under the title the prompt
-/// named, through the same path the tray uses; **Not now** only puts the prompt
-/// away. Answers the state after the choice, so the view never guesses.
+/// What an answer does with the offer, with the recorder start passed in as a
+/// seam: **Not now** remembers the rule, **Record** hands the matched title and
+/// rule to `start`, and no offer names nothing to start. The shell's command
+/// passes [`crate::meeting_capture::meeting_start_with_rule`] here, so a test can
+/// prove the call site passes the prompt's own rule without an AppHandle.
+pub fn answer_choice(
+    offer: Option<&MeetingPrompt>,
+    record: bool,
+    start: impl FnOnce(String, String) -> std::result::Result<(), String>,
+) -> std::result::Result<bool, String> {
+    // **Not now** is an answer the session keeps: the rule that asked is
+    // remembered so the next poll does not ask it again, and the poll's prune
+    // forgets it once that meeting is gone.
+    if let (false, Some(prompt)) = (record, offer) {
+        decline_rule(&prompt.rule);
+    }
+
+    let Some((title, rule)) = chosen_start(offer, record) else {
+        return Ok(false);
+    };
+    start(title, rule)?;
+    Ok(true)
+}
+
+/// The user's answer. **Record** starts the meeting under the title and rule the
+/// prompt named, through the same path the tray uses; **Not now** only puts the
+/// prompt away. Answers the state after the choice, so the view never guesses.
 #[tauri::command]
 pub fn meeting_prompt_answer(
     app: tauri::AppHandle,
@@ -833,19 +860,13 @@ pub fn meeting_prompt_answer(
 ) -> std::result::Result<Option<MeetingPrompt>, String> {
     let offer = offered();
     hide(&app);
-
-    // **Not now** is an answer the session keeps: the rule that asked is
-    // remembered so the next poll does not ask it again, and the poll's prune
-    // forgets it once that meeting is gone.
-    if let (false, Some(prompt)) = (record, offer.as_ref()) {
-        decline_rule(&prompt.rule);
+    let started = answer_choice(offer.as_ref(), record, |title, rule| {
+        crate::meeting_capture::meeting_start_with_rule(app.clone(), Some(title), Some(rule))
+            .map(|_| ())
+    })?;
+    if started {
+        crate::tray::refresh_meeting_line(&app);
     }
-
-    let Some((title, rule)) = chosen_start(offer.as_ref(), record) else {
-        return Ok(None);
-    };
-    crate::meeting_capture::meeting_start_with_rule(app.clone(), Some(title), Some(rule))?;
-    crate::tray::refresh_meeting_line(&app);
     Ok(None)
 }
 
@@ -1192,17 +1213,17 @@ mod tests {
             ..MeetingIndicator::idle()
         };
         let idle = MeetingIndicator::idle();
-        assert_eq!(stop.observe(false, &idle), None);
-        assert_eq!(stop.observe(true, &recording), None);
+        assert!(stop.observe(false, &idle).is_empty());
+        assert!(stop.observe(true, &recording).is_empty());
 
         // Stopping its recording answers exactly the rule that was recording,
         // so the next poll does not immediately ask to record the meeting the
         // user just stopped.
-        let stopped = stop
-            .observe(false, &idle)
-            .expect("a stop answers the rule it was recording");
-        assert_eq!(stopped, "Google Meet");
-        declines.decline(&stopped);
+        let stopped = stop.observe(false, &idle);
+        assert_eq!(stopped, vec!["Google Meet".to_string()]);
+        for rule in &stopped {
+            declines.decline(rule);
+        }
         declines.prune(&meet, &[]);
         assert!(declines.is_declined("Google Meet"));
         assert!(prompt_for_with(&meet, &[], false, &declines).is_none());
@@ -1218,7 +1239,24 @@ mod tests {
             Some("Zoom".to_string()),
             "the other meeting still asks"
         );
-        assert_eq!(stop.observe(false, &idle), None, "the stop is answered once");
+        assert!(
+            stop.observe(false, &idle).is_empty(),
+            "the stop is answered once"
+        );
+
+        // A meeting that starts and stops between two polls replaces the
+        // recording without the loop seeing an idle poll: both rules are
+        // answered, so neither stopped meeting is offered again.
+        let zoom_recording = MeetingIndicator {
+            rule: "Zoom".to_string(),
+            ..recording.clone()
+        };
+        let mut back_to_back = RecordingStop::default();
+        assert!(back_to_back.observe(true, &recording).is_empty());
+        assert!(back_to_back.observe(true, &zoom_recording).is_empty());
+        let stopped = back_to_back.observe(false, &idle);
+        assert!(stopped.contains(&"Google Meet".to_string()));
+        assert!(stopped.contains(&"Zoom".to_string()));
 
         // The hold expires with that meeting, exactly like a *Not now*: once
         // the window goes away, a new meeting asks again.
@@ -1238,14 +1276,23 @@ mod tests {
         )];
         let prompt = prompt_for(&meet, &[], false).expect("a meeting window is offered");
 
-        // Answering Record carries the rule the prompt matched into the
-        // recording, so the stop can answer the meeting that was recorded.
-        let (title, rule) =
-            chosen_start(Some(&prompt), true).expect("Record starts the offered meeting");
+        // Answering Record goes through the same hand-off the command uses,
+        // carrying the prompt's title and matched rule into the recording, so
+        // the stop can answer the meeting that was recorded.
+        let mut handed_off = None;
+        let started = answer_choice(Some(&prompt), true, |title, rule| {
+            handed_off = Some((title, rule));
+            Ok(())
+        })
+        .expect("Record starts the offered meeting");
+        assert!(started);
+        let (title, rule) = handed_off.expect("the call site receives the prompt's title and rule");
+        assert_eq!(title, prompt.title);
+        assert_eq!(rule, prompt.rule);
         let dir = tempfile::tempdir().expect("tempdir");
         let recorder = crate::meeting_recorder::MeetingRecorder::start(
             dir.path(),
-            crate::meeting_capture::recorded_rule(Some(&rule)),
+            &crate::meeting_capture::recorded_rule(Some(&rule), &meet),
             title,
             1_700_000_000_000,
             Box::new(|_| String::new()),
@@ -1258,12 +1305,13 @@ mod tests {
         );
 
         let mut stop = RecordingStop::default();
-        assert_eq!(stop.observe(true, &recording), None);
-        let stopped = stop
-            .observe(false, &MeetingIndicator::idle())
-            .expect("the stop names the meeting it recorded");
+        assert!(stop.observe(true, &recording).is_empty());
+        let stopped = stop.observe(false, &MeetingIndicator::idle());
+        assert_eq!(stopped, vec!["Google Meet".to_string()]);
         let mut declines = SessionDeclines::default();
-        declines.decline(&stopped);
+        for rule in &stopped {
+            declines.decline(rule);
+        }
         declines.prune(&meet, &[]);
         assert!(
             prompt_for_with(&meet, &[], false, &declines).is_none(),
