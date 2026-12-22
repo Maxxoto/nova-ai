@@ -365,3 +365,27 @@ def test_cancelled_turn_is_marked(tmp_path: Path, monkeypatch) -> None:
     assert "Offline" not in str(marker["content"]), (
         "the cancelled turn recorded answer text"
     )
+
+
+def test_episodic_window_stops_at_the_first_turn_that_does_not_fit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R3: the window is the newest contiguous turns, never a hole in the middle.
+
+    ``_episodic_block`` counted a turn that did not fit and kept scanning older
+    turns, so a tiny old turn was rendered right before the newest turn as if
+    the two were adjacent, while the large turn between them was missing.
+    """
+    server = _server(tmp_path, monkeypatch)
+    server._turns.append({"q": "oldest question", "a": "old fact"})
+    server._turns.append({"q": "middle question", "a": "detail " * 900})
+    server._turns.append({"q": "newest question", "a": "new fact"})
+
+    block = server._episodic_block()
+    assert "newest question" in block, f"the newest turn was lost: {block!r}"
+    assert "oldest question" not in block, (
+        f"an older turn was kept past a newer turn that did not fit: {block!r}"
+    )
+    assert "2 older turn(s) did not fit" in block, (
+        f"both dropped turns must be counted, not only the one that overflowed: {block!r}"
+    )
