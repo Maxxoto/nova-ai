@@ -535,7 +535,8 @@ mod tests {
     /// `Admitted`, or `mod mac` and `mod tests` could bypass the switch.
     #[test]
     fn admitted_is_only_built_inside_the_gate_leaf() {
-        let source = include_str!("capture.rs");
+        // Normalise CRLF so a Windows checkout scans the same as a Unix one.
+        let source = include_str!("capture.rs").replace("\r\n", "\n");
         let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
         let open = production
             .find("mod gate {")

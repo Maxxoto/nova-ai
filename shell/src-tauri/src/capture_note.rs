@@ -65,8 +65,15 @@ pub fn current() -> Option<NoteState> {
 }
 
 /// Raises the note for one refused gesture: the switch's words, above every
-/// window, one window re-used, gone in [`VISIBLE_FOR`] without a click.
+/// window, one window re-used, gone in [`VISIBLE_FOR`] without a click. The
+/// whole raise hops to the main thread so the slot write, the generation bump
+/// and the queued hide can never interleave on different threads.
 pub fn show(app: &tauri::AppHandle, refusal: CaptureRefusal) {
+    let runner = app.clone();
+    let _ = app.run_on_main_thread(move || show_on_main(&runner, refusal));
+}
+
+fn show_on_main(app: &tauri::AppHandle, refusal: CaptureRefusal) {
     use tauri::{Emitter, Manager};
 
     let state = NoteState {
@@ -148,9 +155,9 @@ fn is_current(generation: u64) -> bool {
 
 /// Hides only when `generation` has not been superseded, so a stale timer's
 /// queued main-thread hop cannot kill a newer refusal's note.
-fn hide_if_current(generation: u64, hide: impl FnOnce()) {
+fn hide_if_current(generation: u64, dismiss: impl FnOnce()) {
     if is_current(generation) {
-        hide();
+        dismiss();
     }
 }
 
