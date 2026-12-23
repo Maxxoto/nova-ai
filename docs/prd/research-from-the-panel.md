@@ -2,7 +2,7 @@
 feature: research-from-the-panel
 branch: feat/research-from-the-panel
 base: stage
-rfc: docs/rfc/RFC-0020-research-from-the-panel.md
+rfc: docs/rfc/RFC-0021-research-from-the-panel.md
 surface: ui
 visual: true
 order: 220
@@ -128,7 +128,9 @@ research-ready state with the Ask/Research choice on Research and the pill readi
 ## 6. History
 
 - 2026-12-24 — Review pass: the Visual section now names the target image rather than a
-  capture already made, and RFC-0020 settles the `set_ask_mode`/`research_start` boundary,
+  capture already made, and RFC-0021 settles the `set_ask_mode`/`research_start` boundary,
   the Research-only helper, and `depends: []` versus the shipped runtime contract.
 - 2026-12-24 — PRD written from QA bug #255 and the research-assistant R6 evidence note;
   a refinement that makes the shipped research job reachable from the panel.
+- 2026-12-24 — Renumbered the governing RFC to RFC-0021 because RFC-0020 was already
+  claimed by `RFC-0020-research-entry-point.md`, which broke the docs gate.
