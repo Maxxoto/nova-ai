@@ -73,6 +73,12 @@
  *             shell owns the job, so the group supplies what it would report
  *             through the panel's dev-QA query parameters; the view, the step
  *             caption and the brief are the shipping `ResultPanel`.
+ *   pause   → ui-captures-paused.png — the panel with its `captures paused`
+ *             chip and the skipped-context line of an ask sent without a
+ *             capture, beside the one-line refusal note
+ *             (`docs/prd/honour-the-pause-switch.md`, R7). The browser has no
+ *             tray switch, so the panel's dev-QA `?pause=1` query seeds the
+ *             paused state; the note's words are the shell's own reason.
  *   resting → ui-resting-banner.png — the panel with the brain link down, in
  *             both phases and both themes: the coming-back phase with its
  *             action disabled, and the stopped phase with the live `Restart`,
@@ -1046,6 +1052,35 @@ const GROUPS = {
     return [
       { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
     ];
+  },
+
+  /** The paused state as it ships (R7 of `docs/prd/honour-the-pause-switch.md`):
+   *  the panel's persistent `captures paused` chip and the skipped-context line
+   *  of an ask sent without a capture, beside the one-line refusal note a
+   *  refused gesture raises. The dev-QA `?pause=1` query seeds the paused state
+   *  and drops the demo capture, so the shipping `ResultPanel` draws the words
+   *  instead of a context row; the note is the shipping `CaptureNote` with the
+   *  shell's own reason. */
+  async pause(browser, baseUrl) {
+    const [panel, note] = await Promise.all([
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete", pause: "1" },
+        selector: ".panel-surface",
+        colorScheme: "light",
+        size: PANEL_SIZE,
+      }),
+      shot(browser, {
+        baseUrl,
+        query: { view: "capture-note", words: "captures are paused" },
+        selector: ".capture-note-shell",
+        colorScheme: "light",
+        size: PILL_SIZE,
+        transparent: true,
+      }),
+    ]);
+
+    return [{ name: "ui-captures-paused.png", png: compose({ top: [panel, note] }) }];
   },
 
   /** A research job in the panel (R8 of `docs/prd/research-assistant.md`): the

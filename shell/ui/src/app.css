@@ -748,6 +748,9 @@ html.panel-view #root {
   font-size: 11px;
   color: hsl(var(--muted-foreground));
 }
+.ctx-skipped .ctx-label {
+  color: hsl(var(--muted-foreground));
+}
 .ask-stage {
   display: grid;
   place-items: center;
@@ -1453,5 +1456,25 @@ html.meeting-indicator-view #root {
 }
 
 .meeting-indicator-shell {
+  padding: 4px;
+}
+
+/* The Tauri `capture-paused-note` window loads ?view=capture-note: the one line
+   a refused capture gesture raises. Same rules as the pill — no page paint, no
+   scrolling — because the window is sized to one line and a scrollbar inside it
+   would read as a broken app. */
+html.capture-note-view,
+html.capture-note-view body {
+  background: transparent;
+}
+
+html.capture-note-view,
+html.capture-note-view body,
+html.capture-note-view #root {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.capture-note-shell {
   padding: 4px;
 }
