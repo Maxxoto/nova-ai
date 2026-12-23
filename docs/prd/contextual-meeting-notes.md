@@ -78,11 +78,11 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
   the note pipeline shall carry that source label into the summary input.
   - Serves: an action item has no owner because the mixed timeline lost who said what
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_transcript_lines_carry_source_label` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R2.md
-- [ ] R3 — When a meeting is summarized, the brain shall use the meeting's context (title,
+- [x] R3 — When a meeting is summarized, the brain shall use the meeting's context (title,
   rule, date, duration, language, source labels, keyterms) to produce Summary, Decisions
   and Action items, naming an owner and deadline whenever the transcript states them.
   - Serves: the note is a raw wall of text with no decisions or follow-ups
-  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_summarizes_decisions_actions_with_context` → `1 passed`
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_summarizes_decisions_actions_with_context` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R3.md
 - [ ] R4 — When the summarizer returns a decision or action item, the note pipeline shall
   accept it only if every cited chunk exists in the meeting's transcript; an unknown
   citation shall be rejected and the deterministic fallback used when no grounded line
@@ -129,3 +129,7 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
 - 2026-12-23 — R2 done: shell transcript lines carry `source` (`microphone` | `call`) and
   optional `speaker`, and the note summary input includes the source label
   (`docs/evidence/2026-12-23/contextual-meeting-notes/R2.md`).
+- 2026-12-23 — R3 done: the summary prompt carries meeting context (title, rule, date,
+  duration, language, sources, keyterms), parses Summary/Decisions/Action items with
+  citations, and renders action-item owners and deadlines
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R3.md`).

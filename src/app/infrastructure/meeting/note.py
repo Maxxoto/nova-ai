@@ -83,6 +83,26 @@ class CitedLine:
 
     text: str
     chunk: int
+    #: Who owns an action item, when the transcript named one.
+    owner: str = ""
+    #: When an action item is due, when the transcript stated it.
+    deadline: str = ""
+    #: Every chunk the line cites, when a sentence spans several windows.
+    chunks: tuple[int, ...] = ()
+
+    def cited_chunks(self) -> tuple[int, ...]:
+        """Every transcript chunk this line cites, once, in order."""
+        return tuple(dict.fromkeys((self.chunk, *self.chunks)))
+
+
+def _commitment(line: CitedLine) -> str:
+    """The owner/deadline suffix an action item carries, when stated."""
+    parts: list[str] = []
+    if line.owner.strip():
+        parts.append(f"owner: {line.owner.strip()}")
+    if line.deadline.strip():
+        parts.append(f"deadline: {line.deadline.strip()}")
+    return f" ({'; '.join(parts)})" if parts else ""
 
 
 @dataclass(frozen=True)
@@ -168,13 +188,18 @@ def render_note(
         if not cited:
             lines.append(NOTHING_NOTED)
         for line in cited:
-            chunk = heard.get(line.chunk)
-            if chunk is None:
-                raise ValueError(
-                    f"the note cites transcript line {line.chunk}, "
-                    "which this meeting does not have"
-                )
-            lines.append(f"- {line.text.strip()} {citation(chunk)}")
+            citations: list[str] = []
+            for index in line.cited_chunks():
+                chunk = heard.get(index)
+                if chunk is None:
+                    raise ValueError(
+                        f"the note cites transcript line {index}, "
+                        "which this meeting does not have"
+                    )
+                citations.append(citation(chunk))
+            lines.append(
+                f"- {line.text.strip()}{_commitment(line)} {' '.join(citations)}"
+            )
         lines.append("")
     return "\n".join(lines).rstrip("\n") + "\n"
 
