@@ -93,6 +93,12 @@
  *             browser has no shell behind the window, so the group seeds
  *             `get_settings` through the same invoke boundary; the section and
  *             its words are the shipping `SettingsWindow`.
+ *   meeting-summary → ui-meeting-summary.png — Settings → Meetings with the
+ *             `Meeting context summary` switch on and off in the dawn and night
+ *             themes (`docs/prd/offer-the-meeting-summary-switch.md`, R3). The
+ *             browser has no shell behind the window, so the group seeds
+ *             `get_settings` through the same invoke boundary; the vault row,
+ *             the switch and its help line are the shipping `SettingsWindow`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -775,6 +781,73 @@ async function openAnnotations(browser, { baseUrl, colorScheme }) {
   }
 }
 
+/**
+ * Settings → Meetings with the saved `meeting_context_summary` value, beside
+ * the Obsidian vault row it writes notes through (`docs/prd/offer-the-meeting-summary-switch.md`, R3).
+ * The browser has no shell, so the group seeds `get_settings` (vault path,
+ * switch value and the matching theme); the row, the switch and its copy are
+ * the shipping `SettingsWindow`.
+ */
+async function openMeetingSummary(browser, { baseUrl, enabled, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ enabled, theme }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              theme,
+              vault_path: "/Users/maxxoto/Documents/Obsidian/Notes",
+              meeting_context_summary: enabled,
+              quota_gb: 5,
+              retention_days: null,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { enabled, theme: colorScheme === "dark" ? "night" : "dawn" },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#notes");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  const toggle = page.getByRole("switch", { name: "Meeting context summary" });
+  await toggle.waitFor({ state: "visible", timeout: 15_000 });
+  const expected = enabled ? "true" : "false";
+  const actual = await toggle.getAttribute("aria-checked");
+  if (actual !== expected) {
+    throw new Error(`capture: Meeting context summary expected aria-checked=${expected}, got ${actual}`);
+  }
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 /** Settings → Models with the voice catalogue the app now offers
  *  (`docs/prd/kokoro-one-voice.md`, R7): the *Text to speech* row whose picker
  *  holds the ten voices under `Female English · 5` / `Male English · 5` with a
@@ -1283,6 +1356,26 @@ const GROUPS = {
   async annotations(browser, baseUrl) {
     const section = await openAnnotations(browser, { baseUrl, colorScheme: "light" });
     return [{ name: "ui-annotations-row.png", png: compose({ top: [section] }) }];
+  },
+
+  /** Settings → Meetings with the `Meeting context summary` switch on and off
+   *  in both themes (`docs/prd/offer-the-meeting-summary-switch.md`, R3). */
+  async "meeting-summary"(browser, baseUrl) {
+    const [dawnOn, dawnOff, nightOn, nightOff] = await Promise.all([
+      openMeetingSummary(browser, { baseUrl, enabled: true, colorScheme: "light" }),
+      openMeetingSummary(browser, { baseUrl, enabled: false, colorScheme: "light" }),
+      openMeetingSummary(browser, { baseUrl, enabled: true, colorScheme: "dark" }),
+      openMeetingSummary(browser, { baseUrl, enabled: false, colorScheme: "dark" }),
+    ]);
+    return [
+      {
+        name: "ui-meeting-summary.png",
+        png: composeRows([
+          [dawnOn, dawnOff],
+          [nightOn, nightOff],
+        ]),
+      },
+    ];
   },
 
   /** The viewer open on a region capture, fitted to the window and then at 4×
