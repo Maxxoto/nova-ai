@@ -7,9 +7,11 @@
 //! stays a clean protocol stream.
 
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use serde_json::{json, Value};
+
+use crate::capture_store::CaptureStore;
 
 /// The one MCP protocol revision this server is built and tested against.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -80,6 +82,7 @@ impl Server {
             )),
             "ping" => Some(ok_response(id, json!({}))),
             "tools/list" => Some(ok_response(id, json!({"tools": tool_definitions()}))),
+            "tools/call" => Some(self.handle_tool_call(id, &request)),
             other => {
                 eprintln!("ruoxi mcp: unknown method {other:?}");
                 Some(json!({
@@ -90,6 +93,146 @@ impl Server {
             }
         }
     }
+
+    /// The data directory the server reads: `--data-dir` when supplied, else
+    /// the macOS app data directory for `com.ruoxi.shell` (RFC-0020 §5).
+    fn resolved_data_dir(&self) -> PathBuf {
+        let dir = match &self.data_dir {
+            Some(dir) => dir.clone(),
+            None => default_data_dir(),
+        };
+        if dir.is_absolute() {
+            dir
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&dir))
+                .unwrap_or(dir)
+        }
+    }
+
+    fn handle_tool_call(&self, id: Value, request: &Value) -> Value {
+        let params = request.get("params").cloned().unwrap_or(Value::Null);
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        let args = params
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let outcome = match name {
+            "search_captures" => self.search_captures(&args),
+            "get_capture" => self.get_capture(&args),
+            "search_memory" | "list_meeting_notes" | "get_meeting_note" => {
+                Err(format!("tool {name} is not implemented yet"))
+            }
+            other => Err(format!("unknown tool: {other}")),
+        };
+        match outcome {
+            Ok(value) => ok_response(
+                id,
+                json!({
+                    "content": [{
+                        "type": "text",
+                        "text": serde_json::to_string(&value).unwrap_or_else(|_| "null".to_string())
+                    }]
+                }),
+            ),
+            Err(message) => {
+                eprintln!("ruoxi mcp: tool {name} error: {message}");
+                ok_response(
+                    id,
+                    json!({
+                        "content": [{"type": "text", "text": message}],
+                        "isError": true
+                    }),
+                )
+            }
+        }
+    }
+
+    fn search_captures(&self, args: &Value) -> Result<Value, String> {
+        let query = arg_str(args, "query")?;
+        let day = arg_str(args, "day")?;
+        let app = arg_str(args, "app")?;
+        let limit = arg_limit(args, 20, 50)?;
+        let root = self.resolved_data_dir();
+        let store = CaptureStore::open_read_only(&root).map_err(|e| e.to_string())?;
+        let records = store
+            .search_metadata(query.as_deref(), day.as_deref(), app.as_deref(), limit)
+            .map_err(|e| e.to_string())?;
+        let captures: Vec<Value> = records
+            .iter()
+            .map(|record| {
+                json!({
+                    "capture_id": &record.capture_id,
+                    "ts": record.ts,
+                    "day": &record.day,
+                    "scope": &record.scope,
+                    "app": &record.app,
+                    "window_title": &record.window_title,
+                    "w_px": record.w_px,
+                    "h_px": record.h_px,
+                    "path": &record.path
+                })
+            })
+            .collect();
+        Ok(json!({"captures": captures}))
+    }
+
+    fn get_capture(&self, args: &Value) -> Result<Value, String> {
+        let capture_id = arg_str(args, "capture_id")?
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| "capture_id is required".to_string())?;
+        let root = self.resolved_data_dir();
+        let store = CaptureStore::open_read_only(&root).map_err(|e| e.to_string())?;
+        let record = store
+            .lookup(&capture_id)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("capture {capture_id} not found"))?;
+        let abs_path = capture_abs_path(&root, &record.path)?;
+        let mut value = serde_json::to_value(&record).map_err(|e| e.to_string())?;
+        value["abs_path"] = json!(abs_path.display().to_string());
+        Ok(value)
+    }
+}
+
+fn default_data_dir() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join("Library")
+        .join("Application Support")
+        .join("com.ruoxi.shell")
+}
+
+fn arg_str(args: &Value, key: &str) -> Result<Option<String>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(format!("argument {key} must be a string")),
+    }
+}
+
+fn arg_limit(args: &Value, default: u64, max: u64) -> Result<u64, String> {
+    match args.get("limit") {
+        None | Some(Value::Null) => Ok(default),
+        Some(value) => value
+            .as_i64()
+            .map(|n| n.clamp(1, max as i64) as u64)
+            .ok_or_else(|| "argument limit must be an integer".to_string()),
+    }
+}
+
+/// Resolves a stored relative capture path under the data directory, refusing
+/// an absolute path or a `..` component that would escape it (RFC-0020 §6).
+fn capture_abs_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
+    let rel = Path::new(relative);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+    {
+        return Err(format!("capture path {relative:?} escapes the data directory"));
+    }
+    Ok(root.join(rel))
 }
 
 fn ok_response(id: Value, result: Value) -> Value {
@@ -299,5 +442,145 @@ mod tests {
             "/tmp/x".to_string(),
         ]));
         assert!(!is_mcp_command(&[]));
+    }
+
+    #[test]
+    fn capture_tools_filter_and_lookup() {
+        use crate::capture_store::{CaptureStore, NewCapture, Scope};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts_ms: u64, app: &str, title: &str, image: &[u8]| {
+            store
+                .insert(&NewCapture {
+                    scope: Scope::Window,
+                    ts_ms,
+                    display_id: "1".to_string(),
+                    app: Some(app.to_string()),
+                    window_title: Some(title.to_string()),
+                    w_px: 40,
+                    h_px: 30,
+                    scale: 2.0,
+                    image: image.to_vec(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert")
+                .record
+        };
+        let a = insert(1_758_211_353_000, "Terminal", "cargo test", b"first frame");
+        let b = insert(1_758_211_354_000, "Preview", "Receipt", b"second frame");
+        let c = insert(1_758_211_355_000, "Terminal", "zsh build", b"third frame");
+        drop(store);
+
+        let call = |name: &str, arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            })
+            .to_string()
+        };
+        let input = [
+            call("search_captures", json!({"query": "termin"})),
+            call("search_captures", json!({"query": "ZSH"})),
+            call("search_captures", json!({"query": "terminal", "app": "Preview"})),
+            call("search_captures", json!({"day": b.day, "app": "Preview"})),
+            call("search_captures", json!({})),
+            call("search_captures", json!({"limit": 2})),
+            call("get_capture", json!({"capture_id": a.capture_id})),
+            call("get_capture", json!({"capture_id": "cap_missing"})),
+            call("nope", json!({})),
+        ]
+        .join("\n")
+            + "\n";
+
+        let mut out = Vec::new();
+        Server::new(Some(dir.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut out)
+            .expect("serve");
+        let responses = parse_lines(&out);
+        assert_eq!(responses.len(), 9);
+
+        let tool_payload = |response: &Value| -> Value {
+            let text = response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content");
+            serde_json::from_str(text).expect("tool payload json")
+        };
+        let ids = |value: &Value| -> Vec<String> {
+            value["captures"]
+                .as_array()
+                .expect("captures array")
+                .iter()
+                .map(|c| c["capture_id"].as_str().expect("capture_id").to_string())
+                .collect()
+        };
+
+        // No filter: newest first, metadata only.
+        let all = tool_payload(&responses[4]);
+        assert_eq!(
+            ids(&all),
+            vec![
+                c.capture_id.clone(),
+                b.capture_id.clone(),
+                a.capture_id.clone()
+            ]
+        );
+        let first = &all["captures"][0];
+        assert_eq!(first["ts"], c.ts);
+        assert_eq!(first["day"], c.day);
+        assert_eq!(first["scope"], "window");
+        assert_eq!(first["app"], "Terminal");
+        assert_eq!(first["window_title"], "zsh build");
+        assert_eq!(first["path"], c.path);
+        assert_eq!(first["w_px"], 40);
+        assert_eq!(first["h_px"], 30);
+        assert!(first.get("sha256").is_none(), "metadata only, no image bytes");
+        assert!(first.get("image").is_none());
+
+        // limit keeps the newest rows only.
+        assert_eq!(
+            ids(&tool_payload(&responses[5])),
+            vec![c.capture_id.clone(), b.capture_id.clone()]
+        );
+
+        // Case-insensitive substring over app and window_title.
+        assert_eq!(
+            ids(&tool_payload(&responses[0])),
+            vec![c.capture_id.clone(), a.capture_id.clone()]
+        );
+        assert_eq!(
+            ids(&tool_payload(&responses[1])),
+            vec![c.capture_id.clone()]
+        );
+
+        // Supplied filters are ANDed.
+        assert!(ids(&tool_payload(&responses[2])).is_empty());
+
+        // day + exact app.
+        assert_eq!(
+            ids(&tool_payload(&responses[3])),
+            vec![b.capture_id.clone()]
+        );
+
+        // get_capture returns the record with its absolute image path.
+        let fetched = tool_payload(&responses[6]);
+        assert_eq!(fetched["capture_id"], a.capture_id);
+        assert_eq!(fetched["window_title"], "cargo test");
+        let abs = PathBuf::from(fetched["abs_path"].as_str().expect("abs_path"));
+        assert!(abs.is_absolute());
+        assert_eq!(abs, dir.path().join(&a.path));
+        assert!(abs.exists());
+
+        // A missing id is a tool error, not a crash.
+        assert_eq!(responses[7]["result"]["isError"], true);
+        assert!(responses[7]["result"]["content"][0]["text"].is_string());
+
+        // An unknown tool is also a tool error.
+        assert_eq!(responses[8]["result"]["isError"], true);
     }
 }

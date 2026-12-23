@@ -236,6 +236,32 @@ impl CaptureStore {
         })
     }
 
+    /// Opens the capture index without creating directories or files, running
+    /// migrations or writing anything (RFC-0020 §5). An absent index reads as
+    /// an empty store from an in-memory connection with the same schema; an
+    /// existing index is opened read-only with a busy timeout.
+    pub fn open_read_only(root: &Path) -> Result<Self> {
+        let db = root.join("capture_index.sqlite");
+        let conn = if db.is_file() {
+            let conn = Connection::open_with_flags(
+                &db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            conn
+        } else {
+            let conn = Connection::open_in_memory()?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            conn.execute_batch(SCHEMA)?;
+            conn
+        };
+        Ok(Self {
+            conn: Mutex::new(conn),
+            root: root.to_path_buf(),
+            policy: Mutex::new(RetentionPolicy::default()),
+        })
+    }
+
     /// Recreates the SQLite index from the JSON sidecars (the index is always
     /// derived data — RFC-0003 §4.3).
     pub fn rebuild_index(root: &Path) -> Result<Self> {
@@ -465,6 +491,41 @@ impl CaptureStore {
              LIMIT ?4 OFFSET ?5",
         )?;
         let rows = stmt.query_map(params![day, app, scope, limit, offset], row_to_record)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
+    }
+
+    /// Metadata search for the read-only MCP surface (RFC-0020 §5): a
+    /// case-insensitive substring over `capture_id`, `app` and `window_title`,
+    /// plus exact `day` and `app`, all supplied filters ANDed, newest first.
+    /// No filter returns the newest captures; `limit` is clamped to 1..=50.
+    pub fn search_metadata(
+        &self,
+        query: Option<&str>,
+        day: Option<&str>,
+        app: Option<&str>,
+        limit: u64,
+    ) -> Result<Vec<CaptureRecord>> {
+        let query = query.filter(|q| !q.is_empty()).map(str::to_lowercase);
+        let day = day.map(str::to_string);
+        let app = app.map(str::to_string);
+        let limit = i64::try_from(limit.clamp(1, 50)).unwrap_or(50);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+             FROM captures
+             WHERE (?1 IS NULL OR day = ?1)
+               AND (?2 IS NULL OR app = ?2)
+               AND (?3 IS NULL OR instr(lower(coalesce(capture_id, '')), ?3) > 0
+                    OR instr(lower(coalesce(app, '')), ?3) > 0
+                    OR instr(lower(coalesce(window_title, '')), ?3) > 0)
+             ORDER BY ts DESC, capture_id DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![day, app, query, limit], row_to_record)?;
         let mut records = Vec::new();
         for row in rows {
             records.push(row?);
