@@ -102,10 +102,11 @@ meeting keeps using the existing flat-transcript path RFC-0019 §4.5 already own
   - Serves: a rollback control must save honestly and never show an off state the shell never stored.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/settings-controls.spec.ts --grep "Meeting context summary persists its toggle and rolls back a refused write"` → `1 passed`
   - Evidence: docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R2.md
-- [ ] R3 — The PRD shall show **Settings → Meetings** with the `Meeting context summary`
+- [x] R3 — The PRD shall show **Settings → Meetings** with the `Meeting context summary`
   switch on and off in the dawn and night themes.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/offer-the-meeting-summary-switch/ui-meeting-summary.png` → exit 0
+  - Evidence: docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R3.md
 
 ### Baseline gate
 
@@ -143,3 +144,6 @@ Once R3 lands, capture it from the shipping components with
   reloads the saved profile after success, and rolls back with the shell's refusal
   sentence when the write is rejected
   (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R2.md`).
+- 2026-12-24 — R3 done: the `meeting-summary` capture group renders the shipping
+  Settings → Meetings section with the switch on and off in the dawn and night themes
+  (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/ui-meeting-summary.png`).
