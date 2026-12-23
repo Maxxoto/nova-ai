@@ -73,11 +73,11 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
   preserving each surviving line's original chunk index and timestamp citation.
   - Serves: duplicate boundary text and truncated fragments in the meeting note
   - Gate: `uv run pytest -q tests/unit/test_meeting_preprocess.py::test_overlap_dedupe_keeps_citations` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R1.md
-- [ ] R2 — When a transcript line is captured, the shell shall record whether it came from
+- [x] R2 — When a transcript line is captured, the shell shall record whether it came from
   the microphone or the call audio (and an optional speaker cluster when available), and
   the note pipeline shall carry that source label into the summary input.
   - Serves: an action item has no owner because the mixed timeline lost who said what
-  - Gate: `cd shell/src-tauri && cargo test --lib meeting_transcript_lines_carry_source_label` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_transcript_lines_carry_source_label` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R2.md
 - [ ] R3 — When a meeting is summarized, the brain shall use the meeting's context (title,
   rule, date, duration, language, source labels, keyterms) to produce Summary, Decisions
   and Action items, naming an owner and deadline whenever the transcript states them.
@@ -126,3 +126,6 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
 - 2026-12-23 — R1 done: transcript preprocessor collapses overlap duplicates and repairs
   sentence boundaries while keeping original chunk/timestamp citations
   (`docs/evidence/2026-12-23/contextual-meeting-notes/R1.md`).
+- 2026-12-23 — R2 done: shell transcript lines carry `source` (`microphone` | `call`) and
+  optional `speaker`, and the note summary input includes the source label
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R2.md`).

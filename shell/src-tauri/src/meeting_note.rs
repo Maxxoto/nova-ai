@@ -289,6 +289,8 @@ mod tests {
             start,
             end,
             text: text.to_string(),
+            source: None,
+            speaker: None,
         }
     }
 

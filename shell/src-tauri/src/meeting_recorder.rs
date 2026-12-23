@@ -40,7 +40,10 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::meeting_session::{CloseReason, MeetingSession, Result, SessionRecord, TranscriptLine};
+use crate::meeting_session::{
+    CloseReason, MeetingSession, Result, SessionRecord, TranscriptLine, TranscriptSource,
+};
+use crate::mixer::MixedBlock;
 use crate::voice::TARGET_RATE;
 
 /// Long enough for a sentence, short enough to append while the call runs.
@@ -204,6 +207,7 @@ struct PendingWindow {
     index: u64,
     start: usize,
     samples: Vec<f32>,
+    source: Option<TranscriptSource>,
 }
 
 /// Reads windows on a thread of its own until the meeting stops, and answers
@@ -241,6 +245,8 @@ fn read_windows(
                 start: window.start as f64 / rate,
                 end: (window.start + window.samples.len()) as f64 / rate,
                 text,
+                source: window.source,
+                speaker: None,
             };
             // A meeting that stopped reading its lines is over: nothing left to
             // hand them to.
@@ -271,6 +277,9 @@ pub struct MeetingRecorder {
     /// Samples captured but not yet in a window, and where they start in the
     /// call (absolute sample index, so timestamps survive skipped windows).
     buffer: Vec<f32>,
+    /// The side of the call each buffered sample came from, aligned with
+    /// `buffer` so an overlapping window keeps its own label.
+    buffer_sources: Vec<TranscriptSource>,
     window_start: usize,
     /// Windows cut so far, silent ones included: a window's index, in the order
     /// the calls audio arrived.
@@ -326,6 +335,7 @@ impl MeetingRecorder {
             reading,
             dropped: 0,
             buffer: Vec::new(),
+            buffer_sources: Vec::new(),
             window_start: 0,
             emitted: 0,
             chunks: 0,
@@ -350,16 +360,30 @@ impl MeetingRecorder {
     /// with a decode at a fraction of a second the line for a window comes back
     /// a few pushes later, and the transcript file is as current as the model.
     pub fn push_audio(&mut self, samples: &[f32]) -> Result<Vec<TranscriptLine>> {
+        self.push_sourced(samples, TranscriptSource::Microphone)
+    }
+
+    /// Appends audio from one side of the call and carries that source label
+    /// into every window the block completes.
+    pub fn push_sourced(
+        &mut self,
+        samples: &[f32],
+        source: TranscriptSource,
+    ) -> Result<Vec<TranscriptLine>> {
         self.session.append_audio(samples)?;
         self.buffer.extend_from_slice(samples);
+        self.buffer_sources
+            .extend(std::iter::repeat(source).take(samples.len()));
 
         while self.buffer.len() >= window_samples() {
             let window: Vec<f32> = self.buffer[..window_samples()].to_vec();
+            let label = dominant_source(&self.buffer_sources[..window_samples()]);
             let start = self.window_start;
             let step = step_samples();
             self.buffer.drain(..step);
+            self.buffer_sources.drain(..step);
             self.window_start += step;
-            self.queue(&window, start);
+            self.queue(&window, start, label);
         }
         self.collect()
     }
@@ -392,12 +416,15 @@ impl MeetingRecorder {
     fn flush_tail(&mut self) {
         if self.buffer.len() < min_tail_samples() {
             self.buffer.clear();
+            self.buffer_sources.clear();
             return;
         }
         let window = std::mem::take(&mut self.buffer);
+        let sources = std::mem::take(&mut self.buffer_sources);
+        let label = dominant_source(&sources);
         let start = self.window_start;
         self.window_start += window.len();
-        self.queue(&window, start);
+        self.queue(&window, start, label);
     }
 
     /// Hands one window to the reader, or drops it because the reader is a full
@@ -406,7 +433,7 @@ impl MeetingRecorder {
     /// The call's place in the timeline goes with the window, so the reader
     /// never has to know what the capture's counters are. Silence is dropped
     /// here rather than there: a room with nobody in it is not a window.
-    fn queue(&mut self, window: &[f32], start_sample: usize) {
+    fn queue(&mut self, window: &[f32], start_sample: usize, source: TranscriptSource) {
         let index = self.emitted;
         self.emitted += 1;
         if rms(window) < SILENCE_RMS {
@@ -420,6 +447,7 @@ impl MeetingRecorder {
             index,
             start: start_sample,
             samples: window.to_vec(),
+            source: Some(source),
         };
         match sender.try_send(pending) {
             Ok(()) => {}
@@ -560,10 +588,34 @@ pub fn indicator() -> MeetingIndicator {
         .unwrap_or_else(MeetingIndicator::idle)
 }
 
+/// The side of the call that contributed most samples to a window.
+fn dominant_source(sources: &[TranscriptSource]) -> TranscriptSource {
+    let call = sources
+        .iter()
+        .filter(|source| matches!(source, TranscriptSource::Call))
+        .count();
+    if call * 2 > sources.len() {
+        TranscriptSource::Call
+    } else {
+        TranscriptSource::Microphone
+    }
+}
+
 /// Feeds the running meeting, if there is one, and answers the lines it heard.
 pub fn push_audio(samples: &[f32]) -> Vec<TranscriptLine> {
     match active_slot().as_mut() {
         Some(recorder) => recorder.push_audio(samples).unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+/// Feeds one source-labelled block of the mixed timeline to the running
+/// meeting, carrying which side of the call dominated that block.
+pub fn push_block(block: &MixedBlock) -> Vec<TranscriptLine> {
+    match active_slot().as_mut() {
+        Some(recorder) => recorder
+            .push_sourced(&block.samples, block.source())
+            .unwrap_or_default(),
         None => Vec::new(),
     }
 }
@@ -867,6 +919,58 @@ mod tests {
         let lines = transcript(dir.path(), &id);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[1].start, 8.0, "the overlap is in the timestamps too");
+    }
+
+    #[test]
+    fn meeting_transcript_lines_carry_source_label() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut recorder = started(dir.path());
+        let id = recorder.id().to_string();
+        let source = crate::meeting_session::TranscriptSource::Microphone;
+        let call = crate::meeting_session::TranscriptSource::Call;
+
+        // 20 s of speech: the first 10 s from the microphone, then the call.
+        // With the 2 s overlap the windows are 0-10 (microphone), 8-18 (mostly
+        // call) and the 16-20 tail (call).
+        for _ in 0..100 {
+            recorder
+                .push_sourced(&tone(0.1), source)
+                .expect("microphone audio");
+        }
+        for _ in 0..100 {
+            recorder
+                .push_sourced(&tone(0.1), call)
+                .expect("call audio");
+        }
+        let record = recorder.stop(1_700_000_020_000).expect("stop");
+        assert_eq!(record.transcript_chunks, 3, "three windows were heard");
+
+        let lines = transcript(dir.path(), &id);
+        assert_eq!(lines.len(), 3);
+        assert_eq!(
+            lines[0].source,
+            Some(source),
+            "the first window came from the microphone"
+        );
+        assert_eq!(
+            lines[1].source,
+            Some(call),
+            "the overlap window is dominated by the call audio"
+        );
+        assert_eq!(
+            lines[2].source,
+            Some(call),
+            "the tail came from the call audio"
+        );
+        let raw = fs::read_to_string(
+            dir.path()
+                .join(crate::meeting_session::MEETINGS_DIR)
+                .join(&id)
+                .join(crate::meeting_session::TRANSCRIPT_FILE),
+        )
+        .expect("transcript.jsonl");
+        assert!(raw.contains("\"source\":\"microphone\""), "{raw}");
+        assert!(raw.contains("\"source\":\"call\""), "{raw}");
     }
 
     #[test]

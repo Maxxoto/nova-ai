@@ -102,10 +102,22 @@ SECTIONS = (
 )
 
 
+def source_label(chunk: TranscriptChunk) -> str:
+    """The source/speaker labels a window carries into the summary input."""
+    labels: list[str] = []
+    source = chunk.source.strip()
+    if source:
+        labels.append(f"source: {source}")
+    speaker = chunk.speaker.strip()
+    if speaker:
+        labels.append(f"speaker: {speaker}")
+    return f"[{', '.join(labels)}] " if labels else ""
+
+
 def transcript_text(chunks: Sequence[TranscriptChunk]) -> str:
     """The transcript as the model reads it: one cited line per chunk, in order."""
     return "\n".join(
-        f"{citation(chunk)} {chunk.text.strip()}"
+        f"{citation(chunk)} {source_label(chunk)}{chunk.text.strip()}"
         for chunk in chunks
         if chunk.text.strip()
     )

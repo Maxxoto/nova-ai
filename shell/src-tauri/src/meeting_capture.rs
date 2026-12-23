@@ -351,9 +351,8 @@ fn forward(
         loop {
             match call.try_recv() {
                 Ok(block) => {
-                    let mixed = timeline.push_system(&block, 1);
-                    if !mixed.is_empty() {
-                        meeting_recorder::push_audio(&mixed);
+                    for mixed in timeline.push_system_blocks(&block, 1) {
+                        meeting_recorder::push_block(&mixed);
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -362,9 +361,8 @@ fn forward(
         }
         match microphone.recv_timeout(std::time::Duration::from_millis(BLOCK_WAIT_MS)) {
             Ok(block) => {
-                let mixed = timeline.push_microphone(&block);
-                if !mixed.is_empty() {
-                    meeting_recorder::push_audio(&mixed);
+                for mixed in timeline.push_microphone_blocks(&block) {
+                    meeting_recorder::push_block(&mixed);
                 }
             }
             // A quiet device did not stop the meeting: keep waiting.
@@ -387,23 +385,20 @@ fn forward(
     // call is drained first so the microphone's tail is mixed with it rather
     // than left waiting for a side that will not deliver again.
     while let Ok(block) = call.try_recv() {
-        let mixed = timeline.push_system(&block, 1);
-        if !mixed.is_empty() {
-            meeting_recorder::push_audio(&mixed);
+        for mixed in timeline.push_system_blocks(&block, 1) {
+            meeting_recorder::push_block(&mixed);
         }
     }
     while let Ok(block) = microphone.try_recv() {
-        let mixed = timeline.push_microphone(&block);
-        if !mixed.is_empty() {
-            meeting_recorder::push_audio(&mixed);
+        for mixed in timeline.push_microphone_blocks(&block) {
+            meeting_recorder::push_block(&mixed);
         }
     }
     // And whatever the timeline itself is still holding — up to two seconds it
     // was keeping back for a side that owed it audio. The recorder is closed by
     // the stop that joined this thread, so this is the last block it can take.
-    let tail = timeline.release();
-    if !tail.is_empty() {
-        meeting_recorder::push_audio(&tail);
+    for mixed in timeline.release_blocks() {
+        meeting_recorder::push_block(&mixed);
     }
     drop(stream);
 }

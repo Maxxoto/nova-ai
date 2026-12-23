@@ -129,6 +129,34 @@ pub fn mix(microphone: &[f32], system: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+/// One block of the mixed timeline and the energy each side put into it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MixedBlock {
+    pub samples: Vec<f32>,
+    /// Sum of squared amplitudes from the microphone side.
+    pub microphone_energy: f64,
+    /// Sum of squared amplitudes from the call (system audio) side.
+    pub call_energy: f64,
+}
+
+impl MixedBlock {
+    /// Which side of the call dominates this block; an empty block is the room.
+    pub fn source(&self) -> crate::meeting_session::TranscriptSource {
+        if self.call_energy > self.microphone_energy {
+            crate::meeting_session::TranscriptSource::Call
+        } else {
+            crate::meeting_session::TranscriptSource::Microphone
+        }
+    }
+}
+
+fn block_energy(samples: &[f32]) -> f64 {
+    samples
+        .iter()
+        .map(|sample| f64::from(*sample) * f64::from(*sample))
+        .sum()
+}
+
 /// One meeting's audio timeline: two device-rate input streams in, one 16 kHz
 /// mono stream out.
 pub struct TimelineMixer {
@@ -201,6 +229,15 @@ impl TimelineMixer {
     /// would have been. A source that never delivers costs its own audio, never
     /// the whole meeting.
     pub fn drain(&mut self) -> Vec<f32> {
+        self.drain_mixed()
+            .into_iter()
+            .flat_map(|block| block.samples)
+            .collect()
+    }
+
+    /// Every block both sides have reached, with the energy each side carried,
+    /// so the recorder can label the window with the side that spoke.
+    pub fn drain_mixed(&mut self) -> Vec<MixedBlock> {
         let (microphone_len, system_len) = (self.microphone_ready.len(), self.system_ready.len());
         let len = match (microphone_len, system_len) {
             (microphone, 0) if microphone > STARVATION_SAMPLES => microphone,
@@ -218,9 +255,15 @@ impl TimelineMixer {
             .drain(..len.min(microphone_len))
             .collect();
         let system: Vec<f32> = self.system_ready.drain(..len.min(system_len)).collect();
-        let mixed = mix(&microphone, &system);
-        self.emitted += mixed.len();
-        mixed
+        let microphone_energy = block_energy(&microphone);
+        let call_energy = block_energy(&system);
+        let samples = mix(&microphone, &system);
+        self.emitted += samples.len();
+        vec![MixedBlock {
+            samples,
+            microphone_energy,
+            call_energy,
+        }]
     }
 
     /// How many 16 kHz samples this timeline has emitted so far.
@@ -263,14 +306,28 @@ impl TimelineMixer {
     /// to drop the last seconds the person spoke, which is exactly the part
     /// they will look for in the transcript.
     pub fn release(&mut self) -> Vec<f32> {
+        self.release_mixed()
+            .into_iter()
+            .flat_map(|block| block.samples)
+            .collect()
+    }
+
+    /// The buffered tail as one source-labelled block, if there is any.
+    pub fn release_mixed(&mut self) -> Vec<MixedBlock> {
         if self.microphone_ready.is_empty() && self.system_ready.is_empty() {
             return Vec::new();
         }
         let microphone = std::mem::take(&mut self.microphone_ready);
         let system = std::mem::take(&mut self.system_ready);
-        let mixed = mix(&microphone, &system);
-        self.emitted += mixed.len();
-        mixed
+        let microphone_energy = block_energy(&microphone);
+        let call_energy = block_energy(&system);
+        let samples = mix(&microphone, &system);
+        self.emitted += samples.len();
+        vec![MixedBlock {
+            samples,
+            microphone_energy,
+            call_energy,
+        }]
     }
 }
 
