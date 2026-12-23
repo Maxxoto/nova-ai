@@ -87,10 +87,10 @@ local client opts in by naming the command in its own MCP configuration.
   instead of crashing. · evidence: docs/evidence/2026-12-24/local-context-mcp/R2.md
   - Serves: an agent cannot find the capture of what the user just saw.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::capture_tools_filter_and_lookup` → `1 passed`
-- [ ] R3 — When a client calls `search_memory` with a query, optional memory types and a
+- [x] R3 — When a client calls `search_memory` with a query, optional memory types and a
   `k` clamped to 1–10, the server shall return the ranked hits from the existing memory
   store with `id`, `kind`, `created`, `snippet`, `score` and `source_refs`, excluding
-  archived notes.
+  archived notes. · evidence: docs/evidence/2026-12-24/local-context-mcp/R3.md
   - Serves: remembered facts stay trapped in the app and cannot be cited by an outside agent.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::memory_search_returns_cited_hits` → `1 passed`
 - [ ] R4 — When a client calls `list_meeting_notes`, the server shall list `date`, `title`
@@ -137,3 +137,7 @@ name their own `cargo test --lib` gates above.
   ordering, and `get_capture` returns one record plus its absolute image path while a
   missing id is a tool error; evidence in
   `docs/evidence/2026-12-24/local-context-mcp/R2.md`.
+- 2026-12-24 — R3 done: `tools/call` serves `search_memory` over a read-only memory opener
+  with a shared `search_read_only` query path, cited hits, optional type filtering, clamped
+  `k` and archived-note exclusion, without writing `last_accessed`; evidence in
+  `docs/evidence/2026-12-24/local-context-mcp/R3.md`.

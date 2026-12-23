@@ -12,6 +12,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::capture_store::CaptureStore;
+use crate::memory::{MemoryStore, MemoryType};
 
 /// The one MCP protocol revision this server is built and tested against.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -120,7 +121,8 @@ impl Server {
         let outcome = match name {
             "search_captures" => self.search_captures(&args),
             "get_capture" => self.get_capture(&args),
-            "search_memory" | "list_meeting_notes" | "get_meeting_note" => {
+            "search_memory" => self.search_memory(&args),
+            "list_meeting_notes" | "get_meeting_note" => {
                 Err(format!("tool {name} is not implemented yet"))
             }
             other => Err(format!("unknown tool: {other}")),
@@ -192,6 +194,20 @@ impl Server {
         value["abs_path"] = json!(abs_path.display().to_string());
         Ok(value)
     }
+
+    fn search_memory(&self, args: &Value) -> Result<Value, String> {
+        let query = arg_str(args, "query")?
+            .filter(|query| !query.trim().is_empty())
+            .ok_or_else(|| "query is required".to_string())?;
+        let kinds = arg_memory_types(args, "types")?;
+        let k = arg_clamped(args, "k", 5, 1, 10)?;
+        let root = self.resolved_data_dir();
+        let store = MemoryStore::open_read_only(&root).map_err(|e| e.to_string())?;
+        let hits = store
+            .search_read_only(&query, kinds.as_deref(), k as usize)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({"hits": hits}))
+    }
 }
 
 fn default_data_dir() -> PathBuf {
@@ -212,12 +228,43 @@ fn arg_str(args: &Value, key: &str) -> Result<Option<String>, String> {
 }
 
 fn arg_limit(args: &Value, default: u64, max: u64) -> Result<u64, String> {
-    match args.get("limit") {
+    arg_clamped(args, "limit", default, 1, max)
+}
+
+fn arg_clamped(
+    args: &Value,
+    key: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, String> {
+    match args.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(value) => value
             .as_i64()
-            .map(|n| n.clamp(1, max as i64) as u64)
-            .ok_or_else(|| "argument limit must be an integer".to_string()),
+            .map(|n| n.clamp(min as i64, max as i64) as u64)
+            .ok_or_else(|| format!("argument {key} must be an integer")),
+    }
+}
+
+fn arg_memory_types(args: &Value, key: &str) -> Result<Option<Vec<MemoryType>>, String> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            let mut kinds = Vec::with_capacity(items.len());
+            for item in items {
+                let raw = item
+                    .as_str()
+                    .ok_or_else(|| format!("argument {key} must be an array of memory types"))?;
+                let kind = MemoryType::from_wire(raw)
+                    .ok_or_else(|| format!("unknown memory type: {raw}"))?;
+                if !kinds.contains(&kind) {
+                    kinds.push(kind);
+                }
+            }
+            Ok(Some(kinds))
+        }
+        Some(_) => Err(format!("argument {key} must be an array of memory types")),
     }
 }
 
@@ -582,5 +629,140 @@ mod tests {
 
         // An unknown tool is also a tool error.
         assert_eq!(responses[8]["result"]["isError"], true);
+    }
+
+    #[test]
+    fn memory_search_returns_cited_hits() {
+        use crate::memory::{MemoryEntry, MemoryStore, MemoryType};
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = MemoryStore::open(dir.path()).expect("open");
+        let mut semantic = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Facts\nquokka migration routes the estuary".to_string(),
+        );
+        semantic.origin = "user-save".to_string();
+        semantic.source_refs = vec!["cap_quokka".to_string()];
+        store.write(&semantic).expect("write semantic");
+        let mut procedural = MemoryEntry::new(
+            MemoryType::Procedural,
+            "# Flow\ncheck quokka sightings weekly".to_string(),
+        );
+        procedural.origin = "user-save".to_string();
+        procedural.source_refs = vec!["https://example.org/quokka".to_string()];
+        store.write(&procedural).expect("write procedural");
+        let mut archived = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Old\narchived quokka note".to_string(),
+        );
+        archived.origin = "user-save".to_string();
+        store.write(&archived).expect("write archived");
+        store.archive(&archived.id).expect("archive");
+        drop(store);
+
+        let call = |arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "search_memory", "arguments": arguments}
+            })
+            .to_string()
+        };
+        let input = [
+            call(json!({"query": "quokka"})),
+            call(json!({"query": "quokka", "types": ["semantic"]})),
+            call(json!({"query": "quokka", "types": ["episodic"]})),
+            call(json!({"query": "quokka", "k": 0})),
+            call(json!({"query": "quokka", "k": 99})),
+            call(json!({"query": ""})),
+            call(json!({})),
+            call(json!({"query": "quokka", "types": ["bogus"]})),
+        ]
+        .join("\n")
+            + "\n";
+
+        let mut out = Vec::new();
+        Server::new(Some(dir.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut out)
+            .expect("serve");
+        let responses = parse_lines(&out);
+        assert_eq!(responses.len(), 8);
+
+        let tool_payload = |response: &Value| -> Value {
+            let text = response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content");
+            serde_json::from_str(text).expect("tool payload json")
+        };
+        let hits_of = |response: &Value| -> Vec<Value> {
+            tool_payload(response)["hits"]
+                .as_array()
+                .expect("hits array")
+                .clone()
+        };
+        let hit_ids = |hits: &[Value]| -> Vec<String> {
+            hits.iter()
+                .map(|hit| hit["id"].as_str().expect("hit id").to_string())
+                .collect()
+        };
+
+        // Both live notes match and archived notes are excluded.
+        let all = hits_of(&responses[0]);
+        assert_eq!(all.len(), 2);
+        let all_ids = hit_ids(&all);
+        assert!(all_ids.contains(&semantic.id));
+        assert!(all_ids.contains(&procedural.id));
+        assert!(!all_ids.contains(&archived.id));
+
+        // Every hit carries the cited fields and its source refs.
+        for hit in &all {
+            assert!(hit["id"].is_string());
+            assert!(hit["kind"].is_string());
+            assert!(hit["created"].is_string());
+            assert!(hit["snippet"].as_str().expect("snippet").contains("quokka"));
+            assert!(hit["score"].is_number());
+            assert!(hit["source_refs"].is_array());
+        }
+        let semantic_hit = all
+            .iter()
+            .find(|hit| hit["id"] == semantic.id)
+            .expect("semantic hit");
+        assert_eq!(semantic_hit["kind"], "semantic");
+        assert_eq!(
+            semantic_hit["source_refs"],
+            json!(["cap_quokka"])
+        );
+        let procedural_hit = all
+            .iter()
+            .find(|hit| hit["id"] == procedural.id)
+            .expect("procedural hit");
+        assert_eq!(procedural_hit["kind"], "procedural");
+        assert_eq!(
+            procedural_hit["source_refs"],
+            json!(["https://example.org/quokka"])
+        );
+
+        // The optional type filter narrows the result set.
+        let semantic_only = hits_of(&responses[1]);
+        assert_eq!(hit_ids(&semantic_only), vec![semantic.id.clone()]);
+        assert!(hits_of(&responses[2]).is_empty());
+
+        // k is clamped to 1..=10 rather than erroring.
+        assert_eq!(hits_of(&responses[3]).len(), 1);
+        assert_eq!(hits_of(&responses[4]).len(), 2);
+
+        // A missing or empty query is a tool error, as is an unknown type.
+        assert_eq!(responses[5]["result"]["isError"], true);
+        assert_eq!(responses[6]["result"]["isError"], true);
+        assert_eq!(responses[7]["result"]["isError"], true);
+
+        // The read-only search never writes last_accessed back to the index.
+        let reopened = MemoryStore::open(dir.path()).expect("reopen");
+        let untouched = reopened
+            .lookup(&semantic.id)
+            .expect("lookup")
+            .expect("semantic entry");
+        assert!(untouched.last_accessed.is_none());
     }
 }
