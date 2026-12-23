@@ -1,0 +1,118 @@
+---
+feature: contextual-meeting-notes
+branch: feat/contextual-meeting-notes
+base: stage
+rfc: docs/rfc/RFC-0019-meeting-context-notes.md
+surface: shell
+visual: false
+order: 200
+depends: []
+---
+
+# Contextual meeting notes
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** `shell/src-tauri/src/meeting_capture.rs:670` (`file_note`), `shell/src-tauri/src/meeting_note.rs:55-76` (flat bullet render), `src/app/infrastructure/meeting/note.py:1-14` (structured renderer not live), bug #247, and the 1-minute meeting test in `~/.orca/automations/nova-ai-loop/qa-evidence/2026-12-23/meeting-1min/`
+
+## 1. Problem
+
+A finished meeting is written to Obsidian as a wall of raw transcript bullets. On
+`origin/stage` `1687bb8`, a 60.28 s scripted three-voice meeting produced 8 transcript lines
+where every adjacent pair repeated the 2 s window-overlap boundary (`...beta feedback from
+the pilot customers.` followed by `And the beta feedback from the pilot customers.`), with
+no speaker or source labels and truncated mid-sentence fragments (`I think we should ship
+the beta without.` / `I will also` / `the nightly job next.`). The vault note was:
+
+```markdown
+## Meeting
+
+- Good morning, everyone. ... [00:08]
+- And the beta feedback from the pilot customers. ... [00:16]
+...
+```
+
+There are no `Summary`, `Decisions` or `Action items` sections, and the meeting context
+(title, rule, language, source speakers, keyterms) never reaches any summarization step.
+The existing Python structured renderer (`src/app/infrastructure/meeting/note.py`) is not
+called by the live stop path (`meeting_capture.rs:670` → `meeting_note.rs:94`). The result is
+a note nobody can re-read to find who owns what, and a gap already reported as bug #247.
+
+Cost: a meeting's decisions and follow-ups must be reconstructed by hand from a duplicated
+raw transcript, and an action item has no source or owner to check against.
+
+## 2. Solution
+
+Preprocess the live transcript before the note is written — collapse the 2 s overlap
+duplicates, repair sentence boundaries across windows, keep microphone vs call-audio source
+labels and preserve each sentence's original chunk/time citation — then ask the existing
+brain sidecar for a grounded structured digest using the meeting's context (title, rule,
+date, duration, language, source speakers, keyterms). Render Summary, Decisions and Action
+items with verified citations, and use a deterministic extractive fallback when offline
+mode is on or the model cannot answer. The raw transcript remains untouched as provenance.
+
+| Rejected | Reason |
+| --- | --- |
+| Send the raw overlapping transcript to an LLM | Every 2 s boundary is duplicated and sentences are cut mid-word; tokens are wasted and summaries duplicate or invent actions |
+| Summarize inside Rust | Duplicates the brain's configured LLM, offline policy and key handling that the sidecar already owns (RFC-0007) |
+| Cloud transcription or diarization | Violates the local-first promise for the most sensitive audio the app holds (RFC-0009) |
+| Acoustic multi-speaker diarization in this slice | Heavy local model and known error rates; mic vs call-audio source labels already attribute many owners and need no new model |
+| Keep the flat transcript | Leaves duplication, missing sections and no owner/provenance in the note |
+
+## Northstar
+
+- **Metric:** Count of the six guarantees that hold on the 60 s Project Atlas meeting fixture: overlap duplicates removed with citations kept, source/speaker labels on transcript lines, Summary/Decisions/Action items populated with owners/deadlines, every claim cites a real chunk, live stop writes the structured note into the vault, offline mode produces a structured note with no model call
+- **Command:** `bash scripts/verify-meeting-context-notes.sh` → one number on stdout, exit 0 only when the count equals the target
+- **Target:** 6
+- **Last measured:** 0 — 2026-12-23
+
+## 3. Requirements
+
+- [ ] R1 — When a meeting closes, the transcript preprocessor shall collapse the 2 s
+  window-overlap duplicates and repair sentence boundaries across adjacent windows while
+  preserving each surviving line's original chunk index and timestamp citation.
+  - Serves: duplicate boundary text and truncated fragments in the meeting note
+  - Gate: `uv run pytest -q tests/unit/test_meeting_preprocess.py::test_overlap_dedupe_keeps_citations` → `1 passed`
+- [ ] R2 — When a transcript line is captured, the shell shall record whether it came from
+  the microphone or the call audio (and an optional speaker cluster when available), and
+  the note pipeline shall carry that source label into the summary input.
+  - Serves: an action item has no owner because the mixed timeline lost who said what
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_transcript_lines_carry_source_label` → `1 passed`
+- [ ] R3 — When a meeting is summarized, the brain shall use the meeting's context (title,
+  rule, date, duration, language, source labels, keyterms) to produce Summary, Decisions
+  and Action items, naming an owner and deadline whenever the transcript states them.
+  - Serves: the note is a raw wall of text with no decisions or follow-ups
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_summarizes_decisions_actions_with_context` → `1 passed`
+- [ ] R4 — When the summarizer returns a decision or action item, the note pipeline shall
+  accept it only if every cited chunk exists in the meeting's transcript; an unknown
+  citation shall be rejected and the deterministic fallback used when no grounded line
+  remains.
+  - Serves: an action item cannot be checked against what was actually said
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_rejects_unknown_citations` → `1 passed`
+- [ ] R5 — When a meeting stops in the live desktop app, the shell shall write the
+  structured note (front matter plus Summary, Decisions and Action items with citations)
+  into the configured daily vault note, keeping the existing append-only and atomic-replace
+  rules.
+  - Serves: the live stop path writes flat bullets while the structured renderer is unused
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_stop_writes_structured_note` → `1 passed`
+- [ ] R6 — While offline mode is on, the meeting note shall still be structured using a
+  deterministic extractive fallback, with no network or model call.
+  - Serves: an offline user gets no usable note or leaks a request
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_offline_fallback_needs_no_model_call` → `1 passed`
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS`.
+
+## 4. Out of scope
+
+- Real-time in-call summaries or coaching while the meeting is still running.
+- Cloud transcription or cloud speaker diarization.
+- Acoustic multi-speaker diarization in this first slice (mic vs call-audio source labels
+  land here; acoustic clustering is a later RFC).
+- Obsidian plugin or vault UI changes beyond the note document.
+
+## 6. History
+
+- 2026-12-23 — PRD written from the 1-minute meeting test and internet research on meeting
+  transcript preprocessing and grounded summarization.
