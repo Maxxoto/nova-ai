@@ -45,60 +45,67 @@ impl From<std::io::Error> for CaptureError {
     }
 }
 
-/// What the app says when the capture switch refuses a gesture (RFC-0017 §3):
-/// one spelling, so the tray, the note and the tests cannot drift into three
-/// different sentences for the same state.
-pub const PAUSED_WORDS: &str = "captures are paused";
+/// The gate is a leaf submodule so its private field is visible only inside it:
+/// `mod mac` and `mod tests` in this file cannot mint an [`Admitted`] token,
+/// and `admit` is the only producer anywhere in the crate (RFC-0017 §4.2).
+mod gate {
+    /// What the app says when the capture switch refuses a gesture (RFC-0017 §3):
+    /// one spelling, so the tray, the note and the tests cannot drift into three
+    /// different sentences for the same state.
+    pub const PAUSED_WORDS: &str = "captures are paused";
 
-/// The one gate between a gesture and a bitmap (RFC-0017 §4.2).
-///
-/// The token is zero-sized with a private field, so [`admit`] is the only place
-/// it is built and a capture route cannot be written without asking the switch.
-/// It is created at the gesture that needs it and never stored: a token held
-/// across a flip would be a capture taken under a state the person has left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Admitted(());
+    /// The one gate between a gesture and a bitmap (RFC-0017 §4.2).
+    ///
+    /// The token is zero-sized with a private field, so [`admit`] is the only place
+    /// it is built and a capture route cannot be written without asking the switch.
+    /// It is created at the gesture that needs it and never stored: a token held
+    /// across a flip would be a capture taken under a state the person has left.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Admitted(());
 
-/// Why a gesture was refused. There is one reason today, and it is the switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaptureRefusal {
-    Paused,
-}
+    /// Why a gesture was refused. There is one reason today, and it is the switch.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CaptureRefusal {
+        Paused,
+    }
 
-impl CaptureRefusal {
-    /// The words the person reads, identical wherever the refusal is shown.
-    pub fn words(self) -> &'static str {
-        match self {
-            CaptureRefusal::Paused => PAUSED_WORDS,
+    impl CaptureRefusal {
+        /// The words the person reads, identical wherever the refusal is shown.
+        pub fn words(self) -> &'static str {
+            match self {
+                CaptureRefusal::Paused => PAUSED_WORDS,
+            }
+        }
+    }
+
+    impl std::fmt::Display for CaptureRefusal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.words())
+        }
+    }
+
+    impl std::error::Error for CaptureRefusal {}
+
+    /// Reads the switch now, at the gesture, never at app start: a snapshot taken
+    /// once would keep capturing after the person paused, which is the defect this
+    /// gate removes.
+    #[must_use = "a refused gesture must not fall through to a capture"]
+    pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRefusal> {
+        if settings.pause_captures {
+            Err(CaptureRefusal::Paused)
+        } else {
+            Ok(Admitted(()))
         }
     }
 }
 
-impl std::fmt::Display for CaptureRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.words())
-    }
-}
-
-impl std::error::Error for CaptureRefusal {}
+pub use gate::{admit, Admitted, CaptureRefusal, PAUSED_WORDS};
 
 impl From<CaptureRefusal> for CaptureError {
     fn from(refusal: CaptureRefusal) -> Self {
         match refusal {
             CaptureRefusal::Paused => CaptureError::Paused,
         }
-    }
-}
-
-/// Reads the switch now, at the gesture, never at app start: a snapshot taken
-/// once would keep capturing after the person paused, which is the defect this
-/// gate removes.
-#[must_use = "a refused gesture must not fall through to a capture"]
-pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRefusal> {
-    if settings.pause_captures {
-        Err(CaptureRefusal::Paused)
-    } else {
-        Ok(Admitted(()))
     }
 }
 
@@ -521,6 +528,32 @@ mod tests {
         };
         assert_eq!(admit(&paused), Err(CaptureRefusal::Paused));
         assert_eq!(CaptureRefusal::Paused.words(), PAUSED_WORDS);
+    }
+
+    /// The private field is only private to its own module, so the gate is a
+    /// leaf submodule: nothing in `capture.rs` outside `mod gate` may mint
+    /// `Admitted`, or `mod mac` and `mod tests` could bypass the switch.
+    #[test]
+    fn admitted_is_only_built_inside_the_gate_leaf() {
+        let source = include_str!("capture.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        let open = production
+            .find("mod gate {")
+            .expect("the gate must be its own leaf submodule");
+        let close = production[open..]
+            .find("\n}\n")
+            .map(|i| open + i + 3)
+            .expect("the gate module must close at column zero");
+        let gate = &production[open..close];
+        let outside = format!("{}{}", &production[..open], &production[close..]);
+        assert!(
+            gate.contains("pub struct Admitted(());") && gate.contains("Ok(Admitted(()))"),
+            "the token and its one producer live in the gate leaf"
+        );
+        assert!(
+            !outside.contains("Admitted(()"),
+            "no code outside the gate leaf may mint Admitted"
+        );
     }
 
     struct Function<'a> {
