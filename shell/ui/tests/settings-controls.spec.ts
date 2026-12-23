@@ -1317,3 +1317,50 @@ test("two rejected Launch at login writes restore the persisted value", async ({
   await rejectParkedWrite(page);
   await expect(toggle).toHaveAttribute("aria-checked", "true");
 });
+
+/**
+ * R1 of `docs/prd/offer-the-meeting-summary-switch.md`: Settings → Meetings
+ * draws the existing `meeting_context_summary` rollback switch from the shell
+ * value, and an older settings.json with no such field reads as the shell's
+ * on default (`settings.rs`'s `default_true`).
+ */
+test("Meeting context summary shows the saved state and defaults on", async ({ page }) => {
+  await page.addInitScript(() => {
+    const build = () => {
+      const variant = window.localStorage.getItem("meeting-summary-state") ?? "true";
+      const state: Record<string, unknown> = {
+        offline: true,
+        theme: "dawn",
+        panel_open_as: "mini",
+        quota_gb: 5,
+        retention_days: null,
+      };
+      if (variant === "true") state.meeting_context_summary = true;
+      if (variant === "false") state.meeting_context_summary = false;
+      return state;
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return build();
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const label = "Meeting context summary";
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "true");
+
+  await page.evaluate(() => window.localStorage.setItem("meeting-summary-state", "absent"));
+  await page.reload();
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "true");
+
+  await page.evaluate(() => window.localStorage.setItem("meeting-summary-state", "false"));
+  await page.reload();
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "false");
+});

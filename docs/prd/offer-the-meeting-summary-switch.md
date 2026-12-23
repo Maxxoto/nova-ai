@@ -89,7 +89,7 @@ meeting keeps using the existing flat-transcript path RFC-0019 §4.5 already own
 
 ## 3. Requirements
 
-- [ ] R1 — In **Settings → Meetings**, the UI shall draw a `Meeting context summary` switch
+- [x] R1 — In **Settings → Meetings**, the UI shall draw a `Meeting context summary` switch
   from the saved `meeting_context_summary` setting, shown on when the shell value is true
   or when the field is absent, and shown off when the shell reports false.
   - Serves: the rollback setting is invisible in the only Settings section that writes meeting notes.
@@ -135,3 +135,6 @@ Once R3 lands, capture it from the shipping components with
 
 - 2026-12-24 — PRD written from QA improvement #268 and the grep over `shell/ui/src`
   showing no control or type entry for `meeting_context_summary`.
+- 2026-12-24 — R1 done: Settings → Meetings draws the `Meeting context summary`
+  switch from `meeting_context_summary`, defaulting on when absent
+  (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R1.md`).

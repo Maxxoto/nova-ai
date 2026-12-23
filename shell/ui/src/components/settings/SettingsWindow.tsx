@@ -109,6 +109,11 @@ type Settings = {
   /** R5 — the Obsidian vault a meeting note is written into; `null` = none. */
   vault_path: string | null;
   /**
+   * RFC-0019 §4.5 — the rollback switch: on (default) asks the brain for a
+   * structured meeting digest; off writes the flat transcript note.
+   */
+  meeting_context_summary: boolean;
+  /**
    * RFC-0009 §5 `quota_gb` — the soft cap on the capture store, in GiB. The
    * store trims to it; `null`/invalid values read as the 5 GiB default, exactly
    * what `settings.rs`'s `normalize` does.
@@ -146,6 +151,7 @@ const DEFAULT_SETTINGS: Settings = {
   sidecar_args: ["-m", "app.interfaces.sidecar"],
   ping_interval_secs: 5,
   vault_path: null,
+  meeting_context_summary: true,
   quota_gb: 5,
   retention_days: null,
   annotation: DEFAULT_ANNOTATION,
@@ -532,6 +538,10 @@ function normalizeSettings(raw: unknown): Settings {
       typeof record.vault_path === "string" && record.vault_path.trim().length > 0
         ? record.vault_path
         : null,
+    meeting_context_summary:
+      typeof record.meeting_context_summary === "boolean"
+        ? record.meeting_context_summary
+        : DEFAULT_SETTINGS.meeting_context_summary,
     /* Mirrors `settings.rs`'s `normalize`: a non-finite or non-positive cap is
        rewritten to the default, and a cap above `MAX_QUOTA_GB` is clamped to
        the ceiling `quota_bytes()` can actually cast to `u64`, so the row
@@ -1917,6 +1927,17 @@ export default function SettingsWindow({
         description="A meeting is transcribed on this Mac. What it writes down goes into your own Obsidian vault."
       >
         <VaultRow vaultPath={settings.vault_path} onSaved={applyFromShell} />
+        <Row
+          label="Meeting context summary"
+          help="When a meeting stops, ask the brain for a grounded Summary, Decisions and Action items; off writes the flat transcript note."
+          side={
+            <Toggle
+              label="Meeting context summary"
+              on={settings.meeting_context_summary}
+              onChange={(next) => setField({ meeting_context_summary: next })}
+            />
+          }
+        />
       </Section>
 
       <Section id="displays" title="Displays">
