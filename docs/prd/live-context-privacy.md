@@ -124,20 +124,19 @@ the buffer stay intact, and pause/off/power doors are unchanged (RFC-0022).
   `Notification Center`, `Window Server`, `Dock`, `SystemUIServer`, `WindowManager` and the
   existing `ControlCenter` name, so a held frame comes from the user's normal window or the tray
   stays `Waiting` instead of naming OS chrome.
-  - Serves: answers are grounded in the wrong pixels when OS overlays become the live source.
+  - Serves: live context answers only from the user's normal window, never OS chrome or overlays.
   - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::overlay_windows_are_not_candidate_windows` → `1 passed`
 - [ ] R2 — When the saved live-context off-list gains an app, the shell shall immediately drop every
   held frame belonging to that app from the buffer and rebuild the tray mark from the remaining
   entries, while keeping frames from other apps and still refusing new frames from the
   off-listed app.
-  - Serves: adding an app to the private off-list leaves its held screen in memory and eligible
-    for an ask.
+  - Serves: saving an app to the private off-list immediately removes its held frames from memory.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::off_list_change_purges_held_frames` → `1 passed`
 - [ ] R3 — When an ask takes live frames, the shell shall filter the snapshot against the buffer's
   current off-list so no frame from an off-listed app is attached, while keeping the existing
   pause, off, low-power and display-sleep doors.
-  - Serves: an off-listed app's held frames must never be sent to the model even if a settings
-    change races an ask.
+  - Serves: an ask never attaches frames from an off-listed app, even when a settings change races
+    the ask.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::ask_snapshot_drops_off_listed_frames` → `1 passed`
 
 ### Baseline gate
@@ -146,7 +145,7 @@ Every requirement also satisfies the repository gate:
 `bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS` (the same commands are in
 `AGENTS.md` §4). R1–R3 touch the Rust shell and name their own `cargo test --lib` gates above.
 
-## 5. Out of scope
+## 4. Out of scope
 
 - Changing the Settings off-list text field or the live-context switch controls.
 - Changing the manual capture picker or meeting detection window rules.
@@ -154,7 +153,9 @@ Every requirement also satisfies the repository gate:
   no new Settings or tray control is added.
 - Recapturing frames that were dropped.
 
-## 6. History
+## 5. History
 
 - 2026-12-24 — PRD written from QA issues #253 and #254 and the source lines in `capture.rs` and
   `live_context.rs`.
+- 2026-12-24 — Restored section numbering and aligned the `Serves` lines to the guarantees in
+  response to review.

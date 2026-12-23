@@ -84,6 +84,7 @@ purge existing entries on every `retune` and filter entries against the current 
 | Drop the whole buffer whenever the off-list changes | Easy | It throws away unrelated user windows the person still expects live context to answer from; only matching apps should be dropped |
 | Filter the off-list only when a frame is admitted, as today | No new code | Held frames from before the change still leave on the next ask, which is the observed privacy bug |
 | Disable the live context switch when an off-list entry is added | One click | Punishes the user for configuring the privacy control and does not fix the picker |
+| Allow a bounded set of user-facing non-zero layers (for example floating panels or always-on-top notes) | Keeps some auxiliary windows watched, at the cost of an explicit layer allowlist | Non-zero layers are shared by menu-bar extras (layer 25), notifications, system overlays and borderless panels, so a layer allowlist cannot separate a legitimate panel from an overlay; layer 0 stays the normal application-window contract and any broader allowlist is a separate decision |
 
 ### 4.3 Measurement protocol
 
@@ -97,9 +98,10 @@ same machine follows the two reproduction scripts in issues #253 and #254.
 
 ### 4.4 Packaging
 
-No new dependency: `core-graphics` is already a shell dependency (`shell/src-tauri/Cargo.toml:45`)
-and `xcap::Window::id()` is already available. The change ships in the existing shell binary and
-adds no bundle size or new permission.
+No new dependency and no `Cargo.toml` change: `core-graphics` 0.25 is already a macOS target
+dependency with the `elcapitan` feature enabled at `shell/src-tauri/Cargo.toml:45`, and
+`xcap::Window::id()` is already available. The change ships in the existing shell binary and adds
+no bundle size or new permission.
 
 ### 4.5 Rollback
 
@@ -110,14 +112,16 @@ without touching user data.
 
 ## 5. Interfaces and data structures
 
-- `WindowMeta` (`shell/src-tauri/src/capture.rs:139`) gains `layer: i32`, populated on macOS from
-  `CGWindowListCopyWindowInfo`'s `kCGWindowLayer` for the matching `xcap` window id; non-macOS
-  builds use a normal-window default so their empty window list is unchanged.
+- `WindowMeta` (`shell/src-tauri/src/capture.rs:139`) gains `layer: Option<i32>`, populated on
+  macOS from `CGWindowListCopyWindowInfo`'s `kCGWindowLayer` for the matching `xcap` window id.
+  The rule is fail-closed: a missing window id or failed layer read leaves `layer` as `None`, and
+  non-macOS builds also leave `layer` as `None`, so a window without macOS layer evidence is
+  ineligible.
 - `is_system_app` (`shell/src-tauri/src/capture.rs:149`) adds the spaced display names
   `Control Center`, `Notification Center`, `Window Server`, `Dock`, `SystemUIServer`,
   `WindowManager` and keeps `ControlCenter`.
-- `frontmost_candidate` (`shell/src-tauri/src/capture.rs:159`) requires `layer == 0` in addition
-  to the existing non-minimized, positive-size, non-own-process and system-app checks.
+- `frontmost_candidate` (`shell/src-tauri/src/capture.rs:159`) requires `layer == Some(0)` in
+  addition to the existing non-minimized, positive-size, non-own-process and system-app checks.
 - `LiveContext::retune` (`shell/src-tauri/src/live_context.rs:280`) drops entries whose app matches
   the new off-list and recomputes the tray mark from the remaining buffer.
 - `ask_snapshot` (`shell/src-tauri/src/live_context.rs:603`) filters entries against the buffer's
@@ -128,7 +132,7 @@ without touching user data.
 | Risk | How it shows up | Mitigation |
 | --- | --- | --- |
 | A legitimate borderless or panel app window uses a non-zero layer and stops being watched | Tray says Waiting or keeps the previous app while the tool is frontmost | Layer 0 is the normal application-window contract; the PRD tests pin both the overlay exclusion and the normal TextEdit inclusion, and a regression is visible in the tray |
-| `kCGWindowLayer` lookup fails for a window id | Window metadata cannot be built or the window is wrongly eligible | Missing/failed layer reads default to ineligible when the app is unknown system chrome, and the unit fixture covers a missing layer without crashing the pump |
+| `kCGWindowLayer` lookup fails for a window id | Window metadata cannot be built or the window is wrongly eligible | Fail-closed: the layer is `None` when the id is missing or the lookup fails, eligibility requires `Some(0)`, and non-macOS builds also leave it `None`. The unit fixture covers a missing layer without crashing the pump |
 | Off-list filtering drops a frame while an ask holds the lock | No frame from the off-listed app is sent, which is the goal | Filtering is under the same buffer lock as the snapshot copy; unrelated apps stay in the buffer |
 | An off-list app name differs in case or whitespace | Frames are not dropped or are dropped too aggressively | Reuse the existing case-insensitive, trimmed `off_list_matches` matcher everywhere |
 
@@ -163,3 +167,6 @@ context surface and does not change other PRDs' requirements.
 ## 11. Changelog
 
 - 2026-12-24 — RFC written.
+- 2026-12-24 — Clarified the normal-window layer rationale, the fail-closed missing-layer rule for
+  macOS and non-macOS, and that the existing `core-graphics` `elcapitan` feature needs no Cargo
+  change, in response to review.
