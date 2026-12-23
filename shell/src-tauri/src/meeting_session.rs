@@ -53,6 +53,14 @@ pub enum CloseReason {
     UserStopped,
 }
 
+/// Which side of the call a transcript line was heard on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TranscriptSource {
+    Microphone,
+    Call,
+}
+
 /// One chunk the transcriber heard, at the place in the call it was said.
 ///
 /// The field names match the Python `TranscriptChunk`
@@ -63,6 +71,13 @@ pub struct TranscriptLine {
     pub start: f64,
     pub end: f64,
     pub text: String,
+    /// The side of the call the window was heard on; `None` for transcripts
+    /// written before the shell recorded source labels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<TranscriptSource>,
+    /// Optional speaker cluster when one is available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speaker: Option<String>,
 }
 
 /// What the manifest holds: enough to find a meeting, read it, and know whether
@@ -402,6 +417,8 @@ mod tests {
             start: index as f64 * 8.0,
             end: index as f64 * 8.0 + 10.0,
             text: text.to_string(),
+            source: None,
+            speaker: None,
         }
     }
 

@@ -1,0 +1,14 @@
+{
+  "id": "01MAHJ8XN2915AG8ERWTPD23WM",
+  "status": "closed",
+  "rule": "manual",
+  "started_ms": 1798033405578,
+  "ended_ms": 1798033489724,
+  "close_reason": "user_stopped",
+  "duration_seconds": 83.9445625,
+  "sample_rate": 16000,
+  "channels": 1,
+  "format": "pcm_s16le",
+  "audio_bytes": 2686226,
+  "transcript_chunks": 8
+}
