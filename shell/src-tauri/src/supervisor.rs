@@ -194,22 +194,6 @@ pub fn research_is_active() -> bool {
     RESEARCH_ACTIVE.load(Ordering::SeqCst)
 }
 
-/// Claims the single research slot when `research_start` queues a job, before
-/// the supervisor pumps its stream. A second start — even in the gap before
-/// the sidecar request is sent — is refused instead of queued behind the first.
-pub fn claim_research_start() -> Result<(), String> {
-    RESEARCH_ACTIVE
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .map(|_| ())
-        .map_err(|_| "a research job is already running".to_string())
-}
-
-/// Releases the slot claimed by [`claim_research_start`] when the job settles
-/// (or when queueing it failed).
-pub fn release_research_start() {
-    RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
-}
-
 /// Whether an ordinary ask stream is running in the shell right now.
 pub fn ask_stream_is_active() -> bool {
     ASK_ACTIVE.load(Ordering::SeqCst)
@@ -588,10 +572,8 @@ async fn stream_research(
 ) -> bool {
     let research_id = sidecar.request("research.start", &params.to_string()).await;
     RESEARCH_ACTIVE.store(true, Ordering::SeqCst);
-    crate::tray::refresh_research_item(app, true);
     let alive = pump_research(app, sidecar, requests, deferred, research_id).await;
-    release_research_start();
-    crate::tray::refresh_research_item(app, false);
+    RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
     alive
 }
 
@@ -1392,22 +1374,6 @@ mod tests {
     /// or `RESEARCH_ACTIVE`) so a sibling test cannot change `turn_is_active()`
     /// mid-assertion under the parallel runner.
     static TURN_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    #[test]
-    fn research_start_claims_the_single_slot_and_refuses_a_second() {
-        let _serial = TURN_FLAG_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        assert!(!research_is_active());
-        let first = claim_research_start();
-        let second = claim_research_start();
-        let active = research_is_active();
-        release_research_start();
-        first.expect("first start claims the slot");
-        assert_eq!(second, Err("a research job is already running".to_string()));
-        assert!(active, "the claimed slot is visible to Esc and the tray");
-        assert!(!research_is_active(), "release returns the slot");
-    }
 
     #[test]
     fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {

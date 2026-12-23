@@ -367,3 +367,9 @@ that adds the image, with a `### History` line naming the date.
   back and shows the shell's reason in an alert, like Launch at login; the new
   `shell/ui/tests/settings-controls.spec.ts` tests prove both scopes save and restore on
   reopen and that a rejected write puts the switch back.
+- 2026-12-24 — R5 refinement (QA bug #258): a refused retake left the previous capture's context
+  row and citation chip on the unscoped answer because the shell dropped its stale capture
+  silently. `ask::panel_capture_cleared` now gates `panel:capture_cleared`, which the panel
+  listens for and clears its shown capture (a capture the person held is left alone). Pinned by
+  `ask::tests::a_refused_retake_clears_the_panel_capture` and
+  `shell/ui/tests/refused-capture-clears-context.spec.ts`.

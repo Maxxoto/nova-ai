@@ -280,6 +280,15 @@ fn drop_stale_capture() {
     }
 }
 
+/// Whether the shell should tell the panel to drop the capture it was drawing:
+/// the ask just ran without being paused, took no capture, and is not scoped to
+/// a capture the person held. Without this event the panel keeps the previous
+/// ask's context row and citation on an answer produced from no screenshot
+/// (R5: a refused retake leaves `capture_ids: []`).
+pub fn panel_capture_cleared(asked: &UnboxedAsk) -> bool {
+    asked.skipped.is_none() && asked.capture.is_none() && current_capture().is_none()
+}
+
 /// R1 on every route: the ask a voiced utterance sends, whichever PTT path
 /// recorded it. The panel-hidden tray recording and the panel-visible one both
 /// end here, so the default scope is applied to every ask instead of only to
@@ -1129,6 +1138,54 @@ mod tests {
             "the event carries the switch's own words as the reason"
         );
 
+        clear_current_capture();
+    }
+
+    /// R5 follow-up: when a retake is refused the shell drops its stale capture,
+    /// and it must also tell the panel so the previous ask's context row and
+    /// citation do not stay on the unscoped answer. A held capture is the
+    /// person's own context and must not be cleared.
+    #[test]
+    fn a_refused_retake_clears_the_panel_capture() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        let mut settings = crate::settings::Settings::default();
+        settings.default_scope = "window".to_string();
+        let takes = std::cell::Cell::new(false);
+        let source = |scope: crate::capture_store::Scope| {
+            if takes.replace(true) {
+                return Err(crate::capture::CaptureError::NoTarget);
+            }
+            Ok(captured_with(scope, 0x70))
+        };
+        let first = voiced_ask(&settings, "what is this?", &source, Some(&store));
+        assert!(first.capture.is_some(), "the first ask takes a capture");
+        assert!(!panel_capture_cleared(&first), "a taken capture stays on the panel");
+
+        let refused = voiced_ask(&settings, "and now?", &source, Some(&store));
+        assert!(refused.capture.is_none());
+        assert!(
+            panel_capture_cleared(&refused),
+            "an unscoped answer clears the stale capture row"
+        );
+
+        let held = record("window", 10, 20);
+        set_current_capture(&held, (0.0, 0.0));
+        let asking_held = voiced_ask(&settings, "what about this?", &source, Some(&store));
+        assert!(asking_held.capture.is_none());
+        assert!(
+            !panel_capture_cleared(&asking_held),
+            "a capture the person chose stays as the ask's context"
+        );
+
+        let lib = include_str!("lib.rs");
+        assert!(
+            lib.contains("panel:capture_cleared"),
+            "the shell tells the panel when an ask carries no capture"
+        );
         clear_current_capture();
     }
 
