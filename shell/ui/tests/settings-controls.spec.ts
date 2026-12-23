@@ -1450,7 +1450,7 @@ test("a rejected picker write after a confirmed pick rolls back to the confirmed
         if (cmd === "get_settings") return { ...state };
         if (cmd === "set_settings") {
           const next = (args?.settings ?? {}) as Record<string, unknown>;
-          if (next.fullscreen_display_id === 1) throw new Error("settings.json is read-only");
+          if (String(next.fullscreen_display_id) === "1") throw new Error("settings.json is read-only");
           Object.assign(state, next);
           return null;
         }
