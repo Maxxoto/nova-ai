@@ -94,17 +94,19 @@ meeting keeps using the existing flat-transcript path RFC-0019 §4.5 already own
   or when the field is absent, and shown off when the shell reports false.
   - Serves: the rollback setting is invisible in the only Settings section that writes meeting notes.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/settings-controls.spec.ts --grep "Meeting context summary shows the saved state and defaults on"` → `1 passed`
-- [ ] R2 — When the `Meeting context summary` switch is changed, the UI shall send the full
+- [x] R2 — When the `Meeting context summary` switch is changed, the UI shall send the full
   settings through `set_settings` with the new `meeting_context_summary` value, reload the
   saved state after a successful write, and — when the shell rejects the write — restore the
   shell-confirmed value and show the shell's refusal sentence instead of claiming the change
   was saved.
   - Serves: a rollback control must save honestly and never show an off state the shell never stored.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/settings-controls.spec.ts --grep "Meeting context summary persists its toggle and rolls back a refused write"` → `1 passed`
-- [ ] R3 — The PRD shall show **Settings → Meetings** with the `Meeting context summary`
+  - Evidence: docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R2.md
+- [x] R3 — The PRD shall show **Settings → Meetings** with the `Meeting context summary`
   switch on and off in the dawn and night themes.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/offer-the-meeting-summary-switch/ui-meeting-summary.png` → exit 0
+  - Evidence: docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R3.md
 
 ### Baseline gate
 
@@ -138,3 +140,10 @@ Once R3 lands, capture it from the shipping components with
 - 2026-12-24 — R1 done: Settings → Meetings draws the `Meeting context summary`
   switch from `meeting_context_summary`, defaulting on when absent
   (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R1.md`).
+- 2026-12-24 — R2 done: toggling persists the full settings through `set_settings`,
+  reloads the saved profile after success, and rolls back with the shell's refusal
+  sentence when the write is rejected
+  (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/R2.md`).
+- 2026-12-24 — R3 done: the `meeting-summary` capture group renders the shipping
+  Settings → Meetings section with the switch on and off in the dawn and night themes
+  (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/ui-meeting-summary.png`).
