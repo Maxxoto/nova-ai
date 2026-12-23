@@ -133,11 +133,21 @@ impl AskMode {
     }
 }
 
+/// Pure routing for a Research-mode transcript: the sidecar method and its
+/// exact params. Ask mode never calls this helper; `finish_ask` keeps its
+/// existing capture-scoped `unboxed_ask_for` path.
+pub fn research_request(transcript: &str) -> (&'static str, Value) {
+    ("research.start", json!({ "question": transcript }))
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AskState {
     phase: Phase,
     generation: u64,
     mode: AskMode,
+    /// The mode captured when the current take was claimed and used on release,
+    /// so choosing another mode while recording cannot change the finished take.
+    take_mode: AskMode,
 }
 
 /// One mutex guards phase + generation + mode, so the PTT release, the Esc tap,
@@ -147,6 +157,7 @@ static ASK_STATE: Mutex<AskState> = Mutex::new(AskState {
     phase: Phase::Idle,
     generation: 0,
     mode: AskMode::Ask,
+    take_mode: AskMode::Ask,
 });
 
 fn ask_slot() -> std::sync::MutexGuard<'static, AskState> {
@@ -185,6 +196,7 @@ fn claim_ask(state: &mut AskState) -> Result<u64, String> {
     }
     state.generation = state.generation.wrapping_add(1);
     state.phase = Phase::Recording;
+    state.take_mode = state.mode;
     Ok(state.generation)
 }
 
@@ -728,9 +740,10 @@ fn begin_ask_inner(app: &AppHandle, auto: bool) -> Result<(), String> {
 /// then hand the question to the brain scoped to the current capture. Once a
 /// cancel has bumped the generation, every late emit/send is suppressed.
 pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
-    let generation = {
+    let (generation, mode) = {
         let mut state = ask_slot();
-        begin_transcribing(&mut state)?
+        let generation = begin_transcribing(&mut state)?;
+        (generation, state.take_mode)
     };
     let Some(recording) = take_recording() else {
         settle(&mut ask_slot(), generation);
@@ -802,13 +815,24 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
             eprintln!("ruoxi: ask transcript: {}", utterance.text);
             emit(app, "panel:transcript", json!({ "text": utterance.text }));
             let brain = app.state::<crate::brain::BrainLink>();
-            // The capture plan is not the panel-hidden route's alone: at launch
-            // the mini panel is already on screen, so this is the route most
-            // push-to-talk presses take. `unboxed_ask_for` reads the settings
-            // now, takes the planned capture when none is held, and emits the
-            // row — the same call the hidden route makes.
-            let asked = crate::unboxed_ask_for(app, &utterance.text);
-            if let Err(e) = brain.send("session.ask", asked.params) {
+            let sent = match mode {
+                // A research take sends only the spoken question: no capture
+                // is taken, attached or stored for a research job.
+                AskMode::Research => {
+                    crate::brain::send_research(&brain, utterance.text.clone())
+                }
+                AskMode::Ask => {
+                    // The capture plan is not the panel-hidden route's alone: at
+                    // launch the mini panel is already on screen, so this is the
+                    // route most push-to-talk presses take. `unboxed_ask_for`
+                    // reads the settings now, takes the planned capture when
+                    // none is held, and emits the row — the same call the hidden
+                    // route makes.
+                    let asked = crate::unboxed_ask_for(app, &utterance.text);
+                    brain.send("session.ask", asked.params)
+                }
+            };
+            if let Err(e) = sent {
                 eprintln!("ruoxi: ask send failed: {e}");
                 let (event, payload) = refused_ask_event(&e);
                 emit(app, event, payload);
@@ -1742,6 +1766,7 @@ mod tests {
             phase: Phase::Idle,
             generation: 0,
             mode: AskMode::Ask,
+            take_mode: AskMode::Ask,
         }
     }
 
@@ -1760,6 +1785,77 @@ mod tests {
         );
         assert_eq!(set_ask_mode("ask"), Ok(()));
         assert_eq!(ask_slot().mode, AskMode::Ask);
+    }
+
+    /// R2: a Research-mode take routes its transcript to `research.start` with
+    /// no capture or session.ask, while Ask mode keeps the capture-scoped
+    /// `session.ask` route. The release uses the mode captured at claim time.
+    #[test]
+    fn research_mode_sends_research_start_and_ask_still_sends_session_ask() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        *ask_slot() = fresh_state();
+        set_ask_mode("research").expect("research mode");
+        claim_ask(&mut ask_slot()).expect("claim research take");
+        set_ask_mode("ask").expect("next take is ask");
+        assert_eq!(
+            ask_slot().take_mode,
+            AskMode::Research,
+            "release uses the mode the take was claimed with"
+        );
+        cancel_state(&mut ask_slot());
+
+        let (method, params) = research_request("why did the build fail?");
+        assert_eq!(method, "research.start");
+        assert_eq!(params, json!({ "question": "why did the build fail?" }));
+
+        let link = crate::brain::BrainLink::new();
+        link.set_online(true);
+        crate::brain::send_research(&link, "why did the build fail?".to_string())
+            .expect("research sent");
+        let mut rx = link.take_receiver().expect("receiver");
+        let research = rx.try_recv().expect("research.start queued");
+        assert_eq!(research.method, "research.start");
+        assert_eq!(
+            research.params,
+            json!({ "question": "why did the build fail?" })
+        );
+        assert!(
+            rx.try_recv().is_err(),
+            "a research take queues no session.ask"
+        );
+
+        let mut settings = crate::settings::Settings::default();
+        settings.live_context.enabled = false;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+        let source = |scope: crate::capture_store::Scope| {
+            Ok::<_, crate::capture::CaptureError>(captured_with(scope, 0x5a))
+        };
+        let asked = voiced_ask(&settings, "what is this?", &source, Some(&store));
+        let capture_id = asked
+            .capture
+            .as_ref()
+            .expect("the ask takes a capture")
+            .capture_id
+            .clone();
+        assert_eq!(asked.params["capture_ids"], json!([capture_id]));
+        link.send("session.ask", asked.params).expect("ask sent");
+        let ask = rx.try_recv().expect("session.ask queued");
+        assert_eq!(ask.method, "session.ask");
+        assert_eq!(ask.params["transcript"], "what is this?");
+        assert_eq!(ask.params["capture_ids"], json!([capture_id]));
+
+        let source = include_str!("ask.rs");
+        let start = source.find("pub fn finish_ask").expect("finish_ask present");
+        let rest = &source[start..];
+        let end = rest.find("pub fn cancel_ask").expect("cancel_ask after finish_ask");
+        let finish = &rest[..end];
+        assert!(finish.contains("AskMode::Research"));
+        assert!(finish.contains("crate::brain::send_research"));
+        assert!(finish.contains("crate::unboxed_ask_for(app"));
+
+        clear_current_capture();
     }
 
     #[test]

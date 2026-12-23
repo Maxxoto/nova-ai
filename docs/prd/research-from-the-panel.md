@@ -83,12 +83,13 @@ cited brief render through the event path `research-assistant` R6 already built.
   - Serves: no control in the app lets a user choose a research job instead of an ask.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/panel-research.spec.ts -g "choosing Research labels the take and tells the shell"` → `1 passed`
   - evidence: docs/evidence/2026-12-24/research-from-the-panel/R1.md
-- [ ] R2 — When a push-to-talk take in Research mode ends with a usable transcript, the
+- [x] R2 — When a push-to-talk take in Research mode ends with a usable transcript, the
   shell shall send that transcript as `{ "question": … }` to `research.start` and shall not
   send `session.ask` or take/attach a screen capture; an Ask-mode take shall keep sending
   `session.ask` with the capture it already uses.
   - Serves: the spoken question always goes to a three-step ask, so a research job can never be started.
   - Gate: `cd shell/src-tauri && cargo test --lib research_mode_sends_research_start_and_ask_still_sends_session_ask` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/research-from-the-panel/R2.md
 - [ ] R3 — When a Research-mode take is cancelled, hears no usable speech, or the brain
   link refuses the job, no research job shall start and the panel shall return to its
   research-ready state (an offline refusal showing the existing resting banner), never
@@ -128,6 +129,10 @@ research-ready state with the Ask/Research choice on Research and the pill readi
 
 ## 6. History
 
+- 2026-12-24 — R2: a Research-mode take sends its transcript to `research.start` with
+  `{ "question": … }` and takes no capture, while Ask mode keeps the capture-scoped
+  `session.ask` path; the selected mode is snapshotted with the take's generation;
+  `docs/evidence/2026-12-24/research-from-the-panel/R2.md` records the gate.
 - 2026-12-24 — R1: the panel ready state offers Ask/Research (default Ask), sends
   `set_ask_mode` to the shell and labels the Research take `Hold … to research`;
   `docs/evidence/2026-12-24/research-from-the-panel/R1.md` records the gate.

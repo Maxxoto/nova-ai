@@ -108,16 +108,25 @@ pub fn session_ask(
     send_session_ask(&brain, &settings, transcript, capture_ids)
 }
 
+/// Sends a research job over the existing brain link. A research job needs a
+/// non-empty spoken question, and the sidecar plans, searches and reads pages
+/// from there (`docs/prd/research-assistant.md` R6). Shared by the registered
+/// `research_start` command and the panel's Research-mode take.
+pub fn send_research(brain: &BrainLink, question: String) -> Result<(), String> {
+    if question.trim().is_empty() {
+        return Err("a research job needs a question".to_string());
+    }
+    let (method, params) = crate::ask::research_request(&question);
+    brain.send(method, params)
+}
+
 /// Starts a research job: the sidecar plans, searches and reads pages, and the
 /// supervisor streams the plan, every step and the brief into the panel
 /// (`docs/prd/research-assistant.md` R6). The question is the user's; the step
 /// budget is the job's own.
 #[tauri::command]
 pub fn research_start(brain: tauri::State<BrainLink>, question: String) -> Result<(), String> {
-    if question.trim().is_empty() {
-        return Err("a research job needs a question".to_string());
-    }
-    brain.send("research.start", json!({ "question": question }))
+    send_research(&brain, question)
 }
 
 #[tauri::command]
