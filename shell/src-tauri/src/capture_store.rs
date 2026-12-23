@@ -178,6 +178,9 @@ pub struct TimelineFilter {
     pub day: Option<String>,
     pub app: Option<String>,
     pub scope: Option<Scope>,
+    /// Case-insensitive substring over metadata and recognized screen text
+    /// (RFC-0021); absent/blank means no text filter.
+    pub text: Option<String>,
     pub limit: u64,
     pub offset: u64,
 }
@@ -494,10 +497,40 @@ impl CaptureStore {
         let day = filter.day.clone();
         let app = filter.app.clone();
         let scope = filter.scope.map(|s| s.as_str().to_string());
+        let text = filter
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_lowercase);
         let limit = i64::try_from(filter.limit.max(1)).unwrap_or(50);
         let offset = i64::try_from(filter.offset).unwrap_or(0);
 
         let conn = self.conn.lock().unwrap();
+        if let Some(needle) = text {
+            // Whole-store substring search: apply day/app/scope in SQL, match
+            // metadata + recognized text in Rust, then page the full matching
+            // sequence so offset/limit walk past the loaded window.
+            let mut stmt = conn.prepare(
+                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
+                 FROM captures
+                 WHERE (?1 IS NULL OR day = ?1)
+                   AND (?2 IS NULL OR app = ?2)
+                   AND (?3 IS NULL OR scope = ?3)
+                 ORDER BY ts DESC, capture_id DESC",
+            )?;
+            let rows = stmt.query_map(params![day, app, scope], row_to_record)?;
+            let mut matched = Vec::new();
+            for row in rows {
+                let record = row?;
+                if record_matches_text(&record, &needle) {
+                    matched.push(record);
+                }
+            }
+            let start = usize::try_from(filter.offset).unwrap_or(usize::MAX);
+            let take = usize::try_from(filter.limit.max(1)).unwrap_or(usize::MAX);
+            return Ok(matched.into_iter().skip(start).take(take).collect());
+        }
         let mut stmt = conn.prepare(
             "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures
@@ -931,6 +964,18 @@ pub fn plan_trim(
         .collect()
 }
 
+fn record_matches_text(record: &CaptureRecord, needle_lower: &str) -> bool {
+    [
+        Some(record.capture_id.as_str()),
+        record.app.as_deref(),
+        record.window_title.as_deref(),
+        record.ocr_text.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| value.to_lowercase().contains(needle_lower))
+}
+
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
     let sel = match (
         row.get::<_, Option<i64>>(14)?,
@@ -1219,6 +1264,12 @@ impl CaptureRouter {
                 .get("scope")
                 .and_then(|v| v.as_str())
                 .and_then(Self::scope_from_wire),
+            text: params
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
             limit: params.get("limit").and_then(|v| v.as_u64()).unwrap_or(50),
             offset: params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0),
         };
@@ -3133,4 +3184,201 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn text_query_searches_whole_store_with_filters_and_paging() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let base = 1_758_211_353_000u64;
+        let insert = |ts_ms: u64,
+                      scope: Scope,
+                      app: &str,
+                      title: &str,
+                      image: &[u8],
+                      text: Option<&str>| {
+            store
+                .insert_with_text(
+                    &NewCapture {
+                        scope,
+                        ts_ms,
+                        display_id: "1".to_string(),
+                        app: Some(app.to_string()),
+                        window_title: Some(title.to_string()),
+                        w_px: 40,
+                        h_px: 30,
+                        scale: 2.0,
+                        image: image.to_vec(),
+                        ext: "png".to_string(),
+                        auto: false,
+                        selection: None,
+                        target_pid: None,
+                    },
+                    text,
+                )
+                .expect("insert")
+                .record
+        };
+
+        // Newest to oldest; c6 falls on the previous UTC day.
+        let c1 = insert(base + 50_000, Scope::Window, "Preview", "Verification notes", b"t1", None);
+        let c2 = insert(
+            base + 40_000,
+            Scope::Region,
+            "Terminal",
+            "zsh",
+            b"t2",
+            Some("ERROR: verification token expired"),
+        );
+        let c3 = insert(
+            base + 30_000,
+            Scope::Region,
+            "Preview",
+            "Invoice 4482",
+            b"t3",
+            Some("Invoice 4482 paid"),
+        );
+        let c4 = insert(
+            base + 20_000,
+            Scope::Window,
+            "Safari",
+            "Dashboard",
+            b"t4",
+            Some("VERIFICATION pending"),
+        );
+        let c5 = insert(base + 10_000, Scope::Region, "Preview", "Other", b"t5", Some("nothing relevant"));
+        let c6 = insert(
+            base - 86_400_000,
+            Scope::Region,
+            "Preview",
+            "Verification archive",
+            b"t6",
+            None,
+        );
+
+        // Whole store, newest first, case-insensitive, over metadata and OCR
+        // text, with limit/offset applied after filtering all matches.
+        let first_page = store
+            .timeline(&TimelineFilter {
+                text: Some("VEriFiCATION".to_string()),
+                limit: 2,
+                offset: 0,
+                ..Default::default()
+            })
+            .expect("first page");
+        assert_eq!(
+            first_page.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c2.capture_id.clone()]
+        );
+        let second_page = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                limit: 2,
+                offset: 2,
+                ..Default::default()
+            })
+            .expect("second page");
+        assert_eq!(
+            second_page.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c4.capture_id.clone(), c6.capture_id.clone()]
+        );
+
+        // AND with scope, app and day; each drops the non-matching rows.
+        let window = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                scope: Some(Scope::Window),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("scope and text");
+        assert_eq!(
+            window.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c4.capture_id.clone()]
+        );
+        let preview = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                app: Some("Preview".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("app and text");
+        assert_eq!(
+            preview.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c6.capture_id.clone()]
+        );
+        let today = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                day: Some(c1.day.clone()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("day and text");
+        assert_eq!(
+            today.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c2.capture_id.clone(), c4.capture_id.clone()]
+        );
+
+        // Metadata fields each match on their own, not only OCR text.
+        for (needle, expected) in [
+            ("terminal".to_string(), c2.capture_id.clone()),
+            ("Invoice 4482".to_string(), c3.capture_id.clone()),
+            (c3.capture_id.to_lowercase(), c3.capture_id.clone()),
+        ] {
+            let found = store
+                .timeline(&TimelineFilter {
+                    text: Some(needle),
+                    limit: 10,
+                    ..Default::default()
+                })
+                .expect("metadata match");
+            assert!(
+                found.iter().any(|r| r.capture_id == expected),
+                "text filter must match capture metadata: {expected}"
+            );
+        }
+        let unmatched = store
+            .timeline(&TimelineFilter {
+                text: Some("no-such-word".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("unmatched");
+        assert!(unmatched.is_empty());
+        assert!(unmatched.iter().all(|r| r.capture_id != c5.capture_id));
+
+        // Queries without text are unchanged: newest first, paged by SQL.
+        let plain = store
+            .timeline(&TimelineFilter {
+                limit: 2,
+                offset: 2,
+                ..Default::default()
+            })
+            .expect("plain page");
+        assert_eq!(
+            plain.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c3.capture_id.clone(), c4.capture_id.clone()]
+        );
+        let blank = store
+            .timeline(&TimelineFilter {
+                text: Some("   ".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("blank text");
+        assert_eq!(blank.len(), 6, "blank text is no text filter");
+
+        // The MCP router's timeline.query carries the same filter.
+        let router = CaptureRouter::new(store);
+        let routed = router
+            .route(
+                "timeline.query",
+                &serde_json::json!({ "text": "  verification  ", "limit": 1 }),
+            )
+            .expect("timeline.query routes text");
+        let rows = routed.as_array().expect("records array");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["capture_id"], c1.capture_id);
+    }
 }

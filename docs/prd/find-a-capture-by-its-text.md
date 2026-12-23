@@ -122,13 +122,14 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
   - Serves: the words on the captured screen are discarded, so searching them is impossible.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails` → `1 passed`
   · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R1.md
-- [ ] R2 — When `timeline_list` or `timeline.query` receives a `text` filter, the store
+- [x] R2 — When `timeline_list` or `timeline.query` receives a `text` filter, the store
   shall return captures newest-first whose metadata (`capture_id`, `app`, `window_title`)
   or extracted screen text contains that value as a case-insensitive substring, AND it
   with the existing `day`/`app`/`scope` filters, apply `limit`/`offset` to the full
   matching sequence across the whole store, and keep queries without `text` unchanged.
   - Serves: the filter box only matches the metadata of the newest loaded page.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::text_query_searches_whole_store_with_filters_and_paging` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R2.md
 - [ ] R3 — When an existing store is opened or rebuilt, the shell shall add the text column
   without losing rows, preserve stored text through `rebuild_index`, backfill missing text
   once in the background without resurrecting a deleted capture, and every delete path
@@ -182,3 +183,7 @@ from the shipping components.
 - 2026-12-24 — R1 implemented: macOS Vision extraction in `capture_text.rs` and
   `capture::store_captured` used by all three live save seams; text stored in sidecar and
   index; extraction failure still saves the capture.
+- 2026-12-24 — R2 implemented: `text` on `TimelineFilter`/`TimelineQuery` searches
+  metadata and recognized screen text across the whole store case-insensitively, ANDs
+  with day/app/scope and pages the full matching sequence; `TimelineRow.text_match`
+  carries the bounded excerpt for OCR matches.
