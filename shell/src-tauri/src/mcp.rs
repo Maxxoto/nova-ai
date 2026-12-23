@@ -6,6 +6,7 @@
 //! opens a window or a port, and every diagnostic goes to stderr so stdout
 //! stays a clean protocol stream.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 
@@ -29,7 +30,6 @@ impl Server {
 
     /// Serves newline-delimited JSON-RPC until input reaches EOF.
     pub fn serve<R: BufRead, W: Write>(&self, mut input: R, mut output: W) -> io::Result<()> {
-        let _ = &self.data_dir;
         let mut line = String::new();
         loop {
             line.clear();
@@ -61,8 +61,20 @@ impl Server {
                 }));
             }
         };
-        let method = request.get("method").and_then(Value::as_str).unwrap_or("");
-        let id = request.get("id").cloned();
+        let Some(object) = request.as_object() else {
+            eprintln!("ruoxi mcp: invalid JSON-RPC request: not an object");
+            return Some(error_response(
+                Value::Null,
+                -32600,
+                "invalid request".to_string(),
+            ));
+        };
+        let Some(method) = object.get("method").and_then(Value::as_str) else {
+            eprintln!("ruoxi mcp: invalid JSON-RPC request: missing method");
+            let id = object.get("id").cloned().unwrap_or(Value::Null);
+            return Some(error_response(id, -32600, "invalid request".to_string()));
+        };
+        let id = object.get("id").cloned();
 
         // Notifications carry no id and must not produce a response.
         let Some(id) = id else {
@@ -86,11 +98,11 @@ impl Server {
             "tools/call" => Some(self.handle_tool_call(id, &request)),
             other => {
                 eprintln!("ruoxi mcp: unknown method {other:?}");
-                Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {"code": -32601, "message": format!("method not found: {other}")}
-                }))
+                Some(error_response(
+                    id,
+                    -32601,
+                    format!("method not found: {other}"),
+                ))
             }
         }
     }
@@ -124,7 +136,10 @@ impl Server {
             "search_memory" => self.search_memory(&args),
             "list_meeting_notes" => self.list_meeting_notes(&args),
             "get_meeting_note" => self.get_meeting_note(&args),
-            other => Err(format!("unknown tool: {other}")),
+            other => {
+                eprintln!("ruoxi mcp: unknown tool {other:?}");
+                return error_response(id, -32602, format!("unknown tool: {other}"));
+            }
         };
         match outcome {
             Ok(value) => ok_response(
@@ -222,8 +237,13 @@ impl Server {
             if notes.len() >= limit {
                 break;
             }
-            let text = std::fs::read_to_string(&path)
-                .map_err(|e| format!("read meeting note {}: {e}", path.display()))?;
+            let text = match std::fs::read_to_string(&path) {
+                Ok(text) => text,
+                Err(e) => {
+                    eprintln!("ruoxi mcp: skipping vault note {day}: {e}");
+                    continue;
+                }
+            };
             for line in text.lines() {
                 if notes.len() >= limit {
                     break;
@@ -424,6 +444,14 @@ fn ok_response(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
+fn error_response(id: Value, code: i64, message: String) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": code, "message": message}
+    })
+}
+
 fn tool_definitions() -> Vec<Value> {
     let read_only = json!({
         "readOnlyHint": true,
@@ -498,17 +526,17 @@ fn tool_definitions() -> Vec<Value> {
 }
 
 /// Whether the process arguments ask for the headless MCP subcommand.
-pub fn is_mcp_command(args: &[String]) -> bool {
-    args.first().map(String::as_str) == Some("mcp")
+pub fn is_mcp_command(args: &[OsString]) -> bool {
+    args.first().map(|arg| arg == OsStr::new("mcp")) == Some(true)
 }
 
 /// Entry point for `nova-shell mcp [--data-dir <path>]`. Returns the exit code.
-pub fn run_cli(args: &[String]) -> i32 {
+pub fn run_cli(args: &[OsString]) -> i32 {
     let mut data_dir = None;
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
-            "--data-dir" => {
+        match args[i].to_str() {
+            Some("--data-dir") => {
                 let Some(path) = args.get(i + 1) else {
                     eprintln!("ruoxi mcp: --data-dir needs a path");
                     return 2;
@@ -516,8 +544,12 @@ pub fn run_cli(args: &[String]) -> i32 {
                 data_dir = Some(PathBuf::from(path));
                 i += 2;
             }
-            other => {
+            Some(other) => {
                 eprintln!("ruoxi mcp: unknown argument {other:?}");
+                return 2;
+            }
+            None => {
+                eprintln!("ruoxi mcp: unknown non-UTF-8 argument {:?}", args[i]);
                 return 2;
             }
         }
@@ -622,11 +654,50 @@ mod tests {
         assert!(unknown.get("result").is_none());
 
         assert!(is_mcp_command(&[
-            "mcp".to_string(),
-            "--data-dir".to_string(),
-            "/tmp/x".to_string(),
+            OsString::from("mcp"),
+            OsString::from("--data-dir"),
+            OsString::from("/tmp/x"),
         ]));
         assert!(!is_mcp_command(&[]));
+    }
+
+    #[test]
+    fn rejects_invalid_json_rpc_requests() {
+        let input = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}).to_string(),
+            json!(["not", "an", "object"]).to_string(),
+            json!({"jsonrpc": "2.0", "id": 2}).to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        let mut out = Vec::new();
+        Server::new(None)
+            .serve(Cursor::new(input), &mut out)
+            .expect("serve");
+        let responses = parse_lines(&out);
+        assert_eq!(responses.len(), 3);
+        assert_eq!(responses[1]["error"]["code"], -32600);
+        assert_eq!(responses[1]["id"], Value::Null);
+        assert_eq!(responses[2]["error"]["code"], -32600);
+        assert_eq!(responses[2]["id"], 2);
+    }
+
+    #[test]
+    fn refuses_escaping_capture_paths_and_bad_cli_arguments() {
+        let root = Path::new("/tmp/ruoxi-data");
+        assert_eq!(
+            capture_abs_path(root, "captures/2026-12-24/a.png").unwrap(),
+            root.join("captures/2026-12-24/a.png")
+        );
+        for escaping in ["/etc/passwd", "../outside.png", "captures/../../x.png"] {
+            assert!(
+                capture_abs_path(root, escaping).is_err(),
+                "{escaping} must be refused"
+            );
+        }
+
+        assert_eq!(run_cli(&[OsString::from("--data-dir")]), 2);
+        assert_eq!(run_cli(&[OsString::from("bogus")]), 2);
     }
 
     #[test]
@@ -765,8 +836,9 @@ mod tests {
         assert_eq!(responses[7]["result"]["isError"], true);
         assert!(responses[7]["result"]["content"][0]["text"].is_string());
 
-        // An unknown tool is also a tool error.
-        assert_eq!(responses[8]["result"]["isError"], true);
+        // An unknown tool is a JSON-RPC invalid-params error.
+        assert_eq!(responses[8]["error"]["code"], -32602);
+        assert!(responses[8].get("result").is_none());
     }
 
     #[test]
@@ -916,6 +988,7 @@ mod tests {
         let day24 = "---\nsource: ruoxi\n---\n\n## Standup\n\ntalked about MCP\n\n## Planning\n\nnext steps are read-only\n";
         fs::write(vault.join("2026-12-23.md"), day23).expect("write 23");
         fs::write(vault.join("2026-12-24.md"), day24).expect("write 24");
+        fs::create_dir(vault.join("2026-12-21.md")).expect("unreadable day note");
         fs::write(vault.join("notes.md"), "## Not a daily note\n").expect("write notes");
         fs::write(
             dir.path().join("settings.json"),
@@ -1189,12 +1262,13 @@ mod tests {
         )
         .expect("hits payload");
         assert_eq!(empty_hits["hits"], json!([]));
-        for index in [2usize, 4, 5, 6] {
+        for index in [2usize, 4, 5] {
             assert_eq!(
                 empty_responses[index]["result"]["isError"], true,
                 "empty-dir tool call {index} must be a tool error"
             );
         }
+        assert_eq!(empty_responses[6]["error"]["code"], -32602);
         assert_eq!(empty_responses[7]["error"]["code"], -32601);
         assert_eq!(empty_responses[8]["error"]["code"], -32700);
         assert_eq!(fs::read_dir(empty.path()).expect("read empty").count(), 0);
