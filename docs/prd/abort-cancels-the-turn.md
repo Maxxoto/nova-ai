@@ -84,6 +84,13 @@ aborted turn appends nothing to the session history.
 | Skip only the history write (R3 alone) | Stops the stale context but still pays for the two LLM calls and the tool step the user cancelled |
 | Let the loop finish and reconcile afterwards | "No new steps start" is the contract; a compensating pass cannot un-burn tokens or undo a tool effect |
 
+## Northstar
+
+- **Metric:** abort guarantees holding, out of 3 (no tool step after Esc, settle before the held LLM returns, no aborted turn in history)
+- **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar.py::test_abort_stops_new_tool_steps tests/unit/test_sidecar.py::test_abort_settles_before_the_llm_returns tests/unit/test_sidecar.py::test_aborted_turn_leaves_no_history --tb=no); n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | awk '{print $1}'); echo "${n:-0}"; [ "${n:-0}" -ge 3 ]` → one number on stdout, exit 0 only when all three pass
+- **Target:** 3
+- **Last measured:** 3 — 2026-12-22
+
 ## 3. Requirements
 
 - [x] R1 — When `session.abort` arrives while a turn is running, no new tool step shall start
@@ -128,3 +135,12 @@ prints `GATE: PASS`.
   that streamed before Esc reached the task is not kept, and the next ask's episodic block
   carries only turns the user kept.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: all 3 abort guarantees hold, measured 3 against target 3.
+- 2026-12-15 — northstar command tightened after review: exact test node IDs instead of `-k` substrings, and the command exits non-zero unless all three pass.
+- 2026-12-19 — northstar re-measured 3 against target 3; refinement fixed the shell Esc tap
+  so an in-flight ordinary ask is aborted via `session.abort` instead of falling through to
+  stopping read-aloud (the footer's "Esc aborts" was dead for non-research asks).
+- 2026-12-22 — northstar re-measured 3 against target 3; refinement fixed the panel's
+  abort path emitting `panel:error`, so Esc now returns to the ready-to-ask state instead
+  of painting "Couldn't reach the model" with a Retry button (evidence:
+  `docs/evidence/2026-12-22/abort-cancels-the-turn/northstar.md`).

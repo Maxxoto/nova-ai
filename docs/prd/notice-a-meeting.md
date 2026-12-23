@@ -77,12 +77,20 @@ Make detection produce a decision and recording produce a visible state:
 | Prompt on every window focus change | A meeting has many windows (Meet tab, notes, chat). A prompt per focus change becomes a modal nag and trains the user to dismiss without reading. |
 | Record silently, notify in the tray after the fact | The tray notice is already there and it was not enough, which is the observation this PRD starts from. |
 
+## Northstar
+
+- **Metric:** Count of the feature's eleven guarantees that hold: a match offers a prompt and starts nothing, the indicator names the meeting, counts and stops, **Not now** is remembered per rule for the session, no offer is raised while paused or offline, the pill's **Stop** keeps the partial transcript, neither notice window takes focus, a stopped meeting is not asked about again (whether started from the prompt or manually), stopping a prompt-started meeting does not re-offer it, a manual start carries the matching window's rule, **⌥⇧D** stops a running meeting, and both windows reach the shipping app — the four notice commands registered in the invoke handler, the watcher started at setup, and the image that shows them in the tree
+- **Command:** `bash scripts/verify-northstar-notice-a-meeting.sh` → one number on stdout, exit 0 only when the count equals the target (the script anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output before it counts, the wiring leg reads the four commands inside the `generate_handler!` block and the live `meeting_notice::watch` call in setup, and the image leg requires R7's 1398 x 654 PNG)
+- **Target:** 11
+- **Last measured:** 11 — 2026-12-23
+
 ## 3. Requirements
 
 - [x] R1 — When the window rules match a meeting and no meeting is recording,
   the app shall show a prompt above all windows with the matched title and the
   actions **Record** and **Not now**, and shall start nothing until Record is
-  chosen.
+  chosen. A meeting the user just stopped shall not be asked about again until
+  its window goes away, the same expiry **Not now** has.
   - Serves: "the app never asks".
   - Gate: `cd shell/src-tauri && cargo test --lib a_match_offers_a_prompt_and_starts_nothing` → `1 passed`
   - evidence: docs/evidence/2026-12-10/notice-a-meeting/R1.md
@@ -178,3 +186,35 @@ elapsed time and Stop. Captured from the shipping app once R1 and R2 land.
   composes them into `ui-meeting-notice.png` beside R7's evidence.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar: the feature's seven guarantees are its one number — six
+  `cargo test --lib` legs and one wiring leg (the four notice commands in the invoke
+  handler, the watcher at setup, R7's image) — measured 7 of 7 against a target of 7,
+  so the record now says how anyone can tell this feature is still worth having.
+- 2026-12-15 — northstar review: the command moved to
+  `scripts/verify-northstar-notice-a-meeting.sh` so the PRD and the dated evidence cite
+  one script; cargo diagnostics stay on stderr, the wiring leg ignores commented lines
+  and the image leg checks the PNG signature and 1398 x 654 size; the section moved
+  below the numbered sections.
+- 2026-12-20 — measured 7 of 7 again; the user-visible path was audited at target and a
+  stop now answers the meeting still on screen like a **Not now** does, so the next poll
+  no longer immediately asks to record the meeting just stopped
+  (`stopping_a_meeting_does_not_ask_about_it_again`).
+- 2026-12-20 — review answer: a stop now answers only the rule that was
+  recording, not every meeting window on screen, so a second meeting opened
+  during the recording is still offered; the transition lives in
+  `RecordingStop::observe` and the test drives it. R1 records the stop
+  exception, the wiring leg's handler grep anchors to the whole line, and the
+  Northstar section moved above §3 to match the template and the other PRDs.
+- 2026-12-23 — measured 7 of 7 again; the user-visible path was audited at target
+  and **Record** now carries the prompt's matched rule into the recording, so
+  stopping the meeting that prompt started no longer re-offers it
+  (`a_prompt_started_meeting_stops_without_asking_again`).
+- 2026-12-23 — review answer: the northstar now counts the stop guarantees too —
+  `stopping_a_meeting_does_not_ask_about_it_again`,
+  `a_prompt_started_meeting_stops_without_asking_again`,
+  `a_manual_start_carries_the_matching_rule`, and
+  `the_dismiss_shortcut_stops_a_running_meeting` — and the metric names the stop
+  clause; a manual start records the matching window's rule so stopping it is not
+  followed by another offer, back-to-back recordings keep both rules, the prompt
+  answer hand-off is tested through one seam, and the setup leg stops reading at
+  the end of `.setup(`.

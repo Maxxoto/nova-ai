@@ -182,7 +182,7 @@ pub struct TimelineFilter {
 /// that only report how many captures are gone. The ids come from the same
 /// locked statement that removes the rows, so a sweep of the memory refs never
 /// has to rebuild `cap_…` from a file path.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct DeletedCaptures {
     pub capture_ids: Vec<String>,
     pub removed: usize,
@@ -223,6 +223,10 @@ impl CaptureStore {
     pub fn open(root: &Path) -> Result<Self> {
         fs::create_dir_all(root.join("captures"))?;
         let conn = Connection::open(root.join("capture_index.sqlite"))?;
+        // A capture insert and a settings-driven trim can open the same index
+        // from two connections; wait for the other writer instead of failing
+        // with SQLITE_BUSY and losing the capture or the trim.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.execute_batch(SCHEMA)?;
         migrate_index(&conn);
         Ok(Self {
@@ -457,7 +461,7 @@ impl CaptureStore {
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
                AND (?3 IS NULL OR scope = ?3)
-             ORDER BY ts DESC
+             ORDER BY ts DESC, capture_id DESC
              LIMIT ?4 OFFSET ?5",
         )?;
         let rows = stmt.query_map(params![day, app, scope, limit, offset], row_to_record)?;
@@ -638,9 +642,19 @@ impl CaptureStore {
     /// `now_ms` is the clock the caller read, so the window pass and a test
     /// agree on what "old" means; the quota pass needs no clock at all.
     pub fn trim(&self, policy: RetentionPolicy, now_ms: u64) -> Result<Vec<String>> {
+        Ok(self.trim_report(policy, now_ms)?.capture_ids)
+    }
+
+    /// The full report [`trim`] throws away: the removed ids and the bytes
+    /// they held, so a policy change saved in Settings can raise the same
+    /// tray notice an insert's trim does.
+    ///
+    /// `trim_report` counts only the bytes of the capture rows it deletes,
+    /// pairing each bytes increment with the id pushed in the same iteration,
+    /// so an empty `capture_ids` always means zero bytes freed and no notice is due.
+    pub fn trim_report(&self, policy: RetentionPolicy, now_ms: u64) -> Result<Trimmed> {
         let conn = self.conn.lock().unwrap();
-        let trimmed = self.trim_locked(&conn, policy, now_ms, None)?;
-        Ok(trimmed.capture_ids)
+        self.trim_locked(&conn, policy, now_ms, None)
     }
 
     /// `keep` is the capture that must survive the plan — the one `insert` just
@@ -698,6 +712,30 @@ impl CaptureStore {
         self.remove_thumbnails(&plan);
         Ok(removed)
     }
+}
+
+/// Applies a settings change to the store at `root`: when the policy actually
+/// changed, trims the store now and returns what it took; an unchanged policy
+/// touches nothing. A tighter cap or a shorter window therefore frees the disk
+/// when the person saves it, not only at the next capture.
+pub fn trim_on_policy_change(
+    root: &Path,
+    previous: RetentionPolicy,
+    next: RetentionPolicy,
+    now_ms: u64,
+) -> std::result::Result<Option<Trimmed>, String> {
+    if previous == next {
+        return Ok(None);
+    }
+    let store = CaptureStore::open(root).map_err(|e| e.to_string())?;
+    let report = store
+        .trim_report(next, now_ms)
+        .map_err(|e| e.to_string())?;
+    Ok(if report.capture_ids.is_empty() {
+        None
+    } else {
+        Some(report)
+    })
 }
 
 /// RFC-0003 §4.7 / RFC-0009 §5: what the store is allowed to keep, in the
@@ -1044,6 +1082,7 @@ CREATE TABLE IF NOT EXISTS captures (
     sel_h INTEGER
 );
 CREATE INDEX IF NOT EXISTS idx_captures_ts ON captures (ts);
+CREATE INDEX IF NOT EXISTS idx_captures_ts_id ON captures (ts DESC, capture_id DESC);
 CREATE INDEX IF NOT EXISTS idx_captures_day ON captures (day);
 CREATE INDEX IF NOT EXISTS idx_captures_app ON captures (app);
 ";
@@ -1216,13 +1255,25 @@ pub fn set_pinned_at(
 }
 
 #[tauri::command]
-pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<(), String> {
+pub fn capture_delete_all(app: tauri::AppHandle) -> std::result::Result<ClearedStore, String> {
     use tauri::Manager;
     let data_dir = app
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    clear_local_store(&data_dir).map(|_| ())
+    delete_all_and_refresh(&data_dir, || crate::tray::refresh_forget_line(&app))
+}
+
+/// Clears the store at `root` and then re-reads the tray's forget line, the
+/// shared tail of the Settings and timeline "Delete all" commands. A failed
+/// clear does not refresh: the day it names has not changed.
+fn delete_all_and_refresh(
+    root: &Path,
+    refresh: impl FnOnce(),
+) -> std::result::Result<ClearedStore, String> {
+    let cleared = clear_local_store(root)?;
+    refresh();
+    Ok(cleared)
 }
 
 /// Deletes the one capture the viewer is showing. The guard is the viewer's
@@ -1239,12 +1290,28 @@ pub fn capture_delete(
         .path()
         .app_data_dir()
         .map_err(|e| format!("app data dir unavailable: {e}"))?;
-    forget_capture(&data_dir, &capture_id).map(|_| ())
+    delete_one_and_refresh(&data_dir, &capture_id, || {
+        crate::tray::refresh_forget_line(&app)
+    })
+    .map(|_| ())
+}
+
+/// Forgets one capture at `root` and then re-reads the tray's forget line —
+/// the viewer's half of the rule `delete_all_and_refresh` carries for "Delete
+/// all", so a deleted row cannot stay counted on the destructive tray control.
+fn delete_one_and_refresh(
+    root: &Path,
+    capture_id: &str,
+    refresh: impl FnOnce(),
+) -> std::result::Result<DeletedCaptures, String> {
+    let deleted = forget_capture(root, capture_id)?;
+    refresh();
+    Ok(deleted)
 }
 
 /// What clearing the local store did: the captures that went, plus how many
 /// memory entries had a ref swept to `[deleted-capture]`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize)]
 pub struct ClearedStore {
     pub captures: DeletedCaptures,
     pub marked_memory: usize,
@@ -1489,6 +1556,101 @@ mod tests {
         assert_eq!(
             record.target_pid, None,
             "a capture with no window behind it names no target"
+        );
+    }
+
+    #[test]
+    fn paging_over_one_timestamp_is_stable_and_never_skips_a_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let InsertOutcome { record, .. } = store
+                .insert(&NewCapture {
+                    scope: Scope::Region,
+                    ts_ms: 1_758_211_353_000,
+                    display_id: "1".to_string(),
+                    app: None,
+                    window_title: None,
+                    w_px: 4,
+                    h_px: 3,
+                    scale: 1.0,
+                    image: format!("tie-{i}").into_bytes(),
+                    ext: "png".to_string(),
+                    auto: false,
+                    selection: None,
+                    target_pid: None,
+                })
+                .expect("insert");
+            ids.push(record.capture_id);
+        }
+        // Equal timestamps need a unique tie-break, or OFFSET pages are free to
+        // repeat or skip the boundary rows depending on the query plan.
+        ids.sort();
+        ids.reverse();
+        let mut order = Vec::new();
+        for offset in [0, 2, 4] {
+            let page = store
+                .timeline(&TimelineFilter {
+                    limit: 2,
+                    offset,
+                    ..TimelineFilter::default()
+                })
+                .expect("page");
+            order.extend(page.into_iter().map(|row| row.capture_id));
+        }
+        assert_eq!(order, ids, "paging partitions equal timestamps by id");
+    }
+
+    #[test]
+    fn timeline_order_uses_the_two_column_index_and_capture_id_is_unique() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let conn = store.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT capture_id FROM captures
+                 WHERE (?1 IS NULL OR day = ?1)
+                   AND (?2 IS NULL OR app = ?2)
+                   AND (?3 IS NULL OR scope = ?3)
+                 ORDER BY ts DESC, capture_id DESC
+                 LIMIT ?4 OFFSET ?5",
+            )
+            .expect("prepare plan");
+        let plan: Vec<String> = stmt
+            .query_map(
+                params![
+                    Option::<String>::None,
+                    Option::<String>::None,
+                    Option::<String>::None,
+                    1000i64,
+                    0i64
+                ],
+                |row| row.get::<_, String>(3),
+            )
+            .expect("query plan")
+            .map(|row| row.expect("plan row"))
+            .collect();
+        let joined = plan.join(" | ");
+        assert!(
+            joined.contains("idx_captures_ts_id"),
+            "the timeline order should use the composite index, got: {joined}"
+        );
+        assert!(
+            !joined.to_uppercase().contains("TEMP B-TREE"),
+            "paging over equal timestamps should not temp-sort, got: {joined}"
+        );
+        let primary_key_columns: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('captures') WHERE name = 'capture_id' AND pk = 1",
+                [],
+                |row| row.get(0),
+            )
+            .expect("primary key lookup");
+        assert_eq!(
+            primary_key_columns, 1,
+            "capture_id must be unique so the tie-break is a total order"
         );
     }
 
@@ -1852,6 +2014,90 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_change_trims_the_store_now() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let insert = |ts: u64, image: &[u8]| {
+            let new = NewCapture {
+                scope: Scope::Region,
+                ts_ms: ts,
+                display_id: "1".to_string(),
+                app: None,
+                window_title: None,
+                w_px: 4,
+                h_px: 3,
+                scale: 1.0,
+                image: image.to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: None,
+            };
+            store.insert(&new).expect("insert").record
+        };
+        let oldest = insert(1_000, b"one");
+        let newest = insert(2_000, b"twoo");
+        let unchanged = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 1024,
+        };
+        let tighter = RetentionPolicy {
+            window_days: None,
+            quota_bytes: 4,
+        };
+
+        // Saving a different value when nothing changed does not touch the store.
+        let none = trim_on_policy_change(dir.path(), unchanged, unchanged, 3_000)
+            .expect("unchanged policy");
+        assert!(none.is_none());
+        assert!(dir.path().join(&oldest.path).exists());
+
+        // A tighter cap saved in Settings trims immediately instead of waiting
+        // for the next capture to pay for the store already on disk.
+        let report = trim_on_policy_change(dir.path(), unchanged, tighter, 3_000)
+            .expect("tighter policy")
+            .expect("a trim report");
+        assert_eq!(report.capture_ids, vec![oldest.capture_id.clone()]);
+        assert_eq!(report.bytes, 3);
+        assert!(!dir.path().join(&oldest.path).exists());
+        assert!(dir.path().join(&newest.path).exists());
+
+        // Loosening the cap trims nothing and reports no notice.
+        let loosened = trim_on_policy_change(dir.path(), tighter, unchanged, 3_000)
+            .expect("looser policy");
+        assert!(loosened.is_none());
+        assert!(dir.path().join(&newest.path).exists());
+    }
+
+    #[test]
+    fn a_store_connection_sets_a_five_second_busy_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let conn = store.conn.lock().unwrap();
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+            .expect("read busy_timeout");
+        assert_eq!(timeout, 5_000);
+    }
+
+    #[test]
+    fn a_trim_report_with_nothing_to_remove_has_no_ids_or_bytes() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let report = store
+            .trim_report(
+                RetentionPolicy {
+                    window_days: None,
+                    quota_bytes: 1024,
+                },
+                1_000,
+            )
+            .expect("trim");
+        assert!(report.capture_ids.is_empty());
+        assert_eq!(report.bytes, 0);
+    }
+
+    #[test]
     fn trim_reports_the_removed_ids_oldest_first() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = CaptureStore::open(dir.path()).expect("open");
@@ -1943,6 +2189,62 @@ mod tests {
             reported, expected,
             "every removed id is reported, not only a count"
         );
+    }
+
+    #[test]
+    fn deleting_from_a_window_refreshes_the_forget_line() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let now = now_ms();
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let mut ids = Vec::new();
+        for image in [b"one".as_slice(), b"two".as_slice()] {
+            ids.push(
+                store
+                    .insert(&NewCapture {
+                        scope: Scope::Region,
+                        ts_ms: now,
+                        display_id: "1".to_string(),
+                        app: None,
+                        window_title: None,
+                        w_px: 40,
+                        h_px: 30,
+                        scale: 2.0,
+                        image: image.to_vec(),
+                        ext: "png".to_string(),
+                        auto: false,
+                        selection: None,
+                        target_pid: None,
+                    })
+                    .expect("insert")
+                    .record
+                    .capture_id,
+            );
+        }
+        drop(store);
+        assert_eq!(
+            crate::tray::forget_line_at(dir.path()),
+            ("Forget Today's 2 Captures".to_string(), true)
+        );
+
+        let mut refreshed = 0;
+        delete_one_and_refresh(dir.path(), &ids[0], || refreshed += 1).expect("delete one");
+        assert_eq!(refreshed, 1, "the viewer's delete re-reads the tray line");
+        assert_eq!(
+            crate::tray::forget_line_at(dir.path()),
+            ("Forget Today's 1 Capture".to_string(), true)
+        );
+
+        let mut cleared = 0;
+        delete_all_and_refresh(dir.path(), || cleared += 1).expect("clear");
+        assert_eq!(cleared, 1, "clearing the store re-reads the tray line");
+        assert_eq!(
+            crate::tray::forget_line_at(dir.path()),
+            ("No Captures Today".to_string(), false)
+        );
+
+        let mut failed = 0;
+        assert!(delete_one_and_refresh(dir.path(), &ids[0], || failed += 1).is_err());
+        assert_eq!(failed, 0, "a delete that changed nothing does not refresh");
     }
 
     #[test]
@@ -2723,6 +3025,25 @@ mod tests {
 
         assert!(!mine.exists(), "the deleted capture's thumbnail goes too");
         assert!(other.exists(), "an unrelated thumbnail is left alone");
+    }
+
+    #[test]
+    fn cleared_store_wire_shape_keeps_the_fields_the_ui_reads() {
+        let cleared = ClearedStore {
+            captures: DeletedCaptures {
+                capture_ids: vec!["cap_del_01".to_string()],
+                removed: 1,
+            },
+            marked_memory: 2,
+        };
+        let wire = serde_json::to_value(&cleared).expect("serialize");
+        assert_eq!(wire["captures"]["capture_ids"][0], "cap_del_01");
+        assert_eq!(wire["captures"]["removed"], 1);
+        assert_eq!(wire["marked_memory"], 2);
+        assert!(
+            wire.get("markedMemory").is_none(),
+            "the UI parser reads snake_case marked_memory"
+        );
     }
 
 }

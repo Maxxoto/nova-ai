@@ -171,6 +171,17 @@ commit, so the design lists the item the menu builds.
 | Log it with `eprintln!` | Nobody reads a tray app's stderr — that is how the ids disappeared in the first place |
 | Report the spared captures too | That reads the plan rather than the delete, and `pin-a-capture-against-the-trim` is under review; the same line can grow "2 pinned kept" later without changing this contract |
 
+## Northstar
+
+- **Metric:** Count of the feature's four trim-notice guarantees that hold: an insert returns the captures and bytes its trim removed, `trim` still reports the removed ids, the tray renders a trim in words, and every trim entry point — both capture routes and the Settings policy-change route — rewrites the one `last_trim` menu item
+- **Command:** the fenced block below prints one number on stdout and exits 0 only when the count equals the target (anchors itself to the repo root; each cargo leg requires the exact test name in `cargo test --lib -- --list`, runs it with `--exact` so a longer name cannot inflate the leg, requires `1 passed; 0 failed` in its run output, and keeps cargo's stderr visible; the wiring leg requires one `tray::note_trim` call in each capture route and in `settings.rs` beside `trim_on_policy_change`, and the `TRIM_ITEM_ID` item in `tray.rs`):
+
+  ```bash
+  n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list)" && for t in capture_store::tests::an_insert_reports_what_its_trim_removed capture_store::tests::trim_deletes_the_planned_files_and_reports_the_ids tray::tests::the_last_trim_reads_in_words; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet -- --exact "$t") && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; lib=$(grep -c 'tray::note_trim' shell/src-tauri/src/lib.rs); ovl=$(grep -c 'tray::note_trim' shell/src-tauri/src/overlay.rs); st=$(grep -c 'trim_on_policy_change' shell/src-tauri/src/settings.rs); snt=$(grep -c 'tray::note_trim' shell/src-tauri/src/settings.rs); tray=$(grep -c 'TRIM_ITEM_ID' shell/src-tauri/src/tray.rs); if [ "$lib" -eq 1 ] && [ "$ovl" -eq 1 ] && [ "$st" -ge 1 ] && [ "$snt" -ge 1 ] && [ "$tray" -ge 1 ]; then n=$((n+1)); fi; echo "$n"; test "$n" -eq 4
+  ```
+- **Target:** 4
+- **Last measured:** 4 — 2026-12-23
+
 ## 3. Requirements
 
 - [x] R1 — When an insert's trim removes captures, `CaptureStore::insert` shall
@@ -251,3 +262,8 @@ requirement here touches the Rust shell, so it names its own `cargo test --lib` 
   drops it at `capture_store.rs:279`, both capture routes discard it, and
   nothing in Rust or the UI names a trim.
 - 2026-12-09 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+
+- 2026-12-15 — northstar job: defined the metric as the four trim-notice guarantees (insert reports removed captures and bytes, `trim` keeps its id report, the tray renders the line in words, and both capture routes rewrite the one `last_trim` item), ran the command on this Mac and measured `4` against the target `4`.
+- 2026-12-20 — measure job: re-ran the command (`4`, target `4`) and audited the tray path. Both capture routes called `note_trim` on every insert, so the next capture whose insert trimmed nothing replaced the session's last report with "No captures trimmed this session"; `note_trim` now ignores an empty report and keeps the last trim standing, pinned by a red-then-green test. Evidence: `docs/evidence/2026-12-20/notice-the-trim-in-the-tray/northstar.md`.
+- 2026-12-23 — measure job: re-ran the command (`4`, target `4`) and audited the trim-notice path including the Settings policy-change route (`settings.rs:675`): all three trim entry points still call `note_trim`, the tray's `trim_update` keeps the last real trim over empty reports, and the tray + policy-change tests pass with no dead control or friction found. Evidence: `docs/evidence/2026-12-23/notice-the-trim-in-the-tray/northstar.md`.
+- 2026-12-23 — review response on PR #220: added the Settings policy-change route (`trim_on_policy_change` and `tray::note_trim` in `settings.rs`) to the northstar's wiring leg, fenced the command with cargo stderr visible and `--exact` run legs, and restored the 2026-12-15 `trim-the-capture-store` northstar transcript; re-ran the command (`4`, target `4`). Evidence: `docs/evidence/2026-12-23/notice-the-trim-in-the-tray/northstar.md`.

@@ -31,6 +31,19 @@ pub fn is_visible() -> bool {
     PANEL_VISIBLE.load(Ordering::Relaxed)
 }
 
+/// What the panel's context row says about the answer on screen (R6 of
+/// `docs/prd/live-companion.md`). A live-context answer names the window it
+/// read and how many seconds it used — `Terminal — last 40 s` — in place of
+/// the capture row; an answer with no live source returns `None` so the panel
+/// keeps showing its capture.
+pub fn live_context_row(window: &str, seconds: u64) -> Option<String> {
+    let window = window.trim();
+    if window.is_empty() {
+        return None;
+    }
+    Some(format!("{window} — last {seconds} s"))
+}
+
 // --- Placement (mini mode + panel placement) -------------------------------
 //
 // Pure geometry only — no ObjC — so the placement contract is unit-testable.
@@ -857,6 +870,29 @@ fn persist_custom_origin(app: &AppHandle, origin: (f64, f64)) {
     }
 }
 
+/// What a visible panel does when Esc lands. Split from the event tap so the
+/// mapping — including "an in-flight ask is a turn Esc aborts" — is pinned
+/// without a CGEvent or an AppHandle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EscAction {
+    CancelVoiceAsk,
+    AbortTurn,
+    StopSpeech,
+    Ignore,
+}
+
+fn esc_action(voice_ask_active: bool, turn_active: bool, bare: bool) -> EscAction {
+    if voice_ask_active {
+        EscAction::CancelVoiceAsk
+    } else if turn_active {
+        EscAction::AbortTurn
+    } else if bare {
+        EscAction::StopSpeech
+    } else {
+        EscAction::Ignore
+    }
+}
+
 /// The esc tap body, kept panic-free at the boundary by the wrapper in
 /// [`spawn_esc_dismiss`].
 fn esc_tap_event(
@@ -886,27 +922,34 @@ fn esc_tap_event(
         eprintln!("ruoxi: esc tap {ty:?} keycode={keycode} flags={flags:?}");
     }
     if keycode == ESC_KEYCODE && PANEL_VISIBLE.load(Ordering::Relaxed) {
-        if crate::ask::is_active() {
-            // Accepted with the ⌥⇧V chord still held — chord + Esc is the
-            // design's cancel gesture.
-            crate::ask::cancel_ask(app);
-        } else if crate::supervisor::research_is_active() {
-            // Esc stops the job, not the panel: what it has already found stays
-            // on screen (`docs/prd/research-assistant.md` R6). Hiding here
-            // would throw the findings away with the window.
-            crate::supervisor::abort_research(app);
-        } else {
-            let modifier_mask = F::CGEventFlagCommand
-                | F::CGEventFlagShift
-                | F::CGEventFlagAlternate
-                | F::CGEventFlagControl;
-            let bare = (flags & modifier_mask) == F::CGEventFlagNull;
-            if bare {
+        let modifier_mask = F::CGEventFlagCommand
+            | F::CGEventFlagShift
+            | F::CGEventFlagAlternate
+            | F::CGEventFlagControl;
+        let bare = (flags & modifier_mask) == F::CGEventFlagNull;
+        match esc_action(
+            crate::ask::is_active(),
+            crate::supervisor::turn_is_active(),
+            bare,
+        ) {
+            EscAction::CancelVoiceAsk => {
+                // Accepted with the ⌥⇧V chord still held — chord + Esc is the
+                // design's cancel gesture.
+                crate::ask::cancel_ask(app);
+            }
+            EscAction::AbortTurn => {
+                // Esc stops the ask or job, not the panel: a research job's
+                // findings stay on screen (`docs/prd/research-assistant.md`
+                // R6), and an ask settles ABORTED (abort-cancels-the-turn).
+                crate::supervisor::abort_active_turn(app);
+            }
+            EscAction::StopSpeech => {
                 // Esc stops the read-aloud; the dismiss hotkey owns hiding, so
                 // Esc can never leave the panel unshown.
                 eprintln!("ruoxi: esc -> stop read-aloud");
                 crate::tts::stop_speaking();
             }
+            EscAction::Ignore => {}
         }
     }
     CallbackResult::Keep
@@ -1048,6 +1091,18 @@ mod tests {
         assert!(!prefers_capture_display("overlay"));
         assert!(covers_display(crate::annotations::ANNOTATION_LAYER_LABEL));
         assert!(!covers_display("panel"));
+    }
+
+    #[test]
+    fn esc_aborts_an_in_flight_ask_turn_not_just_read_aloud() {
+        // The footer promises "Esc aborts" for every turn, not only research.
+        assert_eq!(esc_action(false, true, true), EscAction::AbortTurn);
+        assert_eq!(esc_action(false, true, false), EscAction::AbortTurn);
+        // A voice take still cancels the recording first.
+        assert_eq!(esc_action(true, false, true), EscAction::CancelVoiceAsk);
+        // Nothing in flight: bare Esc stops the read-aloud, a chord does nothing.
+        assert_eq!(esc_action(false, false, true), EscAction::StopSpeech);
+        assert_eq!(esc_action(false, false, false), EscAction::Ignore);
     }
 
     #[test]
@@ -1264,6 +1319,20 @@ mod tests {
                 (0.0, 0.0, 1440.0, 900.0),
             ),
             (400.0, 120.0)
+        );
+    }
+
+    #[test]
+    fn panel_context_row_names_live_context() {
+        assert_eq!(
+            live_context_row("Terminal", 40),
+            Some("Terminal — last 40 s".to_string()),
+            "the context row names the window and the seconds the answer used"
+        );
+        assert_eq!(
+            live_context_row("   ", 40),
+            None,
+            "no window means no live row, never a blank claim"
         );
     }
 }

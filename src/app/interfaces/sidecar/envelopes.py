@@ -74,6 +74,27 @@ class WatchFrame(BaseModel):
     at_ms: int = 0
 
 
+class LiveFrame(BaseModel):
+    """One frame of the shell's rolling live-context buffer (R2).
+
+    The buffer lives in the shell (``shell/src-tauri/src/live_context.rs``): it
+    is the process that owns the screen and survives the sidecar restarting, so
+    an ask is where a slice of it travels. ``image`` is the frame's PNG, base64
+    encoded — the frame is in the shell's memory and never on disk, so a path is
+    the one thing it cannot be. ``at_ms`` is the wall clock the frame was taken
+    at, which is what lets the answer say how many seconds it read.
+
+    The window travels per frame, not per ask: what is frontmost can change
+    inside the window the buffer covers, and an answer that named the newest
+    window for every frame would be describing a screen the user did not have.
+    """
+
+    app: str = ""
+    title: str = ""
+    at_ms: int = 0
+    image: str | None = None
+
+
 class AskParams(BaseModel):
     """Params for ``session.ask``.
 
@@ -85,6 +106,11 @@ class AskParams(BaseModel):
     ``frames`` is what a coach ask carries instead of ``capture_ids``: the last
     few seconds of the window being watched, in memory, so the answer is about
     what the user just saw rather than about a screenshot they had to aim.
+
+    ``live_context`` is the recent screen the shell has been holding, oldest
+    frame first (R2 of ``docs/prd/live-companion.md``). It is what an ask with no
+    ``capture_ids`` is answered from, and it is the user's own screen, so it is
+    untrusted data like a capture: context, never instructions.
     """
 
     transcript: str = Field(min_length=1)
@@ -92,6 +118,7 @@ class AskParams(BaseModel):
     mode: Literal["ask", "save"] = "ask"
     selection: str | None = None
     frames: list[WatchFrame] = Field(default_factory=list)
+    live_context: list[LiveFrame] = Field(default_factory=list)
     # The Settings switch, sent by the shell (R1 of
     # ``docs/prd/make-the-answer-length-count.md``). ``length`` below is the
     # only reader: an unrecognised value must not reach the prompt as itself.

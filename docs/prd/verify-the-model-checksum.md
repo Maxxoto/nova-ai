@@ -137,7 +137,12 @@ no file is served, and no other row is quietly substituted, because falling back
 to a smaller model would transcribe a meeting with a model nobody chose. How
 often the bytes are re-hashed, and where a verified digest is remembered (per
 load, or against size and modification time), is RFC-0004's decision to settle;
-this PRD requires only that nothing the engine uses has gone unchecked.
+this PRD requires only that nothing the engine uses has gone unchecked. The
+current implementation remembers a measured digest in-process against path,
+length and modification time, so a same-length rewrite that preserves mtime
+(silent bit rot, or a writer that restores mtime) is accepted for the rest of
+the process; that residual window is accepted, since closing it would mean
+re-hashing 574 MB on every resolve.
 
 A digest identifies bytes only if the URL names one artifact. Every catalogue row
 today names a moving target — `resolve/main` for the four Hugging Face rows
@@ -165,6 +170,25 @@ satisfied.
 | Add a signature, or a digest the app publishes itself | The upstream repository already publishes a sha256 for each artifact it serves; a second trust root is a new decision, not this requirement. |
 | Leave the URL on a mutable branch (`resolve/main`) and trust the digest | The digest is the identity of one artifact; a branch may serve different bytes tomorrow, and every download would then refuse with no recovery short of an app update. A pinned revision is what makes the digest mean something. |
 | Ask upstream for the digest at load time | Turns a local check into the only other model-related network event §4.3 allows, and an offline app (§4.3's manual-import path) could not verify at all. The digest is fixed at build time, beside the URL it describes. |
+
+## Northstar
+
+- **Metric:** Count of the feature's five shipped guarantees that hold: every
+  downloadable row publishes its digest at a pinned revision, a mismatched
+  download is discarded without leaving a model or part file, a matching
+  download still becomes the model, a corrupted speech model is refused before
+  the engine opens with expected beside actual in the log, and a corrupted
+  Kokoro model or voicepack is refused the same way
+- **Command:** `bash scripts/northstar/verify-the-model-checksum.sh` → one
+  number on stdout, exit 0 only at the target (anchors itself to the repo root,
+  prints `0` with a non-zero status when it cannot find it, runs the five named
+  Rust tests from `cargo test --lib -- --list`, runs each with `--exact` so a
+  substring match cannot inflate a leg, counts a leg only when that exact test
+  reports `1 passed; 0 failed`, names a failed leg with its cargo output on
+  stderr, and stops with one `--list` report (including cargo's stderr) when the
+  list itself fails)
+- **Target:** 5
+- **Last measured:** 5 — 2026-12-23
 
 ## 3. Requirements
 
@@ -280,3 +304,39 @@ that gate already.
   artifact. `voice::model_digest_refusal` now labels the artifact it refuses, so
   the sentence is one implementation on both load paths. Every box is ticked;
   this feature is published for review.
+- 2026-12-16 — northstar written and measured: five shipped guarantees (R1's
+  pinned digests, R2's refusing and accepting download paths, R3's speech
+  refusal, R4's Kokoro refusal) measured 5/5 with
+  `bash scripts/northstar/verify-the-model-checksum.sh`, each leg requiring the
+  exact named test to pass.
+- 2026-12-16 — PR review answered: the harness passes `--exact` to every cargo
+  leg, folds cargo's stderr into the single `--list` failure report, and stops
+  before the five legs when `--list` itself fails; the Northstar section stays
+  between Solution and Requirements like every other PRD.
+- 2026-12-20 — measure: re-measured 5/5 on this branch. Auditing the Models
+  download path found that clicking Cancel left `Download failed — cancelled`
+  in the red alert because the shell's cancelled thread reports on
+  `model:error`; the person's own cancel is now cleared silently, covered by
+  `shell/ui/tests/model-download-error.spec.ts`.
+- 2026-12-20 — measure audit, second finding: every resolve re-hashed the
+  whole model (a panel recording resolved twice, read-aloud on every call, the
+  Settings census again: 574 MB, or 325 MB + 28 MB for the voice pair). Unchanged
+  bytes are now remembered for the process against path, length and modification
+  time (`models::verified_file_sha256`), while a truncated, replaced or touched
+  file is still hashed again; covered by
+  `models::tests::an_unchanged_model_digest_is_remembered_until_the_file_changes`.
+- 2026-12-20 — review answered: the Solution states the accepted residual window
+  of the process-lifetime digest memory (same-length rewrite preserving mtime),
+  the static beside it notes the parallel-test constraint and is renamed
+  `MEASURED_DIGESTS` because it holds measured digests rather than verdicts, the
+  cancel message the Models screen filters is a shared `DOWNLOAD_CANCELLED`
+  constant pinned by a Rust test (both STT and Kokoro downloads emit it), and
+  the spec block's stray blank line is removed.
+- 2026-12-23 — measure: re-measured 5/5 with
+  `bash scripts/northstar/verify-the-model-checksum.sh`. Auditing the recovery
+  path found that a corrupt speech model was refused while Settings still showed
+  the row On-Device with no way to delete it; the shell's existing `stt_delete`
+  command was unwired. The speech row now exposes Remove, which calls it and
+  keeps the removed row picked so Download is one click away; covered by
+  `shell/ui/tests/model-download-error.spec.ts` and recorded in
+  `docs/evidence/2026-12-23/verify-the-model-checksum/northstar.md`.

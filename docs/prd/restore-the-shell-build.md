@@ -122,6 +122,13 @@ with that config; `make shell-package` and `shell/README.md:40-45` point at the 
 | Change `make shell-test` to `cargo test --lib` so the suite "runs" | Hides the broken integration target instead of fixing a one-line signature; the only cross-language proof would stay permanently invisible |
 | Add the Rust suite to the gate before fixing the build | The gate would be red on `stage` for every run, which is a stop condition, not a fix |
 
+## Northstar
+
+- **Metric:** Count of the four clean-checkout shell build guarantees that hold: the development config declares no bundle resource, packaging refuses a missing brain and reports ready when staged, the Rust unit suite compiles and passes, and all Rust test targets compile against the current crate API
+- **Command:** `n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --tests --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4` → one number on stdout, exit 0 only at the target
+- **Target:** 4
+- **Last measured:** 4 — 2026-12-22
+
 ## 3. Requirements
 
 - [x] R1 — When the repository is checked out with no `shell/src-tauri/resources/brain`
@@ -197,3 +204,11 @@ above as well; R3's script is bash and needs no build.
   `resources/brain` doesn't exist` (exit 101) and `cargo test --test sidecar_integration
   --no-run` failed with `error[E0061]` at `tests/sidecar_integration.rs:59`.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar job: defined the metric as the four clean-checkout shell build guarantees (dev config carries no bundle resource, packaging refuses a missing brain and reports ready when staged, Rust unit suite compiles and passes, integration target compiles), ran the command on this Mac and measured `4` against the target `4`.
+- 2026-12-15 — northstar command hardened per review: an absent `bundle` object or empty `bundle.resources` counts as declaring no bundle resource instead of aborting the config leg; re-measured `4` against the target `4`.
+- 2026-12-19 — measure job: re-ran the northstar command on this Mac and measured `4` against the target `4`. Audit of the packaging path found `tauri.conf.json`'s `beforeBuildCommand` still re-ran `scripts/build-brain.sh` (`rm -rf` then a network-bound PyInstaller freeze) on every `make shell-package`, deleting the brain `--check` had just found ready and leaving the bundle missing it if the freeze failed; `tauri.conf.json` now runs `pnpm build` only and `tauri.bundle.conf.json` inherits that hook while adding only the brain resource mapping, covered by a red-then-green test in `tests/unit/test_package_shell.py`.
+- 2026-12-19 — answered #180's second review: the hook test now sweeps every `tauri*.conf.json` so an auto-merged platform config cannot re-add the brain-rebuilding hook or override the shared build hook, and the evidence note describes the base-branch state accurately.
+- 2026-12-19 — answered #180's third review: dropped the no-op `sorted()` from the config sweep and pinned `scripts/package-shell.sh` to pass only `tauri.bundle.conf.json` via `--config`, so the sweep has no unswept config path.
+- 2026-12-19 — answered #180's fourth review: tied the packaging pin to the hook sweep (the pinned name must match `tauri*.conf.json`), and proved by running the script against a stub `npx` that `--bundle` forwards only `--config tauri.bundle.conf.json` and no caller arguments to the Tauri CLI.
+- 2026-12-22 — measure job: re-ran the northstar command on this Mac and measured `4` against the target `4`. Audit of the advertised `make shell-test` path found `tests/capture_store.rs` still using the pre-`InsertOutcome` tuple destructuring and missing `NewCapture.target_pid`, so the command failed to compile before any test ran; fixed the test target and added `tests/unit/test_package_shell.py::test_every_rust_test_target_compiles`, red before and green after, then re-measured `4`.
+- 2026-12-22 — answered the second #213 review: the northstar metric now names every Rust test target instead of one integration target, `test_unknown_flag_is_rejected` stubs `npx` and asserts it never runs so a typo cannot reach the real CLI, the moved Rust-target test docstring names the gate command that collects it, and the evidence block keeps the full `make shell-test` headers including the doc-tests summary. Gate: `137 passed`, `rust: 359 passed`, `GATE: PASS`.
