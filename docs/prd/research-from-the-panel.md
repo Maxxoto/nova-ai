@@ -2,7 +2,7 @@
 feature: research-from-the-panel
 branch: feat/research-from-the-panel
 base: stage
-rfc: docs/rfc/RFC-0020-research-from-the-panel.md
+rfc: docs/rfc/RFC-0021-research-from-the-panel.md
 surface: ui
 visual: true
 order: 220

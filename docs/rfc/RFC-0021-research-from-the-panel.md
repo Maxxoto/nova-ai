@@ -1,4 +1,4 @@
-# RFC-0020 — Research mode on the panel's push-to-talk path
+# RFC-0021 — Research mode on the panel's push-to-talk path
 
 - **Status:** Draft for review
 - **Author:** Maxxoto
