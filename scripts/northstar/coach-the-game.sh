@@ -16,25 +16,27 @@ cd "$root" || {
 }
 
 n=0
-list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)"
+list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)"
 listed=$?
 if [ "$listed" -ne 0 ]; then
   printf 'coach-the-game northstar: cargo test --list failed, so no rust leg ran\n' >&2
+  printf '%s\n' "$list" >&2
   list=""
 fi
 
 rust_leg() {
   local label="$1"
   shift
-  local ok=1 t out
+  [ "$#" -gt 0 ] || return 1
+  local ok=1 t out=""
   for t in "$@"; do
-    if ! printf '%s\n' "$list" | grep -qx "$t: test"; then
+    if ! grep -qx "$t: test" <<<"$list"; then
       printf 'coach-the-game northstar leg failed: %s (%s is not listed)\n' "$label" "$t" >&2
       ok=0
       continue
     fi
-    if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" -- --exact 2>/dev/null)" &&
-      printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
+    if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" -- --exact 2>&1)" &&
+      grep -q 'test result: ok\. 1 passed; 0 failed' <<<"$out"; then
       continue
     fi
     printf 'coach-the-game northstar leg failed: %s (%s did not pass)\n' "$label" "$t" >&2
@@ -57,8 +59,8 @@ rust_leg "guide link opens only http(s)" \
 rust_leg "tray mark, stop drops buffer, no store write" \
   watcher::tests::stopping_the_watch_drops_the_buffer
 
-out="$(uv run pytest -q tests/unit/test_sidecar.py::test_watch_frames_travel_inline_to_the_model --disable-warnings 2>/dev/null)"
-if printf '%s\n' "$out" | grep -q '^1 passed'; then
+out="$(uv run pytest -q tests/unit/test_sidecar.py::test_watch_frames_travel_inline_to_the_model --disable-warnings 2>&1)"
+if grep -q '^1 passed' <<<"$out"; then
   n=$((n + 1))
 else
   printf 'coach-the-game northstar leg failed: sidecar inline watch frames\n' >&2
