@@ -26,6 +26,15 @@
  *             group seeds one through the same `__TAURI_INTERNALS__.invoke`
  *             boundary the e2e harness stubs; the view and its paging are the
  *             shipping ones.
+ *   capture-text → ui-capture-text.png — the timeline after typing a query
+ *             that matches one capture by metadata and one older capture only
+ *             by its recognized screen text, with the excerpt visible on the
+ *             card, in the dawn and night themes
+ *             (`docs/prd/find-a-capture-by-its-text.md`, R5). The browser has
+ *             no Rust store, so the group seeds one through the same
+ *             `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs; the
+ *             timeline, the search box and the excerpt are the shipping
+ *             components.
  *   language → ui-language-row.png — the Settings speech-to-text row: the
  *             language a transcript is taken in, the English-only mark on
  *             Parakeet before it is picked, and the refusal when the pinned
@@ -275,23 +284,52 @@ function timelineStore(count) {
   }));
 }
 
-/** The timeline window at 2x, answering `timeline_list` from a seeded store. */
-async function openTimeline(browser, { baseUrl, rows }) {
+/** The timeline window at 2x, answering `timeline_list` from a seeded store.
+ *  A row's `ocr_text` is test-only seed data: a `text` filter matches it like
+ *  the Rust store does and returns `text_match` for a screen-text hit. */
+async function openTimeline(browser, { baseUrl, rows, colorScheme = "light", size = TIMELINE_SIZE }) {
   const page = await browser.newPage({
-    viewport: TIMELINE_SIZE,
+    viewport: size,
     deviceScaleFactor: 2,
-    colorScheme: "light",
+    colorScheme,
     reducedMotion: "reduce",
   });
   await page.addInitScript(
     ({ rows }) => {
+      const answer = (filter) => {
+        const text = typeof filter.text === "string" ? filter.text.trim().toLowerCase() : "";
+        const matching = text
+          ? rows.filter((row) =>
+              [row.capture_id, row.app, row.window_title, row.ocr_text ?? ""].some((value) =>
+                (value ?? "").toLowerCase().includes(text),
+              ),
+            )
+          : rows;
+        const offset = typeof filter.offset === "number" ? filter.offset : 0;
+        const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
+        return matching.slice(offset, offset + limit).map((row) => {
+          const ocr = row.ocr_text;
+          const text_match =
+            text && ocr && ocr.toLowerCase().includes(text) ? ocr : undefined;
+          const base = {
+            capture_id: row.capture_id,
+            ts_ms: row.ts_ms,
+            scope: row.scope,
+            app: row.app,
+            window_title: row.window_title,
+            w_px: row.w_px,
+            h_px: row.h_px,
+            scale: row.scale,
+            bytes: row.bytes,
+          };
+          return text_match ? { ...base, text_match } : base;
+        });
+      };
       window.__TAURI_INTERNALS__ = {
         invoke: async (cmd, args) => {
           if (cmd === "timeline_list") {
             const filter = (args && args.filter) || {};
-            const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
-            const offset = typeof filter.offset === "number" ? filter.offset : 0;
-            return rows.slice(offset, offset + limit);
+            return answer(filter);
           }
           if (cmd === "capture_store_stats") {
             return {
@@ -311,6 +349,77 @@ async function openTimeline(browser, { baseUrl, rows }) {
     throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
   }
   return page;
+}
+
+/** The rows the timeline-search capture seeds: one capture that matches the
+ *  query in its window title, one older capture that matches only in its
+ *  recognized screen text, and one unrelated row that the search drops. */
+const CAPTURE_TEXT_ROWS = [
+  {
+    capture_id: "cap-verify-checklist",
+    ts_ms: new Date(2026, 11, 9, 14, 2, 0).getTime(),
+    scope: "window",
+    app: "Notes",
+    window_title: "Verification checklist",
+    w_px: 1280,
+    h_px: 820,
+    scale: 2,
+    bytes: 284_620,
+    ocr_text: "Review the checklist before release",
+  },
+  {
+    capture_id: "cap-build-log",
+    ts_ms: new Date(2026, 11, 8, 11, 40, 0).getTime(),
+    scope: "window",
+    app: "Terminal",
+    window_title: "Build log",
+    w_px: 1200,
+    h_px: 800,
+    scale: 2,
+    bytes: 188_410,
+    ocr_text: "ERROR: verification token expired while refreshing session",
+  },
+  {
+    capture_id: "cap-invoice",
+    ts_ms: new Date(2026, 11, 7, 9, 15, 0).getTime(),
+    scope: "region",
+    app: "Preview",
+    window_title: "Invoice 2041",
+    w_px: 920,
+    h_px: 540,
+    scale: 2,
+    bytes: 104_400,
+    ocr_text: "Total due 42.00 USD",
+  },
+];
+
+/** One timeline at `colorScheme` with `verification` typed into the search box. */
+async function captureTimelineText(browser, { baseUrl, colorScheme }) {
+  const page = await openTimeline(browser, {
+    baseUrl,
+    rows: CAPTURE_TEXT_ROWS,
+    colorScheme,
+    size: { width: TIMELINE_SIZE.width, height: 1080 },
+  });
+  try {
+    await page.getByText("Verification checklist", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page.getByLabel("Filter captures").fill("verification");
+    const ocrCard = page.locator('[data-capture-id="cap-build-log"]');
+    await ocrCard.waitFor({ state: "visible", timeout: 15_000 });
+    await page.locator('[data-text-match]').waitFor({ state: "visible", timeout: 15_000 });
+    await page.locator('[data-capture-id="cap-verify-checklist"]').waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(400);
+    return await page.screenshot();
+  } finally {
+    await page.close();
+  }
 }
 
 /* ── the speech-to-text language row ──
@@ -1035,6 +1144,18 @@ const GROUPS = {
       { name: "ui-meeting-system-audio.png", png: compose({ top: [both] }) },
       { name: "ui-meeting-microphone-only.png", png: compose({ top: [microphoneOnly] }) },
     ];
+  },
+
+  /** The timeline after typing `verification`: one metadata match and one
+   *  older capture matched only by its recognized screen text, with the
+   *  excerpt under the title, in both themes
+   *  (`docs/prd/find-a-capture-by-its-text.md`, R5). */
+  async "capture-text"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      captureTimelineText(browser, { baseUrl, colorScheme: "light" }),
+      captureTimelineText(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [{ name: "ui-capture-text.png", png: composeRows([[dawn], [night]]) }];
   },
 
   /** The timeline holding captures older than its first page

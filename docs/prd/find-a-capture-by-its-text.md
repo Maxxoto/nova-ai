@@ -146,10 +146,11 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
   - Serves: a remembered word must find a capture outside the loaded page and show why it matched.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/timeline-text-search.spec.ts --grep "searches the whole store and explains a screen text match"` → `1 passed`
   · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R4.md
-- [ ] R5 — The PRD shall show the shipping timeline with a search query matching a capture
+- [x] R5 — The PRD shall show the shipping timeline with a search query matching a capture
   by its screen text, with the match excerpt visible, in the dawn and night themes.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/find-a-capture-by-its-text/ui-capture-text.png` → exit 0
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R5.md
 
 ### Baseline gate
 
@@ -198,3 +199,6 @@ from the shipping components.
   keeps `text` on older pages, reloads the unfiltered first page when cleared, and renders
   `text_match` under a card matched by screen text; placeholder and help copy name screen
   text.
+- 2026-12-24 — R5 implemented: `capture-text` group added to `capture-design-screens.mjs`
+  and the both-theme timeline search image captured to
+  `docs/evidence/2026-12-24/find-a-capture-by-its-text/ui-capture-text.png`.
