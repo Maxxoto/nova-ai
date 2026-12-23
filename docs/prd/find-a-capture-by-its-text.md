@@ -130,13 +130,14 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
   - Serves: the filter box only matches the metadata of the newest loaded page.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::text_query_searches_whole_store_with_filters_and_paging` → `1 passed`
   · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R2.md
-- [ ] R3 — When an existing store is opened or rebuilt, the shell shall add the text column
+- [x] R3 — When an existing store is opened or rebuilt, the shell shall add the text column
   without losing rows, preserve stored text through `rebuild_index`, backfill missing text
   once in the background without resurrecting a deleted capture, and every delete path
   (single capture, local day, all, trim) shall remove that capture's text so a deleted
   capture never appears in a text search.
   - Serves: existing screenshots stay invisible and deleted screen text would remain searchable.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::migration_backfill_rebuild_and_delete_keep_text_in_step` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R3.md
 - [ ] R4 — When the person types in the timeline search box, the window shall request
   `text` matches from the shell across the whole store (keeping the current paging and
   ignoring responses from an older query), restore the unfiltered newest-first timeline
@@ -187,3 +188,7 @@ from the shipping components.
   metadata and recognized screen text across the whole store case-insensitively, ANDs
   with day/app/scope and pages the full matching sequence; `TimelineRow.text_match`
   carries the bounded excerpt for OCR matches.
+- 2026-12-24 — R3 implemented: `CaptureStore::backfill_ocr_text` and
+  `capture_text::backfill_missing` scan rows missing text without holding the index lock
+  and never resurrect a capture deleted mid-extraction; startup spawns the background
+  backfill; migration, rebuild and every delete path keep the text index in step.

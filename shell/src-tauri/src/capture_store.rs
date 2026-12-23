@@ -321,6 +321,59 @@ impl CaptureStore {
         self.insert_with_text(new, None)
     }
 
+    /// Backfills recognized text for existing captures that lack it
+    /// (RFC-0021 R3). The scan is idempotent and runs off the caller's thread:
+    /// it snapshots rows with `ocr_text IS NULL`, extracts from each existing
+    /// image without holding the index lock, and only writes the sidecar and
+    /// column if the row still exists without text (so a capture deleted while
+    /// extraction ran is never resurrected). Returns how many rows gained text.
+    pub fn backfill_ocr_text(
+        &self,
+        extract: &dyn Fn(&[u8]) -> Option<String>,
+    ) -> Result<usize> {
+        let candidates: Vec<(String, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT capture_id, path FROM captures WHERE ocr_text IS NULL ORDER BY ts ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut filled = 0usize;
+        for (capture_id, rel_path) in candidates {
+            let Ok(bytes) = fs::read(self.root.join(&rel_path)) else {
+                continue;
+            };
+            let Some(text) = extract(&bytes) else {
+                continue;
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let conn = self.conn.lock().unwrap();
+            let Some(mut record) = lookup_locked(&conn, &capture_id)? else {
+                continue;
+            };
+            if record.ocr_text.is_some() {
+                continue;
+            }
+            record.ocr_text = Some(text.to_string());
+            let sidecar = self.root.join(&record.path).with_extension("json");
+            fs::write(&sidecar, serde_json::to_string(&record)?)?;
+            let changed = conn.execute(
+                "UPDATE captures SET ocr_text = ?1 WHERE capture_id = ?2 AND ocr_text IS NULL",
+                params![text, capture_id],
+            )?;
+            if changed > 0 {
+                filled += 1;
+            }
+        }
+        Ok(filled)
+    }
+
     /// The one insert path that writes the recognized text column and sidecar
     /// field (RFC-0021); `insert` is the no-text wrapper used by fixtures.
     pub fn insert_with_text(
@@ -3380,5 +3433,248 @@ mod tests {
         let rows = routed.as_array().expect("records array");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["capture_id"], c1.capture_id);
+    }
+
+    #[test]
+    fn migration_backfill_rebuild_and_delete_keep_text_in_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy_ts = 1_758_132_000_000u64;
+        let legacy_day = day_string(legacy_ts);
+        let legacy_rel = format!(
+            "captures/{}/{}/{}/cap_legacy.png",
+            &legacy_day[0..4],
+            &legacy_day[5..7],
+            &legacy_day[8..10]
+        );
+        let legacy_abs = dir.path().join(&legacy_rel);
+        fs::create_dir_all(legacy_abs.parent().unwrap()).expect("legacy dir");
+        fs::write(&legacy_abs, b"legacy image").expect("legacy image");
+        let legacy_sidecar = legacy_abs.with_extension("json");
+        fs::write(
+            &legacy_sidecar,
+            serde_json::to_string(&serde_json::json!({
+                "capture_id": "cap_legacy",
+                "ts": legacy_ts,
+                "day": legacy_day,
+                "scope": "window",
+                "display_id": "1",
+                "app": "Preview",
+                "window_title": "legacy",
+                "path": legacy_rel,
+                "w_px": 40,
+                "h_px": 30,
+                "scale": 2.0,
+                "sha256": "legacy-sha",
+                "retention": "default",
+                "auto": false
+            }))
+            .unwrap(),
+        )
+        .expect("legacy sidecar");
+
+        // An index written before ocr_text existed: opening it adds the column
+        // and keeps every row and its files intact.
+        {
+            let conn = Connection::open(dir.path().join("capture_index.sqlite"))
+                .expect("old index");
+            conn.execute_batch(
+                "CREATE TABLE captures (
+                    capture_id TEXT PRIMARY KEY,
+                    ts INTEGER NOT NULL,
+                    day TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    display_id TEXT NOT NULL,
+                    app TEXT,
+                    window_title TEXT,
+                    path TEXT NOT NULL,
+                    w_px INTEGER NOT NULL,
+                    h_px INTEGER NOT NULL,
+                    scale REAL NOT NULL,
+                    sha256 TEXT NOT NULL UNIQUE,
+                    retention TEXT NOT NULL DEFAULT 'default',
+                    auto INTEGER NOT NULL DEFAULT 0,
+                    target_pid INTEGER,
+                    inserted_app TEXT,
+                    inserted_method TEXT,
+                    sel_x INTEGER,
+                    sel_y INTEGER,
+                    sel_w INTEGER,
+                    sel_h INTEGER
+                );",
+            )
+            .expect("old schema");
+            conn.execute(
+                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto)
+                 VALUES (?1, ?2, ?3, 'window', '1', 'Preview', 'legacy', ?4, 40, 30, 2.0, 'legacy-sha', 'default', 0)",
+                rusqlite::params!["cap_legacy", legacy_ts as i64, legacy_day, legacy_rel],
+            )
+            .expect("old row");
+        }
+        let store = CaptureStore::open(dir.path()).expect("open migrated store");
+        let migrated = store
+            .lookup("cap_legacy")
+            .expect("lookup")
+            .expect("old row survives migration");
+        assert_eq!(migrated.ts, legacy_ts);
+        assert_eq!(migrated.ocr_text, None);
+
+        // One background pass backfills rows missing text and is idempotent.
+        let extract = |bytes: &[u8]| -> Option<String> {
+            if bytes == b"legacy image" {
+                Some("Legacy verification code".to_string())
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            crate::capture_text::backfill_missing(&store, &extract).expect("backfill"),
+            1
+        );
+        let filled = store
+            .lookup("cap_legacy")
+            .expect("lookup")
+            .expect("legacy after backfill");
+        assert_eq!(filled.ocr_text.as_deref(), Some("Legacy verification code"));
+        let raw = fs::read_to_string(&legacy_sidecar).expect("read sidecar");
+        assert!(raw.contains("Legacy verification code"));
+        let found = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("text search");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].capture_id, "cap_legacy");
+        assert_eq!(
+            store.backfill_ocr_text(&extract).expect("second backfill"),
+            0,
+            "a row that already has text is not extracted again"
+        );
+
+        // A capture deleted while its extraction is running must not come back:
+        // the backfill never writes a sidecar or row for an id that is gone.
+        let make = |ts_ms: u64, image: &[u8]| NewCapture {
+            scope: Scope::Window,
+            ts_ms,
+            display_id: "1".to_string(),
+            app: Some("Preview".to_string()),
+            window_title: Some("capture".to_string()),
+            w_px: 40,
+            h_px: 30,
+            scale: 2.0,
+            image: image.to_vec(),
+            ext: "png".to_string(),
+            auto: false,
+            selection: None,
+            target_pid: None,
+        };
+        let ghost = store
+            .insert(&make(legacy_ts + 10_000, b"ghost image"))
+            .expect("insert ghost")
+            .record;
+        let ghost_id = ghost.capture_id.clone();
+        let gained = store
+            .backfill_ocr_text(&|bytes: &[u8]| {
+                if bytes == b"ghost image" {
+                    store.delete_one(&ghost_id).expect("delete during extraction");
+                    Some("ghost-token".to_string())
+                } else {
+                    None
+                }
+            })
+            .expect("backfill around delete");
+        assert_eq!(gained, 0, "deleted row gained no text");
+        assert!(store.lookup(&ghost.capture_id).expect("lookup").is_none());
+        assert!(!dir.path().join(&ghost.path).with_extension("json").exists());
+        assert!(store
+            .timeline(&TimelineFilter {
+                text: Some("ghost-token".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("ghost search")
+            .is_empty());
+
+        // Rebuilding from sidecars keeps the text the index had.
+        let rebuilt = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        let kept = rebuilt
+            .lookup("cap_legacy")
+            .expect("lookup")
+            .expect("legacy after rebuild");
+        assert_eq!(kept.ocr_text.as_deref(), Some("Legacy verification code"));
+
+        // Every delete path removes the capture's text with its row and sidecar.
+        let base = 1_758_211_353_000u64;
+        let day_ms = 86_400_000u64;
+        let insert_text = |ts_ms: u64, image: &[u8], text: &str| {
+            rebuilt
+                .insert_with_text(&make(ts_ms, image), Some(text))
+                .expect("insert with text")
+                .record
+        };
+        let text_hits = |needle: &str| {
+            rebuilt
+                .timeline(&TimelineFilter {
+                    text: Some(needle.to_string()),
+                    limit: 100,
+                    ..Default::default()
+                })
+                .expect("text query")
+                .len()
+        };
+
+        // Single capture.
+        rebuilt.delete_one("cap_legacy").expect("delete one");
+        assert!(rebuilt.lookup("cap_legacy").expect("lookup").is_none());
+        assert!(!legacy_sidecar.exists());
+        assert_eq!(text_hits("Legacy verification code"), 0);
+
+        let beta = insert_text(base, b"beta image", "beta-token");
+        let alpha = insert_text(base + 3 * day_ms, b"alpha image", "alpha-token");
+        let gamma = insert_text(base + 4 * day_ms, b"gamma image", "gamma-token");
+        let delta = insert_text(base + 5 * day_ms, b"delta image", "delta-token");
+
+        // Local day removes only that day's text.
+        rebuilt
+            .delete_local_day(&local_day(base, 0))
+            .expect("delete local day");
+        assert!(rebuilt.lookup(&beta.capture_id).expect("lookup").is_none());
+        assert!(!dir.path().join(&beta.path).with_extension("json").exists());
+        assert_eq!(text_hits("beta-token"), 0);
+        assert_eq!(text_hits("alpha-token"), 1);
+
+        // Trim removes the text of every capture it takes.
+        let trimmed = rebuilt
+            .trim(
+                RetentionPolicy {
+                    window_days: None,
+                    quota_bytes: 0,
+                },
+                base,
+            )
+            .expect("trim");
+        assert!(trimmed.contains(&gamma.capture_id));
+        for gone in [&alpha, &gamma, &delta] {
+            assert!(rebuilt.lookup(&gone.capture_id).expect("lookup").is_none());
+            assert!(!dir.path().join(&gone.path).with_extension("json").exists());
+        }
+        assert_eq!(text_hits("gamma-token"), 0);
+        assert_eq!(text_hits("alpha-token"), 0);
+        assert_eq!(text_hits("delta-token"), 0);
+
+        // Delete all takes the remaining capture's text and sidecar.
+        let epsilon = insert_text(base + 6 * day_ms, b"epsilon image", "epsilon-token");
+        rebuilt.delete_all().expect("delete all");
+        assert!(rebuilt.lookup(&epsilon.capture_id).expect("lookup").is_none());
+        assert!(!dir.path().join(&epsilon.path).with_extension("json").exists());
+        assert_eq!(text_hits("epsilon-token"), 0);
+        assert!(rebuilt
+            .timeline(&TimelineFilter {
+                limit: 100,
+                ..Default::default()
+            })
+            .expect("empty timeline")
+            .is_empty());
     }
 }

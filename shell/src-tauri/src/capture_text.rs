@@ -102,6 +102,15 @@ pub fn extract_text(_image_bytes: &[u8]) -> Option<String> {
     None
 }
 
+/// Backfills recognized text for captures that lack it (RFC-0021 R3),
+/// delegating to the store's lock-safe scan so callers do not own the SQL.
+pub fn backfill_missing(
+    store: &crate::capture_store::CaptureStore,
+    extract: &dyn Fn(&[u8]) -> Option<String>,
+) -> crate::capture_store::Result<usize> {
+    store.backfill_ocr_text(extract)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
