@@ -150,6 +150,8 @@ export default function ResultPanel({
   const [composerOpen, setComposerOpen] = useState(false);
   const [question, setQuestion] = useState("");
   const [composerRefusal, setComposerRefusal] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
   const questionRef = useRef<HTMLTextAreaElement | null>(null);
   const questionId = useId();
   const readingRef = useRef(false);
@@ -244,21 +246,29 @@ export default function ResultPanel({
 
   const submitResearch = (event: FormEvent) => {
     event.preventDefault();
-    if (researchRunning) return;
+    if (researchRunning || submittingRef.current) return;
     const trimmed = question.trim();
     if (!trimmed) {
       setComposerRefusal("Type a research question first.");
       return;
     }
     setComposerRefusal(null);
+    submittingRef.current = true;
+    setSubmitting(true);
     Promise.resolve()
       .then(() => onStartResearch?.(trimmed))
       .then(
         () => {
+          submittingRef.current = false;
+          setSubmitting(false);
           setComposerOpen(false);
           setQuestion("");
         },
-        (error) => setComposerRefusal(refusalMessage(error)),
+        (error) => {
+          submittingRef.current = false;
+          setSubmitting(false);
+          setComposerRefusal(refusalMessage(error));
+        },
       );
   };
 
@@ -270,7 +280,7 @@ export default function ResultPanel({
          or aborting a job; a closed composer keeps the shell's Esc path. */
       if (composerOpen) {
         e.preventDefault();
-        closeComposer();
+        if (!submittingRef.current) closeComposer();
         return;
       }
       if (onEscape?.()) return;
@@ -509,6 +519,7 @@ export default function ResultPanel({
                   if (composerRefusal) setComposerRefusal(null);
                 }}
                 rows={2}
+                disabled={submitting}
                 placeholder="What should Ruoxi research?"
                 className={`w-full resize-none rounded border border-border bg-background px-2.5 py-1.5 font-ui text-[13px] leading-[1.4] text-foreground focus:border-primary ${FOCUS_RING}`}
               />
@@ -521,11 +532,17 @@ export default function ResultPanel({
                 <button
                   type="button"
                   onClick={closeComposer}
+                  disabled={submitting}
                   className={`panel-secondary-action ${FOCUS_RING}`}
                 >
                   Cancel
                 </button>
-                <button type="submit" className={`panel-primary-action ${FOCUS_RING}`}>
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  aria-busy={submitting}
+                  className={`panel-primary-action ${FOCUS_RING}`}
+                >
                   Start research
                 </button>
               </div>

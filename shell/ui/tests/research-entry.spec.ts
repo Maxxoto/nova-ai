@@ -13,11 +13,16 @@ async function openPanelAsShell(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const scope = window as unknown as Record<string, unknown>;
     const calls: StubCall[] = [];
+    const pending: Array<{
+      resolve: (value: unknown) => void;
+      reject: (reason?: unknown) => void;
+    }> = [];
     const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
     let nextCallback = 1;
 
     scope.__CALLS__ = calls;
+    scope.__RESEARCH_PENDING__ = pending;
     scope.__LISTENERS__ = listeners;
     scope.__EMIT__ = (event: string, payload: unknown) => {
       for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
@@ -39,7 +44,9 @@ async function openPanelAsShell(page: Page): Promise<void> {
           return Promise.resolve(handler);
         }
         if (cmd === "research_start") {
-          return Promise.resolve(null);
+          return new Promise((resolve, reject) => {
+            pending.push({ resolve, reject });
+          });
         }
         return Promise.resolve(null);
       },
@@ -70,6 +77,26 @@ async function emit(page: Page, event: string, payload: unknown = {}): Promise<v
       emitEvent(event, payload);
     },
     { event, payload },
+  );
+}
+
+async function settleResearch(
+  page: Page,
+  mode: "resolve" | "reject",
+  value?: unknown,
+): Promise<void> {
+  await page.evaluate(
+    ({ mode, value }) => {
+      const pending = (window as unknown as Record<string, unknown>).__RESEARCH_PENDING__ as Array<{
+        resolve: (value: unknown) => void;
+        reject: (reason?: unknown) => void;
+      }>;
+      const entry = pending.shift();
+      if (!entry) throw new Error("no pending research_start call");
+      if (mode === "resolve") entry.resolve(value);
+      else entry.reject(value);
+    },
+    { mode, value },
   );
 }
 
@@ -110,5 +137,43 @@ test("opens the composer and refuses an empty question", async ({ page }) => {
   await expect(research).toBeEnabled();
   await emit(page, "panel:research_plan", { questions: ["What is the cap?"] });
   await expect(page.getByText("What is the cap?")).toBeVisible();
+  await expect(research).toBeDisabled();
+});
+
+test("submits the trimmed question and enters the job", async ({ page }) => {
+  await openPanelAsShell(page);
+  await waitForListeners(page);
+
+  await emit(page, "panel:research_plan", { questions: ["Earlier question"] });
+  await emit(page, "panel:tool_step", { step: 2, of: 12, tool: "web_search" });
+  await emit(page, "panel:complete", { answer: "Prior answer from the last ask." });
+  await expect(page.getByText("Prior answer from the last ask.")).toBeVisible();
+
+  const research = page.getByRole("button", { name: "Research…" });
+  await research.click();
+  const composer = page.getByRole("region", { name: "Start a research job" });
+  await expect(composer).toBeVisible();
+  const field = page.getByLabel("Research question");
+  await field.fill("  What is the cap?  ");
+  const submit = page.getByRole("button", { name: "Start research" });
+  await submit.click();
+
+  await expect(submit).toBeDisabled();
+  await expect(field).toBeDisabled();
+  await expect
+    .poll(async () => (await shellCalls(page)).filter((call) => call.cmd === "research_start").length)
+    .toBe(1);
+  const calls = (await shellCalls(page)).filter((call) => call.cmd === "research_start");
+  expect(calls[0].args).toEqual({ question: "What is the cap?" });
+  await expect(page.getByText("Prior answer from the last ask.")).toBeVisible();
+
+  await settleResearch(page, "resolve", null);
+  await expect(composer).toHaveCount(0);
+  await expect(page.getByText("Prior answer from the last ask.")).toHaveCount(0);
+
+  await emit(page, "panel:research_plan", { questions: ["What is the cap?"] });
+  await emit(page, "panel:tool_step", { step: 3, of: 12, tool: "web_fetch" });
+  await expect(page.getByText("What is the cap?")).toBeVisible();
+  await expect(page.getByText("Step 3 of 12")).toBeVisible();
   await expect(research).toBeDisabled();
 });

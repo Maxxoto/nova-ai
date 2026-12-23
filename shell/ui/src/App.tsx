@@ -336,6 +336,22 @@ export default function App() {
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
+  /* R3: only a shell-accepted start clears the previous answer and research
+     state. A refusal rejects before this runs, so the composer keeps the
+     question and shows the shell's sentence. */
+  const startResearch = async (question: string) => {
+    const pending = invokeTauriAsync("research_start", { question });
+    if (!pending) return;
+    await pending;
+    setLiveAnswer("");
+    setLiveRefs([]);
+    setLiveContextRow("");
+    setLiveTranscript("");
+    setLiveResearch(null);
+    lastSpokenQuestionRef.current = "";
+    setLiveState("thinking");
+  };
+
   const panelView = params.get("view") === "panel";
   const isTauri = !!window.__TAURI_INTERNALS__?.invoke;
   const onboardingView = params.get("view") === "onboarding";
@@ -842,11 +858,7 @@ export default function App() {
           onRestartBrain={() => invokeTauri("brain_restart")}
           research={isTauri ? liveResearch : panelViewResearch.view}
           composeSignal={composeSignal}
-          onStartResearch={
-            isTauri
-              ? (question) => invokeTauriAsync("research_start", { question }) ?? undefined
-              : undefined
-          }
+          onStartResearch={isTauri ? startResearch : undefined}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}
