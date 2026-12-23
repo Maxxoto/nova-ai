@@ -1025,6 +1025,7 @@ mod tests {
             focused: true,
             w: 1280,
             h: 800,
+            layer: 0,
         };
         // A meeting the person starts from the tray or the panel while its
         // window is open records under that window's rule, so the stop answers

@@ -276,7 +276,9 @@ impl LiveContext {
     /// switch, `pause_captures` and the off-list. Pausing, a low-power Mac and
     /// a sleeping display keep what the buffer holds so waking can resume over
     /// it; turning the switch off is different, and throws every held frame
-    /// away so no screen outlives the person's consent.
+    /// away so no screen outlives the person's consent. An app newly added to
+    /// the off-list loses its already-held frames immediately, while other
+    /// apps' frames stay.
     pub fn retune(&mut self, settings: &Settings) {
         let was_enabled = self.enabled;
         self.enabled = settings.live_context.enabled;
@@ -286,10 +288,32 @@ impl LiveContext {
         if was_enabled && !self.enabled {
             self.clear();
         } else {
+            // Saving an app to Never watch these apps is a privacy control
+            // that must not wait for the buffer to age out: drop its held
+            // frames now, before the window bound is applied.
+            self.purge_off_listed();
             // A shorter window picked in Settings takes effect now, not at the
             // next launch: drop the frames that no longer fit, oldest first.
             self.evict_past_bounds();
         }
+    }
+
+    /// Drops every held frame whose app matches the current off-list, keeping
+    /// the other apps' frames in order. The tray mark reads the remaining
+    /// entries, so it is rebuilt from them without extra work.
+    fn purge_off_listed(&mut self) -> Vec<LiveEntry> {
+        let mut purged = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.entries.len());
+        while let Some(entry) = self.entries.pop_front() {
+            if off_list_matches(&self.off_list, &entry.window.app) {
+                self.dropped += 1;
+                purged.push(entry);
+            } else {
+                kept.push_back(entry);
+            }
+        }
+        self.entries = kept;
+        purged
     }
 
     /// R4: records what the machine is doing. Being on low power or facing a
@@ -439,6 +463,28 @@ impl LiveContext {
                 secs: self.span_ms().unwrap_or(0) / 1_000,
             },
         }
+    }
+
+    /// The newest frames an ask may carry: the buffer's own doors are checked
+    /// first (off, paused, low power, display asleep), then the current
+    /// off-list is applied to the held entries before selecting the newest
+    /// [`ASK_FRAME_LIMIT`] frames. Reading the entries, the off-list and the
+    /// doors under one lock keeps a settings change from racing the snapshot.
+    fn ask_entries(&self) -> Option<Vec<LiveEntry>> {
+        if self.closed().is_some() || self.is_empty() {
+            return None;
+        }
+        let allowed: Vec<LiveEntry> = self
+            .entries
+            .iter()
+            .filter(|entry| !off_list_matches(&self.off_list, &entry.window.app))
+            .cloned()
+            .collect();
+        if allowed.is_empty() {
+            return None;
+        }
+        let start = allowed.len().saturating_sub(ASK_FRAME_LIMIT);
+        Some(allowed[start..].to_vec())
     }
 
     /// Throws every held frame away. Turning the live-context switch off is
@@ -596,27 +642,16 @@ fn ask_names_no_capture(params: &Value) -> bool {
 }
 
 /// The newest live frames an ask may carry right now, or `None` when the
-/// buffer is off, paused, low-power, display-asleep, or holds nothing. The
-/// state check and the copy of the newest `ASK_FRAME_LIMIT` frames happen under
-/// one lock, so a pump turn cannot change the answer halfway (PR #140 review
-/// findings 1, 5, 8).
+/// buffer is off, paused, low-power, display-asleep, or holds nothing after
+/// the current off-list is applied. The state check, the off-list filter and
+/// the copy of the newest `ASK_FRAME_LIMIT` frames happen under one lock, so a
+/// pump turn or a settings change cannot change the answer halfway (PR #140
+/// review findings 1, 5, 8; RFC-0022 R3).
 pub fn ask_snapshot(enabled: bool) -> Option<Vec<Value>> {
     if !enabled {
         return None;
     }
-    let entries = with_shared(|live| {
-        if live.closed().is_some() || live.is_empty() {
-            return None;
-        }
-        let start = live.entries().len().saturating_sub(ASK_FRAME_LIMIT);
-        Some(
-            live.entries()
-                .iter()
-                .skip(start)
-                .cloned()
-                .collect::<Vec<LiveEntry>>(),
-        )
-    })?;
+    let entries = with_shared(|live| live.ask_entries())?;
     Some(ask_frames(&entries))
 }
 
@@ -905,6 +940,61 @@ mod tests {
     }
 
     #[test]
+    fn off_list_change_purges_held_frames() {
+        // QA #254: adding an app to Never watch these apps must drop the frames
+        // already held from it, not wait for them to age out of the window.
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+
+        // Both TextEdit and 1Password were watched before the person configured
+        // the off-list, with 1Password the newest window in the buffer.
+        live.admit(&window("TextEdit", "live-qa-note.txt"), frame(0))
+            .expect("ordinary window admitted");
+        live.admit(&window("TextEdit", "live-qa-note.txt"), frame(2_000))
+            .expect("ordinary window admitted");
+        live.admit(&window("1Password", "Vault"), frame(4_000))
+            .expect("watched before it was off-listed");
+        live.admit(&window("1Password", "Vault"), frame(6_000))
+            .expect("watched before it was off-listed");
+        assert_eq!(live.len(), 4);
+        assert_eq!(
+            live.mark(),
+            LiveMark::Watch {
+                app: "1Password".to_string(),
+                secs: 6
+            }
+        );
+
+        // Saving 1Password to the off-list (different case) purges its held
+        // frames immediately and leaves the other app's frames intact.
+        settings.live_context.off_list = vec!["1password".to_string()];
+        live.retune(&settings);
+
+        let kept: Vec<(&str, u64)> = live
+            .entries()
+            .iter()
+            .map(|e| (e.window.app.as_str(), e.frame.at_ms))
+            .collect();
+        assert_eq!(kept, vec![("TextEdit", 0), ("TextEdit", 2_000)]);
+        assert_eq!(
+            live.mark(),
+            LiveMark::Watch {
+                app: "TextEdit".to_string(),
+                secs: 2
+            },
+            "the mark is rebuilt from the entries that remain"
+        );
+
+        // The off-list still refuses new frames from the purged app.
+        assert_eq!(
+            live.admit(&window("1Password", "Vault"), frame(8_000)),
+            Err(LiveSkip::OffList),
+            "a purged app stays off the buffer"
+        );
+    }
+
+    #[test]
     fn live_context_stops_under_low_power() {
         // R4 of `docs/prd/live-companion.md`: a machine on battery or a screen
         // nobody is looking at is not a place to keep watching from, and what
@@ -996,6 +1086,7 @@ mod tests {
             focused,
             w: 800,
             h: 600,
+            layer: 0,
         };
         let listed = vec![
             meta(7, "Mail", "Inbox", false),
@@ -1105,6 +1196,70 @@ mod tests {
             crate::timeline::base64_encode(&[0x89, b'P', b'N', b'G', 2])
         );
         assert_eq!(frames.last().and_then(|f| f["at_ms"].as_u64()), Some(12_000));
+    }
+
+    #[test]
+    fn ask_snapshot_drops_off_listed_frames() {
+        // QA #254 / RFC-0022 R3: an ask must never attach held frames from an
+        // app on the buffer's current off-list, even if a settings change
+        // arrives between the buffer's retune and the ask. Other apps' frames
+        // stay, and the off, pause, low-power and display-sleep doors still
+        // close the snapshot as before.
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        clear_shared();
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        sync_settings(&settings);
+
+        admit_shared(&window("TextEdit", "live-qa-note.txt"), frame(0))
+            .expect("TextEdit admitted");
+        admit_shared(&window("1Password", "Vault"), frame(2_000))
+            .expect("1Password held before off-list");
+        admit_shared(&window("TextEdit", "live-qa-note.txt"), frame(4_000))
+            .expect("TextEdit admitted");
+        admit_shared(&window("1Password", "Vault"), frame(6_000))
+            .expect("1Password held before off-list");
+
+        // The buffer's current off-list now names 1Password (case-insensitive)
+        // while its held frames are still present: the snapshot must filter
+        // them out rather than trust that a purge already ran.
+        with_shared(|live| live.off_list = vec!["1password".to_string()]);
+
+        let frames = ask_snapshot(true).expect("kept frames remain");
+        let apps: Vec<&str> = frames
+            .iter()
+            .map(|f| f["app"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(apps, vec!["TextEdit", "TextEdit"]);
+        assert_eq!(frames[0]["at_ms"], 0);
+        assert_eq!(frames[1]["at_ms"], 4_000);
+
+        // All held frames filtered out: the ask attaches nothing, not empty.
+        with_shared(|live| {
+            live.off_list = vec!["TextEdit".to_string(), "1Password".to_string()]
+        });
+        assert!(ask_snapshot(true).is_none());
+        with_shared(|live| live.off_list = vec!["1password".to_string()]);
+
+        // The existing doors still close the snapshot.
+        let mut paused = settings.clone();
+        paused.pause_captures = true;
+        sync_settings(&paused);
+        assert!(ask_snapshot(true).is_none(), "a paused buffer leaks nothing");
+        sync_settings(&settings);
+        assert!(ask_snapshot(false).is_none(), "the person's switch off wins");
+
+        with_shared(|live| live.retune_power(true, false));
+        assert!(ask_snapshot(true).is_none(), "low power closes the snapshot");
+        with_shared(|live| live.retune_power(false, true));
+        assert!(ask_snapshot(true).is_none(), "display asleep closes the snapshot");
+        with_shared(|live| live.retune_power(false, false));
+        assert!(ask_snapshot(true).is_some(), "restoring power resumes the snapshot");
+
+        clear_shared();
+        sync_settings(&Settings::default());
     }
 
 }

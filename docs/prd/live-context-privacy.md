@@ -119,25 +119,25 @@ the buffer stay intact, and pause/off/power doors are unchanged (RFC-0022).
 
 ## 3. Requirements
 
-- [ ] R1 — While live context picks a window, the shell shall treat only normal application windows
+- [x] R1 — While live context picks a window, the shell shall treat only normal application windows
   (macOS window layer 0) as frontmost candidates and shall exclude `Control Center`,
   `Notification Center`, `Window Server`, `Dock`, `SystemUIServer`, `WindowManager` and the
   existing `ControlCenter` name, so a held frame comes from the user's normal window or the tray
   stays `Waiting` instead of naming OS chrome.
   - Serves: live context answers only from the user's normal window, never OS chrome or overlays.
-  - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::overlay_windows_are_not_candidate_windows` → `1 passed`
-- [ ] R2 — When the saved live-context off-list gains an app, the shell shall immediately drop every
+  - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::overlay_windows_are_not_candidate_windows` → `1 passed` · evidence: docs/evidence/2026-12-24/live-context-privacy/R1.md
+- [x] R2 — When the saved live-context off-list gains an app, the shell shall immediately drop every
   held frame belonging to that app from the buffer and rebuild the tray mark from the remaining
   entries, while keeping frames from other apps and still refusing new frames from the
   off-listed app.
   - Serves: saving an app to the private off-list immediately removes its held frames from memory.
-  - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::off_list_change_purges_held_frames` → `1 passed`
-- [ ] R3 — When an ask takes live frames, the shell shall filter the snapshot against the buffer's
+  - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::off_list_change_purges_held_frames` → `1 passed` · evidence: docs/evidence/2026-12-24/live-context-privacy/R2.md
+- [x] R3 — When an ask takes live frames, the shell shall filter the snapshot against the buffer's
   current off-list so no frame from an off-listed app is attached, while keeping the existing
   pause, off, low-power and display-sleep doors.
   - Serves: an ask never attaches frames from an off-listed app, even when a settings change races
     the ask.
-  - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::ask_snapshot_drops_off_listed_frames` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::ask_snapshot_drops_off_listed_frames` → `1 passed` · evidence: docs/evidence/2026-12-24/live-context-privacy/R3.md
 
 ### Baseline gate
 
@@ -159,3 +159,12 @@ Every requirement also satisfies the repository gate:
   `live_context.rs`.
 - 2026-12-24 — Restored section numbering and aligned the `Serves` lines to the guarantees in
   response to review.
+- 2026-12-24 — R1 implemented: `WindowMeta.layer` read from `kCGWindowLayer`, system chrome
+  names completed and `frontmost_candidate` requires layer 0; gate
+  `capture::tests::overlay_windows_are_not_candidate_windows` passed.
+- 2026-12-24 — R2 implemented: `LiveContext::retune` purges held frames for apps on the saved
+  off-list immediately while keeping other apps' frames and rebuilding the tray mark; gate
+  `live_context::tests::off_list_change_purges_held_frames` passed.
+- 2026-12-24 — R3 implemented: `ask_snapshot` filters held frames against the buffer's current
+  off-list under the same lock while keeping the off, pause, low-power and display-sleep doors;
+  gate `live_context::tests::ask_snapshot_drops_off_listed_frames` passed.
