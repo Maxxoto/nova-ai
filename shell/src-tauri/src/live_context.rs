@@ -679,11 +679,16 @@ fn pump_shared_turn(
             if let Some(listed_window) = front_window(own_pid, &listed) {
                 let allowed = with_shared(|live| live.refusal(&listed_window).is_none());
                 if allowed {
-                    if let Ok(captured) = crate::capture::capture_window(own_pid) {
-                        let (window, frame) = frame_from_capture(captured, listed_window, at_ms);
-                        with_shared(|live| {
-                            let _ = live.admit(&window, frame);
-                        });
+                    if let Ok(admitted) = crate::capture::admit(settings) {
+                        if let Ok(captured) =
+                            crate::capture::capture_window(&admitted, own_pid)
+                        {
+                            let (window, frame) =
+                                frame_from_capture(captured, listed_window, at_ms);
+                            with_shared(|live| {
+                                let _ = live.admit(&window, frame);
+                            });
+                        }
                     }
                 }
             }

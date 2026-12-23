@@ -229,6 +229,16 @@ pub fn take_unboxed_capture(
     ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
     store: &crate::capture_store::CaptureStore,
 ) -> Option<CaptureRecord> {
+    // RFC-0017 R4: the switch gates the picture, never the question. A paused
+    // ask carries no capture even when one was held before the flip.
+    if crate::capture::admit(settings).is_err() {
+        return None;
+    }
+    // R3: a live watch already holds the frames this ask answers from, so the
+    // ask takes no screen capture of its own and writes no store row.
+    if current_watch().is_some_and(|watch| !watch.frames.is_empty()) {
+        return None;
+    }
     let held = current_capture().is_some_and(|capture| capture.held_by_user);
     let scope = unboxed_capture(settings, held)?;
     let captured = match source(scope) {
@@ -305,6 +315,10 @@ pub struct UnboxedAsk {
     /// The capture this ask took; `None` when one was already held or the
     /// grab was refused (the ask is then sent unscoped).
     pub capture: Option<CaptureRecord>,
+    /// Why this ask carries no capture (RFC-0017 R4): `Some(Paused)` while the
+    /// capture switch is on, so the shell can tell the panel to name the pause
+    /// instead of drawing a context row for a picture that was never taken.
+    pub skipped: Option<crate::capture::CaptureRefusal>,
 }
 
 /// R3: builds an unboxed ask from settings the caller loaded *when the ask
@@ -334,6 +348,10 @@ fn unboxed_ask(
     ) -> Result<crate::capture::Captured, crate::capture::CaptureError>,
     store: Option<&crate::capture_store::CaptureStore>,
 ) -> UnboxedAsk {
+    // RFC-0017 R4: read the switch at the ask itself. A paused switch refuses
+    // the capture half before the source is reached, so no bitmap and no store
+    // row exist; the question still leaves without any capture id.
+    let skipped = crate::capture::admit(settings).err();
     // R2/R5: while live context is on and holds frames, an ask with no capture
     // the person chose is answered from the buffer. Taking an automatic
     // capture there would also write a row to the capture store the person did
@@ -343,14 +361,17 @@ fn unboxed_ask(
     // one lock read, so the pump cannot change the answer between the two
     // checks (PR #140 review finding 5). A buffer that is off, paused or
     // power-closed yields None and never leaks stale frames into an ask
-    // (finding 1); a capture the person chose always wins (finding 3).
-    let live_frames = if user_held {
+    // (finding 1); a capture the person chose always wins (finding 3), and a
+    // paused capture switch refuses both a fresh capture and the live buffer.
+    let live_frames = if skipped.is_some() || user_held {
         None
     } else {
         crate::live_context::ask_snapshot(settings.live_context.enabled)
     };
     let live_ready = live_frames.is_some();
-    let capture = if live_ready {
+    let capture = if skipped.is_some() {
+        None
+    } else if live_ready {
         drop_stale_capture();
         None
     } else {
@@ -366,12 +387,19 @@ fn unboxed_ask(
         }
     };
     let mut params = with_answer_length(ask_params(transcript), &settings.answer_length);
+    if skipped.is_some() {
+        params["capture_ids"] = json!([]);
+    }
     // R2: an ask that names no capture travels with the held live buffer, so
     // the sidecar can ground the answer in what the person was looking at.
     if let Some(frames) = live_frames {
         crate::live_context::attach_frames(&mut params, frames);
     }
-    UnboxedAsk { params, capture }
+    UnboxedAsk {
+        params,
+        capture,
+        skipped,
+    }
 }
 
 fn px_dim(value: i64) -> u32 {
@@ -444,9 +472,59 @@ pub fn current_capture() -> Option<CurrentCapture> {
     capture_slot().clone()
 }
 
+/// The frames of a live watch: the window the person nominated and the last few
+/// seconds of it the watcher holds. This is what a coach ask answers from — a
+/// question about a game does not get its own screenshot, because by the time
+/// one could be drawn the moment is gone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WatchedAsk {
+    pub target: crate::watcher::WatchTarget,
+    pub frames: Vec<crate::watcher::WatchedFrame>,
+}
+
+static WATCH_SLOT: Mutex<Option<WatchedAsk>> = Mutex::new(None);
+
+/// Serializes every test that touches the process-global capture or watch
+/// slots, so a watcher test and an ask test cannot start from each other's
+/// half-finished state.
+#[cfg(test)]
+pub(crate) static WATCH_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+fn watch_slot() -> std::sync::MutexGuard<'static, Option<WatchedAsk>> {
+    // A poisoned lock still owns a usable slot; recover instead of panicking.
+    WATCH_SLOT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Publishes the frames the running watch holds. The watch loop calls this on
+/// every tick it captures, so the ask always reads the newest buffer rather
+/// than a copy taken when the watch opened.
+pub fn set_watch(target: crate::watcher::WatchTarget, frames: Vec<crate::watcher::WatchedFrame>) {
+    *watch_slot() = Some(WatchedAsk { target, frames });
+}
+
+/// Forgets the watch and its frames, so the next ask goes back to the capture
+/// path instead of answering about a window nobody is watching.
+pub fn clear_watch() {
+    *watch_slot() = None;
+}
+
+pub fn current_watch() -> Option<WatchedAsk> {
+    watch_slot().clone()
+}
+
 /// `session.ask` params: the current capture id when one is set, `[]` when
 /// the panel has none (RFC-0002: an unscoped ask is still a valid ask).
+///
+/// While a window is being watched the buffered frames win over any capture:
+/// the coach ask is answered from the last few seconds the watch already holds,
+/// with no screen capture and no crop step of its own (R3 of
+/// `docs/prd/coach-the-game.md`).
 pub fn ask_params(transcript: &str) -> Value {
+    if let Some(watch) = current_watch() {
+        if !watch.frames.is_empty() {
+            return watch_ask_params(transcript, &watch);
+        }
+    }
     // R4: what the user has selected in the captured app is this ask's context,
     // and the range the answer will replace. A read that fails costs the
     // rewrite, not the ask.
@@ -457,6 +535,35 @@ pub fn ask_params(transcript: &str) -> Value {
         transcript,
         selection.as_ref().map(|selected| selected.text.as_str()),
     )
+}
+
+/// The coach ask's wire shape: the question, the window it is about, and the
+/// watched frames inline as base64 PNGs, oldest first. `capture_ids` is empty
+/// on purpose — a buffered frame is in memory, not in the capture store, so
+/// nothing is looked up, resampled from disk, or cropped on the way out.
+pub fn watch_ask_params(transcript: &str, watch: &WatchedAsk) -> Value {
+    let frames: Vec<Value> = watch
+        .frames
+        .iter()
+        .map(|frame| {
+            json!({
+                "png_b64": crate::timeline::base64_encode(&frame.png),
+                "w_px": frame.w_px,
+                "h_px": frame.h_px,
+                "at_ms": frame.at_ms,
+            })
+        })
+        .collect();
+    json!({
+        "transcript": transcript,
+        "capture_ids": [],
+        "watch": {
+            "pid": watch.target.pid,
+            "app": watch.target.app,
+            "title": watch.target.title,
+        },
+        "frames": frames,
+    })
 }
 
 /// The same params with the selection passed in, so the shape is pinned without
@@ -735,7 +842,7 @@ mod tests {
 
     /// The statics are process-global; serialize the tests that touch the
     /// capture slot or the ask phase.
-    static LOCK: Mutex<()> = Mutex::new(());
+    use super::WATCH_TEST_LOCK as LOCK;
 
     fn record(scope: &str, w_px: i64, h_px: i64) -> CaptureRecord {
         CaptureRecord {
@@ -963,6 +1070,63 @@ mod tests {
             asked.params["capture_ids"],
             json!([record.capture_id.clone()]),
             "session.ask names exactly the capture this ask took"
+        );
+
+        clear_current_capture();
+    }
+
+    /// R4: a paused unboxed ask still sends its words, carries no bitmap or
+    /// capture id, writes no store row, and reports why the picture is gone.
+    #[test]
+    fn a_paused_ask_keeps_its_words_and_loses_the_picture() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+
+        // A capture held before the pause flip is not carried by the ask either.
+        set_current_capture(&record("window", 10, 20), (0.0, 0.0));
+
+        let mut settings = crate::settings::Settings::default();
+        settings.pause_captures = true;
+        let calls = std::cell::Cell::new(0);
+        let source = |_scope: crate::capture_store::Scope|
+            -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            calls.set(calls.get() + 1);
+            panic!("a paused ask must not grab a bitmap");
+        };
+        let asked = voiced_ask(&settings, "why is this failing?", &source, Some(&store));
+
+        assert_eq!(asked.skipped, Some(crate::capture::CaptureRefusal::Paused));
+        assert_eq!(
+            asked.skipped.expect("skipped").words(),
+            crate::capture::PAUSED_WORDS,
+            "the panel is told the switch's own words"
+        );
+        assert!(asked.capture.is_none(), "no capture is attached");
+        assert_eq!(calls.get(), 0, "no bitmap is taken");
+        assert_eq!(
+            asked.params["capture_ids"],
+            json!([]),
+            "no capture id rides the ask"
+        );
+        assert_eq!(asked.params["transcript"], "why is this failing?");
+        assert_eq!(asked.params["answer_length"], settings.answer_length);
+        assert_eq!(
+            crate::capture_store::today_count(dir.path()).expect("count"),
+            0,
+            "no store row is written"
+        );
+
+        // The shell's entry point emits the skipped reason for the panel.
+        let lib = include_str!("lib.rs");
+        assert!(
+            lib.contains("panel:capture_skipped"),
+            "the shell tells the panel the picture was skipped"
+        );
+        assert!(
+            lib.contains("refusal.words()"),
+            "the event carries the switch's own words as the reason"
         );
 
         clear_current_capture();
@@ -1383,6 +1547,112 @@ mod tests {
         clear_current_capture();
     }
 
+    /// The coach ask: while a window is being watched, the hotkey question is
+    /// answered from the frames the watch already holds. Nothing is captured for
+    /// it and no region is drawn, so the ask costs no screen capture and no crop
+    /// — the two things that made asking about a live game unusable.
+    #[test]
+    fn ask_uses_the_buffered_frames() {
+        use std::cell::Cell;
+
+        use crate::watcher::{
+            FrameBudget, Step, WatchTarget, WatchedFrame, Watcher, DEFAULT_FRAME_INTERVAL_MS,
+        };
+
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        clear_watch();
+
+        let target = WatchTarget {
+            pid: 4321,
+            app: "League of Legends".to_string(),
+            title: "Game".to_string(),
+        };
+        let mut watcher = Watcher::new(target, FrameBudget::new(DEFAULT_FRAME_INTERVAL_MS));
+        // Every frame a different PNG, so the ask's payload can be matched back
+        // to the buffer entry it came from instead of to "some" frame.
+        let ticks = Cell::new(0u64);
+        let captures = Cell::new(0u32);
+        for tick in 0..=40u64 {
+            let step = watcher.step(tick * 100, |_target| {
+                captures.set(captures.get() + 1);
+                ticks.set(tick);
+                Ok(WatchedFrame {
+                    png: vec![0x89, b'P', b'N', b'G', tick as u8],
+                    w_px: 1920,
+                    h_px: 1080,
+                    at_ms: 0,
+                })
+            });
+            assert!(matches!(step, Step::Captured(_) | Step::Dropped(_)));
+        }
+        let _ = ticks.get();
+        assert_eq!(
+            watcher.buffer().len(),
+            3,
+            "four seconds on a two-second budget is three buffered frames"
+        );
+        let buffered = watcher.buffer().snapshot();
+        let captures_before_ask = captures.get();
+
+        set_watch(watcher.target().clone(), watcher.buffer().snapshot());
+        let params = ask_params("what just happened?");
+
+        assert_eq!(
+            captures.get(),
+            captures_before_ask,
+            "the ask captures nothing: the frames it answers from are already in memory"
+        );
+        assert_eq!(
+            params["capture_ids"],
+            json!([]),
+            "no stored capture is involved, so there is no crop step to run"
+        );
+        let frames = params["frames"].as_array().expect("frames travel inline");
+        assert_eq!(frames.len(), buffered.len(), "every buffered frame travels");
+        for (sent, held) in frames.iter().zip(buffered.iter()) {
+            assert_eq!(
+                sent["png_b64"].as_str().expect("png travels as base64"),
+                crate::timeline::base64_encode(&held.png),
+                "the frame sent is the frame the watch buffered, not a fresh capture"
+            );
+            assert_eq!(sent["at_ms"], json!(held.at_ms), "the frame keeps its tick");
+            assert_eq!(sent["w_px"], json!(held.w_px));
+            assert_eq!(sent["h_px"], json!(held.h_px));
+        }
+        assert_eq!(
+            params["watch"],
+            json!({ "pid": 4321, "app": "League of Legends", "title": "Game" }),
+            "the answer is scoped to the window being watched"
+        );
+
+        // The real ask route also skips its unboxed capture while frames are
+        // buffered: no screen capture, no store row, no crop.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("store");
+        let source_calls = Cell::new(0u32);
+        let source = |scope: crate::capture_store::Scope| {
+            source_calls.set(source_calls.get() + 1);
+            Ok(captured_with(scope, 0x22))
+        };
+        let settings = crate::settings::Settings::default();
+        let asked = voiced_ask(&settings, "what just happened?", &source, Some(&store));
+        assert_eq!(
+            source_calls.get(),
+            0,
+            "a watched ask takes no screen capture of its own"
+        );
+        assert!(asked.capture.is_none(), "and writes no capture row to the store");
+        assert_eq!(asked.params["frames"].as_array().map(Vec::len), Some(3));
+
+        clear_watch();
+        assert_eq!(
+            ask_params("hi")["capture_ids"],
+            json!([]),
+            "with nothing watched the ask falls back to the capture path"
+        );
+    }
+
     #[test]
     fn cg_rect_divides_physical_pixels_by_scale() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1663,12 +1933,18 @@ mod tests {
         assert!(paused_ask.params.get("live_context").is_none());
         assert_eq!(
             calls.get(),
-            1,
-            "a paused ask falls back to a fresh capture"
+            0,
+            "a paused ask refuses the fresh capture too (RFC-0017 R4)"
         );
         assert!(
-            paused_ask.capture.is_some(),
-            "the paused ask takes its own capture instead of held frames"
+            paused_ask.capture.is_none(),
+            "the paused ask carries no capture instead of held frames"
+        );
+        assert_eq!(paused_ask.skipped, Some(crate::capture::CaptureRefusal::Paused));
+        assert_eq!(
+            paused_ask.params["capture_ids"],
+            json!([]),
+            "the paused ask names no capture id"
         );
         crate::live_context::sync_settings(&settings);
 

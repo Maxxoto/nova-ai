@@ -1,5 +1,7 @@
+import { useState } from "react";
 import { invokeTauriAsync } from "../../tauri";
-import { BODY, EYEBROW, GHOST_BUTTON, KBD, SECONDARY_BUTTON, STEP_HEADING } from "./styles";
+import { PAUSED_WORDS } from "../panel/paused";
+import { BODY, CAPTION, EYEBROW, GHOST_BUTTON, KBD, SECONDARY_BUTTON, STEP_HEADING } from "./styles";
 import { REGISTERED_CAPTURE_ACCELERATORS } from "./types";
 import type { ReactNode } from "react";
 
@@ -56,6 +58,16 @@ function ArrowButton({
 export default function ReadyStep({ pttHotkey, offline }: { pttHotkey: string; offline: boolean }) {
   const pttKeys = formatMacHotkey(pttHotkey);
   const readyLine = offline ? "Ruoxi is in your menu bar." : "Cloud answers are allowed on request.";
+  const [openError, setOpenError] = useState<string | null>(null);
+
+  const openCapture = () => {
+    setOpenError(null);
+    invokeTauriAsync("start_region_capture")?.catch((error: unknown) => {
+      const message = String(error);
+      // The shell raises its own paused note; only a real failure needs words here.
+      if (message !== PAUSED_WORDS) setOpenError(message);
+    });
+  };
 
   return (
     <div className="flex flex-col">
@@ -74,11 +86,16 @@ export default function ReadyStep({ pttHotkey, offline }: { pttHotkey: string; o
       </div>
 
       <div className="mt-5 flex flex-wrap items-center gap-3">
-        <button type="button" onClick={() => invokeTauriAsync("start_region_capture")} className={SECONDARY_BUTTON}>
+        <button type="button" onClick={openCapture} className={SECONDARY_BUTTON}>
           Open capture
         </button>
         <ArrowButton onClick={() => invokeTauriAsync("show_settings")}>Settings</ArrowButton>
       </div>
+      {openError && (
+        <p role="alert" className={`${CAPTION} mt-2 text-destructive`}>
+          {openError}
+        </p>
+      )}
     </div>
   );
 }

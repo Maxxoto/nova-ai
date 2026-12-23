@@ -13,6 +13,8 @@ pub enum CaptureError {
     Cancelled,
     NoTarget,
     Unsupported,
+    /// The capture switch is on, so no bitmap was taken (RFC-0017).
+    Paused,
 }
 
 impl std::fmt::Display for CaptureError {
@@ -24,6 +26,7 @@ impl std::fmt::Display for CaptureError {
             CaptureError::Cancelled => write!(f, "capture cancelled"),
             CaptureError::NoTarget => write!(f, "no capturable target"),
             CaptureError::Unsupported => write!(f, "unsupported on this platform"),
+            CaptureError::Paused => write!(f, "{PAUSED_WORDS}"),
         }
     }
 }
@@ -42,6 +45,64 @@ impl From<std::io::Error> for CaptureError {
     }
 }
 
+/// What the app says when the capture switch refuses a gesture (RFC-0017 §3):
+/// one spelling, so the tray, the note and the tests cannot drift into three
+/// different sentences for the same state.
+pub const PAUSED_WORDS: &str = "captures are paused";
+
+/// The one gate between a gesture and a bitmap (RFC-0017 §4.2).
+///
+/// The token is zero-sized with a private field, so [`admit`] is the only place
+/// it is built and a capture route cannot be written without asking the switch.
+/// It is created at the gesture that needs it and never stored: a token held
+/// across a flip would be a capture taken under a state the person has left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Admitted(());
+
+/// Why a gesture was refused. There is one reason today, and it is the switch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureRefusal {
+    Paused,
+}
+
+impl CaptureRefusal {
+    /// The words the person reads, identical wherever the refusal is shown.
+    pub fn words(self) -> &'static str {
+        match self {
+            CaptureRefusal::Paused => PAUSED_WORDS,
+        }
+    }
+}
+
+impl std::fmt::Display for CaptureRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.words())
+    }
+}
+
+impl std::error::Error for CaptureRefusal {}
+
+impl From<CaptureRefusal> for CaptureError {
+    fn from(refusal: CaptureRefusal) -> Self {
+        match refusal {
+            CaptureRefusal::Paused => CaptureError::Paused,
+        }
+    }
+}
+
+/// Reads the switch now, at the gesture, never at app start: a snapshot taken
+/// once would keep capturing after the person paused, which is the defect this
+/// gate removes.
+#[must_use = "a refused gesture must not fall through to a capture"]
+pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRefusal> {
+    if settings.pause_captures {
+        Err(CaptureRefusal::Paused)
+    } else {
+        Ok(Admitted(()))
+    }
+}
+
+#[derive(Debug)]
 pub struct Captured {
     pub scope: Scope,
     pub png: Vec<u8>,
@@ -157,7 +218,7 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use super::{Captured, CaptureError, WindowMeta};
+    use super::{Admitted, Captured, CaptureError, WindowMeta};
     use crate::capture_store::Scope;
     use xcap::{Monitor, Window};
 
@@ -218,6 +279,7 @@ mod mac {
     }
 
     pub fn capture_fullscreen(
+        _admitted: &Admitted,
         preferred_display_id: Option<u32>,
     ) -> Result<Captured, CaptureError> {
         let monitor = preferred_display_id
@@ -244,7 +306,7 @@ mod mac {
         Ok(captured)
     }
 
-    pub fn capture_window(own_pid: u32) -> Result<Captured, CaptureError> {
+    pub fn capture_window(_admitted: &Admitted, own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
         let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
@@ -273,7 +335,7 @@ mod mac {
         Ok(captured)
     }
 
-    pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
+    pub fn capture_region_interactive(_admitted: &Admitted) -> Result<Captured, CaptureError> {
         use std::process::Command;
         let path = std::env::temp_dir().join(format!(
             "ruoxi-region-{}.png",
@@ -339,18 +401,19 @@ pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_fullscreen(
+    _admitted: &Admitted,
     _preferred_display_id: Option<u32>,
 ) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn capture_window(_own_pid: u32) -> Result<Captured, CaptureError> {
+pub fn capture_window(_admitted: &Admitted, _own_pid: u32) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn capture_region_interactive() -> Result<Captured, CaptureError> {
+pub fn capture_region_interactive(_admitted: &Admitted) -> Result<Captured, CaptureError> {
     Err(CaptureError::Unsupported)
 }
 
@@ -449,9 +512,609 @@ mod tests {
     }
 
     #[test]
+    fn a_paused_switch_admits_no_capture() {
+        let unpaused = crate::settings::Settings::default();
+        assert!(admit(&unpaused).is_ok(), "an unpaused switch admits the gesture");
+        let paused = crate::settings::Settings {
+            pause_captures: true,
+            ..Default::default()
+        };
+        assert_eq!(admit(&paused), Err(CaptureRefusal::Paused));
+        assert_eq!(CaptureRefusal::Paused.words(), PAUSED_WORDS);
+    }
+
+    struct Function<'a> {
+        name: &'a str,
+        signature: &'a str,
+        body: &'a str,
+        start: usize,
+        end: usize,
+    }
+
+    /// The name a `fn` line declares, after the visibility and modifiers.
+    fn declaration(line: &str) -> Option<&str> {
+        let mut rest = line.trim_start();
+        for prefix in ["pub(crate) ", "pub(super) ", "pub ", "async ", "unsafe ", "const "] {
+            if let Some(r) = rest.strip_prefix(prefix) {
+                rest = r;
+            }
+        }
+        let rest = rest.strip_prefix("fn ")?;
+        let name = &rest[..rest
+            .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .unwrap_or(rest.len())];
+        if name.is_empty() {
+            None
+        } else {
+            Some(name)
+        }
+    }
+
+    /// If a comment or string/char literal starts at `start`, the byte just
+    /// past it; `None` for ordinary code (including a lifetime's `'`). Both the
+    /// brace walker and the code mask consume this one scanner so they cannot
+    /// disagree about where a literal ends.
+    fn non_code_end(source: &str, start: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        if bytes[start] == b'/' && bytes.get(start + 1) == Some(&b'/') {
+            let mut i = start + 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            return Some(i);
+        }
+        if bytes[start] == b'/' && bytes.get(start + 1) == Some(&b'*') {
+            let mut i = start + 2;
+            let mut depth = 1usize;
+            while i < bytes.len() && depth > 0 {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            return Some(i.min(bytes.len()));
+        }
+        // Raw string: `r"..."`, `r#"..."#`, and the `br`/`cr` forms.
+        let raw_at = if bytes[start] == b'r' {
+            Some(start + 1)
+        } else if matches!(bytes[start], b'b' | b'c') && bytes.get(start + 1) == Some(&b'r') {
+            Some(start + 2)
+        } else {
+            None
+        };
+        if let Some(mut j) = raw_at {
+            let mut hashes = 0usize;
+            while bytes.get(j) == Some(&b'#') {
+                hashes += 1;
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'"') {
+                let mut i = j + 1;
+                while i < bytes.len() {
+                    if bytes[i] == b'"' {
+                        let mut tail = i + 1;
+                        let mut seen = 0usize;
+                        while seen < hashes && bytes.get(tail) == Some(&b'#') {
+                            seen += 1;
+                            tail += 1;
+                        }
+                        if seen == hashes {
+                            return Some(tail);
+                        }
+                    }
+                    i += 1;
+                }
+                return Some(bytes.len());
+            }
+        }
+        if bytes[start] == b'"' {
+            let mut i = start + 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'"' {
+                    return Some(i + 1);
+                }
+                i += 1;
+            }
+            return Some(bytes.len());
+        }
+        if bytes[start] == b'\'' {
+            // A lifetime (`'a`, `'static`) is not a char literal.
+            let mut after = source[start + 1..].chars();
+            let char_like = match after.next() {
+                Some('\\') => true,
+                Some(_) => after.next() == Some('\''),
+                None => false,
+            };
+            if !char_like {
+                return None;
+            }
+            let mut i = start + 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == b'\'' {
+                    return Some(i + 1);
+                }
+                i += 1;
+            }
+            return Some(bytes.len());
+        }
+        None
+    }
+
+    /// End of a body starting at its opening `{`, skipping comments, string
+    /// and char literals, and raw strings so a brace there cannot truncate
+    /// the span and hide a later producer.
+    fn body_end(source: &str, open: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        let mut i = open;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            if let Some(next) = non_code_end(source, i) {
+                i = next;
+                continue;
+            }
+            match bytes[i] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(i + 1);
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Byte positions that are Rust code: comments and string/char literals
+    /// are `false`, so a guard never mistakes prose or data for an attribute.
+    fn code_mask(source: &str) -> Vec<bool> {
+        let bytes = source.as_bytes();
+        let mut code = vec![true; bytes.len()];
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if let Some(end) = non_code_end(source, i) {
+                code[i..end.min(bytes.len())].fill(false);
+                i = end;
+                continue;
+            }
+            i += 1;
+        }
+        code
+    }
+
+    /// Production source with every `#[cfg(test)]` item removed, so test
+    /// helpers and `mod tests` never count as capture producers. Only a real
+    /// attribute in code is stripped; the same text in a comment or a string
+    /// is left alone so a stray mention cannot hide live code. Only the exact
+    /// `#[cfg(test)]` spelling is matched: `#[cfg(all(test, ...))]` stays in
+    /// the production copy and trips the guard loudly, never hides code.
+    fn without_cfg_test(source: &str) -> String {
+        let code = code_mask(source);
+        let mut kept = String::new();
+        let mut at = 0usize;
+        while let Some(rel) = source[at..].find("#[cfg(test)]") {
+            let start = at + rel;
+            let end = start + "#[cfg(test)]".len();
+            if !code.get(start).copied().unwrap_or(false) {
+                kept.push_str(&source[at..end]);
+                at = end;
+                continue;
+            }
+            kept.push_str(&source[at..start]);
+            let mut open = None;
+            let mut semi = None;
+            let mut depth = 0usize;
+            let mut j = end;
+            while j < source.len() {
+                if code[j] {
+                    match source.as_bytes()[j] {
+                        b'(' | b'[' => depth += 1,
+                        b')' | b']' => depth = depth.saturating_sub(1),
+                        b'{' if depth == 0 => {
+                            open = Some(j);
+                            break;
+                        }
+                        b';' if depth == 0 => {
+                            semi = Some(j);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                j += 1;
+            }
+            match (open, semi) {
+                (Some(o), _) => at = body_end(source, o).unwrap_or(source.len()),
+                (None, Some(s)) => at = s + 1,
+                (None, None) => at = source.len(),
+            }
+        }
+        kept.push_str(&source[at..]);
+        kept
+    }
+
+    /// The opening `{` of the function declared at `offset`, or `None` for a
+    /// bodiless declaration. A `;` ends a declaration only at paren/bracket
+    /// depth zero, so an array-typed parameter or return (`[u8; 4]`) stays part
+    /// of the signature instead of hiding the body that follows it.
+    fn function_body_open(source: &str, code: &[bool], offset: usize) -> Option<usize> {
+        let bytes = source.as_bytes();
+        let mut i = offset;
+        let mut depth = 0usize;
+        while i < bytes.len() {
+            if code.get(i).copied().unwrap_or(false) {
+                match bytes[i] {
+                    b'(' | b'[' => depth += 1,
+                    b')' | b']' => depth = depth.saturating_sub(1),
+                    b'{' if depth == 0 => return Some(i),
+                    b';' if depth == 0 => return None,
+                    _ => {}
+                }
+            }
+            i += 1;
+        }
+        None
+    }
+
+    /// Every function in `source` with the byte span of its body. Depth is
+    /// counted from the brace that opens the body and never inferred from
+    /// indentation, so `pub(crate) fn`, `async fn` and a nested declaration
+    /// are all just functions here.
+    fn functions(source: &str) -> Vec<Function<'_>> {
+        let code = code_mask(source);
+        let mut out = Vec::new();
+        let mut offset = 0;
+        while offset < source.len() {
+            let line_end = source[offset..]
+                .find('\n')
+                .map(|i| offset + i + 1)
+                .unwrap_or(source.len());
+            if let Some(name) = declaration(&source[offset..line_end]) {
+                if let Some(open) = function_body_open(source, &code, offset) {
+                    let signature = &source[offset..open];
+                    if let Some(end) = body_end(source, open) {
+                        out.push(Function {
+                            name,
+                            signature,
+                            body: &source[open..end],
+                            start: offset,
+                            end,
+                        });
+                        offset = end;
+                        continue;
+                    }
+                }
+            }
+            offset = line_end;
+        }
+        out
+    }
+
+    #[test]
+    fn the_brace_walker_ignores_braces_in_literals_and_comments() {
+        let synthetic = r##"
+fn takes_bitmap(&Admitted) -> Result<Captured, String> {
+    let s = "}";
+    // }
+    /* { nested /* } */ */
+    let c = '}';
+    let raw = r#"}"#;
+    Ok(todo!())
+}
+fn later() { format!("{}", 1); }
+"##;
+        let spans = functions(synthetic);
+        assert_eq!(spans.len(), 2, "braces in literals and comments");
+        assert!(spans[0].body.contains("r#\"}\"#"));
+        assert_eq!(spans[1].name, "later");
+    }
+
+    #[test]
+    fn without_cfg_test_ignores_comment_and_string_mentions() {
+        let source = r##"
+// #[cfg(test)]
+/// #[cfg(test)] doc prose
+/* #[cfg(test)] */
+const NOTE: &str = "#[cfg(test)]";
+fn live() { capture_image(); }
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn t() { capture_image(); }
+}
+"##;
+        let production = without_cfg_test(source);
+        assert!(production.contains("fn live()"));
+        assert!(production.contains("const NOTE"));
+        assert!(!production.contains("mod tests"));
+        assert!(!production.contains("fn t()"));
+    }
+
+    #[test]
+    fn without_cfg_test_keeps_other_cfg_spellings() {
+        let source = r#"
+#[cfg(all(test, feature = "x"))]
+mod combo {
+    fn helper_all() { capture_image(); }
+}
+#[cfg(any(test, feature = "x"))]
+mod any_combo {
+    fn helper_any() { capture_image(); }
+}
+fn live() { capture_image(); }
+"#;
+        let production = without_cfg_test(source);
+        assert!(production.contains("mod combo"));
+        assert!(production.contains("fn helper_all"));
+        assert!(production.contains("mod any_combo"));
+        assert!(production.contains("fn helper_any"));
+        assert!(production.contains("fn live"));
+    }
+
+    /// A kept non-exact `cfg` spelling must fail the guard loudly: the test-only
+    /// producer stays in the production copy without `&Admitted`, so the guard
+    /// reports it instead of silently hiding it.
+    #[test]
+    fn non_exact_cfg_test_spellings_trip_the_guard() {
+        for (spelling, name) in [
+            (r#"#[cfg(all(test, feature = "x"))]"#, "helper_all"),
+            (r#"#[cfg(any(test, feature = "x"))]"#, "helper_any"),
+        ] {
+            let source = format!(
+                "{spelling}\nmod combo {{\n    fn {name}() {{ capture_image(); }}\n}}\n"
+            );
+            let error = check_gate("synthetic.rs", &source)
+                .expect_err("kept test-only producer must trip the guard");
+            assert!(
+                error.contains(name) && error.contains("without the capture gate"),
+                "unexpected guard report: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_call_with_arguments_still_counts_and_outside_fn_trips_the_guard() {
+        let with_arg = r#"
+fn live(cap: &Admitted) {
+    monitor.capture_image(&mut buf);
+}
+"#;
+        let (producers, grabs) = check_gate("synthetic.rs", with_arg).expect("admitted capture");
+        assert_eq!(grabs, 1, "a capture_image call with arguments is still a grab");
+        assert_eq!(producers, 1, "a call with arguments still marks its function a producer");
+
+        let ungated_arg = r#"
+fn live() {
+    monitor.capture_image(&mut buf);
+}
+"#;
+        let error = check_gate("synthetic.rs", ungated_arg)
+            .expect_err("an ungated capture_image call with arguments must trip the guard");
+        assert!(error.contains("live"), "unexpected guard report: {error}");
+
+        let longer_name = format!(
+            "fn live(cap: &Admitted) {{\n    recapture_image();\n    capture_image{}();\n}}\n",
+            '\u{00e9}'
+        );
+        let (producers, grabs) =
+            check_gate("synthetic.rs", &longer_name).expect("no real call");
+        assert_eq!(producers, 0, "a longer identifier is not a producer");
+        assert_eq!(grabs, 0, "a longer identifier is not a grab");
+
+        let outside = r#"
+fn live(cap: &Admitted) {}
+capture_image();
+"#;
+        let error = check_gate("synthetic.rs", outside)
+            .expect_err("a capture_image call outside any function must trip the guard");
+        assert!(
+            error.contains("outside any function") && error.contains("byte"),
+            "unexpected guard report: {error}"
+        );
+    }
+
+    #[test]
+    fn prose_and_strings_naming_capture_image_do_not_trip_the_guard() {
+        let source = r##"
+fn live() {
+    let note = "capture_image";
+    let raw = r#"capture_image"#;
+    work(); // wraps capture_image
+    // capture_image
+    /* capture_image(&mut buf) */
+}
+"##;
+        let (producers, grabs) =
+            check_gate("synthetic.rs", source).expect("prose is not a call");
+        assert_eq!((producers, grabs), (0, 0));
+    }
+
+    #[test]
+    fn without_cfg_test_strips_test_items_with_array_typed_parameters() {
+        let source = r#"
+#[cfg(test)]
+fn helper(buf: [u8; 4]) {
+    let _ = buf;
+}
+fn live() { capture_image(); }
+"#;
+        let production = without_cfg_test(source);
+        assert!(!production.contains("fn helper"));
+        assert!(!production.contains("let _ = buf"));
+        assert!(production.contains("fn live()"));
+    }
+
+    #[test]
+    fn functions_finds_bodies_after_array_typed_signatures() {
+        let synthetic = r#"
+fn bodiless(buf: [u8; 4]);
+fn grab(buf: &mut [u8; 4]) {
+    capture_image();
+}
+fn returns_array() -> [u8; 4] {
+    [0; 4]
+}
+"#;
+        let spans = functions(synthetic);
+        let names: Vec<&str> = spans.iter().map(|f| f.name).collect();
+        assert_eq!(names, vec!["grab", "returns_array"]);
+        assert!(spans[0].body.contains("capture_image()"));
+    }
+
+    #[test]
+    fn the_window_copy_matches_the_paused_words() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ui/src/components/panel/paused.ts");
+        let source = std::fs::read_to_string(&path).expect("read paused.ts");
+        let quoted = format!("\"{PAUSED_WORDS}\"");
+        assert!(
+            source
+                .lines()
+                .any(|line| line.contains("PAUSED_WORDS") && line.contains(&quoted)),
+            "shell/ui/src/components/panel/paused.ts drifted from capture::PAUSED_WORDS"
+        );
+    }
+
+    /// Byte offsets of every whole code token `capture_image` in `source`: the
+    /// token must be code (not a comment or string literal) and stand as a
+    /// whole identifier, so `recapture_image()`, `capture_imageé()` and prose
+    /// naming the call are skipped while `capture_image(&mut buf)` still
+    /// counts. The token check deliberately over-matches the definition, a
+    /// `use` import and a bare function reference, treating any of them as a
+    /// call so a new ungated reference fails closed.
+    fn capture_token_offsets(source: &str) -> Vec<usize> {
+        let code = code_mask(source);
+        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+        source
+            .match_indices("capture_image")
+            .filter_map(|(at, _)| {
+                if !code.get(at).copied().unwrap_or(false) {
+                    return None; // comment or literal, not code
+                }
+                let before = source[..at].chars().next_back();
+                let after = source[at + "capture_image".len()..].chars().next();
+                if before.is_some_and(is_ident) || after.is_some_and(is_ident) {
+                    return None; // part of a longer name, not the call
+                }
+                Some(at)
+            })
+            .collect()
+    }
+
+    /// Check one source file against RFC-0017 §4.2: every function that can
+    /// take a bitmap must carry `&Admitted` in its signature, and every
+    /// `capture_image` call must sit inside such a function. `Ok` returns the
+    /// `(producers, grabs)` counts the guard saw. `Err` is the guard's loud
+    /// failure: it names the file and the offending function, or the file and
+    /// byte offset when a call sits outside any function.
+    fn check_gate(file: &str, source: &str) -> Result<(usize, usize), String> {
+        let production = without_cfg_test(source);
+        let spans = functions(&production);
+        let mut producers = 0;
+        let mut grabs = 0;
+        for function in &spans {
+            // A producer either reaches for a bitmap or is one of the
+            // `capture_*` entry points that hands one back. The name alone
+            // is not enough (`capture_region_commit` returns `()`), and the
+            // return type alone is not either (`encode_monitor_image`
+            // encodes a bitmap it was handed).
+            let takes_bitmap = !capture_token_offsets(function.body).is_empty()
+                || function.body.contains("/usr/sbin/screencapture")
+                || (function.name.starts_with("capture_")
+                    && function.signature.contains("Result<Captured"));
+            if takes_bitmap {
+                producers += 1;
+                if !function.signature.contains("Admitted") {
+                    return Err(format!(
+                        "{file}: {} takes a bitmap without the capture gate (RFC-0017 §4.2)",
+                        function.name
+                    ));
+                }
+            }
+        }
+        for at in capture_token_offsets(&production) {
+            grabs += 1;
+            let Some(owner) = spans.iter().find(|f| f.start <= at && at < f.end) else {
+                return Err(format!(
+                    "{file}: a capture_image call outside any function at byte {at}"
+                ));
+            };
+            if !owner.signature.contains("Admitted") {
+                return Err(format!(
+                    "{file}: {} captures a bitmap without the capture gate (RFC-0017 §4.2)",
+                    owner.name
+                ));
+            }
+        }
+        Ok((producers, grabs))
+    }
+
+    /// RFC-0017 §4.2: the token is worth only the guard that keeps the next
+    /// producer asking for it. This is the test that outlives this PRD's own
+    /// author.
+    #[test]
+    fn no_producer_takes_a_bitmap_without_the_gate() {
+        fn rust_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("src dir").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    rust_files(&path, out);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    out.push(path);
+                }
+            }
+        }
+
+        let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        rust_files(&src_root, &mut files);
+        files.sort();
+        assert!(files.len() > 1, "the guard walks every source file");
+
+        let mut producers = 0;
+        let mut grabs = 0;
+        for path in &files {
+            let file = path
+                .strip_prefix(&src_root)
+                .expect("file under src")
+                .to_string_lossy()
+                .into_owned();
+            let source = std::fs::read_to_string(path).expect("read source");
+            let (file_producers, file_grabs) =
+                check_gate(&file, &source).unwrap_or_else(|error| panic!("{error}"));
+            producers += file_producers;
+            grabs += file_grabs;
+        }
+        assert!(
+            producers >= 7,
+            "the guard found every producer, not only today's ({producers} found)"
+        );
+        assert!(
+            grabs >= 3,
+            "the guard found every bitmap grab, not only today's ({grabs} found)"
+        );
+    }
+
+    #[test]
     #[ignore = "needs a real display; run explicitly to exercise the live path"]
     fn fullscreen_capture_runs() {
-        match capture_fullscreen(None) {
+        let admitted = admit(&crate::settings::Settings::default()).expect("unpaused");
+        match capture_fullscreen(&admitted, None) {
             Ok(cap) => println!("captured {}x{} png {} bytes", cap.w_px, cap.h_px, cap.png.len()),
             Err(e) => println!("capture error (expected without Screen Recording grant): {e}"),
         }

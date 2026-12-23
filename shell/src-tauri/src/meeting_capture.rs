@@ -403,8 +403,21 @@ fn forward(
     drop(stream);
 }
 
+/// RFC-0017 R5: the gate a meeting start passes before it builds a recorder or
+/// opens a device. `Err` carries the switch's own words, the same sentence the
+/// tray and the meeting prompt already show.
+fn meeting_gate(settings: &settings::Settings) -> std::result::Result<(), String> {
+    crate::capture::admit(settings)
+        .map(|_| ())
+        .map_err(|refusal| refusal.words().to_string())
+}
+
 /// R8's start: records a meeting the person asked for, from this Mac's
 /// microphone, until [`meeting_stop`] or the tray's stop ends it.
+///
+/// R5: the capture switch is read at the gesture, before `MeetingRecorder::start`
+/// and before any microphone or system-audio tap is opened; a paused start is
+/// refused in the switch's own words.
 ///
 /// `title` is what the tray and the panel show and what the note is filed under;
 /// absent or blank takes [`DEFAULT_TITLE`]. The store root is the one every other
@@ -444,6 +457,7 @@ pub fn meeting_start_with_rule(
     if meeting_recorder::is_recording() {
         return Err("a meeting is already recording".to_string());
     }
+    meeting_gate(&settings::load(&app))?;
     let root = store_root(&app)?;
     let started_ms = crate::capture_store::now_ms();
     let title = title
@@ -800,6 +814,69 @@ mod tests {
             sources_for(false, true),
             MeetingSources::MicrophoneOnly,
             "and it cannot become a call by being quiet"
+        );
+    }
+
+    #[test]
+    fn a_paused_meeting_is_refused_before_the_microphone() {
+        // RFC-0017 R5: a paused switch refuses the start itself, in the same
+        // words the tray and the meeting prompt use, and the refusal happens
+        // before the recorder is built or a device can be opened.
+        let mut paused = crate::settings::Settings::default();
+        paused.pause_captures = true;
+        assert_eq!(
+            meeting_gate(&paused),
+            Err(crate::capture::PAUSED_WORDS.to_string()),
+            "the refusal is the switch's own words"
+        );
+        assert_eq!(
+            meeting_gate(&paused).unwrap_err(),
+            crate::capture::CaptureRefusal::Paused.words(),
+            "one spelling across the note, the tray and the meeting start"
+        );
+
+        let unpaused = crate::settings::Settings::default();
+        assert!(
+            meeting_gate(&unpaused).is_ok(),
+            "an unpaused switch lets the meeting start proceed"
+        );
+
+        // The gate is called inside `meeting_start` before the recorder and the
+        // microphone/tap are touched, so `?` returns before either is reached.
+        let source = include_str!("meeting_capture.rs");
+        let start_at = source
+            .find("pub fn meeting_start(")
+            .expect("meeting_start is in this file");
+        let start = &source[start_at..];
+        let gate = start
+            .find("meeting_gate(&settings::load(&app))?")
+            .expect("meeting_start reads the switch through the gate");
+        let recorder = start
+            .find("MeetingRecorder::start(")
+            .expect("meeting_start builds the recorder");
+        let microphone = start
+            .find("match start()")
+            .expect("meeting_start opens the microphone and tap");
+        assert!(
+            gate < recorder,
+            "the switch is read before the recorder is installed"
+        );
+        assert!(
+            gate < microphone,
+            "the switch is read before the microphone or system-audio tap opens"
+        );
+
+        // Every route into a meeting goes through meeting_start: the tray's item
+        // and the meeting prompt's Record answer.
+        let tray = include_str!("tray.rs");
+        assert!(
+            tray.contains("meeting_capture::meeting_start("),
+            "the tray's meeting item reaches the gated start"
+        );
+        let notice = include_str!("meeting_notice.rs");
+        assert!(
+            notice.contains("meeting_capture::meeting_start_with_rule("),
+            "the meeting prompt's Record answer reaches the gated start"
         );
     }
 
