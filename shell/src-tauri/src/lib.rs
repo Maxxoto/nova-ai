@@ -13,6 +13,7 @@ pub mod capture;
 pub mod capture_gate;
 pub mod capture_note;
 pub mod capture_store;
+pub mod capture_text;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;

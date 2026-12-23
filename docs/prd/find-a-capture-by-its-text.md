@@ -114,13 +114,14 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
 
 ## 3. Requirements
 
-- [ ] R1 — When a capture is saved through a live capture path (hotkey, tray item, region
+- [x] R1 — When a capture is saved through a live capture path (hotkey, tray item, region
   commit or unboxed ask), the shell shall run macOS Vision text recognition on the frame
   and store the trimmed recognized lines with the capture's sidecar and index row; when
   recognition returns empty or fails, the capture shall still be saved with no text and the
   save shall not fail.
   - Serves: the words on the captured screen are discarded, so searching them is impossible.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R1.md
 - [ ] R2 — When `timeline_list` or `timeline.query` receives a `text` filter, the store
   shall return captures newest-first whose metadata (`capture_id`, `app`, `window_title`)
   or extracted screen text contains that value as a case-insensitive substring, AND it
@@ -178,3 +179,6 @@ from the shipping components.
 ## 6. History
 
 - 2026-12-24 — PRD written.
+- 2026-12-24 — R1 implemented: macOS Vision extraction in `capture_text.rs` and
+  `capture::store_captured` used by all three live save seams; text stored in sidecar and
+  index; extraction failure still saves the capture.

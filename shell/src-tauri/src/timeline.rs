@@ -494,6 +494,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         }
     }
 

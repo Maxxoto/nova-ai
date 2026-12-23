@@ -158,6 +158,10 @@ pub struct CaptureRecord {
     /// written into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insertion: Option<InsertionRecord>,
+    /// Recognized screen text (RFC-0021); absent until Vision yields text or
+    /// when extraction failed, and absent in sidecars written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
 }
 
 impl CaptureRecord {
@@ -273,8 +277,8 @@ impl CaptureStore {
             let text = fs::read_to_string(&path)?;
             let record: CaptureRecord = serde_json::from_str(&text)?;
             conn.execute(
-                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     record.capture_id,
                     record.ts as i64,
@@ -297,6 +301,7 @@ impl CaptureStore {
                     record.target_pid.map(|pid| pid as i64),
                     record.insertion.as_ref().and_then(|i| i.target_app.clone()),
                     record.insertion.as_ref().map(|i| i.method.clone()),
+                    record.ocr_text.clone(),
                 ],
             )?;
         }
@@ -310,11 +315,21 @@ impl CaptureStore {
     /// what that trim removed beside the record — the insert is the only moment
     /// a trim can run, so it is the only caller that can say a trim happened.
     pub fn insert(&self, new: &NewCapture) -> Result<InsertOutcome> {
+        self.insert_with_text(new, None)
+    }
+
+    /// The one insert path that writes the recognized text column and sidecar
+    /// field (RFC-0021); `insert` is the no-text wrapper used by fixtures.
+    pub fn insert_with_text(
+        &self,
+        new: &NewCapture,
+        ocr_text: Option<&str>,
+    ) -> Result<InsertOutcome> {
         let sha = hash_hex(&new.image);
         let conn = self.conn.lock().unwrap();
         let existing: Option<CaptureRecord> = conn
             .query_row(
-                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
                  FROM captures WHERE sha256 = ?1",
                 params![sha],
                 row_to_record,
@@ -349,6 +364,7 @@ impl CaptureStore {
             selection: new.selection,
             target_pid: new.target_pid,
             insertion: None,
+            ocr_text: ocr_text.map(str::to_string),
         };
 
         let abs = self.root.join(&rel_path);
@@ -359,8 +375,8 @@ impl CaptureStore {
         let sidecar = abs.with_extension("json");
         fs::write(&sidecar, serde_json::to_string(&record)?)?;
         conn.execute(
-            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 record.capture_id,
                 record.ts as i64,
@@ -383,6 +399,7 @@ impl CaptureStore {
                 record.target_pid.map(|pid| pid as i64),
                 record.insertion.as_ref().and_then(|i| i.target_app.clone()),
                 record.insertion.as_ref().map(|i| i.method.clone()),
+                record.ocr_text.clone(),
             ],
         )?;
         // The store changes size here and nowhere else, so this is the one
@@ -482,7 +499,7 @@ impl CaptureStore {
 
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
@@ -515,7 +532,7 @@ impl CaptureStore {
         let limit = i64::try_from(limit.clamp(1, 50)).unwrap_or(50);
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
@@ -731,7 +748,7 @@ impl CaptureStore {
         // a caller wants to report: the captures that outlived their reason go
         // first.
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures ORDER BY ts ASC",
         )?;
         let rows = stmt.query_map([], row_to_record)?;
@@ -835,7 +852,7 @@ const PINNED: &str = "pinned";
 fn lookup_locked(conn: &Connection, capture_id: &str) -> Result<Option<CaptureRecord>> {
     let record = conn
         .query_row(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures WHERE capture_id = ?1",
             params![capture_id],
             row_to_record,
@@ -950,6 +967,7 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
         retention: row.get(12)?,
         auto: row.get::<_, i64>(13)? != 0,
         selection: sel,
+        ocr_text: row.get::<_, Option<String>>(21)?,
     })
 }
 
@@ -967,17 +985,21 @@ fn migrate_index(conn: &Connection) {
             })
             .unwrap_or(false)
     };
-    for col in [
-        "sel_x",
-        "sel_y",
-        "sel_w",
-        "sel_h",
-        "target_pid",
-        "inserted_app",
-        "inserted_method",
+    for (col, ty) in [
+        ("sel_x", "INTEGER"),
+        ("sel_y", "INTEGER"),
+        ("sel_w", "INTEGER"),
+        ("sel_h", "INTEGER"),
+        ("target_pid", "INTEGER"),
+        ("inserted_app", "INTEGER"),
+        ("inserted_method", "INTEGER"),
+        ("ocr_text", "TEXT"),
     ] {
         if !has(col) {
-            let _ = conn.execute(&format!("ALTER TABLE captures ADD COLUMN {col} INTEGER"), []);
+            let _ = conn.execute(
+                &format!("ALTER TABLE captures ADD COLUMN {col} {ty}"),
+                [],
+            );
         }
     }
 }
@@ -1140,7 +1162,8 @@ CREATE TABLE IF NOT EXISTS captures (
     sel_x INTEGER,
     sel_y INTEGER,
     sel_w INTEGER,
-    sel_h INTEGER
+    sel_h INTEGER,
+    ocr_text TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_captures_ts ON captures (ts);
 CREATE INDEX IF NOT EXISTS idx_captures_ts_id ON captures (ts DESC, capture_id DESC);
@@ -1991,6 +2014,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         };
         let records = vec![record("a.png", 200), record("b.png", 100)];
         let stats = stats_from(&records, root);
@@ -2382,6 +2406,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         };
         // The store that motivated this: captures from months ago next to the
         // one just taken, and a pinned capture the window must not touch.
@@ -2442,6 +2467,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         };
 
         let records = vec![

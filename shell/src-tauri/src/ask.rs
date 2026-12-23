@@ -258,7 +258,7 @@ pub fn take_unboxed_capture(
     // The policy is read per capture, so a tighter cap saved in Settings
     // bounds the very next insert — the capture worker's own rule.
     store.set_policy(settings.retention_policy());
-    match store.insert(&crate::capture::to_new_capture(captured)) {
+    match crate::capture::store_captured(store, captured) {
         Ok(outcome) => {
             set_capture(&outcome.record, origin, false);
             Some(outcome.record)
@@ -872,6 +872,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         }
     }
 
