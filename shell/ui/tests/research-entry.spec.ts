@@ -177,3 +177,80 @@ test("submits the trimmed question and enters the job", async ({ page }) => {
   await expect(page.getByText("Step 3 of 12")).toBeVisible();
   await expect(research).toBeDisabled();
 });
+
+test("keeps the question on refusal and offers New research", async ({ page }) => {
+  await openPanelAsShell(page);
+  await waitForListeners(page);
+
+  await emit(page, "panel:complete", { answer: "Prior answer from the last ask." });
+  await expect(page.getByText("Prior answer from the last ask.")).toBeVisible();
+
+  const research = page.getByRole("button", { name: "Research…" });
+  await research.click();
+  const composer = page.getByRole("region", { name: "Start a research job" });
+  const field = page.getByLabel("Research question");
+  await expect(composer).toBeVisible();
+  await field.fill("  Does offline still cite?  ");
+  await page.getByRole("button", { name: "Start research" }).click();
+
+  await expect
+    .poll(async () => (await shellCalls(page)).filter((call) => call.cmd === "research_start").length)
+    .toBe(1);
+  const refused = (await shellCalls(page)).filter((call) => call.cmd === "research_start");
+  expect(refused[0].args).toEqual({ question: "Does offline still cite?" });
+
+  await settleResearch(page, "reject", "brain offline");
+
+  await expect(composer).toBeVisible();
+  await expect(field).toHaveValue("  Does offline still cite?  ");
+  await expect(page.getByRole("alert")).toHaveText("brain offline");
+  await expect(page.getByText("Prior answer from the last ask.")).toBeVisible();
+  await expect(page.getByText(/Step \d+ of/)).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Start research" }).click();
+  await expect
+    .poll(async () => (await shellCalls(page)).filter((call) => call.cmd === "research_start").length)
+    .toBe(2);
+  await settleResearch(page, "resolve", null);
+  await expect(composer).toHaveCount(0);
+  await expect(page.getByText("Prior answer from the last ask.")).toHaveCount(0);
+
+  await emit(page, "panel:research_plan", { questions: ["Does offline still cite?"] });
+  await emit(page, "panel:tool_step", { step: 1, of: 12, tool: "web_search" });
+  await emit(page, "panel:complete", {
+    answer: "Offline mode is on, so no web sources were consulted and this brief is unsourced.",
+  });
+  await expect(
+    page.getByText("Offline mode is on, so no web sources were consulted and this brief is unsourced."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: /·/ })).toHaveCount(0);
+
+  const newAfterComplete = page.getByRole("button", { name: "New research" });
+  await expect(newAfterComplete).toBeVisible();
+  await newAfterComplete.click();
+  await expect(composer).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(composer).toHaveCount(0);
+
+  const newAfterAbort = page.getByRole("button", { name: "New research" });
+  await newAfterAbort.click();
+  await field.fill("What stopped?");
+  await page.getByRole("button", { name: "Start research" }).click();
+  await expect
+    .poll(async () => (await shellCalls(page)).filter((call) => call.cmd === "research_start").length)
+    .toBe(3);
+  await settleResearch(page, "resolve", null);
+
+  await emit(page, "panel:research_plan", { questions: ["What stopped?"] });
+  await emit(page, "panel:tool_step", { step: 2, of: 12, tool: "web_fetch" });
+  await emit(page, "panel:aborted", { answer: "Partial finding from the stopped job." });
+  await expect(page.getByText("Partial finding from the stopped job.")).toBeVisible();
+
+  const newAfterAborted = page.getByRole("button", { name: "New research" });
+  await expect(newAfterAborted).toBeVisible();
+  await newAfterAborted.click();
+  await expect(composer).toBeVisible();
+  await expect(field).toBeFocused();
+});

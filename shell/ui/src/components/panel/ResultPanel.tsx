@@ -472,6 +472,9 @@ export default function ResultPanel({
   );
   const inFlight =
     state === "ask" || state === "listening" || state === "transcribing" || state === "thinking" || state === "streaming";
+  /* R4: a research job that finished or was aborted leaves its brief on
+     screen and offers New research to open the composer again. */
+  const researchFinished = Boolean(research) && (state === "complete" || state === "aborted");
   const canonical = canonicalStateOf(state);
 
   return (
@@ -639,10 +642,16 @@ export default function ResultPanel({
             type="button"
             onClick={openComposer}
             disabled={researchRunning}
-            title={researchRunning ? "A research job is already running" : "Start a research job"}
+            title={
+              researchRunning
+                ? "A research job is already running"
+                : researchFinished
+                  ? "Start another research job"
+                  : "Start a research job"
+            }
             className={`panel-secondary-action ${FOCUS_RING}`}
           >
-            Research…
+            {researchFinished ? "New research" : "Research…"}
           </button>
         </div>
       ) : null}

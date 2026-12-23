@@ -102,9 +102,10 @@ guard's unsourced-brief sentence, without faking citations.
   - Serves: "a research job must stream its plan and steps from a real user action".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "submits the trimmed question and enters the job"` → `1 passed`
   - evidence: docs/evidence/2026-12-24/research-entry-point/R3.md
-- [ ] R4 — When `research_start` refuses the start (including `brain offline` from the offline link), the panel shall keep the typed question and show the shell's sentence without entering a job state; a job that starts while the sidecar's Offline Mode is on shall render the brief or refusal the sidecar returns without faking citations; after a finished or aborted job, **New research** shall reopen the composer.
+- [x] R4 — When `research_start` refuses the start (including `brain offline` from the offline link), the panel shall keep the typed question and show the shell's sentence without entering a job state; a job that starts while the sidecar's Offline Mode is on shall render the brief or refusal the sidecar returns without faking citations; after a finished or aborted job, **New research** shall reopen the composer.
   - Serves: "a refused start must not look like a running job or lose the question".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "keeps the question on refusal and offers New research"` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R4.md
 - [ ] R5 — The PRD shall show the research composer and a running research job in the dawn and night themes.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/research-entry-point/ui-research-entry.png` → exit 0
@@ -143,3 +144,4 @@ Captured from the shipping `ResultPanel` with
 - 2026-12-24 — R1 implemented: tray Research… item opens the full panel and emits `panel:research_compose` without starting a job, and disables itself while a research job runs.
 - 2026-12-24 — R2 implemented: panel Research… control opens a focused, labelled composer with Start research/Cancel, refuses an empty question inline with no command, closes on Esc, and disables itself while a research job runs.
 - 2026-12-24 — R3 implemented: submit sends the trimmed question to `research_start`, disables the composer while pending, clears the prior answer and research state only after the shell accepts, and renders the plan and step events.
+- 2026-12-24 — R4 implemented: a refused `research_start` keeps the typed question and shows the shell's sentence without entering a job state; the offline-mode brief renders verbatim; a finished or aborted research job offers **New research** to reopen the focused composer.
