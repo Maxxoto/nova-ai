@@ -193,7 +193,7 @@ dedupe means asking twice about the same window does not write a second row.
 - **Metric:** Count of the feature's six shipped guarantees that hold: the switch names the capture to take, an unboxed ask carries the capture it took, the scope is read at ask time, a held capture is not recaptured, a refused capture still asks, and the shipped screenshot exists
 - **Command:** `(n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'honour-the-default-scope northstar: cargo test --list failed, so no rust leg ran\n' >&2; t(){ printf '%s\n' "$list" | grep -qx "$1: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$1") && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; }; if t ask::tests::the_switch_names_the_capture_to_take; then n=$((n+1)); else printf 'honour-the-default-scope northstar leg failed: switch names the capture to take\n' >&2; fi; if t ask::tests::an_unboxed_ask_carries_the_capture_it_took; then n=$((n+1)); else printf 'honour-the-default-scope northstar leg failed: unboxed ask carries the capture it took\n' >&2; fi; if t ask::tests::the_scope_is_read_at_ask_time; then n=$((n+1)); else printf 'honour-the-default-scope northstar leg failed: scope read at ask time\n' >&2; fi; if t ask::tests::a_held_capture_is_not_recaptured; then n=$((n+1)); else printf 'honour-the-default-scope northstar leg failed: held capture not recaptured\n' >&2; fi; if t ask::tests::a_refused_capture_still_asks; then n=$((n+1)); else printf 'honour-the-default-scope northstar leg failed: refused capture still asks\n' >&2; fi; if test -s docs/evidence/2026-12-11/honour-the-default-scope/ui-default-scope.png; then n=$((n+1)); else printf 'honour-the-default-scope northstar leg failed: ui-default-scope.png\n' >&2; fi; echo "$n"; test "$n" -eq 6)` → one number on stdout, exit 0 only at the target (runs in a subshell so a missing root cannot exit the caller's shell, anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output; a leg that fails is named on stderr, and a `--list` step that fails is named once)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-15
+- **Last measured:** 6 — 2026-12-20
 
 ## 3. Requirements
 
@@ -360,3 +360,10 @@ that adds the image, with a `### History` line naming the date.
   `ask::tests::the_next_ask_recaptures_the_screen`; a refused retake drops the old frame
   (`ask::tests::a_refused_retake_asks_unscoped`) rather than answering about it.
 - 2026-12-15 — Northstar added and measured at 6/6: `ask::tests::the_switch_names_the_capture_to_take`, `ask::tests::an_unboxed_ask_carries_the_capture_it_took`, `ask::tests::the_scope_is_read_at_ask_time`, `ask::tests::a_held_capture_is_not_recaptured`, `ask::tests::a_refused_capture_still_asks` all pass and the shipped screenshot exists.
+- 2026-12-20 — `measure`: the northstar command printed `6` against target `6` on this tree;
+  evidence in `docs/evidence/2026-12-20/honour-the-default-scope/northstar.md`. The user-visible
+  audit found the Settings switch swallowing a rejected `set_settings` write: the segmented
+  control showed the new scope while the shell kept the old one, with no message. It now rolls
+  back and shows the shell's reason in an alert, like Launch at login; the new
+  `shell/ui/tests/settings-controls.spec.ts` tests prove both scopes save and restore on
+  reopen and that a rejected write puts the switch back.
