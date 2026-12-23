@@ -34,6 +34,13 @@ pub const FORGET_ITEM_ID: &str = "forget_today";
 /// The meeting control's id: the one line that starts and stops a call.
 pub const MEETING_ITEM_ID: &str = "meeting_toggle";
 
+/// The tray's research entry point (`docs/prd/research-entry-point.md` R1).
+pub const RESEARCH_ITEM_ID: &str = "start_research";
+/// The item's label, the same words the panel control uses.
+pub const RESEARCH_ITEM_LABEL: &str = "Research…";
+/// The event that asks the panel to open its research composer.
+pub const RESEARCH_COMPOSE_EVENT: &str = "panel:research_compose";
+
 /// The installed last-trim item, kept so [`note_trim`] can rewrite its words
 /// without rebuilding the menu. The item's own text is the record — there is no
 /// second copy of the state to keep in step, and nothing to persist.
@@ -52,6 +59,52 @@ pub const LIVE_ITEM_ID: &str = "live_context";
 /// The installed live-context row, kept so [`refresh_live_line`] can rewrite its
 /// words when the switch or the pause moves without rebuilding the menu.
 static LIVE_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+/// The installed Research… item, kept so [`refresh_research_item`] can disable
+/// it while a research job runs and re-enable it when the job settles.
+static RESEARCH_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// Whether the tray Research… item can open the composer: never while a
+/// research job is already running, so a second job cannot start over it.
+fn research_item_enabled(research_active: bool) -> bool {
+    !research_active
+}
+
+/// What choosing Research… asks the app to do: show the full panel and emit
+/// [`RESEARCH_COMPOSE_EVENT`]. It never starts a job — the composer's submit
+/// is the only path to `research_start`. `None` while a job is running, the
+/// same condition that disables the menu item.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct ResearchMenuRoute {
+    pub mode: &'static str,
+    pub event: &'static str,
+}
+
+fn research_menu_route(research_active: bool) -> Option<ResearchMenuRoute> {
+    if research_active {
+        None
+    } else {
+        Some(ResearchMenuRoute {
+            mode: "panel",
+            event: RESEARCH_COMPOSE_EVENT,
+        })
+    }
+}
+
+/// Disables or re-enables the Research… item as a research job starts and
+/// settles, on the main thread like every other tray write.
+pub fn refresh_research_item(app: &tauri::AppHandle, research_active: bool) {
+    let enabled = research_item_enabled(research_active);
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = RESEARCH_ITEM.get() else {
+            eprintln!("ruoxi: research item skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_enabled(enabled) {
+            eprintln!("ruoxi: research item state failed: {e}");
+        }
+    });
+}
 /// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
 /// call records. Rewritten in place by [`refresh_meeting_line`].
 static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
@@ -534,6 +587,16 @@ pub fn install(
         None::<&str>,
     )?;
     let show_panel = MenuItem::with_id(app, "show_panel", "Show Result Panel", true, None::<&str>)?;
+    // R1: the tray door into the existing research job. Disabled only while a
+    // job is running; refresh_research_item keeps it in step with the shell.
+    let research = MenuItem::with_id(
+        app,
+        RESEARCH_ITEM_ID,
+        RESEARCH_ITEM_LABEL,
+        research_item_enabled(crate::supervisor::research_is_active()),
+        None::<&str>,
+    )?;
+    let _ = RESEARCH_ITEM.set(research.clone());
     let capture_region =
         MenuItem::with_id(app, "capture_region", "Capture Region", true, None::<&str>)?;
     // A meeting is started and stopped from here (R8): the same line changes
@@ -606,6 +669,7 @@ pub fn install(
         app,
         &[
             &show_panel,
+            &research,
             &capture_region,
             &capture_window,
             &capture_fullscreen,
@@ -638,6 +702,16 @@ pub fn install(
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
             "show_panel" => crate::panel::show(app),
+            RESEARCH_ITEM_ID => {
+                if let Some(route) =
+                    research_menu_route(crate::supervisor::research_is_active())
+                {
+                    crate::panel::show_in_mode(app, route.mode);
+                    if let Err(e) = app.emit(route.event, serde_json::json!({})) {
+                        eprintln!("ruoxi: research compose emit failed: {e}");
+                    }
+                }
+            }
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),
@@ -708,6 +782,25 @@ pub fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn research_menu_item_opens_the_panel_composer() {
+        // R1 of `docs/prd/research-entry-point.md`: the tray's Research… item
+        // opens the full panel and asks for the composer, never starts a job.
+        assert_eq!(RESEARCH_ITEM_ID, "start_research");
+        assert_eq!(RESEARCH_ITEM_LABEL, "Research…");
+        assert_ne!(RESEARCH_ITEM_ID, MEETING_ITEM_ID);
+        assert!(research_item_enabled(false));
+        let route = research_menu_route(false).expect("idle click routes to the composer");
+        assert_eq!(route.mode, "panel", "the composer opens in the full panel, not the mini mark");
+        assert_eq!(route.event, "panel:research_compose");
+        assert_ne!(route.event, "research.start", "choosing Research… never starts a job");
+
+        // While a research job runs the item is disabled and a click routes
+        // nowhere, so a second job cannot start over the running one.
+        assert!(!research_item_enabled(true));
+        assert_eq!(research_menu_route(true), None);
+    }
 
     #[test]
     fn paused_wins_over_idle() {

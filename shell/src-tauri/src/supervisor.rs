@@ -572,8 +572,10 @@ async fn stream_research(
 ) -> bool {
     let research_id = sidecar.request("research.start", &params.to_string()).await;
     RESEARCH_ACTIVE.store(true, Ordering::SeqCst);
+    crate::tray::refresh_research_item(app, true);
     let alive = pump_research(app, sidecar, requests, deferred, research_id).await;
     RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
+    crate::tray::refresh_research_item(app, false);
     alive
 }
 

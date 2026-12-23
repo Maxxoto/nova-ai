@@ -90,9 +90,10 @@ guard's unsourced-brief sentence, without faking citations.
 
 ## 3. Requirements
 
-- [ ] R1 — When no research job is running and the user chooses **Research…** in the tray menu, the app shall open the result panel in full mode and tell the panel to show its research composer, without starting a job; while a research job is running, the tray **Research…** item shall be disabled.
+- [x] R1 — When no research job is running and the user chooses **Research…** in the tray menu, the app shall open the result panel in full mode and tell the panel to show its research composer, without starting a job; while a research job is running, the tray **Research…** item shall be disabled.
   - Serves: "the tray menu has no Research item and the job cannot be reached from the app".
   - Gate: `cd shell/src-tauri && cargo test --lib research_menu_item_opens_the_panel_composer` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R1.md
 - [ ] R2 — When no research job is running and the user chooses **Research…** in the result panel, the panel shall show a focused, labelled research question composer with **Start research** and **Cancel**; an empty or whitespace-only question shall show an inline refusal and send no command; Esc shall close the composer without starting a job; while a research job is running, the panel **Research…** control shall be disabled and Esc with the composer closed shall keep the abort-with-findings behaviour. The named Playwright test shall assert that the question field has keyboard focus.
   - Serves: "no user-facing control starts a research job".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "opens the composer and refuses an empty question"` → `1 passed`
@@ -137,3 +138,4 @@ Captured from the shipping `ResultPanel` with
 
 - 2026-12-24 — PRD written from QA bug #255 and the zero-caller grep over `shell/ui/src`.
 - 2026-12-24 — Review refinements: disabled entries while a job runs plus Esc precedence, the offline-link versus Offline-Mode distinction, R3 clearing only after the shell accepts, corrected citations, and explicit focus/clearing assertions in the named Playwright tests.
+- 2026-12-24 — R1 implemented: tray Research… item opens the full panel and emits `panel:research_compose` without starting a job, and disables itself while a research job runs.
