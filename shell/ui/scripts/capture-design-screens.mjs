@@ -73,6 +73,13 @@
  *             shell owns the job, so the group supplies what it would report
  *             through the panel's dev-QA query parameters; the view, the step
  *             caption and the brief are the shipping `ResultPanel`.
+ *   research-entry → ui-research-entry.png — the panel's research composer
+ *             focused in the dawn theme and showing its empty-question refusal
+ *             in the night theme, then a running research job with its plan and
+ *             step in both themes (`docs/prd/research-entry-point.md`, R5).
+ *             The dev-QA `?research_compose=open` and `?research=` parameters
+ *             seed what the shell would report; the composer, the refusal and
+ *             the step are the shipping `ResultPanel`.
  *   pause   → ui-captures-paused.png — the panel with its `captures paused`
  *             chip and the skipped-context line of an ask sent without a
  *             capture, beside the one-line refusal note
@@ -1110,6 +1117,57 @@ const GROUPS = {
       {
         name: "ui-research-brief.png",
         png: composeRows([[runningDawn, runningNight], [briefDawn, briefNight]]),
+      },
+    ];
+  },
+
+  /** The panel's research entry point (R5 of `docs/prd/research-entry-point.md`):
+   *  the focused composer in both themes, with the empty-question refusal in the
+   *  night tile, above a running job showing its plan and step. The shell owns
+   *  the focus and the job; the dev-QA query seeds the composer and job state,
+   *  and a click on Start research is what a person does to see the refusal. */
+  async "research-entry"(browser, baseUrl) {
+    const panel = async ({ colorScheme, refuseEmpty = false, ...query }) => {
+      const page = await browser.newPage({
+        viewport: PANEL_SIZE,
+        deviceScaleFactor: 2,
+        colorScheme,
+        reducedMotion: "reduce",
+      });
+      try {
+        const response = await page.goto(url(baseUrl, { view: "panel", ...query }), {
+          waitUntil: "networkidle",
+        });
+        if (!response || !response.ok()) {
+          throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+        }
+        const target = page.locator(".panel-surface").first();
+        await target.waitFor({ state: "visible", timeout: 15_000 });
+        if (refuseEmpty) {
+          await page.getByRole("button", { name: "Start research" }).click();
+          await page.getByRole("alert").waitFor({ state: "visible", timeout: 5_000 });
+          await page.getByLabel("Research question").focus();
+        }
+        await page.waitForTimeout(400);
+        return await target.screenshot();
+      } finally {
+        await page.close();
+      }
+    };
+
+    const composer = { state: "complete", research_compose: "open" };
+    const step = { research_step: "5", research_of: "12", research_tool: "web_fetch" };
+    const [composerDawn, composerNight, runningDawn, runningNight] = await Promise.all([
+      panel({ ...composer, colorScheme: "light" }),
+      panel({ ...composer, colorScheme: "dark", refuseEmpty: true }),
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "light" }),
+      panel({ state: "thinking", research: "plan", ...step, colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-research-entry.png",
+        png: composeRows([[composerDawn, composerNight], [runningDawn, runningNight]]),
       },
     ];
   },

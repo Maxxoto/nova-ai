@@ -117,7 +117,15 @@ pub fn research_start(brain: tauri::State<BrainLink>, question: String) -> Resul
     if question.trim().is_empty() {
         return Err("a research job needs a question".to_string());
     }
-    brain.send("research.start", json!({ "question": question }))
+    if !brain.is_online() {
+        return Err("brain offline".to_string());
+    }
+    crate::supervisor::claim_research_start()?;
+    let sent = brain.send("research.start", json!({ "question": question }));
+    if sent.is_err() {
+        crate::supervisor::release_research_start();
+    }
+    sent
 }
 
 #[tauri::command]
