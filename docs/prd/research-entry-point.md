@@ -110,9 +110,10 @@ guard's unsourced-brief sentence, without faking citations.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/research-entry-point/ui-research-entry.png` → exit 0
   - evidence: docs/evidence/2026-12-24/research-entry-point/R5.md
-- [ ] R6 — The feature's northstar check shall exist and print one number on stdout for the six working guarantees, exiting 0 only at the target.
+- [x] R6 — The feature's northstar check shall exist and print one number on stdout for the six working guarantees, exiting 0 only at the target.
   - Serves: a feature that cannot be measured cannot prove the user can start a job.
   - Gate: `bash scripts/northstar/research-entry-point.sh` → `6`
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R6.md
 
 ### Baseline gate
 
@@ -142,6 +143,7 @@ Captured from the shipping `ResultPanel` with
 
 - 2026-12-24 — PRD written from QA bug #255 and the zero-caller grep over `shell/ui/src`.
 - 2026-12-24 — Review refinements: disabled entries while a job runs plus Esc precedence, the offline-link versus Offline-Mode distinction, R3 clearing only after the shell accepts, corrected citations, and explicit focus/clearing assertions in the named Playwright tests.
+- 2026-12-24 — R6: added `scripts/northstar/research-entry-point.sh` for the six working guarantees and its evidence.
 - 2026-12-24 — R1 implemented: tray Research… item opens the full panel and emits `panel:research_compose` without starting a job, and disables itself while a research job runs.
 - 2026-12-24 — R2 implemented: panel Research… control opens a focused, labelled composer with Start research/Cancel, refuses an empty question inline with no command, closes on Esc, and disables itself while a research job runs.
 - 2026-12-24 — R3 implemented: submit sends the trimmed question to `research_start`, disables the composer while pending, clears the prior answer and research state only after the shell accepts, and renders the plan and step events.

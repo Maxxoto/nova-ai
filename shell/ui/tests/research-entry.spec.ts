@@ -150,7 +150,9 @@ test("submits the trimmed question and enters the job", async ({ page }) => {
   await expect(page.getByText("Prior answer from the last ask.")).toBeVisible();
 
   const research = page.getByRole("button", { name: "Research…" });
-  await research.click();
+  // The seeded prior turn was a finished research job, so R4's New research
+  // control is what reopens the composer before this job starts.
+  await page.getByRole("button", { name: "New research" }).click();
   const composer = page.getByRole("region", { name: "Start a research job" });
   await expect(composer).toBeVisible();
   const field = page.getByLabel("Research question");
