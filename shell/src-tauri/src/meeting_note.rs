@@ -18,8 +18,12 @@
 //! path that resolves out of the configured vault is refused rather than
 //! followed. R7 of `docs/prd/meeting-secretary.md`.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use serde_json::{json, Value};
 
 use crate::meeting_session::{self, MeetingSessionStore, SessionRecord, TranscriptLine};
 
@@ -72,6 +76,195 @@ pub fn render(
         document.push_str(&format!("- {text} [{}]\n", clock(line.start)));
     }
     document
+}
+
+/// One cited line the brain returned for a structured note section.
+#[derive(Debug, Deserialize)]
+struct DigestLine {
+    text: String,
+    #[serde(default)]
+    chunks: Vec<u64>,
+    #[serde(default)]
+    chunk: Option<u64>,
+    #[serde(default)]
+    owner: String,
+    #[serde(default)]
+    deadline: String,
+}
+
+impl DigestLine {
+    fn cited_chunks(&self) -> Vec<u64> {
+        let mut seen = Vec::new();
+        let mut push = |index: u64| {
+            if !seen.contains(&index) {
+                seen.push(index);
+            }
+        };
+        if self.chunks.is_empty() {
+            if let Some(index) = self.chunk {
+                push(index);
+            }
+        } else {
+            for index in &self.chunks {
+                push(*index);
+            }
+        }
+        seen
+    }
+
+    fn commitment(&self) -> String {
+        let mut parts: Vec<String> = Vec::new();
+        let owner = self.owner.trim();
+        let deadline = self.deadline.trim();
+        if !owner.is_empty() {
+            parts.push(format!("owner: {owner}"));
+        }
+        if !deadline.is_empty() {
+            parts.push(format!("deadline: {deadline}"));
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", parts.join("; "))
+        }
+    }
+}
+
+/// The structured digest the brain returns for a finished meeting (RFC-0019).
+#[derive(Debug, Deserialize, Default)]
+struct StructuredDigest {
+    #[serde(default)]
+    summary: Vec<DigestLine>,
+    #[serde(default)]
+    decisions: Vec<DigestLine>,
+    #[serde(default)]
+    action_items: Vec<DigestLine>,
+    #[serde(default)]
+    language: String,
+}
+
+/// The params the shell sends to the brain's `meeting.summarize` RPC.
+pub fn summary_request(
+    root: &Path,
+    title: &str,
+    record: &SessionRecord,
+) -> Result<Value, String> {
+    let lines = transcript(root, &record.id)?;
+    let mut sources: Vec<String> = Vec::new();
+    for line in &lines {
+        if let Some(source) = line.source {
+            let label = match source {
+                crate::meeting_session::TranscriptSource::Microphone => "microphone",
+                crate::meeting_session::TranscriptSource::Call => "call",
+            };
+            if !sources.iter().any(|existing| existing == label) {
+                sources.push(label.to_string());
+            }
+        }
+    }
+    let chunks = serde_json::to_value(&lines)
+        .map_err(|e| format!("encode meeting transcript for summary: {e}"))?;
+    Ok(json!({
+        "title": title,
+        "rule": record.rule,
+        "started_ms": record.started_ms,
+        "duration_seconds": record.duration_seconds,
+        "language": "",
+        "sources": sources,
+        "keyterms": [],
+        "chunks": chunks,
+    }))
+}
+
+/// Renders a structured note (front matter, then Summary, Decisions and Action
+/// items, every line citing a real transcript chunk) for `record`.
+pub fn render_structured(
+    record: &SessionRecord,
+    day: &str,
+    title: &str,
+    lines: &[TranscriptLine],
+    digest: &Value,
+) -> Result<String, String> {
+    let digest: StructuredDigest = serde_json::from_value(digest.clone())
+        .map_err(|e| format!("parse meeting digest: {e}"))?;
+    let heading = match title.trim() {
+        "" => DEFAULT_TITLE,
+        heading => heading,
+    };
+    let heard: HashMap<u64, &TranscriptLine> =
+        lines.iter().map(|line| (line.index, line)).collect();
+    let language = match digest.language.trim() {
+        "" => "unknown",
+        language => language,
+    };
+    let mut document = String::new();
+    document.push_str("---\n");
+    document.push_str(&format!("date: {day}\n"));
+    document.push_str(&format!(
+        "duration: {}\n",
+        human_duration(record.duration_seconds)
+    ));
+    document.push_str(&format!("rule: {}\n", record.rule));
+    document.push_str(&format!("meeting: {}\n", record.id));
+    document.push_str(&format!("language: {language}\n"));
+    document.push_str("---\n\n");
+    document.push_str(&format!("## {heading}\n\n"));
+
+    let sections: [(&str, &[DigestLine]); 3] = [
+        ("Summary", &digest.summary),
+        ("Decisions", &digest.decisions),
+        ("Action items", &digest.action_items),
+    ];
+    for (section, items) in sections {
+        document.push_str(&format!("## {section}\n\n"));
+        if items.is_empty() {
+            document.push_str("_None noted._\n\n");
+            continue;
+        }
+        for item in items {
+            let text = item.text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let indexes = item.cited_chunks();
+            if indexes.is_empty() {
+                return Err(format!(
+                    "the {section} line {text:?} cites no transcript chunk"
+                ));
+            }
+            let mut citations = Vec::new();
+            for index in indexes {
+                let chunk = heard.get(&index).ok_or_else(|| {
+                    format!(
+                        "the note cites transcript line {index}, which this meeting does not have"
+                    )
+                })?;
+                citations.push(format!("[chunk {index} · {}]", clock(chunk.start)));
+            }
+            document.push_str(&format!(
+                "- {text}{} {}\n",
+                item.commitment(),
+                citations.join(" ")
+            ));
+        }
+        document.push('\n');
+    }
+    Ok(document.trim_end().to_string() + "\n")
+}
+
+/// Writes the structured note the brain returned into the day's vault note,
+/// keeping the same append-only and atomic-replace rules as the flat note.
+pub fn write_structured(
+    root: &Path,
+    vault: &Path,
+    title: &str,
+    record: &SessionRecord,
+    digest: &Value,
+) -> Result<PathBuf, String> {
+    let lines = transcript(root, &record.id)?;
+    let day = day_of(record.started_ms);
+    let document = render_structured(record, &day, title, &lines, digest)?;
+    append(vault, &day, &document)
 }
 
 /// Renders the meeting `record` from the transcript its session kept and appends

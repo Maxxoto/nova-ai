@@ -24,6 +24,7 @@ from app.infrastructure.meeting.chunker import TranscriptChunk
 from app.infrastructure.meeting.note import (
     CitedLine,
     MeetingDigest,
+    clock,
     human_duration,
     language_line,
     languages_heard,
@@ -234,3 +235,39 @@ async def summarize_meeting(
     if not (digest.summary or digest.decisions or digest.action_items):
         return extractive_digest(chunks)
     return digest
+
+
+
+def digest_params(
+    digest: MeetingDigest,
+    chunks: Sequence[TranscriptChunk],
+    mode: str,
+) -> dict[str, object]:
+    """Serialize a digest the way the shell's `meeting.summarize` reply carries it.
+
+    Each line keeps every cited chunk index and the time of its first cited
+    chunk; action items also carry the owner and deadline the transcript
+    stated. `language` is the front matter's language line for the chunks.
+    """
+    heard = {chunk.index: chunk for chunk in chunks}
+
+    def line_params(line: CitedLine, action: bool = False) -> dict[str, object]:
+        indexes = list(line.cited_chunks())
+        first = heard.get(indexes[0]) if indexes else None
+        item: dict[str, object] = {
+            "text": line.text,
+            "chunks": indexes,
+            "time": clock(first.start) if first is not None else "",
+        }
+        if action:
+            item["owner"] = line.owner
+            item["deadline"] = line.deadline
+        return item
+
+    return {
+        "summary": [line_params(line) for line in digest.summary],
+        "decisions": [line_params(line) for line in digest.decisions],
+        "action_items": [line_params(line, action=True) for line in digest.action_items],
+        "mode": mode,
+        "language": language_line(languages_heard(chunks)),
+    }

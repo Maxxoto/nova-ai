@@ -89,12 +89,12 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
   remains.
   - Serves: an action item cannot be checked against what was actually said
   - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_rejects_unknown_citations` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R4.md
-- [ ] R5 — When a meeting stops in the live desktop app, the shell shall write the
+- [x] R5 — When a meeting stops in the live desktop app, the shell shall write the
   structured note (front matter plus Summary, Decisions and Action items with citations)
   into the configured daily vault note, keeping the existing append-only and atomic-replace
   rules.
   - Serves: the live stop path writes flat bullets while the structured renderer is unused
-  - Gate: `cd shell/src-tauri && cargo test --lib meeting_stop_writes_structured_note` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_stop_writes_structured_note` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R5.md
 - [ ] R6 — While offline mode is on, the meeting note shall still be structured using a
   deterministic extractive fallback, with no network or model call.
   - Serves: an offline user gets no usable note or leaks a request
@@ -136,3 +136,7 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
 - 2026-12-23 — R4 done: citations to chunks that do not exist are rejected, and the
   deterministic extractive fallback is used when no grounded line remains
   (`docs/evidence/2026-12-23/contextual-meeting-notes/R4.md`).
+- 2026-12-23 — R5 done: live meeting stop asks the brain's `meeting.summarize` RPC for a
+  grounded digest and writes front matter plus Summary, Decisions and Action items with
+  citations into the daily vault note, falling back to the flat note when the brain is
+  unavailable (`docs/evidence/2026-12-23/contextual-meeting-notes/R5.md`).
