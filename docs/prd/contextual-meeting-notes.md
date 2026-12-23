@@ -68,11 +68,11 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
 
 ## 3. Requirements
 
-- [ ] R1 — When a meeting closes, the transcript preprocessor shall collapse the 2 s
+- [x] R1 — When a meeting closes, the transcript preprocessor shall collapse the 2 s
   window-overlap duplicates and repair sentence boundaries across adjacent windows while
   preserving each surviving line's original chunk index and timestamp citation.
   - Serves: duplicate boundary text and truncated fragments in the meeting note
-  - Gate: `uv run pytest -q tests/unit/test_meeting_preprocess.py::test_overlap_dedupe_keeps_citations` → `1 passed`
+  - Gate: `uv run pytest -q tests/unit/test_meeting_preprocess.py::test_overlap_dedupe_keeps_citations` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R1.md
 - [ ] R2 — When a transcript line is captured, the shell shall record whether it came from
   the microphone or the call audio (and an optional speaker cluster when available), and
   the note pipeline shall carry that source label into the summary input.
@@ -123,3 +123,6 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
   transcript preprocessing and grounded summarization.
 - 2026-12-23 — review fixes: added R7 for the `meeting_context_summary` off rollback path,
   pinned the committed `tests/fixtures/meeting-context/` fixture, renumbered History.
+- 2026-12-23 — R1 done: transcript preprocessor collapses overlap duplicates and repairs
+  sentence boundaries while keeping original chunk/timestamp citations
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R1.md`).
