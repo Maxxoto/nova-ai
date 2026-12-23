@@ -586,6 +586,14 @@ export default function App() {
         }),
       );
       track(
+        await listenTauri("panel:capture_cleared", () => {
+          setLiveCapture(undefined);
+          setLiveRefs([]);
+          setLiveContextRow("");
+          setLiveCaptureSkipped(null);
+        }),
+      );
+      track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
           setLiveRefs([]);
