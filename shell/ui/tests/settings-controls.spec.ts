@@ -1421,3 +1421,61 @@ test("a rejected Full-screen capture picker write puts the choice back and shows
   await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("alert").filter({ hasText: "settings.json is read-only" })).toHaveCount(1);
 });
+
+/**
+ * `honour-the-default-scope` review (PR #281, finding 1): the rollback target
+ * must be the display the shell last confirmed, not the one loaded at start.
+ * Accept display 2, then reject display 1: the picker must come back to 2.
+ */
+test("a rejected picker write after a confirmed pick rolls back to the confirmed display", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      default_scope: "fullscreen",
+      theme: "dawn",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+      fullscreen_display_id: 1,
+    };
+    const displays = [
+      { id: "1", name: "Built-in Display", width: 1512, height: 982, scale: 2, primary: true },
+      { id: "2", name: "Studio Display", width: 2560, height: 1440, scale: 2, primary: false },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (next.fullscreen_display_id === 1) throw new Error("settings.json is read-only");
+          Object.assign(state, next);
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return displays;
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const useButtons = page.getByRole("button", { name: "Use for full screen" });
+  await expect(useButtons).toHaveCount(2);
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+
+  await useButtons.nth(1).click();
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
+
+  await useButtons.nth(0).click();
+
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "settings.json is read-only" })).toHaveCount(1);
+});

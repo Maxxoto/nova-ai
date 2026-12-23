@@ -79,3 +79,22 @@ ALL CHECKS PASSED
 rust: 409 passed
 GATE: PASS
 ```
+
+## Review follow-up (PR #281, finding 1)
+
+Added `shell/ui/tests/settings-controls.spec.ts:1430` — accepts display 2, then rejects display
+1 and asserts the picker rolls back to display 2. Proven red first by temporarily deleting the
+success-path baseline update (`persistedDisplay.current = next`) in `commitFullscreenDisplay`:
+
+```text
+1 failed
+tests/settings-controls.spec.ts:1430:1 › a rejected picker write after a confirmed pick rolls back to the confirmed display
+Expected: "true"
+Received: "false"
+```
+
+After restoring the code, the test passes:
+
+```text
+24 passed (5.8s)
+```
