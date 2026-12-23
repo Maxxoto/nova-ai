@@ -1137,11 +1137,13 @@ export default function SettingsWindow({
      optimistic clicks restores disk instead of an earlier unpersisted click. */
   const persistedScope = useRef<CaptureScope>(settings.default_scope);
   const persistedLaunch = useRef(settings.launch_at_login);
+  const persistedDisplay = useRef<number | null>(settings.fullscreen_display_id);
   /** Apply a profile the shell returned, so a later refused write restores the
    *  policy the shell actually holds. */
   const applyFromShell = (next: Settings) => {
     persistedScope.current = next.default_scope;
     persistedLaunch.current = next.launch_at_login;
+    persistedDisplay.current = next.fullscreen_display_id;
     savedPolicyRef.current = {
       quota_gb: next.quota_gb,
       retention_days: next.retention_days,
@@ -1159,11 +1161,13 @@ export default function SettingsWindow({
   const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const [startupNote, setStartupNote] = useState<string | null>(null);
   const [scopeNote, setScopeNote] = useState<string | null>(null);
+  const [displayNote, setDisplayNote] = useState<string | null>(null);
   /* Monotonic per-click tokens: a late rejection may only roll back when no
      later write has been issued, even if that later write chose the same
      value again. */
   const scopeWriteSeq = useRef(0);
   const launchWriteSeq = useRef(0);
+  const displayWriteSeq = useRef(0);
   /* Bumped after a successful clear so the mounted Memory section re-reads the
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
@@ -1433,6 +1437,29 @@ export default function SettingsWindow({
       if (persistedScope.current === next && persistedAtClick !== next) return;
       apply({ ...settingsRef.current, default_scope: persistedScope.current });
       setScopeNote(`Couldn't change the default capture scope — ${settingsErrorMessage(error)}`);
+    }
+  };
+
+  /* "Use for full screen" picks the display the "Whole screen" scope
+     captures, so a rejected write must put the pressed display back and say
+     why rather than leaving it claiming a display the shell never stored. */
+  const commitFullscreenDisplay = async (next: number) => {
+    if (next === settingsRef.current.fullscreen_display_id) return;
+    const seq = ++displayWriteSeq.current;
+    const persistedAtClick = persistedDisplay.current;
+    const nextSettings = { ...settingsRef.current, fullscreen_display_id: next };
+    apply(nextSettings);
+    setDisplayNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+      persistedDisplay.current = next;
+    } catch (error) {
+      if (displayWriteSeq.current !== seq) return;
+      if (persistedDisplay.current === next && persistedAtClick !== next) return;
+      apply({ ...settingsRef.current, fullscreen_display_id: persistedDisplay.current });
+      setDisplayNote(`Couldn't change the full-screen display — ${settingsErrorMessage(error)}`);
     }
   };
 
@@ -1967,7 +1994,7 @@ export default function SettingsWindow({
                         type="button"
                         aria-pressed={picked}
                         disabled={!valid}
-                        onClick={() => setField({ fullscreen_display_id: displayNumber })}
+                        onClick={() => void commitFullscreenDisplay(displayNumber)}
                         className={PICK_BUTTON}
                       >
                         Use for full screen
@@ -1977,6 +2004,11 @@ export default function SettingsWindow({
                 );
               })}
             </div>
+          ) : null}
+          {displayNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {displayNote}
+            </p>
           ) : null}
         </div>
         <div className="flex flex-col">
