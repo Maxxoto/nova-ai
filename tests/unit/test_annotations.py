@@ -231,3 +231,42 @@ def test_removes_two_identical_draw_blocks_once_each() -> None:
     assert drawn.text == "before\n\nafter"
     assert len(drawn.ops) == 1
     assert drawn.dropped == 0
+
+
+
+def test_an_omitted_style_is_left_off_the_wire() -> None:
+    """No choice is absent, while an explicit default is the model's choice."""
+    omitted = parse_draw_ops(
+        '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]}]\n```'
+    )
+    payload = omitted.ops[0].to_payload()
+    assert payload == {
+        "shape": "arrow",
+        "start": [0.1, 0.1],
+        "end": [0.2, 0.2],
+    }
+
+    explicit = parse_draw_ops(
+        '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2], '
+        '"color": "red", "width": "medium", "ttl_ms": 6000}]\n```'
+    )
+    chosen = explicit.ops[0].to_payload()
+    assert chosen["color"] == "red"
+    assert chosen["width"] == "medium"
+    assert chosen["ttl_ms"] == 6000
+
+
+def test_strips_each_draw_block_by_its_own_span() -> None:
+    first = '```draw\n[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]}]\n```'
+    second = '```draw\n[{"shape": "rect", "start": [0.3, 0.3], "end": [0.4, 0.4]}]\n```'
+    drawn = parse_draw_ops(f"first\n\n{first}\n\nbetween\n\n{second}\n\nlast")
+    assert drawn.text == "first\n\nbetween\n\nlast"
+    assert len(drawn.ops) == 2
+
+
+def test_keeps_an_unfenced_echo_of_a_draw_block_in_the_prose() -> None:
+    payload = '[{"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]}]'
+    block = f"```draw\n{payload}\n```"
+    drawn = parse_draw_ops(f"Answer: {payload}\n\n{block}")
+    assert drawn.text == f"Answer: {payload}"
+    assert len(drawn.ops) == 1

@@ -63,35 +63,41 @@ focused" serves both.
 
 ## 3. Requirements
 
-- [ ] R1 — While a window is nominated for watching, the shell shall capture it at
+- [x] R1 — While a window is nominated for watching, the shell shall capture it at
   no more than the configured frame budget (default 1 frame per 2 s), and shall
   record what it dropped rather than silently skipping.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R1.md
   - Serves: "what just happened on screen" cannot be asked.
   - Gate: `cd shell/src-tauri && cargo test --lib watcher_respects_its_frame_budget` → `1 passed`
-- [ ] R2 — When the nominated window loses focus or is minimised, the watcher
+- [x] R2 — When the nominated window loses focus or is minimised, the watcher
   shall stop capturing and back off, resuming only when it is frontmost again.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R2.md
   - Serves: a watcher that burns battery on a hidden window.
   - Gate: `cd shell/src-tauri && cargo test --lib watcher_idles_when_the_window_loses_focus` → `1 passed`
-- [ ] R3 — When the user presses the ask hotkey, the question shall be answered
+- [x] R3 — When the user presses the ask hotkey, the question shall be answered
   from the buffered frames of the nominated window, with no capture of the
   screen and no crop step.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R3.md
   - Serves: the crop-and-wait loop.
   - Gate: `cd shell/src-tauri && cargo test --lib ask_uses_the_buffered_frames` → `1 passed`
-- [ ] R4 — While watching, the answer shall be renderable in one of two modes —
+- [x] R4 — While watching, the answer shall be renderable in one of two modes —
   HUD overlay above the watched window, or voice only — and the mode shall
   round-trip through `Settings`.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R4.md
   - Serves: a guide the user has to alt-tab to read.
   - Gate: `cd shell/src-tauri && cargo test --lib hud_mode_round_trips_through_settings` → `1 passed`
-- [ ] R5 — When the answer cites a guide URL, a single keystroke shall open it in
+- [x] R5 — When the answer cites a guide URL, a single keystroke shall open it in
   the default browser, and only `http(s)` URLs shall be openable.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R5.md
   - Serves: a walkthrough the user cannot reach without leaving the game.
   - Gate: `cd shell/src-tauri && cargo test --lib guide_link_opens_only_http_urls` → `1 passed`
-- [ ] R6 — While watching, a tray mark and a stop control shall be visible;
+- [x] R6 — While watching, a tray mark and a stop control shall be visible;
   stopping shall release the stream and drop the buffer, and nothing shall be
   written to the capture store unless the user saves it.
+  · evidence: docs/evidence/2026-12-15/coach-the-game/R6.md
   - Serves: an invisible watcher is a spy.
   - Gate: `cd shell/src-tauri && cargo test --lib stopping_the_watch_drops_the_buffer` → `1 passed`
-- [ ] R7 — The PRD shall show the HUD over a watched window.
+- [ ] R7 — The PRD shall show the HUD over a watched window. (blocked: no requirement owns painting the HUD, and no capture backdrop is permitted; owner decisions recorded in `~/.orca/automations/nova-ai-loop/NEEDS-INPUT.md` under 2026-12-10)
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-10/coach-the-game/ui-hud.png` → exit 0
 
@@ -124,3 +130,29 @@ R4 lands.
 - 2026-12-10 — PRD written. Milestone 2: the same capture path, watching instead
   of shooting.
 - 2026-12-10 — linked to RFC-0001, the umbrella design: no component RFC records this feature's decision yet, so the umbrella is its parent until one is written.
+- 2026-12-15 — R1: the frame budget and its drop record
+  (`shell/src-tauri/src/watcher.rs`), configured through `Settings::watch`.
+  Evidence: `docs/evidence/2026-12-15/coach-the-game/R1.md`.
+- 2026-12-15 — R2: the watcher observes the nominated window and idles (recording
+  `inactive` drops) while it is unfocused or minimised, resuming when frontmost
+  (`shell/src-tauri/src/watcher.rs`). Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R2.md`.
+- 2026-12-15 — R3: the watch keeps a four-frame in-memory ring and the ask answers
+  from it inline as base64 PNGs, with no screen capture or crop step
+  (`shell/src-tauri/src/watcher.rs`, `shell/src-tauri/src/ask.rs`,
+  `src/app/interfaces/sidecar/`). Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R3.md`.
+- 2026-12-15 — R4: the answer mode — `AnswerMode` (`hud` | `voice`) on
+  `WatchSettings`, a `Delivery` value the render path reads instead of deciding
+  again, and the mode carried from settings into the running watch. Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R4.md`.
+- 2026-12-15 — R5: the guide keystroke opens the first cited `http(s)` URL through
+  an injected-or-platform opener and refuses every other scheme before it runs
+  (`shell/src-tauri/src/watcher.rs`, `shell/src-tauri/src/lib.rs`). Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R5.md`.
+- 2026-12-15 — R6: the active watch is marked in the tray with a live stop
+  control, and stopping releases it and drops the in-memory buffer without ever
+  writing a capture record (`shell/src-tauri/src/watcher.rs`,
+  `shell/src-tauri/src/tray.rs`). Evidence:
+  `docs/evidence/2026-12-15/coach-the-game/R6.md`.
+- 2026-12-15 — R7 marked blocked on the unanswered owner decisions from 2026-12-10: R4 shipped the answer-mode choice and R5 the guide-link opener, but nothing in `shell/ui/` paints the HUD (no `hud`/`HUD` in `shell/ui/src`, `shell/ui/scripts` or `shell/ui/index.html`), and the only desktop is the owner's live session. A run may not invent the painter requirement or commit the owner's desktop, so R7 waits; R1–R6 are done and gated. Ask in `NEEDS-INPUT.md`.
