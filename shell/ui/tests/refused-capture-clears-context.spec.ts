@@ -53,9 +53,13 @@ async function waitForPanelListeners(page: Page): Promise<void> {
       | Map<string, number[]>
       | undefined;
     if (!listeners) return false;
-    return ["panel:capture", "panel:listening", "panel:complete"].every(
-      (event) => (listeners.get(event) ?? []).length > 0,
-    );
+    return [
+      "panel:capture",
+      "panel:capture_cleared",
+      "panel:capture_skipped",
+      "panel:listening",
+      "panel:complete",
+    ].every((event) => (listeners.get(event) ?? []).length > 0);
   });
 }
 
@@ -102,6 +106,41 @@ test("a refused capture clears the previous context row and citation from the an
 
   const ctxRow = surface.locator(".ctx");
   await expect(ctxRow).toHaveCount(0);
+  await expect(surface.getByRole("button", { name: /cap_old/ })).toHaveCount(0);
+  await expect(surface).toContainText("unscoped answer");
+});
+
+test("a paused capture clears the previous context row and citation from the answer", async ({
+  page,
+}) => {
+  await openPanelAsShell(page);
+  await page.goto("/?view=panel&state=ask");
+  await waitForPanelListeners(page);
+
+  const surface = page.locator(".panel-surface");
+
+  await emit(page, "panel:capture", {
+    id: "cap_old",
+    time: "14:02",
+    scope: "window",
+    width: 1440,
+    height: 900,
+  });
+  await expect(surface.locator(".ctx")).toContainText("Context · Window");
+  await emit(page, "panel:complete", { answer: "scoped answer", live_source: { refs: [] } });
+  await expect(surface).toContainText("cap_old");
+
+  // Captures are paused for the next ask: the shell reports the refusal instead
+  // of a capture, and the panel must drop the old row and chip and name the
+  // pause.
+  await emit(page, "panel:listening");
+  await emit(page, "panel:transcribing");
+  await emit(page, "panel:capture_skipped", { reason: "captures are paused" });
+  await emit(page, "panel:complete", { answer: "unscoped answer", live_source: { refs: [] } });
+
+  const ctxRow = surface.locator(".ctx");
+  await expect(ctxRow).toHaveCount(1);
+  await expect(ctxRow).toContainText("no capture — captures are paused");
   await expect(surface.getByRole("button", { name: /cap_old/ })).toHaveCount(0);
   await expect(surface).toContainText("unscoped answer");
 });

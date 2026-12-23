@@ -34,3 +34,20 @@ GATE: PASS
 The UI test fails before the change (`Expected: 0, Received: 1` context row) and the Rust
 test fails when the `panel:capture_cleared` emission is removed. Verdict: PASS — the unscoped
 answer carries no stale context row or citation chip, and a held capture is preserved.
+
+## Review follow-up — 2026-12-24
+
+- `panel_capture_event` now derives the four panel signals (`Skipped`, `Captured`,
+  `Cleared`, `Nothing`) from the ask plan, so `lib.rs`'s emission match is exercised by
+  `ask::tests::a_refused_retake_clears_the_panel_capture` and
+  `ask::tests::a_paused_ask_keeps_its_words_and_loses_the_picture` instead of pinned by
+  `include_str!`. Both tests passed.
+- The paused path (`panel:capture_skipped`) is now covered in
+  `shell/ui/tests/refused-capture-clears-context.spec.ts`: a held previous capture's context
+  row and citation chip are cleared and the reason line reads `no capture — captures are paused`.
+  The six specs in `tests/refused-capture-clears-context.spec.ts` and `e2e/paused.spec.ts`
+  passed.
+- `waitForPanelListeners` now waits for `panel:capture_cleared` and `panel:capture_skipped`
+  as well, so listener registration order cannot flake the spec.
+- Gate rerun: `bash ~/.orca/automations/nova-ai-loop/gate.sh` printed `GATE: PASS`
+  (159 passed, rust: 410 passed).

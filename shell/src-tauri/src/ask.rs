@@ -289,6 +289,29 @@ pub fn panel_capture_cleared(asked: &UnboxedAsk) -> bool {
     asked.skipped.is_none() && asked.capture.is_none() && current_capture().is_none()
 }
 
+/// The panel event a finished unboxed ask needs, derived from the same plan
+/// the ask sent. Pure so the shell's emission branches are unit-tested rather
+/// than pinned by matching source text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PanelCaptureEvent {
+    Skipped(&'static str),
+    Captured,
+    Cleared,
+    Nothing,
+}
+
+pub fn panel_capture_event(asked: &UnboxedAsk) -> PanelCaptureEvent {
+    if let Some(refusal) = asked.skipped {
+        PanelCaptureEvent::Skipped(refusal.words())
+    } else if asked.capture.is_some() {
+        PanelCaptureEvent::Captured
+    } else if panel_capture_cleared(asked) {
+        PanelCaptureEvent::Cleared
+    } else {
+        PanelCaptureEvent::Nothing
+    }
+}
+
 /// R1 on every route: the ask a voiced utterance sends, whichever PTT path
 /// recorded it. The panel-hidden tray recording and the panel-visible one both
 /// end here, so the default scope is applied to every ask instead of only to
@@ -1127,15 +1150,10 @@ mod tests {
             "no store row is written"
         );
 
-        // The shell's entry point emits the skipped reason for the panel.
-        let lib = include_str!("lib.rs");
-        assert!(
-            lib.contains("panel:capture_skipped"),
-            "the shell tells the panel the picture was skipped"
-        );
-        assert!(
-            lib.contains("refusal.words()"),
-            "the event carries the switch's own words as the reason"
+        assert_eq!(
+            panel_capture_event(&asked),
+            PanelCaptureEvent::Skipped(crate::capture::PAUSED_WORDS),
+            "the shell tells the panel the picture was skipped with the switch's words"
         );
 
         clear_current_capture();
@@ -1164,6 +1182,7 @@ mod tests {
         let first = voiced_ask(&settings, "what is this?", &source, Some(&store));
         assert!(first.capture.is_some(), "the first ask takes a capture");
         assert!(!panel_capture_cleared(&first), "a taken capture stays on the panel");
+        assert_eq!(panel_capture_event(&first), PanelCaptureEvent::Captured);
 
         let refused = voiced_ask(&settings, "and now?", &source, Some(&store));
         assert!(refused.capture.is_none());
@@ -1171,6 +1190,7 @@ mod tests {
             panel_capture_cleared(&refused),
             "an unscoped answer clears the stale capture row"
         );
+        assert_eq!(panel_capture_event(&refused), PanelCaptureEvent::Cleared);
 
         let held = record("window", 10, 20);
         set_current_capture(&held, (0.0, 0.0));
@@ -1180,12 +1200,7 @@ mod tests {
             !panel_capture_cleared(&asking_held),
             "a capture the person chose stays as the ask's context"
         );
-
-        let lib = include_str!("lib.rs");
-        assert!(
-            lib.contains("panel:capture_cleared"),
-            "the shell tells the panel when an ask carries no capture"
-        );
+        assert_eq!(panel_capture_event(&asking_held), PanelCaptureEvent::Nothing);
         clear_current_capture();
     }
 

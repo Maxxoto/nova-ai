@@ -662,26 +662,34 @@ fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedA
         }
     };
     let asked = ask::voiced_ask(&current, transcript, &source, store.as_ref());
-    if let Some(refusal) = asked.skipped {
-        eprintln!("ruoxi: unboxed ask capture skipped — {}", refusal.words());
-        if let Err(e) = handle.emit(
-            "panel:capture_skipped",
-            serde_json::json!({ "reason": refusal.words() }),
-        ) {
-            eprintln!("ruoxi: panel:capture_skipped emit failed: {e}");
+    match ask::panel_capture_event(&asked) {
+        ask::PanelCaptureEvent::Skipped(reason) => {
+            eprintln!("ruoxi: unboxed ask capture skipped — {reason}");
+            if let Err(e) = handle.emit(
+                "panel:capture_skipped",
+                serde_json::json!({ "reason": reason }),
+            ) {
+                eprintln!("ruoxi: panel:capture_skipped emit failed: {e}");
+            }
         }
-    } else if let Some(record) = &asked.capture {
-        // `emit_capture` would re-open the mic (`begin_ask_auto`); this ask
-        // already has its recording, so only the row.
-        if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
-            eprintln!("ruoxi: panel:capture emit failed: {e}");
+        ask::PanelCaptureEvent::Captured => {
+            // `emit_capture` would re-open the mic (`begin_ask_auto`); this ask
+            // already has its recording, so only the row.
+            if let Some(record) = &asked.capture {
+                if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
+                    eprintln!("ruoxi: panel:capture emit failed: {e}");
+                }
+            }
         }
-    } else if ask::panel_capture_cleared(&asked) {
-        // A refused retake dropped the old capture; tell the panel so the stale
-        // context row and citation do not stay on an answer that had no image.
-        if let Err(e) = handle.emit("panel:capture_cleared", serde_json::json!({})) {
-            eprintln!("ruoxi: panel:capture_cleared emit failed: {e}");
+        ask::PanelCaptureEvent::Cleared => {
+            // A refused retake dropped the old capture; tell the panel so the
+            // stale context row and citation do not stay on an answer that had
+            // no image.
+            if let Err(e) = handle.emit("panel:capture_cleared", serde_json::json!({})) {
+                eprintln!("ruoxi: panel:capture_cleared emit failed: {e}");
+            }
         }
+        ask::PanelCaptureEvent::Nothing => {}
     }
     asked
 }
