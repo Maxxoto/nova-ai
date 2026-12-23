@@ -86,7 +86,7 @@ guard's unsourced-brief sentence, without faking citations.
 - **Metric:** Count of the feature's six working guarantees that hold on this Mac: the tray menu installs **Research…**, routes it to the panel composer while idle and disables it during a run, the panel control opens a labelled composer and focuses the field (disabled during a run), an empty question is refused inline and sends no command, a non-empty question invokes `research_start` with the trimmed text and clears the prior answer only after the shell accepts, a shell refusal keeps the question and shows its sentence, and the visual evidence image shows the composer and a running job in both themes
 - **Command:** `bash scripts/northstar/research-entry-point.sh` → one number on stdout, exit 0 only when the count equals the target (each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, each Playwright leg requires its named test to pass with the focus and prior-answer-clearing assertions named in R2 and R3 included, and the image leg requires the PNG and its PRD reference)
 - **Target:** 6
-- **Last measured:** not yet measured
+- **Last measured:** 6 — 2026-12-24
 
 ## 3. Requirements
 
@@ -149,3 +149,4 @@ Captured from the shipping `ResultPanel` with
 - 2026-12-24 — R3 implemented: submit sends the trimmed question to `research_start`, disables the composer while pending, clears the prior answer and research state only after the shell accepts, and renders the plan and step events.
 - 2026-12-24 — R4 implemented: a refused `research_start` keeps the typed question and shows the shell's sentence without entering a job state; the offline-mode brief renders verbatim; a finished or aborted research job offers **New research** to reopen the focused composer.
 - 2026-12-24 — R5 implemented: the `research-entry` capture group renders the focused composer (with its empty-question refusal) and a running job's plan and step in the dawn and night themes, and the committed image is embedded under `## Visual`.
+- 2026-12-24 — Measured the northstar: 6/6 working guarantees hold (`docs/evidence/2026-12-24/research-entry-point/northstar.md`).
