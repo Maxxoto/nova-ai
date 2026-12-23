@@ -97,10 +97,11 @@ cited brief render through the event path `research-assistant` R6 already built.
   - Serves: a failed or empty take must not leave a spinner or spend a research budget.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/panel-research.spec.ts -g "a refused or empty research take leaves the panel ready"` → `1 passed`
   - evidence: docs/evidence/2026-12-24/research-from-the-panel/R3.md
-- [ ] R4 — The PRD shall show the panel's research-ready state with Research selected and
+- [x] R4 — The PRD shall show the panel's research-ready state with Research selected and
   a running research job with its plan and step visible.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/research-from-the-panel/ui-research-mode.png` → exit 0
+  - evidence: docs/evidence/2026-12-24/research-from-the-panel/R4.md
 
 ### Baseline gate
 
@@ -130,6 +131,11 @@ research-ready state with the Ask/Research choice on Research and the pill readi
 
 ## 6. History
 
+- 2026-12-24 — R4: the PRD shows `ui-research-mode.png`, captured from the shipping
+  `ResultPanel` by the new `research-mode` group in `capture-design-screens.mjs`: the
+  research-ready state with Research selected and the pill `Hold ⌥⇧V to research` beside
+  a running research job with its plan and `Step 5 of 12 — web_fetch`, in both themes;
+  `docs/evidence/2026-12-24/research-from-the-panel/R4.md` records the gate.
 - 2026-12-24 — R3: a cancelled, empty or refused Research take starts no job and returns
 the panel to its research-ready state (the link refusal with the existing resting
 banner), clears any stale plan/step, and a whitespace-only transcript is no longer usable

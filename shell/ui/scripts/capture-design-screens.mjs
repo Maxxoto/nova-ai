@@ -73,6 +73,13 @@
  *             shell owns the job, so the group supplies what it would report
  *             through the panel's dev-QA query parameters; the view, the step
  *             caption and the brief are the shipping `ResultPanel`.
+ *   research-mode → ui-research-mode.png — the panel's Ask/Research choice with
+ *             Research selected and the push-to-talk pill reading
+ *             `Hold ⌥⇧V to research`, beside a running research job with its
+ *             plan and `Step 5 of 12 — web_fetch` caption, each in the dawn
+ *             theme and in the night theme (`docs/prd/research-from-the-panel.md`,
+ *             R4). Selecting Research is the shipping control's own click; the
+ *             running job comes from the panel's dev-QA query as in `research`.
  *   pause   → ui-captures-paused.png — the panel with its `captures paused`
  *             chip and the skipped-context line of an ask sent without a
  *             capture, beside the one-line refusal note
@@ -1110,6 +1117,66 @@ const GROUPS = {
       {
         name: "ui-research-brief.png",
         png: composeRows([[runningDawn, runningNight], [briefDawn, briefNight]]),
+      },
+    ];
+  },
+
+  /** The panel's Ask/Research choice with Research selected and a running
+   *  research job (`docs/prd/research-from-the-panel.md`, R4): the shipping
+   *  `ResultPanel` in the research-ready state, after clicking its own Research
+   *  button so the pill reads `Hold ⌥⇧V to research`, beside the running job
+   *  with its plan and step caption — each in the dawn and night themes. */
+  async "research-mode"(browser, baseUrl) {
+    const ready = async (colorScheme) => {
+      const page = await browser.newPage({
+        viewport: PANEL_SIZE,
+        deviceScaleFactor: 2,
+        colorScheme,
+        reducedMotion: "reduce",
+      });
+      try {
+        const response = await page.goto(url(baseUrl, { view: "panel", state: "ask" }), {
+          waitUntil: "networkidle",
+        });
+        if (!response || !response.ok()) {
+          throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+        }
+        const target = page.locator(".panel-surface").first();
+        await target.waitFor({ state: "visible", timeout: 15_000 });
+        await page.getByRole("button", { name: "Research", exact: true }).click();
+        await page.waitForTimeout(400);
+        return await target.screenshot();
+      } finally {
+        await page.close();
+      }
+    };
+    const running = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query: {
+          view: "panel",
+          state: "thinking",
+          research: "plan",
+          research_step: "5",
+          research_of: "12",
+          research_tool: "web_fetch",
+        },
+        selector: ".panel-surface",
+        colorScheme,
+        size: PANEL_SIZE,
+      });
+
+    const [readyDawn, readyNight, runningDawn, runningNight] = await Promise.all([
+      ready("light"),
+      ready("dark"),
+      running("light"),
+      running("dark"),
+    ]);
+
+    return [
+      {
+        name: "ui-research-mode.png",
+        png: composeRows([[readyDawn, runningDawn], [readyNight, runningNight]]),
       },
     ];
   },
