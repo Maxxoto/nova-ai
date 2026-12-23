@@ -68,10 +68,6 @@ rust: 346 passed
 GATE: PASS
 ```
 
-## Verdict
-
-PASS — measured `3` against target `3` on 2026-12-22.
-
 ## Second review fix (PR #210)
 
 The review asked that a marker alone on its line leave no whitespace-only line
@@ -89,3 +85,16 @@ ALL CHECKS PASSED
 rust: 346 passed
 GATE: PASS
 ```
+
+## Re-measure after the review fixes
+
+Re-ran the northstar command on 2026-12-23 at head `99bdbd21`:
+
+```text
+...                                                                      [100%]
+3 passed in 2.09s
+```
+
+## Verdict
+
+PASS — measured `3` against target `3` on 2026-12-23.
