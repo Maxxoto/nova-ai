@@ -13,7 +13,7 @@ depends: []
 
 - **Owner:** Maxxoto
 - **Status:** Proposed — awaiting review
-- **Refs:** `shell/src-tauri/src/meeting_capture.rs:670` (`file_note`), `shell/src-tauri/src/meeting_note.rs:55-76` (flat bullet render), `src/app/infrastructure/meeting/note.py:1-14` (structured renderer not live), bug #247, and the 1-minute meeting test in `~/.orca/automations/nova-ai-loop/qa-evidence/2026-12-23/meeting-1min/`
+- **Refs:** `shell/src-tauri/src/meeting_capture.rs:670` (`file_note`), `shell/src-tauri/src/meeting_note.rs:55-76` (flat bullet render), `src/app/infrastructure/meeting/note.py:1-14` (structured renderer not live), bug #247, and the 1-minute meeting fixture committed at `tests/fixtures/meeting-context/` (`script.txt` + `meeting_1min.wav`)
 
 ## 1. Problem
 
@@ -99,6 +99,11 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
   deterministic extractive fallback, with no network or model call.
   - Serves: an offline user gets no usable note or leaks a request
   - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_offline_fallback_needs_no_model_call` → `1 passed`
+- [ ] R7 — When the `meeting_context_summary` setting is `off`, closing a meeting shall
+  write the existing flat-transcript note unchanged; when `on` (the default), closing a
+  meeting shall write the structured note from R5.
+  - Serves: the rollback toggle is advertised without a gate, so the safety net can regress silently
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_context_summary_off_writes_flat_note` → `1 passed`
 
 ### Baseline gate
 
@@ -112,7 +117,9 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
   land here; acoustic clustering is a later RFC).
 - Obsidian plugin or vault UI changes beyond the note document.
 
-## 6. History
+## 5. History
 
 - 2026-12-23 — PRD written from the 1-minute meeting test and internet research on meeting
   transcript preprocessing and grounded summarization.
+- 2026-12-23 — review fixes: added R7 for the `meeting_context_summary` off rollback path,
+  pinned the committed `tests/fixtures/meeting-context/` fixture, renumbered History.
