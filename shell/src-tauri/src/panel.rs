@@ -543,30 +543,18 @@ fn show_panel_style(win: &tauri::WebviewWindow, label: &str, resize: Option<(f64
 }
 
 pub fn show(app: &AppHandle) {
-    let mode = open_mode_pref(app);
-    show_in_mode(app, &mode);
-}
-
-/// Shows the panel in an explicit mode (`panel` or `mini`). The tray's
-/// Research… route asks for `panel` so the composer never opens in the 44 px
-/// mark; an unknown mode falls back to the full panel rather than refusing to
-/// show. The mode event goes out immediately so the webview renders the right
-/// surface with no flash.
-pub fn show_in_mode(app: &AppHandle, requested: &str) {
-    let mode = if mode_size(requested).is_some() {
-        requested
-    } else {
-        "panel"
-    };
     if let Some(win) = app.get_webview_window(PANEL_LABEL) {
         // Land a just-ended drag before placing: the placement below reads
         // the preferences, and a pending drop must not be discarded. Later
         // Moved events cannot be persisted — the flag is down from here on.
         flush_drag_persist(app);
         cancel_drag();
-        // Open in the requested mode: the resize rides the same main-thread
-        // turn as the place — placement never sees the stale frame.
-        let size = mode_size(mode).unwrap_or((PANEL_W, PANEL_H));
+        // Open in the configured mode (`panel_open_as`, mini by default):
+        // the resize rides the same main-thread turn as the place — placement
+        // never sees the stale frame — and the mode event goes out
+        // immediately so the webview renders the right surface, no flash.
+        let mode = open_mode_pref(app);
+        let size = mode_size(&mode).unwrap_or((PANEL_W, PANEL_H));
         // Tauri's show() must not order the window in first: the order-in is
         // where the window server reads collectionBehavior to tag the Space.
         VISIBILITY_EPOCH.fetch_add(1, Ordering::SeqCst);
