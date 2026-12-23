@@ -68,7 +68,7 @@ local client opts in by naming the command in its own MCP configuration.
 - **Metric:** Count of the feature's five guarantees that hold: the headless stdio server completes MCP initialize and lists its tools, the capture tools filter metadata and look up one record, memory search returns cited hits, the meeting tools list and read vault notes, and the server exposes only read-only local tools with clean stdout
 - **Command:** `bash scripts/northstar/local-context-mcp.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 5
-- **Last measured:** not yet measured
+- **Last measured:** 5 — 2026-12-24
 
 ## 3. Requirements
 
