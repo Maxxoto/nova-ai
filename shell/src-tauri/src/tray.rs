@@ -95,6 +95,20 @@ fn research_menu_route(research_active: bool) -> Option<ResearchMenuRoute> {
     }
 }
 
+/// Runs the two side effects of a Research… click through injectable sinks so
+/// the menu arm and its R1 test share one path: switch the panel to the route's
+/// mode, then emit the route's event.
+fn run_research_menu_route(
+    research_active: bool,
+    mut show_mode: impl FnMut(&'static str),
+    mut emit_event: impl FnMut(&'static str),
+) {
+    if let Some(route) = research_menu_route(research_active) {
+        show_mode(route.mode);
+        emit_event(route.event);
+    }
+}
+
 /// Disables or re-enables the Research… item as a research job starts and
 /// settles, on the main thread like every other tray write.
 pub fn refresh_research_item(app: &tauri::AppHandle, research_active: bool) {
@@ -754,14 +768,15 @@ pub fn install(
             "quit" => app.exit(0),
             "show_panel" => crate::panel::show(app),
             RESEARCH_ITEM_ID => {
-                if let Some(route) =
-                    research_menu_route(crate::supervisor::research_is_active())
-                {
-                    crate::panel::show_in_mode(app, route.mode);
-                    if let Err(e) = app.emit(route.event, serde_json::json!({})) {
-                        eprintln!("ruoxi: research compose emit failed: {e}");
-                    }
-                }
+                run_research_menu_route(
+                    crate::supervisor::research_is_active(),
+                    |mode| crate::panel::show_in_mode(app, mode),
+                    |event| {
+                        if let Err(e) = app.emit(event, serde_json::json!({})) {
+                            eprintln!("ruoxi: research compose emit failed: {e}");
+                        }
+                    },
+                );
             }
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
@@ -854,6 +869,24 @@ mod tests {
         // nowhere, so a second job cannot start over the running one.
         assert!(!research_item_enabled(true));
         assert_eq!(research_menu_route(true), None);
+
+        // Exercise the menu arm's own routing seam, not only the pure struct:
+        // an idle click shows the full panel and emits the composer event.
+        let mut shown = Vec::new();
+        let mut emitted = Vec::new();
+        run_research_menu_route(false, |mode| shown.push(mode), |event| emitted.push(event));
+        assert_eq!(shown, vec!["panel"]);
+        assert_eq!(emitted, vec!["panel:research_compose"]);
+
+        let mut shown_running = Vec::new();
+        let mut emitted_running = Vec::new();
+        run_research_menu_route(
+            true,
+            |mode| shown_running.push(mode),
+            |event| emitted_running.push(event),
+        );
+        assert!(shown_running.is_empty(), "a running job routes no panel show");
+        assert!(emitted_running.is_empty(), "a running job emits no composer event");
     }
 
     #[test]

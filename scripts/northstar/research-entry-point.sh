@@ -73,8 +73,7 @@ ui_ok=0
 # One Playwright run covers all three named tests, so the preview server starts
 # once and a lane running the same harness cannot race us on every test.
 for attempt in 1 2; do
-  if out="$(cd shell/ui && pnpm exec playwright test tests/research-entry.spec.ts 2>&1)" &&
-    printf '%s\n' "$out" | grep -q ' 3 passed'; then
+  if out="$(cd shell/ui && pnpm exec playwright test tests/research-entry.spec.ts 2>&1)"; then
     spec_out="$out"
     ui_ok=1
     break

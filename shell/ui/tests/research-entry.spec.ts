@@ -172,6 +172,9 @@ test("submits the trimmed question and enters the job", async ({ page }) => {
   await settleResearch(page, "resolve", null);
   await expect(composer).toHaveCount(0);
   await expect(page.getByText("Prior answer from the last ask.")).toHaveCount(0);
+  // The accepted start disables the control before the first research event
+  // arrives, so a second job cannot fire in the gap before the plan.
+  await expect(research).toBeDisabled();
 
   await emit(page, "panel:research_plan", { questions: ["What is the cap?"] });
   await emit(page, "panel:tool_step", { step: 3, of: 12, tool: "web_fetch" });
@@ -255,4 +258,25 @@ test("keeps the question on refusal and offers New research", async ({ page }) =
   await newAfterAborted.click();
   await expect(composer).toBeVisible();
   await expect(field).toBeFocused();
+});
+
+test("clears a finished research plan when an ordinary retry starts", async ({ page }) => {
+  await openPanelAsShell(page);
+  await waitForListeners(page);
+
+  await emit(page, "panel:research_plan", { questions: ["Earlier question"] });
+  await emit(page, "panel:tool_step", { step: 2, of: 12, tool: "web_search" });
+  await emit(page, "panel:complete", { answer: "Finished research brief." });
+  await expect(page.getByText("Finished research brief.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "New research" })).toBeVisible();
+
+  await emit(page, "panel:error", { message: "model failed" });
+  await page.getByRole("button", { name: "Retry" }).click();
+
+  await expect
+    .poll(async () => (await shellCalls(page)).filter((call) => call.cmd === "session_ask").length)
+    .toBe(1);
+  const research = page.getByRole("button", { name: "Research…" });
+  await expect(research).toBeEnabled();
+  await expect(research).toHaveAttribute("title", "Start a research job");
 });

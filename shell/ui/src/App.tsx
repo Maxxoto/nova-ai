@@ -325,6 +325,15 @@ export default function App() {
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
   const [liveCaptureSkipped, setLiveCaptureSkipped] = useState<string | null>(null);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
+  /* R2/R3: the shell accepted a research start but its first event has not
+     arrived yet; the panel still counts this as a running job so a second
+     start cannot fire in the gap before the plan. */
+  const [researchStarting, setResearchStarting] = useState(false);
+  const researchStartingRef = useRef(false);
+  const markResearchStarting = (value: boolean) => {
+    researchStartingRef.current = value;
+    setResearchStarting(value);
+  };
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [livePaused, setLivePaused] = useState(false);
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
@@ -346,13 +355,14 @@ export default function App() {
      question and shows the shell's sentence. */
   const startResearch = async (question: string) => {
     const pending = invokeTauriAsync("research_start", { question });
-    if (!pending) return;
+    if (!pending) throw new Error("research_start is unavailable");
     await pending;
     setLiveAnswer("");
     setLiveRefs([]);
     setLiveContextRow("");
     setLiveTranscript("");
     setLiveResearch(null);
+    markResearchStarting(true);
     lastSpokenQuestionRef.current = "";
     setLiveState("thinking");
   };
@@ -540,6 +550,7 @@ export default function App() {
      and otherwise the capture with the prompt to ask about it. */
   const leaveOnLinkRefusal = () => {
     setLiveResting((prev) => prev ?? "stopped");
+    markResearchStarting(false);
     setLiveState(liveAnswerRef.current.trim() ? "complete" : "ask");
   };
 
@@ -561,6 +572,7 @@ export default function App() {
       setLiveTranscript("");
       lastSpokenQuestionRef.current = "";
       setLiveResearch(null);
+      markResearchStarting(false);
       setLiveState("ask");
     };
     const start = async () => {
@@ -568,6 +580,7 @@ export default function App() {
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
           setLiveResearch(null);
+          markResearchStarting(false);
           setLiveCaptureSkipped(null);
           setLiveState("transcribing");
         }),
@@ -612,6 +625,7 @@ export default function App() {
           setLiveRefs([]);
           setLiveContextRow("");
           setLiveResearch(null);
+          markResearchStarting(false);
           setLiveCaptureSkipped(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
@@ -636,6 +650,10 @@ export default function App() {
           setLiveAnswer(p.answer);
           setLiveRefs(p.live_source?.refs ?? []);
           setLiveContextRow(p.live_source?.context_row ?? "");
+          if (researchStartingRef.current) {
+            setLiveResearch((prev) => prev ?? { plan: [], step: null, aborted: false });
+          }
+          markResearchStarting(false);
           setLiveState("complete");
         }),
       );
@@ -649,6 +667,7 @@ export default function App() {
             step: null,
             aborted: false,
           });
+          markResearchStarting(false);
           setLiveState("thinking");
         }),
       );
@@ -657,6 +676,7 @@ export default function App() {
           if (typeof p?.step !== "number" || typeof p?.of !== "number") return;
           const step: ResearchStep = { step: p.step, of: p.of, tool: p.tool ?? "" };
           setLiveResearch((prev) => ({ plan: prev?.plan ?? [], step, aborted: false }));
+          markResearchStarting(false);
         }),
       );
       track(
@@ -667,6 +687,7 @@ export default function App() {
             step: prev?.step ?? null,
             aborted: true,
           }));
+          markResearchStarting(false);
           setLiveState("aborted");
         }),
       );
@@ -679,7 +700,10 @@ export default function App() {
              `brain offline` message; prose that only contains it is a model
              error and keeps the model's banner. */
           else if (isLinkRefusal(p?.message)) leaveOnLinkRefusal();
-          else setLiveState("error");
+          else {
+            markResearchStarting(false);
+            setLiveState("error");
+          }
         }),
       );
       /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
@@ -784,6 +808,8 @@ export default function App() {
       if (liveResting === "stopped") invokeTauri("brain_restart");
       return;
     }
+    setLiveResearch(null);
+    markResearchStarting(false);
     setLiveState("thinking");
     const pending = invokeTauriAsync("session_ask", {
       transcript: lastSpokenQuestionRef.current || "what is this?",
@@ -901,6 +927,7 @@ export default function App() {
              command the app sends instead of a stand-in. */
           onRestartBrain={() => invokeTauri("brain_restart")}
           research={isTauri ? liveResearch : panelViewResearch.view}
+          researchStarting={isTauri ? researchStarting : false}
           composeSignal={composeSignal}
           onStartResearch={isTauri ? startResearch : undefined}
           onStopMeeting={isTauri ? stopMeeting : undefined}

@@ -93,6 +93,8 @@ export type ResultPanelProps = {
   /** R6: the running research job, or nothing. The shell reports it; the panel
       only renders the step and the tool it names. */
   research?: ResearchView | null;
+  /** R2/R3: the shell accepted a start and its first event has not arrived. */
+  researchStarting?: boolean;
   meetingNow?: number;
   /** R2 of `bring-the-brain-back`: the brain link is down and which half of
    *  the state it is in, or `null` while the core answers. */
@@ -131,6 +133,7 @@ export default function ResultPanel({
   reducedMotion,
   meeting,
   research,
+  researchStarting = false,
   meetingNow,
   resting,
   onRestartBrain,
@@ -163,9 +166,11 @@ export default function ResultPanel({
   const readTimerRef = useRef<number | null>(null);
 
   /* R2: a research job is running while the panel is thinking/streaming with
-     a research view; its two doors (the tray item and this control) are
+     a research view, including the accepted-start window before the first
+     research event; its two doors (the tray item and this control) are
      disabled so a second job cannot start and Esc keeps its abort meaning. */
-  const researchRunning = Boolean(research) && (state === "thinking" || state === "streaming");
+  const researchRunning =
+    Boolean(research || researchStarting) && (state === "thinking" || state === "streaming");
   const researchRunningRef = useRef(researchRunning);
   researchRunningRef.current = researchRunning;
 
