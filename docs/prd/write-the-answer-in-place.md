@@ -87,7 +87,7 @@ The research note ranks three alternatives and rejects them for this iteration
   n=0; root=$(git rev-parse --show-toplevel) && cd "$root" && list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" && for t in capture_store::tests::target_pid_survives_the_capture_record insert::tests::insert_targets_the_captured_pid_not_the_frontmost_app insert::tests::insert_falls_back_to_clipboard_and_restores_it insert::tests::transform_replaces_the_selected_range_only insert::tests::insertion_refuses_secure_input insert::tests::undo_restores_the_replaced_text insert::tests::without_accessibility_the_primary_action_is_copy insert::tests::insertion_records_capture_target_and_method insert::tests::insertion_does_not_activate_the_panel; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t") && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); fi; done; echo "$n"; test "$n" -eq 9
   ```
 - **Target:** 9
-- **Last measured:** 9 — 2026-12-15
+- **Last measured:** 9 — 2026-12-23
 
 ## 3. Requirements
 
@@ -253,3 +253,20 @@ runs `cd shell/ui && pnpm build`.
   browser harness. The primary-action button keeps R2/R7's write-or-copy path, and the hint
   and the dead listener are gone. R2's trigger is now the button, not the chord.
 - 2026-12-15 — northstar job: defined the metric as the nine write-in-place guarantees, one named test each, ran the command on this Mac and measured `9` against the target `9`.
+- 2026-12-15 — the duplicate northstar this branch added was removed: the job ran twice on
+  the branch and appended a second `## Northstar` section, while `#157`'s squash had already
+  carried the first run's measured section into `stage`. The file ends with exactly one
+  `## Northstar` heading — the one whose command
+  `docs/evidence/2026-12-15/write-the-answer-in-place/northstar.md` records.
+- 2026-12-20 — `measure` job: re-measured `9` against the target `9` (`docs/evidence/2026-12-20/write-the-answer-in-place/northstar.md`).
+  Refinement at target: the panel now shows insertion and undo refusals in words (the shell
+  serialises `InsertFailure { reason, message }` and the panel renders a `role="alert"`
+  notice), and a successful insertion offers a clickable **Undo** button — the ⌘Z keydown
+  listener was unreachable because the panel window never takes keyboard focus. Proven by
+  `shell/ui/tests/panel-write.spec.ts` (2 failed before, 2 passed after) and the Rust wire test
+  `a_refusal_reaches_the_panel_with_its_sentence`.
+- 2026-12-23 — `measure` job: re-measured `9` against the target `9` (`docs/evidence/2026-12-23/write-the-answer-in-place/northstar.md`).
+  Refinement at target: Copy (the primary action without Accessibility) no longer claims `Copied`
+  when the shell rejects `copy_answer`; the panel shows the refusal sentence in its alert and only
+  confirms after the pasteboard write resolves, proven by `shell/ui/tests/panel-write.spec.ts`
+  (1 failed before, 5 passed after).

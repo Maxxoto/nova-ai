@@ -35,6 +35,8 @@ use std::sync::mpsc::{sync_channel, Receiver, TrySendError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use tauri::Emitter;
+
 use crate::meeting_audio::MeetingAudio;
 use crate::meeting_recorder::{self, MeetingRecorder, MeetingSources, MeetingState, Transcribe};
 use crate::meeting_session::SessionRecord;
@@ -146,20 +148,30 @@ impl Drop for MeetingCapture {
 const BLOCK_WAIT_MS: u64 = 40;
 
 /// Opens the default input device, the system-audio tap, and the one timeline
-/// they are mixed into.
+/// they are mixed into, and sends `meeting:state` to `app` whenever the
+/// sources change mid-meeting, so the panel redraws now instead of waiting
+/// for its five-second poll.
 ///
 /// `Err` when there is no microphone, the device will not provide f32 input, or
 /// the stream cannot be opened — the same failures `voice::Recording::start`
 /// reports in the same words, because a person reading them is looking at the
 /// same device. A tap that will not open is *not* an error: the meeting records
 /// the microphone and says which side it hears.
-pub fn start() -> Result<MeetingCapture, String> {
-    start_with(system_audio::start)
+pub fn start_notifying(app: tauri::AppHandle) -> Result<MeetingCapture, String> {
+    start_with_app(system_audio::start, Some(app))
 }
 
-/// [`start`] with the tap given as a seam, so the timeline and the refused-tap
-/// path are proven by `cargo test --lib` instead of by a real meeting.
+/// [`start_notifying`] with the tap given as a seam and no app handle, so the
+/// timeline and the refused-tap path are proven by `cargo test --lib` instead
+/// of by a real meeting.
 pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
+    start_with_app(tap, None)
+}
+
+fn start_with_app(
+    tap: TapFactory,
+    app: Option<tauri::AppHandle>,
+) -> Result<MeetingCapture, String> {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     let host = cpal::default_host();
@@ -224,7 +236,7 @@ pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     let stopped_for_thread = Arc::clone(&stopped);
     let forwarder = std::thread::Builder::new()
         .name("meeting-audio".to_string())
-        .spawn(move || forward(rx, tap_rx, timeline, &stopped_for_thread, stream))
+        .spawn(move || forward(rx, tap_rx, timeline, &stopped_for_thread, stream, app))
         .map_err(|e| format!("meeting audio thread: {e}"))?;
 
     Ok(MeetingCapture {
@@ -279,6 +291,31 @@ fn sources_for(hears_system_audio: bool, written_off: bool) -> MeetingSources {
     }
 }
 
+/// Reports a source transition once: updates `reported`, sets the recorder's
+/// sources, and hands the resulting state to `notify`. A steady state stays
+/// quiet so the panel is not re-rendered on every block.
+fn report_source_transition(
+    reported: &mut MeetingSources,
+    next: MeetingSources,
+    mut notify: impl FnMut(&MeetingState),
+) {
+    if next == *reported {
+        return;
+    }
+    *reported = next;
+    match next {
+        MeetingSources::MicrophoneOnly => eprintln!(
+            "ruoxi: meeting call audio has said nothing — recording the microphone alone"
+        ),
+        MeetingSources::MicrophoneAndCallAudio => {
+            eprintln!("ruoxi: meeting call audio is being heard again")
+        }
+    }
+    meeting_recorder::set_sources(next);
+    let state = meeting_recorder::state_of(&meeting_recorder::indicator());
+    notify(&state);
+}
+
 /// Moves every mixed block to the recorder until the capture is stopped.
 ///
 /// The microphone and the call arrive on two channels at two rates, and the
@@ -296,6 +333,7 @@ fn forward(
     mut timeline: MeetingAudio,
     stopped: &AtomicBool,
     stream: cpal::Stream,
+    app: Option<tauri::AppHandle>,
 ) {
     // What the shell was last told, so a transition is reported once and a
     // steady state is not re-reported every block. The seed is the state
@@ -338,18 +376,11 @@ fn forward(
         // Mac cannot hear), or it spoke again after such a spell. Either way the
         // state follows the audio instead of claiming a call it never heard.
         let sources = sources_for(tap_heard, timeline.call_has_gone_quiet());
-        if sources != reported {
-            reported = sources;
-            match sources {
-                MeetingSources::MicrophoneOnly => eprintln!(
-                    "ruoxi: meeting call audio has said nothing — recording the microphone alone"
-                ),
-                MeetingSources::MicrophoneAndCallAudio => {
-                    eprintln!("ruoxi: meeting call audio is being heard again")
-                }
+        report_source_transition(&mut reported, sources, |state| {
+            if let Some(app) = app.as_ref() {
+                notify_state(app, state);
             }
-            meeting_recorder::set_sources(sources);
-        }
+        });
     }
     // Still holding the last blocks queued before the stop: the seconds a person
     // spoke just before pressing stop are the seconds they will look for. The
@@ -389,6 +420,32 @@ pub fn meeting_start(
     app: tauri::AppHandle,
     title: Option<String>,
 ) -> std::result::Result<MeetingState, String> {
+    meeting_start_with_rule(app, title, None)
+}
+
+/// The rule a recording carries: the rule the prompt matched when a person
+/// answered **Record**, otherwise the rule of a meeting window that is already
+/// on screen, and only when none matches, the manual default. A stop reads it
+/// back off the indicator to answer the meeting it recorded, so neither a
+/// prompt-started nor a tray- or panel-started meeting is asked about again.
+pub fn recorded_rule(rule: Option<&str>, windows: &[crate::capture::WindowMeta]) -> String {
+    if let Some(rule) = rule.map(str::trim).filter(|rule| !rule.is_empty()) {
+        return rule.to_string();
+    }
+    windows
+        .iter()
+        .filter(|window| !window.title.trim().is_empty())
+        .find_map(|window| crate::meeting::matching_rule(&window.app, &window.title, &[]))
+        .unwrap_or_else(|| MANUAL_RULE.to_string())
+}
+
+/// [`meeting_start`] with the rule the offer matched, so a meeting recorded from
+/// the prompt keeps the prompt's rule instead of the manual default.
+pub fn meeting_start_with_rule(
+    app: tauri::AppHandle,
+    title: Option<String>,
+    rule: Option<String>,
+) -> std::result::Result<MeetingState, String> {
     if meeting_recorder::is_recording() {
         return Err("a meeting is already recording".to_string());
     }
@@ -414,15 +471,24 @@ pub fn meeting_start(
         }
     });
 
-    let recorder =
-        MeetingRecorder::start(&root, MANUAL_RULE, title.clone(), started_ms, transcribe)?;
+    let rule = match rule.as_deref().map(str::trim).filter(|rule| !rule.is_empty()) {
+        Some(rule) => rule.to_string(),
+        None => recorded_rule(None, &crate::capture::windows().unwrap_or_default()),
+    };
+    let recorder = MeetingRecorder::start(
+        &root,
+        &rule,
+        title.clone(),
+        started_ms,
+        transcribe,
+    )?;
     meeting_recorder::install(recorder)?;
     remember_title(&title);
 
     // Installed only once the recorder is in place: a microphone that cannot be
     // opened leaves a recording nobody can feed, so the start is undone rather
     // than reported as running.
-    match start() {
+    match start_notifying(app.clone()) {
         Ok(capture) => {
             meeting_recorder::set_sources(MeetingSources::from_hears_system_audio(
                 capture.hears_system_audio(),
@@ -433,7 +499,9 @@ pub fn meeting_start(
             // unchanged desktop is the trust problem this PRD removes (R2).
             let indicator = meeting_recorder::indicator();
             crate::meeting_notice::show_indicator(&app, &indicator);
-            Ok(meeting_recorder::state_of(&indicator))
+            let state = meeting_recorder::state_of(&indicator);
+            notify_state(&app, &state);
+            Ok(state)
         }
         Err(e) => {
             let _ = meeting_recorder::stop_active(crate::capture_store::now_ms());
@@ -493,6 +561,11 @@ pub fn stop_capture() {
 /// The voice seam is an argument rather than a call so the pill's stop can be
 /// driven without a running app; `meeting_stop` is the shell's only caller and
 /// fills it in with [`file_note`].
+///
+/// This function takes no app handle so a test can drive it without a running
+/// app; callers with an app handle use [`stop_meeting_notified`], which also
+/// tells any open panel to redraw its recording band now instead of waiting for
+/// its five-second poll.
 pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> MeetingState {
     stop_capture();
     let closing = meeting_recorder::stop_active(ended_ms);
@@ -510,6 +583,59 @@ pub fn stop_meeting(ended_ms: u64, file_note: impl FnOnce(&SessionRecord)) -> Me
     meeting_recorder::state_of(&meeting_recorder::indicator())
 }
 
+/// [`stop_meeting`] with the app handle the shell always has: emits the one
+/// `meeting:state` event every stop owes, so an app caller cannot forget it.
+pub fn stop_meeting_notified(
+    app: &tauri::AppHandle,
+    ended_ms: u64,
+    file_note: impl FnOnce(&SessionRecord),
+) -> MeetingState {
+    let state = stop_meeting(ended_ms, file_note);
+    notify_state(app, &state);
+    state
+}
+
+/// R8 — the dismiss shortcut's meeting half. While a meeting records, ⌥⇧D
+/// stops it through [`stop_meeting`] (the same stop the tray, the pill and the
+/// panel use: the partial transcript is kept, the session closes and the note
+/// is filed) and answers `true` so the shortcut does not also dismiss the
+/// panel. When nothing records it answers `false`, letting the shortcut fall
+/// through to its RFC-0011 meaning.
+///
+/// `ended_ms` and `file_note` are arguments so a test can drive the real
+/// recorder slot without a running app; the shell passes the clock and
+/// [`file_note`].
+pub fn dismiss_shortcut(
+    ended_ms: u64,
+    file_note: impl FnOnce(&SessionRecord),
+) -> Option<MeetingState> {
+    if !meeting_recorder::is_recording() {
+        return None;
+    }
+    Some(stop_meeting(ended_ms, file_note))
+}
+
+/// [`dismiss_shortcut`] with the app handle the shell always has: emits the one
+/// `meeting:state` event the stop owes, so an app caller cannot forget it.
+pub fn dismiss_shortcut_notified(
+    app: &tauri::AppHandle,
+    ended_ms: u64,
+    file_note: impl FnOnce(&SessionRecord),
+) -> Option<MeetingState> {
+    let state = dismiss_shortcut(ended_ms, file_note)?;
+    notify_state(app, &state);
+    Some(state)
+}
+
+/// Tells any open panel the shell's meeting state after a start or a stop, so
+/// the panel's recording band redraws now instead of waiting for its five-second
+/// poll. Every route that changes the state emits this one event.
+fn notify_state(app: &tauri::AppHandle, state: &MeetingState) {
+    if let Err(e) = app.emit("meeting:state", state) {
+        eprintln!("ruoxi: meeting:state emit failed: {e}");
+    }
+}
+
 /// R8's stop, plus the note the meeting owes: closes the running meeting, writes
 /// its section into the vault when one is configured, and answers the idle state
 /// the panel redraws from.
@@ -524,7 +650,7 @@ pub fn meeting_stop(
     now_ms: Option<u64>,
 ) -> std::result::Result<MeetingState, String> {
     let ended_ms = now_ms.unwrap_or_else(crate::capture_store::now_ms);
-    let state = stop_meeting(ended_ms, |record| file_note(&app, record));
+    let state = stop_meeting_notified(&app, ended_ms, |record| file_note(&app, record));
     // The tray and the panel end a meeting here too, so the pill raised for it
     // is dismissed from this one place instead of from the pill's own stop only:
     // a stop that leaves an indicator behind names a meeting nobody is in (R6).
@@ -533,6 +659,7 @@ pub fn meeting_stop(
         &crate::meeting_notice::MeetingNotice::Idle,
         &state.indicator,
     );
+    crate::tray::refresh_meeting_line(&app);
     Ok(state)
 }
 
@@ -649,6 +776,75 @@ mod tests {
     }
 
     #[test]
+    fn a_source_transition_notifies_once_and_a_steady_state_is_quiet() {
+        // The panel listens for `meeting:state`; a mid-meeting change from both
+        // sides to the microphone alone (or back) must notify it at once instead
+        // of waiting for the five-second poll. Drive the same notifier seam the
+        // forwarder hands its app handle to, so the state the panel receives is
+        // proven, not just the dedupe decision.
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = MeetingRecorder::start(
+            dir.path(),
+            "Google Meet",
+            "Meet with Andi",
+            1_700_000_000_000,
+            Box::new(|_| "hello".to_string()),
+        )
+        .expect("start");
+        crate::meeting_recorder::install(recorder).expect("install");
+
+        let mut reported = MeetingSources::MicrophoneAndCallAudio;
+        let mut notified: Vec<String> = Vec::new();
+
+        report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneAndCallAudio,
+            |state| notified.push(state.sources.clone()),
+        );
+        assert!(notified.is_empty(), "a steady state must not re-notify");
+
+        report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneOnly,
+            |state| notified.push(state.sources.clone()),
+        );
+        assert_eq!(reported, MeetingSources::MicrophoneOnly);
+        assert_eq!(
+            notified,
+            vec!["Microphone only — allow Screen Recording".to_string()],
+            "one event carrying the state the panel draws"
+        );
+        assert_eq!(
+            crate::meeting_recorder::indicator().sources,
+            MeetingSources::MicrophoneOnly,
+            "the recorder and the emitted state agree"
+        );
+
+        report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneOnly,
+            |state| notified.push(state.sources.clone()),
+        );
+        assert_eq!(notified.len(), 1, "a steady state stays silent");
+
+        report_source_transition(
+            &mut reported,
+            MeetingSources::MicrophoneAndCallAudio,
+            |state| notified.push(state.sources.clone()),
+        );
+        assert_eq!(
+            notified,
+            vec![
+                "Microphone only — allow Screen Recording".to_string(),
+                "Microphone + call audio".to_string(),
+            ]
+        );
+        let _ = crate::meeting_recorder::take_active();
+    }
+
+    #[test]
     fn meeting_without_the_tap_records_the_microphone_and_says_so() {
         // R3: a refused tap is not a failed meeting. Screen Recording not
         // granted, no display, an older macOS — all the same here: the
@@ -693,6 +889,89 @@ mod tests {
         assert_eq!(
             meeting_recorder::state_of(&both).sources,
             "Microphone + call audio"
+        );
+    }
+
+    #[test]
+    fn a_manual_start_carries_the_matching_rule() {
+        let meet = crate::capture::WindowMeta {
+            pid: 1,
+            app: "Google Chrome".to_string(),
+            title: "Meet - abc-defg-hij - Google Chrome".to_string(),
+            minimized: false,
+            focused: true,
+            w: 1280,
+            h: 800,
+        };
+        // A meeting the person starts from the tray or the panel while its
+        // window is open records under that window's rule, so the stop answers
+        // the meeting instead of declining the unrelated manual label.
+        assert_eq!(recorded_rule(None, std::slice::from_ref(&meet)), "Google Meet");
+        assert_eq!(
+            recorded_rule(None, &[]),
+            MANUAL_RULE,
+            "no meeting window means the manual rule is the honest answer"
+        );
+        assert_eq!(
+            recorded_rule(Some(" Zoom "), std::slice::from_ref(&meet)),
+            "Zoom",
+            "an explicit rule still wins over the window scan"
+        );
+    }
+
+    #[test]
+    fn the_dismiss_shortcut_stops_a_running_meeting() {
+        use std::cell::Cell;
+
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+
+        // Nothing is recording: the shortcut is not consumed, so ⌥⇧D keeps its
+        // RFC-0011 meaning of dismissing the panel.
+        let stopped_anything = Cell::new(false);
+        assert!(
+            dismiss_shortcut(1_700_000_010_000, |_| stopped_anything.set(true)).is_none(),
+            "an idle shell leaves ⌥⇧D to dismiss the panel"
+        );
+        assert!(!stopped_anything.get());
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let recorder = crate::meeting_recorder::MeetingRecorder::start(
+            dir.path(),
+            "Google Meet",
+            "Meet with Andi",
+            1_700_000_000_000,
+            Box::new(|_| "hello".to_string()),
+        )
+        .expect("start");
+        crate::meeting_recorder::install(recorder).expect("install");
+        assert!(crate::meeting_recorder::is_recording());
+
+        let filed = Cell::new(false);
+        let stopped = dismiss_shortcut(1_700_000_010_000, |record| {
+            assert_eq!(
+                record.close_reason,
+                Some(crate::meeting_session::CloseReason::UserStopped),
+                "the shortcut stops the meeting as the user stopped it"
+            );
+            filed.set(true);
+        })
+        .expect("⌥⇧D must stop the meeting that is recording");
+        assert!(
+            !stopped.indicator.active && stopped.label == "Not recording",
+            "the shortcut returns the idle state its stop produced"
+        );
+        assert!(
+            filed.get(),
+            "the stop files the note through the one stop path"
+        );
+        assert!(
+            !crate::meeting_recorder::is_recording(),
+            "the recorder is closed after the shortcut"
+        );
+        assert!(
+            dismiss_shortcut(1_700_000_011_000, |_| {}).is_none(),
+            "a second press falls through to dismissing the panel"
         );
     }
 

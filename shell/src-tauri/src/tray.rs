@@ -138,6 +138,70 @@ fn today_local() -> LocalDay {
     capture_store::local_day(capture_store::now_ms(), capture_store::local_utc_offset_secs())
 }
 
+/// Defensive fallback when the half-open day-range invariant is ever broken:
+/// one minute, not one millisecond, so the refresher waits instead of waking
+/// roughly twice a second.
+const ROLLOVER_FALLBACK_MS: u64 = 60_000;
+
+/// Milliseconds from `now_ms` until the next local midnight — the instant the
+/// tray's forget line starts naming a different day. Pure so a test can pin
+/// the boundary in any offset; never zero, so a scheduler cannot spin.
+pub(crate) fn ms_until_next_local_day(now_ms: u64, offset_secs: i64) -> u64 {
+    let day = capture_store::local_day(now_ms, offset_secs);
+    let remaining = day.end_ms.saturating_sub(now_ms as i64);
+    if remaining <= 0 {
+        ROLLOVER_FALLBACK_MS
+    } else {
+        remaining as u64
+    }
+}
+
+/// The longest the rollover thread sleeps before re-reading the clock and the
+/// machine's offset. Capping the wait means a timezone or offset change
+/// mid-wait is seen within five minutes instead of pinning the old boundary
+/// for up to a day.
+const ROLLOVER_RECHECK_MS: u64 = 5 * 60 * 1000;
+/// A short margin after the boundary so the next iteration reads a clock that
+/// has actually crossed local midnight.
+const ROLLOVER_MARGIN_MS: u64 = 500;
+
+/// How long one cycle of the rollover thread sleeps before it re-derives the
+/// next local boundary. Capped at [`ROLLOVER_RECHECK_MS`] so the offset is
+/// re-read at least every five minutes, with the crossing margin only applied
+/// when the boundary itself is inside that window.
+pub(crate) fn rollover_wait_ms(now_ms: u64, offset_secs: i64) -> u64 {
+    ms_until_next_local_day(now_ms, offset_secs)
+        .saturating_add(ROLLOVER_MARGIN_MS)
+        .min(ROLLOVER_RECHECK_MS)
+}
+
+/// Keeps the forget line true across midnight: a tray that runs for weeks
+/// would otherwise keep yesterday's count and enabled state, and a click would
+/// forget a day it never named. Re-reads the day and offset at least every
+/// five minutes, refreshes when either changes (a local midnight or a
+/// timezone change mid-wait), and repeats for the life of the process.
+pub fn spawn_day_rollover_refresh(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut shown = {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            (capture_store::local_day(now, offset).day, offset)
+        };
+        loop {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            let today = (capture_store::local_day(now, offset).day, offset);
+            if today != shown {
+                refresh_forget_line(&app);
+                shown = today;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(rollover_wait_ms(
+                now, offset,
+            )));
+        }
+    });
+}
+
 /// Forgets `day` in the store at `root` and answers what the click should say.
 ///
 /// Kept free of Tauri so a test can hold the whole click to its report: the day
@@ -300,6 +364,17 @@ pub fn show_listening(app: &tauri::AppHandle) {
     apply_variant(app, StateVariant::Listening);
 }
 
+/// The words [`note_trim`] should write for an insert's report: a report
+/// carrying ids rewrites the line, while an empty one (this capture trimmed
+/// nothing) leaves the session's earlier report standing instead of claiming
+/// nothing was ever trimmed.
+fn trim_update(trimmed: &Trimmed) -> Option<String> {
+    if trimmed.capture_ids.is_empty() {
+        return None;
+    }
+    Some(trim_label(trimmed))
+}
+
 /// Puts the last trim in the menu, in the words [`trim_label`] gives it.
 ///
 /// Both capture routes call this with the report their own insert returned, so
@@ -311,7 +386,9 @@ pub fn show_listening(app: &tauri::AppHandle) {
 /// Applied on the main thread like [`apply_variant`]; a failure is logged and
 /// the previous line stays rather than the menu losing its record.
 pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
-    let label = trim_label(trimmed);
+    let Some(label) = trim_update(trimmed) else {
+        return;
+    };
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = LAST_TRIM_ITEM.get() else {
@@ -324,19 +401,43 @@ pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
     });
 }
 
+/// The forget-today line's words and enabled state for the store at `root`,
+/// read through the same `today_count` a capture insert counts with. Kept free
+/// of Tauri so a test can hold a delete from another surface to the line it
+/// leaves behind. A failed count falls back to zero — the empty-day label,
+/// disabled — so a broken count cannot arm the destructive control.
+pub(crate) fn forget_line_at(root: &std::path::Path) -> (String, bool) {
+    let count = match crate::capture_store::today_count(root) {
+        Ok(count) => count,
+        Err(e) => {
+            eprintln!("ruoxi: today's count failed: {e}");
+            0
+        }
+    };
+    (forget_label(count), forget_enabled(count))
+}
+
 /// Rewrites the forget-today line from the store: the title names today's
 /// count and the line is live only while that count is above zero.
 ///
-/// Called wherever a capture lands, because a count read once at install goes
-/// stale the moment the day fills — a line promising three captures while seven
-/// sit behind it is the same lie as a delete that takes the wrong day. The store
+/// Called wherever a capture lands or a capture leaves the store, because a
+/// count read once at install goes stale the moment the day fills or empties —
+/// a line promising three captures while seven sit behind it, or seven while
+/// none do, is the same lie as a delete that takes the wrong day. The store
 /// root is resolved here (the tray's own handle) and the menu is written on the
-/// main thread like [`note_trim`]; a failure is logged and the previous words
-/// stay rather than the line going blank.
+/// main thread like [`note_trim`]; a missing app data dir or a failed menu write
+/// is logged and the previous words stay, while a failed count installs the
+/// disabled empty-day line.
 pub fn refresh_forget_line(app: &tauri::AppHandle) {
-    let count = today_captures(app);
-    let label = forget_label(count);
-    let enabled = forget_enabled(count);
+    use tauri::Manager;
+    let root = match app.path().app_data_dir() {
+        Ok(root) => root,
+        Err(e) => {
+            eprintln!("ruoxi: today's count skipped: app data dir unavailable: {e}");
+            return;
+        }
+    };
+    let (label, enabled) = forget_line_at(&root);
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = FORGET_ITEM.get() else {
@@ -700,6 +801,60 @@ mod tests {
     }
 
     #[test]
+    fn the_forget_line_refreshes_when_the_local_day_rolls_over() {
+        // An always-running tray line left on screen overnight would keep
+        // yesterday's count and enabled state, then click into a new day with
+        // nothing in it. The refresher sleeps until this boundary, never zero
+        // (which would spin) and never negative (which would panic).
+        const JAKARTA: i64 = 25_200;
+        let day = crate::capture_store::local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64 - 1_000, JAKARTA),
+            1_000,
+            "one second before local midnight waits one second"
+        );
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64, JAKARTA),
+            86_400_000,
+            "at the boundary the wait is the whole next day, never zero"
+        );
+        const NEW_YORK: i64 = -18_000;
+        let ny = crate::capture_store::local_day(1_758_132_000_000, NEW_YORK);
+        assert_eq!(
+            ms_until_next_local_day(ny.start_ms as u64, NEW_YORK),
+            86_400_000,
+            "the boundary follows the machine's own offset, not UTC"
+        );
+
+        // The loop re-reads the clock and the offset at least every five
+        // minutes, so a timezone change mid-wait cannot pin the old boundary
+        // for a day; only a boundary inside that window gets the crossing
+        // margin added.
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 1_000, JAKARTA),
+            1_500,
+            "a second before midnight sleeps through the boundary plus the margin"
+        );
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 500, JAKARTA),
+            1_000,
+            "the margin keeps the sleep above zero at the boundary"
+        );
+        let midday = day.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(midday, JAKARTA),
+            ROLLOVER_RECHECK_MS,
+            "midday sleeps one recheck window, not the rest of the day"
+        );
+        let ny_midday = ny.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(ny_midday, NEW_YORK),
+            ROLLOVER_RECHECK_MS,
+            "a different offset also stays capped until its own boundary nears"
+        );
+    }
+
+    #[test]
     fn a_forget_reads_back_in_words() {
         // The click's report: what went and how many notes were marked in the
         // same pass, in the words the tooltip carries. A destructive click with
@@ -799,6 +954,17 @@ mod tests {
         assert_ne!(
             trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
             trim_label(&trimmed(&["cap_a", "cap_b"], 9 * 1024 * 1024))
+        );
+    }
+
+    #[test]
+    fn a_capture_that_trims_nothing_keeps_the_last_trim_line() {
+        // An insert that trims nothing must not overwrite the session's last
+        // report with "No captures trimmed this session".
+        assert_eq!(trim_update(&Trimmed::default()), None);
+        assert_eq!(
+            trim_update(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            Some("Last trim — 1 capture · 8.0 MB".to_string())
         );
     }
 

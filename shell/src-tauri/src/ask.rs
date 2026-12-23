@@ -47,6 +47,10 @@ pub struct CurrentCapture {
     /// would be written back into. `None` when the capture path never learned
     /// one (region, fullscreen, the system picker) or the record predates it.
     pub target_pid: Option<u32>,
+    /// The box the user dragged, in physical pixels of the stored frame, when
+    /// this is a region capture stored as the whole display with the selection
+    /// marked. `None` for window/fullscreen captures and the system picker.
+    pub selection: Option<crate::capture_store::Selection>,
     /// `true` when a capture hotkey, the region overlay or the system picker
     /// put this capture here, so the person chose it and the next unboxed ask
     /// asks about it. `false` when an unboxed ask took it: that capture answered
@@ -56,16 +60,32 @@ pub struct CurrentCapture {
 }
 
 impl CurrentCapture {
-    /// The capture rect in CG global top-left logical points: stored origin
-    /// plus the physical size divided by the capture scale. A degenerate
-    /// scale (0/NaN from a corrupted sidecar) reads as 1× instead of
-    /// producing infinities.
-    pub fn cg_rect(&self) -> (f64, f64, f64, f64) {
-        let scale = if self.scale.is_finite() && self.scale > 0.0 {
+    fn safe_scale(&self) -> f64 {
+        if self.scale.is_finite() && self.scale > 0.0 {
             self.scale
         } else {
             1.0
-        };
+        }
+    }
+
+    /// The rect the person captured in CG global top-left logical points: the
+    /// boxed selection inside a marked region frame, otherwise the whole stored
+    /// frame (origin plus the physical size divided by the capture scale). The
+    /// panel's "near" placement anchors against this. A degenerate scale
+    /// (0/NaN from a corrupted sidecar) reads as 1× instead of producing
+    /// infinities.
+    pub fn cg_rect(&self) -> (f64, f64, f64, f64) {
+        let scale = self.safe_scale();
+        if let Some(selection) = self.selection {
+            if selection.w > 0 && selection.h > 0 {
+                return (
+                    self.origin_x + selection.x as f64 / scale,
+                    self.origin_y + selection.y as f64 / scale,
+                    selection.w as f64 / scale,
+                    selection.h as f64 / scale,
+                );
+            }
+        }
         (
             self.origin_x,
             self.origin_y,
@@ -359,14 +379,23 @@ fn px_dim(value: i64) -> u32 {
 }
 
 /// The exact `panel:capture` payload (contract-frozen keys): the record's id
-/// and timestamp plus the scope and pixel size the ask route needs.
+/// and timestamp plus the scope and pixel size the ask route needs. For a
+/// marked region the pixel size is the boxed selection's footprint, not the
+/// stored whole-display frame's size.
 pub fn capture_event(record: &CaptureRecord) -> Value {
+    // A marked region frame spans the whole display, but the person boxed a
+    // selection; the panel's context row names what they pointed at, not the
+    // dimmed field around it.
+    let (width, height) = match record.selection {
+        Some(selection) if selection.w > 0 && selection.h > 0 => (selection.w, selection.h),
+        _ => (record.w_px, record.h_px),
+    };
     json!({
         "id": &record.capture_id,
         "at_ms": record.ts,
         "scope": scope_label(&record.scope),
-        "width": px_dim(record.w_px),
-        "height": px_dim(record.h_px),
+        "width": px_dim(width),
+        "height": px_dim(height),
     })
 }
 
@@ -397,6 +426,7 @@ fn set_capture(record: &CaptureRecord, origin: (f64, f64), held_by_user: bool) {
         scale: record.scale,
         display_id: record.display_id.clone(),
         target_pid: record.target_pid,
+        selection: record.selection,
         held_by_user,
     });
 }
@@ -493,6 +523,14 @@ fn emit(app: &AppHandle, event: &str, payload: Value) {
     if let Err(e) = app.emit(event, payload) {
         eprintln!("ruoxi: {event} emit failed: {e}");
     }
+}
+
+/// What the panel hears when `BrainLink::send` refuses an ask (RFC-0016 §5,
+/// R4 of `bring-the-brain-back.md`): the exact refusal as `panel:error`, which
+/// the panel recognizes as the link's own (`isLinkRefusal`) instead of blaming
+/// the model and leaving the transcribing state on screen forever.
+pub(crate) fn refused_ask_event(error: &str) -> (&'static str, Value) {
+    ("panel:error", json!({ "message": error }))
 }
 
 /// PTT press while the panel is visible (and `voice_ask_start`): claim the
@@ -626,6 +664,8 @@ pub fn finish_ask(app: &AppHandle) -> Result<(), String> {
             let asked = crate::unboxed_ask_for(app, &utterance.text);
             if let Err(e) = brain.send("session.ask", asked.params) {
                 eprintln!("ruoxi: ask send failed: {e}");
+                let (event, payload) = refused_ask_event(&e);
+                emit(app, event, payload);
             }
         }
         Ok(_) => {
@@ -727,6 +767,60 @@ mod tests {
         assert_eq!(event["scope"], json!("region"));
         assert_eq!(event["width"], json!(640));
         assert_eq!(event["height"], json!(480));
+    }
+
+    #[test]
+    fn degenerate_selection_falls_back_to_the_whole_frame() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+
+        let cases: [(i64, i64); 4] = [(0, 300), (400, 0), (-1, 300), (400, -1)];
+        for (w, h) in cases {
+            let mut marked = record("region", 3024, 1964);
+            marked.scale = 2.0;
+            marked.selection = Some(crate::capture_store::Selection {
+                x: 400,
+                y: 300,
+                w,
+                h,
+            });
+
+            let event = capture_event(&marked);
+            assert_eq!(
+                event["width"],
+                json!(3024),
+                "a degenerate selection ({w}x{h}) reports the frame width"
+            );
+            assert_eq!(
+                event["height"],
+                json!(1964),
+                "a degenerate selection ({w}x{h}) reports the frame height"
+            );
+
+            set_current_capture(&marked, (100.0, 200.0));
+            let capture = current_capture().expect("capture is set");
+            assert_eq!(
+                capture.cg_rect(),
+                (100.0, 200.0, 1512.0, 982.0),
+                "a degenerate selection ({w}x{h}) anchors the whole marked frame"
+            );
+        }
+
+        clear_current_capture();
+    }
+
+    #[test]
+    fn capture_event_reports_the_selection_footprint_for_a_marked_region() {
+        let mut marked = record("region", 3024, 1964);
+        marked.selection = Some(crate::capture_store::Selection {
+            x: 400,
+            y: 300,
+            w: 400,
+            h: 300,
+        });
+        let event = capture_event(&marked);
+        assert_eq!(event["width"], json!(400));
+        assert_eq!(event["height"], json!(300));
     }
 
     #[test]
@@ -1310,6 +1404,30 @@ mod tests {
         clear_current_capture();
     }
 
+    #[test]
+    fn region_panel_anchor_follows_the_selection_not_the_whole_marked_frame() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+
+        let mut marked = record("region", 3024, 1964);
+        marked.scale = 2.0;
+        marked.selection = Some(crate::capture_store::Selection {
+            x: 400,
+            y: 300,
+            w: 400,
+            h: 300,
+        });
+        set_current_capture(&marked, (100.0, 200.0));
+        let capture = current_capture().expect("capture is set");
+        assert_eq!(
+            capture.cg_rect(),
+            (300.0, 350.0, 200.0, 150.0),
+            "the panel anchors beside the boxed region, not the whole marked display"
+        );
+
+        clear_current_capture();
+    }
+
     fn fresh_state() -> AskState {
         AskState {
             phase: Phase::Idle,
@@ -1395,6 +1513,31 @@ mod tests {
         assert_eq!(with_length["answer_length"], "short");
     }
 
+    /// R1: the shared voiced-ask entry point used by the voice button and both
+    /// push-to-talk routes reads the saved answer length and sends `normal`
+    /// through, while an unknown stored value leaves as `short`.
+    #[test]
+    fn the_shared_voiced_ask_carries_the_saved_answer_length() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        clear_current_capture();
+        let source = |_: crate::capture_store::Scope|
+         -> Result<crate::capture::Captured, crate::capture::CaptureError> {
+            Err(crate::capture::CaptureError::NoTarget)
+        };
+        let mut settings = crate::settings::Settings::default();
+        settings.live_context.enabled = false;
+
+        settings.answer_length = "normal".to_string();
+        let normal = voiced_ask(&settings, "why does it fail?", &source, None);
+        assert_eq!(normal.params["answer_length"], json!("normal"));
+        assert_eq!(normal.params["transcript"], json!("why does it fail?"));
+
+        settings.answer_length = "verbose".to_string();
+        let unknown = voiced_ask(&settings, "and now?", &source, None);
+        assert_eq!(unknown.params["answer_length"], json!("short"));
+        clear_current_capture();
+    }
+
     #[test]
     fn is_active_tracks_recording_and_transcribing() {
         let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -1431,6 +1574,17 @@ mod tests {
             !GAVE_UP.contains("silence") && !GAVE_UP.contains("no speech"),
             "a failed decode is not reported as silence: {GAVE_UP}"
         );
+    }
+
+    /// R4 of `bring-the-brain-back.md`: a refused voice ask tells the panel the
+    /// link's own refusal as `panel:error`, the exact message `App.tsx` reads
+    /// as `isLinkRefusal`, so the panel leaves `transcribing` for the resting
+    /// banner instead of blaming the model or sitting there forever.
+    #[test]
+    fn a_refused_voice_ask_reports_the_links_own_refusal() {
+        let (event, payload) = refused_ask_event("brain offline");
+        assert_eq!(event, "panel:error");
+        assert_eq!(payload, json!({ "message": "brain offline" }));
     }
     /// PR #140 review finding 1: the shell's ask payload has to carry the
     /// live buffer's frames, and while the buffer is answering an unboxed ask
@@ -1531,6 +1685,7 @@ mod tests {
             scale: 1.0,
             display_id: "1".to_string(),
             target_pid: None,
+            selection: None,
             held_by_user: true,
         });
         let chosen_ask = unboxed_ask(&settings, "what about this?", &source, None);

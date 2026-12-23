@@ -309,6 +309,8 @@ export default function App() {
   const [panelVisible, setPanelVisible] = useState(true);
   const [liveState, setLiveState] = useState<PanelState>("idle");
   const [liveAnswer, setLiveAnswer] = useState("");
+  const liveAnswerRef = useRef("");
+  liveAnswerRef.current = liveAnswer;
   /* R5 of `docs/prd/live-companion.md`: the frames this answer was read
      from, named but never carried. The panel keeps them so a save records
      which frames the answer used. */
@@ -491,6 +493,20 @@ export default function App() {
     };
   }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, indicatorView, isTauri]);
 
+  /* R4 of `bring-the-brain-back`: both the typed ask's rejected promise and
+     the voice/PTT ask's `panel:error` refusal end the turn in the link's
+     resting banner — never the model-error banner. No phase heard yet means
+     this panel mounted after the budget was spent; `stopped` is the phase
+     whose action is live, and a revive asked for while a retry is still
+     scheduled is refused by the shell (`brain_restart` answers `brain is
+     running`) rather than spawning a second sidecar, so the guess cannot cost
+     a process. What the person was reading stays: the answer if there is one,
+     and otherwise the capture with the prompt to ask about it. */
+  const leaveOnLinkRefusal = () => {
+    setLiveResting((prev) => prev ?? "stopped");
+    setLiveState(liveAnswerRef.current.trim() ? "complete" : "ask");
+  };
+
   useEffect(() => {
     if (!panelView || !isTauri) return;
     let cancelled = false;
@@ -499,6 +515,17 @@ export default function App() {
     const track = (off: TauriUnlisten) => {
       if (cancelled) off();
       else unlisteners.push(off);
+    };
+    /* A stopped ask is the user's own action, not a model failure: clear the
+       partial turn and return to the capture's ready-to-ask state. */
+    const returnToAsk = () => {
+      setLiveAnswer("");
+      setLiveRefs([]);
+      setLiveContextRow("");
+      setLiveTranscript("");
+      lastSpokenQuestionRef.current = "";
+      setLiveResearch(null);
+      setLiveState("ask");
     };
     const start = async () => {
       track(
@@ -544,13 +571,7 @@ export default function App() {
           lastSpokenQuestionRef.current = p.text;
         }),
       );
-      track(
-        await listenTauri("panel:ask_cancelled", () => {
-          setLiveTranscript("");
-          lastSpokenQuestionRef.current = "";
-          setLiveState("ask");
-        }),
-      );
+      track(await listenTauri("panel:ask_cancelled", returnToAsk));
       track(
         await listenTauri<TokenPayload>("panel:token", (p) => {
           setLiveAnswer((prev) => prev + p.delta);
@@ -596,7 +617,18 @@ export default function App() {
           setLiveState("aborted");
         }),
       );
-      track(await listenTauri<ErrorPayload>("panel:error", () => setLiveState("error")));
+      track(
+        await listenTauri<ErrorPayload>("panel:error", (p) => {
+          /* Older shell builds reported Esc's abort as `panel:error` with this
+             message; a stopped ask must never paint the model-error banner. */
+          if (p?.message === "aborted by user") returnToAsk();
+          /* A voice/PTT ask refused by the down link arrives here as the exact
+             `brain offline` message; prose that only contains it is a model
+             error and keeps the model's banner. */
+          else if (isLinkRefusal(p?.message)) leaveOnLinkRefusal();
+          else setLiveState("error");
+        }),
+      );
       /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
          renders what the shell said rather than guessing from a failed ask. */
       track(
@@ -628,7 +660,14 @@ export default function App() {
 
       /* R9: the panel shows the meeting the shell is recording. It is read on
          show and refreshed on the interval a call's clock needs — the shell
-         owns the state, the panel only renders it. */
+         owns the state, the panel only renders it. Every start and stop emits
+         `meeting:state`, so a hotkey or tray stop redraws the band now instead
+         of waiting for the next poll. */
+      track(
+        await listenTauri<unknown>("meeting:state", (payload) => {
+          setLiveMeeting(normalizeMeeting(payload));
+        }),
+      );
       const readMeeting = () => {
         const pending = invokeTauriAsync("meeting_indicator");
         pending?.then(
@@ -686,15 +725,7 @@ export default function App() {
     });
     pending?.catch((reason) => {
       if (!isLinkRefusal(reason)) return;
-      /* No phase heard yet means this panel mounted after the budget was spent;
-         `stopped` is the phase whose action is live, and a revive asked for
-         while a retry is still scheduled is refused by the shell
-         (`brain_restart` answers `brain is running`) rather than spawning a
-         second sidecar, so the guess cannot cost a process. */
-      setLiveResting((prev) => prev ?? "stopped");
-      /* What the person was reading stays: the answer if there is one, and
-         otherwise the capture with the prompt to ask about it. */
-      setLiveState(liveAnswer.trim() ? "complete" : "ask");
+      leaveOnLinkRefusal();
     });
   };
 
@@ -817,13 +848,10 @@ export default function App() {
           onInsert={
             isTauri
               ? (text) => {
-                  /* The shell addresses the write from the capture it holds, so
-                     a refusal (no captured pid, no focused field) arrives here
-                     as a reason object instead of an exception. R3–R7 give it
-                     a visible home in the panel. */
-                  invokeTauriAsync("insert_answer", { text })?.catch((error) =>
-                    console.warn("ruoxi: insert refused", error),
-                  );
+                  /* The shell addresses the write from the capture it holds. A
+                     refusal rejects with `{ reason, message }` (R3–R7), which
+                     the panel shows; the promise is returned so it can. */
+                  return invokeTauriAsync("insert_answer", { text }) ?? undefined;
                 }
               : undefined
           }
@@ -832,22 +860,20 @@ export default function App() {
               ? (text) => {
                   /* R7: the primary action when Accessibility is not granted.
                      The shell owns the pasteboard, so the answer lands there
-                     even if the webview has no clipboard permission. */
-                  invokeTauriAsync("copy_answer", { text })?.catch((error) =>
-                    console.warn("ruoxi: copy failed", error),
-                  );
+                     even if the webview has no clipboard permission. The
+                     promise is returned so a failed write shows in the panel
+                     instead of claiming "Copied". */
+                  return invokeTauriAsync("copy_answer", { text }) ?? undefined;
                 }
               : undefined
           }
           onUndo={
             isTauri
               ? () => {
-                  /* ⌘Z puts back what the last insertion replaced, over the span
-                     the shell recorded when it wrote. Nothing to undo is a
-                     refusal like any other, not an exception to hide. */
-                  invokeTauriAsync("undo_insertion")?.catch((error) =>
-                    console.warn("ruoxi: nothing to undo", error),
-                  );
+                  /* Undo puts back what the last insertion replaced, over the
+                     span the shell recorded when it wrote. Nothing to undo is
+                     a refusal like any other, shown in the panel. */
+                  return invokeTauriAsync("undo_insertion") ?? undefined;
                 }
               : undefined
           }

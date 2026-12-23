@@ -334,14 +334,14 @@ fn ensure_family_language_served(
         // is not a sentence (review, PR #79 finding 8), so say what is true.
         return Err(format!(
             "{model} cannot transcribe {}: it serves no language a transcript can \
-             be taken in. Pick a Whisper model in Settings → Voice input.",
+             be taken in. Pick a Whisper model in Settings → Models.",
             language.label(),
         ));
     }
     let fallback = names[0];
     Err(format!(
         "{model} cannot transcribe {}: it serves {} only. Pick a Whisper model in \
-         Settings → Voice input, or set the language to {fallback}.",
+         Settings → Models, or set the language to {fallback}.",
         language.label(),
         names.join(" or "),
     ))
@@ -678,9 +678,9 @@ pub(crate) const DEFAULT_MODEL_ID: &str = "whisper-base-q5";
 
 /// The sentence Settings prints when a speech row is unusable, and the one a
 /// damaged file gets too (R3 `verify-the-model-checksum`): the person is told
-/// what they already understand and can act on — Settings → Voice input — while
+/// what they already understand and can act on — Settings → Models — while
 /// the log carries the diagnosis that sentence leaves out.
-const NO_VOICE_MODEL: &str = "no voice model downloaded — Settings → Voice input";
+const NO_VOICE_MODEL: &str = "no voice model downloaded — Settings → Models";
 
 /// The line a refusal leaves in the log: the digest the row publishes beside the
 /// digest the file on disk actually has. Only the pair tells a file that arrived
@@ -715,7 +715,7 @@ pub(crate) fn resolve_model_path_in(
     models_dir: &std::path::Path,
     selected: &str,
 ) -> Result<std::path::PathBuf, String> {
-    resolve_verified_model_path(models_dir, selected, &crate::models::file_sha256, &|line| {
+    resolve_verified_model_path(models_dir, selected, &crate::models::verified_file_sha256, &|line| {
         eprintln!("ruoxi: {line}")
     })
 }
@@ -807,6 +807,14 @@ mod tests {
         assert!(
             refusal.contains("Whisper"),
             "the model that would serve it is named: {refusal}"
+        );
+        assert!(
+            refusal.contains("Settings → Models"),
+            "the pointer names the Settings section that actually exists: {refusal}"
+        );
+        assert!(
+            !refusal.contains("Voice input"),
+            "Settings has no Voice input section for the person to find: {refusal}"
         );
 
         for served in [SttLanguage::En, SttLanguage::Auto] {
@@ -1853,7 +1861,7 @@ mod model_tests {
         )
         .expect_err("a selected row with no file on disk refuses");
         assert_eq!(
-            refused, "no voice model downloaded — Settings → Voice input",
+            refused, "no voice model downloaded — Settings → Models",
             "the refusal is the message Settings shows, not an unknown-model error"
         );
     }
@@ -1894,7 +1902,7 @@ mod model_tests {
         .expect_err("a file that is not the row's bytes is refused before the engine opens");
 
         assert_eq!(
-            refusal, "no voice model downloaded — Settings → Voice input",
+            refusal, "no voice model downloaded — Settings → Models",
             "the person sees the sentence Settings prints, not an engine error"
         );
         let arrived = crate::models::file_sha256(&path).expect("hash what is on disk");

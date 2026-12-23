@@ -113,7 +113,7 @@ a case-or-punctuation condition.
 - **Metric:** Count of the feature's six guarantees that hold: `auto` resolves each family from the verdict recorded for that family, the init line names the family from the recorded verdict, the init line names the family on an explicit backend, an explicit `blas` never takes the GPU, Low Power Mode declines Metal, and the shipped flash-attention constant agrees with the single verdict in `R4.md`
 - **Command:** `out=$(cd shell/src-tauri && cargo test --lib -- --exact stt_backend::tests::auto_resolves_each_family_from_its_own_verdict stt_backend::tests::the_line_names_the_family_from_the_recorded_verdict stt_backend::tests::the_line_names_the_family_on_an_explicit_backend stt_backend::tests::stt_backend_blas_never_uses_the_gpu stt_backend::tests::stt_backend_auto_declines_metal_in_low_power_mode stt_backend::tests::the_flash_constant_matches_the_recorded_verdict 2>/dev/null); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -n1); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 6` → one number on stdout, exit 0 only at the target (run from the repository root; `--exact` makes each of the six names count once and nothing else run)
 - **Target:** 6
-- **Last measured:** 6 — 2026-12-15
+- **Last measured:** 6 — 2026-12-23
 
 ## 3. Requirements
 
@@ -327,3 +327,9 @@ says. `visual: false`.
 - 2026-12-15 — northstar job: defined the metric as the six per-family
 decision and audit guarantees (the R1–R3 behaviour tests), ran the command on
 this Mac and measured `6` against the target `6`.
+- 2026-12-20 — northstar re-measured 6 against target 6; audit found no
+  dead control or friction (both transcription entry paths use the settings
+  decision and the settings UI is out of scope per §5).
+- 2026-12-23 — northstar re-measured 6 against target 6; audit confirmed the
+  settings round-trip preserves `stt.backend` and `stt.flash_attn` and found no
+  dead control or friction (no Settings row is owned by this PRD per §5).

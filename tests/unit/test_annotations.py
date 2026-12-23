@@ -59,6 +59,7 @@ def test_the_instructions_name_every_shape() -> None:
         assert shape in DRAW_OPS_INSTRUCTIONS
     assert "normalised 0..1" in DRAW_OPS_INSTRUCTIONS
     assert "pixels" in DRAW_OPS_INSTRUCTIONS
+    assert "Omit" in DRAW_OPS_INSTRUCTIONS
 
 
 def _scripted_ask(items: list[dict]) -> dict[str, object]:
@@ -126,6 +127,26 @@ def _scripted_ask(items: list[dict]) -> dict[str, object]:
             proc.wait(timeout=10)
 
 
+def test_emits_only_the_style_fields_the_model_named() -> None:
+    """An omitted style is the settings' cue; an explicit red survives them."""
+    answer = """\
+Pointed at it.
+
+```draw
+[
+  {"shape": "arrow", "start": [0.1, 0.1], "end": [0.2, 0.2]},
+  {"shape": "line", "start": [0.1, 0.1], "end": [0.3, 0.3],
+   "color": "red", "ttl_ms": 6000}
+]
+```"""
+    result = _scripted_ask([{"content": answer, "tool_calls": []}])
+    plain, chosen = result["draw_ops"]
+    assert "color" not in plain and "width" not in plain and "ttl_ms" not in plain
+    assert chosen["color"] == "red"
+    assert chosen["ttl_ms"] == 6000
+    assert "width" not in chosen
+
+
 def test_parses_the_draw_ops_from_the_scripted_answer() -> None:
     """R1: the ask result carries `draw_ops` — typed, normalised, no markup."""
     result = _scripted_ask([{"content": ANSWER, "tool_calls": []}])
@@ -179,6 +200,19 @@ def test_strips_a_truncated_draw_block_from_the_prose() -> None:
     assert "```" not in drawn.text and "shape" not in drawn.text
 
 
+def test_strips_an_unclosed_draw_block_with_prose_after_it() -> None:
+    """An unclosed block takes trailing prose with it instead of leaking JSON."""
+    unclosed = (
+        'The arrow points here.\n\n```draw\n[{"shape": "arrow", '
+        '"start": [0.1, 0.1], "end": [0.2, 0.2]}\nand then some prose.'
+    )
+    drawn = parse_draw_ops(unclosed)
+    assert drawn.text == "The arrow points here."
+    assert drawn.ops == ()
+    assert drawn.dropped == 1
+    assert "```" not in drawn.text and "shape" not in drawn.text
+
+
 def test_drops_an_op_outside_the_screen() -> None:
     """R2: malformed, out-of-range and unknown ops are dropped and counted."""
     drawn = parse_draw_ops(BAD_ANSWER)
@@ -188,3 +222,12 @@ def test_drops_an_op_outside_the_screen() -> None:
     result = _scripted_ask([{"content": BAD_ANSWER, "tool_calls": []}])
     assert [op["shape"] for op in result["draw_ops"]] == ["arrow"]
     assert result["draw_ops_dropped"] == 3
+
+
+def test_removes_two_identical_draw_blocks_once_each() -> None:
+    """Two identical blocks are each stripped once, not both on the first match."""
+    block = '```draw\n[{"shape": "rect", "start": [0.1, 0.1], "end": [0.2, 0.2]}]\n```'
+    drawn = parse_draw_ops(f"before\n\n{block}\n\nafter\n\n{block}")
+    assert drawn.text == "before\n\nafter"
+    assert len(drawn.ops) == 1
+    assert drawn.dropped == 0

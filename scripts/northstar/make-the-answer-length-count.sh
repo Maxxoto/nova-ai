@@ -17,6 +17,14 @@ cd "$root" || {
 
 n=0
 
+# Playwright lives in shell/ui's gitignored node_modules; install offline from
+# the local pnpm store when a fresh worktree does not have it yet. Its output is
+# diagnostics, never the metric.
+if [ ! -d shell/ui/node_modules ]; then
+  pnpm --dir shell/ui install --offline --frozen-lockfile >&2 ||
+    printf 'make-the-answer-length-count northstar: offline pnpm install failed\n' >&2
+fi
+
 list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   printf 'make-the-answer-length-count northstar: cargo test --list failed, so no rust leg ran\n' >&2
   printf '%s\n' "$list" >&2
@@ -25,13 +33,13 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
 
 rust_test() {
   local t="$1"
-  if ! printf '%s\n' "$list" | grep -qx "$t: test"; then
+  if ! grep -qx "$t: test" <<<"$list"; then
     printf 'make-the-answer-length-count northstar leg failed: %s is not in the test list\n' "$t" >&2
     return 1
   fi
   local out
-  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
+  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" -- --exact 2>&1)" &&
+    grep -q 'test result: ok\. 1 passed; 0 failed' <<<"$out"; then
     return 0
   fi
   printf 'make-the-answer-length-count northstar leg failed: %s\n%s\n' "$t" "$out" >&2
@@ -41,10 +49,22 @@ rust_test() {
 py_test() {
   local t="$1" out
   if out="$(uv run pytest -q "tests/unit/test_sidecar.py::$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q '1 passed'; then
+    grep -qE '(^|[^0-9])1 passed([^0-9]|$)' <<<"$out"; then
     return 0
   fi
   printf 'make-the-answer-length-count northstar leg failed: %s\n%s\n' "$t" "$out" >&2
+  return 1
+}
+
+ui_test() {
+  local name="$1" out
+  if out="$(cd shell/ui && pnpm exec playwright test tests/settings-controls.spec.ts -g "$name" 2>&1)" &&
+    grep -qF '✓' <<<"$out" &&
+    grep -qF "$name" <<<"$out" &&
+    grep -qE '(^|[^0-9])1 passed([^0-9]|$)' <<<"$out"; then
+    return 0
+  fi
+  printf 'make-the-answer-length-count northstar leg failed: playwright "%s"\n%s\n' "$name" "$out" >&2
   return 1
 }
 
@@ -59,10 +79,10 @@ fi
 # 2. Every ask route carries the length through the one helper: the typed
 #    session.ask, the shared voiced ask (voice button and push-to-talk), and a
 #    stored value other than normal leaves as short.
-if rust_test ask::tests::answer_length_rides_on_the_site_payload_without_touching_it &&
+if rust_test brain::tests::the_typed_session_ask_route_carries_the_saved_answer_length &&
+  rust_test ask::tests::the_shared_voiced_ask_carries_the_saved_answer_length &&
+  rust_test ask::tests::answer_length_rides_on_the_site_payload_without_touching_it &&
   rust_test ask::tests::answer_length_reads_an_unknown_stored_value_as_short &&
-  grep -qF 'with_answer_length(ask_params(transcript), &settings.answer_length)' shell/src-tauri/src/ask.rs &&
-  grep -qF 'crate::ask::with_answer_length' shell/src-tauri/src/brain.rs &&
   grep -qF 'ask::voiced_ask(' shell/src-tauri/src/lib.rs &&
   grep -qF 'brain.send("session.ask", asked.params)' shell/src-tauri/src/lib.rs; then
   n=$((n + 1))
@@ -95,8 +115,7 @@ fi
 
 # 6. Settings ships the wired Answer length control with its visual proof.
 image="docs/evidence/2026-12-10/make-the-answer-length-count/ui-answer-length.png"
-if grep -qF 'ariaLabel="Answer length"' shell/ui/src/components/settings/SettingsWindow.tsx &&
-  grep -qF 'onChange={(next) => setField({ answer_length: next })}' shell/ui/src/components/settings/SettingsWindow.tsx &&
+if ui_test "the saved Answer length control is drawn in Settings and persists through set_settings" &&
   test -s "$image" &&
   grep -qF "]($image)" docs/prd/make-the-answer-length-count.md; then
   n=$((n + 1))

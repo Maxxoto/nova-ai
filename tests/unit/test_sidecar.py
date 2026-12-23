@@ -384,6 +384,60 @@ def test_digest_marks_what_it_dropped() -> None:
     assert "\n\n[digest truncated" in got, "the marker is not one of the facts"
 
 
+def test_digest_marker_counts_only_dropped_facts() -> None:
+    """A real digest has headings and blank lines; only `- ` lines are facts."""
+    import asyncio
+
+    # Scenario 1: every fact fits; only trailing blank lines cross the cap.
+    fact = "- 2026-12-01 — " + "x" * (1599 - len("- 2026-12-01 — "))
+    assert len(fact) == 1599
+    only_blanks_over_cap = fact + "\n\n"
+    assert len(only_blanks_over_cap) == 1601
+    got = asyncio.run(_server_with_digest(only_blanks_over_cap)._memory_digest())
+    assert "truncated" not in got, (
+        "no fact was dropped, so no truncation marker may claim one: " + repr(got[-120:])
+    )
+    assert got.strip() == fact, "the whole fact survives"
+
+    # Scenario 2: the dropped tail has blank/heading lines around two facts.
+    prefix = "# Memory digest (generated — do not edit)\n\n## semantic\n\n"
+    first = "- 2026-11-30 — " + "x" * (1600 - len(prefix) - len("- 2026-11-30 — "))
+    body = prefix + first
+    assert len(body) == 1600, "the boundary lands right after the whole first fact"
+    friday = "- 2026-12-02 — User ships on Fridays."
+    monday = "- 2026-12-03 — User runs on Mondays."
+    digest = body + "\n\n## procedural\n\n" + friday + "\n" + monday + "\n\n"
+
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+    assert friday not in got and monday not in got
+    assert "[digest truncated: 2 more fact line(s) did not fit]" in got, (
+        "the marker must count the two dropped facts, not the blank lines or `##` heading: "
+        + repr(got[-160:])
+    )
+    assert got.split("\n\n[digest truncated", 1)[0] == body
+
+    # Scenario 3: the cap lands on a blank separator while a later fact drops;
+    # the kept block must not end on that blank line before the marker.
+    fact_one = "- 2026-12-04 — " + "y" * (1598 - len("- 2026-12-04 — "))
+    # 1598 plus the separator newline is 1599, still under the 1600 cap, so the
+    # blank separator lands in `kept` and the post-loop strip is what removes it.
+    late = "- 2026-12-05 — User walks on Tuesdays."
+    digest = fact_one + "\n\n" + late
+    assert len(digest) > 1600
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+    assert late not in got
+    assert got == (
+        fact_one + "\n\n[digest truncated: 1 more fact line(s) did not fit]"
+    )
+
+    # Scenario 4: one line longer than the cap is kept whole and no marker may
+    # claim it was dropped, even though the loop never breaks.
+    overlong = "- 2026-12-06 — " + "z" * 1600
+    got = asyncio.run(_server_with_digest(overlong)._memory_digest())
+    assert got == overlong
+    assert "truncated" not in got
+
+
 def test_strip_bogus_citations_keeps_valid_ids() -> None:
     from app.interfaces.sidecar.server import SidecarServer
 
@@ -1537,6 +1591,37 @@ def _ask_prompt(answer_length: str | None) -> str:
         kwargs["answer_length"] = answer_length
     messages = asyncio.run(_prompt_only_server()._build_messages(AskParams(**kwargs)))
     return str(messages[0]["content"])
+
+
+def test_draw_ops_prompt_requires_an_attached_image(tmp_path: Path) -> None:
+    """The model is invited to draw only when it has a screenshot to point at."""
+    import asyncio
+
+    from app.interfaces.sidecar.annotations import DRAW_OPS_INSTRUCTIONS
+    from app.interfaces.sidecar.envelopes import AskParams
+
+    server = _prompt_only_server()
+    plain = asyncio.run(server._build_messages(AskParams(transcript="what is this")))
+    assert DRAW_OPS_INSTRUCTIONS not in str(plain[0]["content"])
+
+    png = tmp_path / "cap.png"
+    _write_png(png, 16, 16)
+
+    async def lookup(capture_id: str) -> dict[str, object]:
+        return {"capture_id": capture_id, "abs_path": str(png)}
+
+    server._lookup_capture_record = lookup  # type: ignore[method-assign]
+    with_capture = asyncio.run(
+        server._build_messages(AskParams(transcript="where is it", capture_ids=["cap_x"]))
+    )
+    assert DRAW_OPS_INSTRUCTIONS in str(with_capture[0]["content"])
+
+    rewrite = asyncio.run(
+        server._build_messages(
+            AskParams(transcript="fix this", selection="let x = 1;", capture_ids=["cap_x"])
+        )
+    )
+    assert DRAW_OPS_INSTRUCTIONS not in str(rewrite[0]["content"])
 
 
 def test_answer_length_normal_asks_for_a_paragraph() -> None:

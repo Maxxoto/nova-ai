@@ -246,7 +246,7 @@ pub struct LlmSettings {
     pub api_key_set: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Settings {
     #[serde(default)]
     pub launch_at_login: bool,
@@ -567,18 +567,34 @@ fn update_path<T>(
 ) -> Result<T, String> {
     let _writing = write_lock();
     let mut settings = read_path(path);
+    let before = settings.clone();
     let out = change(&mut settings);
-    write_path(path, &settings)?;
+    if settings != before {
+        write_path(path, &settings)?;
+    }
     Ok(out)
 }
 
 /// The write half of the seam. Callers hold [`PROFILE_WRITE`] already.
+///
+/// The profile is replaced atomically: the serialized JSON goes to a sibling
+/// temp file first, then a rename puts it in place, so a crash (or a bare
+/// `load` racing the write) never sees a truncated file the parse fallback
+/// would silently reset to defaults (PR #233 review, finding 2).
 fn write_path(path: &Path, settings: &Settings) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create data dir: {e}"))?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(path, text).map_err(|e| format!("write settings: {e}"))
+    let mut temp_name = path.as_os_str().to_os_string();
+    temp_name.push(".tmp");
+    let temp = PathBuf::from(temp_name);
+    fs::write(&temp, text).map_err(|e| format!("write settings: {e}"))?;
+    if let Err(e) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("replace settings: {e}"));
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -607,32 +623,135 @@ pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Set
     Ok(settings)
 }
 
+/// Writes `stt.language` through the closed set, so a value Settings cannot
+/// serve never lands in the profile (PRD `transcribe-my-language` R1). Kept
+/// pure and named beside the command so a test can assert the stored spelling
+/// without a Tauri app. An unknown spelling is refused loudly rather than
+/// coerced to `auto`, because a write has a caller that can act on the error
+/// (review, PR #231 finding 3).
+fn save_stt_language(settings: &mut Settings, raw: &str) -> Result<(), String> {
+    let parsed = crate::stt_language::SttLanguage::parse(raw)
+        .ok_or_else(|| format!("unknown speech to text language: {raw}"))?;
+    settings.stt.language = parsed.name().to_string();
+    Ok(())
+}
+
+/// The Settings row's language picker (`auto` | `en` | `id`).
+#[tauri::command]
+pub fn stt_save_language(app: tauri::AppHandle, language: String) -> Result<(), String> {
+    update(&app, |settings| save_stt_language(settings, &language))??;
+    Ok(())
+}
+
 /// Whether a settings change moves where a visible panel sits (and so
 /// warrants a reposition). Pure so the decision is unit-testable.
 fn placement_changed(old: &Settings, new: &Settings) -> bool {
     old.panel_placement != new.panel_placement || old.panel_anchor != new.panel_anchor
 }
 
+/// Applies the saved profile's launch-at-login switch only when it changes,
+/// before the profile file is written, so a rejected login-item apply never
+/// leaves the stored switch claiming a state that was never installed and an
+/// unrelated save is never vetoed by an unwritable LaunchAgents directory.
+fn apply_settings(
+    current: &mut Settings,
+    next: &Settings,
+    apply_login_item: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<Settings, String> {
+    let previous = current.clone();
+    if previous.launch_at_login != next.launch_at_login {
+        apply_login_item(next.launch_at_login)?;
+    }
+    *current = next.clone();
+    Ok(previous)
+}
+
+/// Finishes a settings save: an apply error reaches the saver unchanged, while
+/// a failed profile write rolls back the login item that the apply installed so
+/// the plist and settings.json do not disagree until the next launch.
+fn finish_settings_save(
+    result: Result<Result<Settings, String>, String>,
+    applied_from: Option<bool>,
+    rollback_login_item: impl FnOnce(bool) -> Result<(), String>,
+) -> Result<Settings, String> {
+    match result {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            if let Some(previous) = applied_from {
+                if let Err(rollback) = rollback_login_item(previous) {
+                    eprintln!(
+                        "ruoxi: login item rollback after settings write failure failed: {rollback}"
+                    );
+                }
+            }
+            Err(error)
+        }
+    }
+}
+
 #[tauri::command]
-pub fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
+pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(), String> {
     // The whole profile is replaced in one locked write, and the pre-change
     // copy comes back from the same locked read the replacement was made on —
     // the placement comparison below needs it, and a save that read the file
     // before another writer's write would put its values back (PR #120 review,
     // finding 3).
-    let previous = update(&app, |current| {
-        let previous = current.clone();
-        *current = settings.clone();
-        previous
-    })?;
     // The switch takes effect now, not at the next launch. A failure comes
     // back to the caller that saved instead of being logged and dropped: the
-    // person who flipped the switch is the one who can act on it.
-    login_item::sync(settings.launch_at_login)?;
+    // person who flipped the switch is the one who can act on it, and the
+    // profile keeps the previous value so the switch does not turn back on by
+    // itself when Settings is reopened.
+    let mut applied_from: Option<bool> = None;
+    let result = update(&app, |current| {
+        let before = current.launch_at_login;
+        let outcome = apply_settings(current, &settings, |enabled| {
+            login_item::sync(enabled).map(|_| ())
+        });
+        if outcome.is_ok() && before != settings.launch_at_login {
+            applied_from = Some(before);
+        }
+        outcome
+    });
+    let previous = finish_settings_save(result, applied_from, |enabled| {
+        login_item::sync(enabled).map(|_| ())
+    })?;
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
-        crate::panel::reposition(&app);
+        // Async commands run off the main thread; reposition keeps its window
+        // calls on the main thread as the sync command used to.
+        let handle = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || crate::panel::reposition(&handle)) {
+            eprintln!("ruoxi: panel reposition dispatch failed: {e}");
+        }
+    }
+    // A tighter cap or a shorter window takes effect when the person saves it,
+    // not only at the next capture: trim the store now and raise the same tray
+    // notice an insert's trim does. The scan runs off the IPC thread; a trim
+    // failure is logged rather than failing a settings write that already saved.
+    let previous_policy = previous.retention_policy();
+    let policy = settings.retention_policy();
+    if previous_policy != policy {
+        use tauri::Manager;
+        match app.path().app_data_dir() {
+            Ok(data_dir) => {
+                let now = crate::capture_store::now_ms();
+                let report = tauri::async_runtime::spawn_blocking(move || {
+                    crate::capture_store::trim_on_policy_change(&data_dir, previous_policy, policy, now)
+                })
+                .await
+                .unwrap_or_else(|e| Err(format!("trim task failed: {e}")));
+                match report {
+                    Ok(Some(trimmed)) => {
+                        crate::tray::note_trim(&app, &trimmed);
+                        crate::tray::refresh_forget_line(&app);
+                    }
+                    Ok(None) => {}
+                    Err(e) => eprintln!("ruoxi: store trim after settings change failed: {e}"),
+                }
+            }
+            Err(e) => eprintln!("ruoxi: store trim skipped, app data dir unavailable: {e}"),
+        }
     }
     Ok(())
 }
@@ -694,10 +813,10 @@ pub fn hide_onboarding(app: tauri::AppHandle) {
     use tauri::Manager;
     // Completing the ritual is what clears the first-run gate; a quit part
     // way through leaves it set, so the next launch opens the ritual again.
-    if load(&app).needs_onboarding {
-        if let Err(e) = update(&app, |settings| settings.needs_onboarding = false) {
-            eprintln!("ruoxi: failed to persist onboarding completion: {e}");
-        }
+    // The check belongs inside the locked update: an unchanged profile is not
+    // rewritten, and a concurrent writer cannot be read around.
+    if let Err(e) = update(&app, |settings| settings.needs_onboarding = false) {
+        eprintln!("ruoxi: failed to persist onboarding completion: {e}");
     }
     if let Some(win) = app.get_webview_window(ONBOARDING_LABEL) {
         let _ = win.hide();
@@ -907,6 +1026,28 @@ mod tests {
             alias.stt.language,
             default_stt_language(),
             "a spelling the engine does not take normalises to the default"
+        );
+    }
+
+    #[test]
+    fn stt_save_language_stores_only_the_closed_names() {
+        let mut settings = Settings::default();
+        for (chosen, stored) in [("en", "en"), ("id", "id"), ("auto", "auto")] {
+            save_stt_language(&mut settings, chosen).unwrap();
+            assert_eq!(settings.stt.language, stored);
+        }
+        // Start from a pinned language so an implementation that ignored an
+        // unknown value (instead of refusing it) cannot pass by already
+        // holding the default `auto` (review, PR #231 finding 3).
+        save_stt_language(&mut settings, "en").unwrap();
+        let error = save_stt_language(&mut settings, "id-ID").unwrap_err();
+        assert!(
+            error.contains("id-ID"),
+            "the refusal names the value it refused: {error}"
+        );
+        assert_eq!(
+            settings.stt.language, "en",
+            "a language the engine cannot serve must be refused, not stored"
         );
     }
 
@@ -1392,6 +1533,84 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_login_item_apply_leaves_the_saved_switch_unchanged() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("settings.json");
+        let initial = Settings {
+            launch_at_login: false,
+            ..Settings::default()
+        };
+        update_path(&path, |current| {
+            *current = initial.clone();
+        })
+        .expect("seed the profile");
+
+        let attempted = Settings {
+            launch_at_login: true,
+            ..Settings::default()
+        };
+        let error = update_path(&path, |current| {
+            apply_settings(current, &attempted, |_| {
+                Err("login item com.ruoxi.shell: cannot write".to_string())
+            })
+        })
+        .expect("write the profile")
+        .expect_err("the apply error reaches the saver");
+
+        assert!(
+            error.contains("com.ruoxi.shell"),
+            "the failure names the login item"
+        );
+        assert!(
+            !read_path(&path).launch_at_login,
+            "the saved switch stays off when the login item was not installed"
+        );
+    }
+
+    #[test]
+    fn an_unchanged_switch_save_never_touches_the_login_item() {
+        let mut current = Settings {
+            launch_at_login: true,
+            theme: "dawn".to_string(),
+            ..Settings::default()
+        };
+        let next = Settings {
+            launch_at_login: true,
+            theme: "night".to_string(),
+            ..Settings::default()
+        };
+
+        let previous = apply_settings(&mut current, &next, |_| {
+            panic!("an unrelated save must not re-apply the login item")
+        })
+        .expect("an unrelated save does not depend on LaunchAgents");
+
+        assert!(previous.launch_at_login);
+        assert_eq!(current.theme, "night");
+    }
+
+    #[test]
+    fn a_failed_profile_write_rolls_back_the_applied_switch() {
+        let mut rollbacks = Vec::new();
+        let error = finish_settings_save(
+            Err("write settings: disk full".to_string()),
+            Some(false),
+            |previous| {
+                rollbacks.push(previous);
+                Ok(())
+            },
+        )
+        .expect_err("the write error still reaches the saver");
+
+        assert!(error.contains("disk full"));
+        assert_eq!(
+            rollbacks,
+            vec![false],
+            "the login item is put back to the switch the profile kept"
+        );
+    }
+
+    #[test]
     fn a_failed_login_item_apply_comes_back_to_the_saver() {
         let home = tempfile::tempdir().expect("tempdir");
         let agents = home.path().join("Library/LaunchAgents");
@@ -1514,6 +1733,74 @@ mod tests {
             stale.tts.backend, "cpu",
             "the snapshot the old shape would have written is the lost update"
         );
+    }
+
+    /// PR #233 review, finding 2: write_path is the only profile writer, so it
+    /// replaces the file atomically through a temp file and rename instead of
+    /// truncating it in place, where a crash or a racing read could see a
+    /// truncated file the parse fallback silently resets to defaults.
+    #[test]
+    fn a_profile_write_replaces_the_file_atomically() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let seed = Settings::default();
+        write_path(&path, &seed).expect("seed the profile");
+        let before = fs::metadata(&path).expect("seed metadata").ino();
+
+        let mut next = seed.clone();
+        next.tts.rate = 1.25;
+        write_path(&path, &next).expect("rewrite the profile");
+
+        let after = fs::metadata(&path).expect("rewritten metadata").ino();
+        assert_ne!(
+            before, after,
+            "the rewrite must replace the inode through rename, not truncate in place"
+        );
+        assert_eq!(read_path(&path).tts.rate, 1.25);
+        let leftovers: Vec<String> = fs::read_dir(dir.path())
+            .expect("read dir")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "settings.json")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "no temp file may remain after the rename: {leftovers:?}"
+        );
+    }
+
+    /// PR #233 review, finding 5: an update that changes nothing must not
+    /// write, so deleting a model that is not selected never touches the
+    /// profile (and cannot fail after its files are already gone).
+    #[test]
+    fn an_unchanged_update_does_not_write_the_profile() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let original = "{\n  \"extra\": \"kept\"\n}\n";
+        fs::write(&path, original).expect("seed the profile");
+
+        let unchanged = update_path(&path, |settings| {
+            if settings.stt.model == "unrelated" {
+                settings.stt.model.clear();
+            }
+            "ok"
+        });
+
+        assert_eq!(
+            unchanged.expect("an unchanged update is not an error"),
+            "ok"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).expect("read the profile"),
+            original,
+            "an unchanged update must leave the profile file untouched"
+        );
+        update_path(&path, |settings| {
+            settings.tts.rate = 1.5;
+        })
+        .expect("a real change still writes");
+        assert_eq!(read_path(&path).tts.rate, 1.5);
     }
 
     /// The other half of finding 3: only one function may open the profile for

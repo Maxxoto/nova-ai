@@ -2,8 +2,8 @@
 # Northstar for zoom-a-capture (docs/prd/zoom-a-capture.md).
 #
 # Prints one number on stdout: how many of the feature's six shipped checks
-# hold — five behavioural guarantees (the Rust commands and the four Playwright
-# tests in shell/ui/tests/zoom.spec.ts, actually executed) plus the committed
+# hold — five behavioural guarantees (the Rust commands and the four northstar
+# legs in shell/ui/tests/zoom.spec.ts, actually executed) plus the committed
 # visual proof referenced by the PRD. Exits 0 only at the target (6). Build
 # and test diagnostics stay in the leg-failure message on stderr.
 set -uo pipefail
@@ -41,7 +41,7 @@ rust_test() {
   fi
   local out
   if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
+    printf '%s\n' "$out" | grep -q ' 1 passed; 0 failed'; then
     return 0
   fi
   printf 'zoom-a-capture northstar leg failed: %s\n%s\n' "$t" "$out" >&2
@@ -53,7 +53,7 @@ ui_test() {
   local out
   if out="$(cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "$name" 2>&1)" &&
     printf '%s\n' "$out" | grep -qF "$name" &&
-    printf '%s\n' "$out" | grep -q '1 passed'; then
+    printf '%s\n' "$out" | grep -q ' 1 passed'; then
     return 0
   fi
   printf 'zoom-a-capture northstar leg failed: playwright "%s"\n%s\n' "$name" "$out" >&2

@@ -82,6 +82,11 @@ pub struct SttModel {
     /// `None` where nobody measured it: a row states the cost it has evidence
     /// for, never an estimate (PRD `offer-whisper-large-v3-turbo` R2/R5).
     pub resident_mb: Option<f64>,
+    /// The measured CPU latency p50 in ms for the R5 3.219 s benchmark clip
+    /// (`examples/stt_bench.rs --runs 5`). Kept separate from `resident_mb` so
+    /// a RAM measurement is never read as a latency claim; `None` where nobody
+    /// measured it (review on #196).
+    pub cpu_p50_ms: Option<u32>,
 }
 
 impl SttModel {
@@ -105,6 +110,7 @@ impl SttModel {
             file: self.file.to_string(),
             size_bytes: self.size_bytes,
             resident_mb: self.resident_mb,
+            cpu_p50_ms: self.cpu_p50_ms,
             zh: self.zh.to_string(),
             note: self.note.to_string(),
             languages: self
@@ -131,6 +137,7 @@ pub const CATALOG: &[SttModel] = &[
         zh: "marginal",
         note: "RFC-0004 default for M1 bring-up",
         resident_mb: None,
+        cpu_p50_ms: Some(536),
     },
     SttModel {
         id: "whisper-small-q5",
@@ -144,6 +151,7 @@ pub const CATALOG: &[SttModel] = &[
         zh: "decent",
         note: "quality option; larger RAM envelope",
         resident_mb: None,
+        cpu_p50_ms: Some(1435),
     },
     SttModel {
         id: "whisper-large-v3-turbo-q5",
@@ -164,6 +172,7 @@ pub const CATALOG: &[SttModel] = &[
         // it is the row a person must be warned about
         // (`docs/evidence/2026-12-11/offer-whisper-large-v3-turbo/R5.md`).
         resident_mb: Some(101.5),
+        cpu_p50_ms: Some(7031),
     },
     SttModel {
         id: "parakeet-tdt-0.6b",
@@ -177,6 +186,7 @@ pub const CATALOG: &[SttModel] = &[
         zh: "none",
         note: "fast English STT (whisper.cpp libparakeet); no Chinese",
         resident_mb: None,
+        cpu_p50_ms: None,
     },
 ];
 
@@ -196,6 +206,7 @@ pub const TTS_CATALOG: &[SttModel] = &[
         zh: "8 zh voices (v1.0)",
         note: "neural TTS, RFC-0005 primary engine; engine-compatible export (tokens input)",
         resident_mb: None,
+        cpu_p50_ms: None,
     },
     SttModel {
         id: "kokoro-voices",
@@ -216,6 +227,7 @@ pub const TTS_CATALOG: &[SttModel] = &[
         zh: "54 voices",
         note: "required by the Kokoro model",
         resident_mb: None,
+        cpu_p50_ms: None,
     },
 ];
 
@@ -231,6 +243,10 @@ pub struct SttModelInfo {
     /// so the list can state what a row costs before its download starts.
     #[serde(default)]
     pub resident_mb: Option<f64>,
+    /// The measured CPU latency p50 in ms (`SttModel::cpu_p50_ms`), so the
+    /// screen can label a slow row from latency rather than RAM.
+    #[serde(default)]
+    pub cpu_p50_ms: Option<u32>,
     pub zh: String,
     pub note: String,
     /// The `stt_language` names this model serves (`auto`, `en`, `id`). A row
@@ -279,6 +295,77 @@ pub fn file_sha256(path: &std::path::Path) -> Result<String, String> {
     let digest = hasher.finalize();
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
+
+/// The identity a remembered model digest is keyed on: the path, the byte
+/// length, and the modification time (seconds, nanoseconds). A file that was
+/// truncated, replaced or touched changes at least one of the three and is
+/// hashed again; an unchanged file keeps the measured digest remembered earlier
+/// in this process.
+type DigestKey = (PathBuf, u64, Option<(u64, u32)>);
+
+/// Process-global, keyed by path too: tests run as parallel threads in one
+/// process, so a test that rewrites a model at the same path with the same
+/// length inside one mtime tick would read a stale measured digest. Tests that
+/// reuse a path must clear this cache or use a unique temp path.
+static MEASURED_DIGESTS: std::sync::Mutex<Vec<(DigestKey, String)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn digest_key(path: &std::path::Path) -> Option<DigestKey> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|when| when.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|duration| (duration.as_secs(), duration.subsec_nanos()));
+    Some((path.to_path_buf(), meta.len(), modified))
+}
+
+/// The digest of a model file, remembered for this process against the file's
+/// path, length and modification time.
+///
+/// Verifying a 574 MB speech model or the 325 MB Kokoro pair on every resolve
+/// costs a full-file read each time: a panel recording resolves twice
+/// (`voice_ask_start` and `transcribe_utterance`), read-aloud resolves on each
+/// call, and the Settings flash census resolves again. Remembering the digest
+/// against size and modification time keeps the check on the load path — the
+/// first resolve of unchanged bytes still hashes them, and a file that was
+/// truncated, replaced or touched is hashed again — without re-reading the same
+/// bytes for a digest already measured in this process.
+pub fn verified_file_sha256(path: &std::path::Path) -> Result<String, String> {
+    verified_file_sha256_with(path, &file_sha256)
+}
+
+fn verified_file_sha256_with(
+    path: &std::path::Path,
+    digest_of: &dyn Fn(&std::path::Path) -> Result<String, String>,
+) -> Result<String, String> {
+    let Some(key) = digest_key(path) else {
+        // Let the digest itself report the missing or unreadable file.
+        return digest_of(path);
+    };
+    if let Ok(cache) = MEASURED_DIGESTS.lock() {
+        if let Some((_, digest)) = cache.iter().find(|(cached, _)| cached == &key) {
+            return Ok(digest.clone());
+        }
+    }
+    let digest = digest_of(path)?;
+    // Only remember the measured digest when the file did not change while it
+    // was read: a file rewritten mid-hash must not have its old bytes cached
+    // under the new file's size and time.
+    if digest_key(path).as_ref() == Some(&key) {
+        if let Ok(mut cache) = MEASURED_DIGESTS.lock() {
+            cache.retain(|(cached, _)| cached != &key && cached.0 != key.0);
+            cache.push((key, digest.clone()));
+        }
+    }
+    Ok(digest)
+}
+
+/// The message the shell reports on `model:error` when the person cancels a
+/// download. Both STT and Kokoro downloads run through `fetch_to`, and the
+/// Models screen filters exactly this word so the person's own click is not a
+/// failure alert (see `a_cancelled_download_reports_the_word_the_screen_filters`).
+const DOWNLOAD_CANCELLED: &str = "cancelled";
 
 static CANCEL_REQUESTS: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
 
@@ -438,7 +525,7 @@ fn fetch_to(
         }
         if cancel_requested(id) {
             eprintln!("ruoxi: download {id} cancelled at {downloaded}/{total}");
-            return Err("cancelled".to_string());
+            return Err(DOWNLOAD_CANCELLED.to_string());
         }
         hasher.update(&buffer[..n]);
         std::io::Write::write_all(&mut file, &buffer[..n])
@@ -761,6 +848,7 @@ mod tests {
             zh: "",
             note: "",
             resident_mb: None,
+            cpu_p50_ms: None,
         };
 
         accept_download(&row, &part_path, &final_path, row.sha256)
@@ -788,6 +876,57 @@ mod tests {
         );
     }
 
+    /// The Models screen treats `model:error` with exactly "cancelled" as the
+    /// person's own Cancel click and shows no failure alert. Both STT and
+    /// Kokoro downloads go through `fetch_to`, so this pins the word against a
+    /// silent rewording that would pass the Playwright mock and bring the red
+    /// alert back.
+    #[test]
+    fn a_cancelled_download_reports_the_word_the_screen_filters() {
+        assert_eq!(DOWNLOAD_CANCELLED, "cancelled");
+    }
+
+    /// A resolve must not re-read a 574 MB model that has not changed, but a
+    /// file that has changed must be hashed again before it can reach an engine.
+    /// The verdict is remembered against the file's size and modification time,
+    /// so the same bytes resolve once per process and a replaced or truncated
+    /// file is never served from a stale verdict.
+    #[test]
+    fn an_unchanged_model_digest_is_remembered_until_the_file_changes() {
+        use std::cell::Cell;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("remembered.bin");
+        std::fs::write(&path, b"first bytes of the model").expect("write the model file");
+        let calls = Cell::new(0);
+        let counting = |file: &std::path::Path| {
+            calls.set(calls.get() + 1);
+            file_sha256(file)
+        };
+
+        let first = verified_file_sha256_with(&path, &counting).expect("hash the first bytes");
+        let second = verified_file_sha256_with(&path, &counting).expect("read the verdict again");
+        assert_eq!(first, second, "the remembered digest is the file's digest");
+        assert_eq!(
+            calls.get(),
+            1,
+            "an unchanged file is hashed once, not on every resolve"
+        );
+
+        std::fs::write(&path, b"different bytes, a different length").expect("replace the model");
+        let third = verified_file_sha256_with(&path, &counting).expect("hash the new bytes");
+        assert_ne!(
+            third, first,
+            "a changed file has a new digest, not the remembered one"
+        );
+        assert_eq!(
+            calls.get(),
+            2,
+            "a changed file is hashed again before it can reach an engine"
+        );
+        assert_eq!(third, file_sha256(&path).expect("hash on disk"));
+    }
+
     /// R1 (`offer-whisper-large-v3-turbo`): the catalogue carries a fourth
     /// speech-to-text row — the largest multilingual one — so an Indonesian or
     /// mixed meeting is not transcribed by Small for want of anything better to
@@ -805,6 +944,10 @@ mod tests {
         assert_eq!(row.family, ModelFamily::Whisper);
         assert_eq!(row.file, "ggml-large-v3-turbo-q5_0.bin");
         assert_eq!(row.size_bytes, 574_041_195);
+        assert_eq!(
+            row.sha256, "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
+            "the row publishes the upstream digest accept_download enforces"
+        );
         assert_eq!(row.info(false, false).languages, vec!["auto", "en", "id"]);
     }
 
@@ -829,6 +972,10 @@ mod tests {
         assert_eq!(
             json["resident_mb"], 101.5,
             "the row states the resident cost R5 measured"
+        );
+        assert_eq!(
+            json["cpu_p50_ms"], 7031,
+            "the row carries the latency R5 measured separately from its RAM cost"
         );
         assert_eq!(
             json["selected"], false,

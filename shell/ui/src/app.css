@@ -372,8 +372,12 @@ html.panel-view #root {
     background var(--t-fast) var(--ease-standard),
     transform var(--t-instant) var(--ease-standard);
 }
-.panel-primary-action:hover {
+.panel-primary-action:not(:disabled):hover {
   background: hsl(var(--primary-active));
+}
+.panel-primary-action:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 .panel-primary-action:active {
   transform: translateY(1px);
@@ -389,6 +393,49 @@ html.panel-view #root {
   font-size: 10px;
   font-weight: 500;
   opacity: 0.7;
+}
+
+/* Undo sits beside the primary action only after a write landed: the panel's
+   own way back, clickable because the window never becomes key. */
+.panel-secondary-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid hsl(var(--border-strong));
+  border-radius: 10px;
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  font-family: var(--font-ui, ui-sans-serif);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  white-space: nowrap;
+  transition:
+    background var(--t-fast) var(--ease-standard),
+    transform var(--t-instant) var(--ease-standard);
+}
+.panel-secondary-action:hover {
+  background: hsl(var(--muted));
+}
+.panel-secondary-action:active {
+  transform: translateY(1px);
+}
+
+/* A refused write is a sentence in the panel, not a silent no-op (R5/R6). */
+.panel-write-notice {
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid color-mix(in oklch, hsl(var(--destructive)) 40%, hsl(var(--border)));
+  border-radius: 10px;
+  background: color-mix(in oklch, hsl(var(--destructive)) 8%, transparent);
+  color: hsl(var(--destructive));
+  font-family: var(--font-ui, ui-sans-serif);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.35;
 }
 
 /* The trust chip: says which permission is missing, in words (DESIGN.md —
