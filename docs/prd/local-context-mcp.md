@@ -126,3 +126,6 @@ name their own `cargo test --lib` gates above.
 - 2026-12-24 — PRD written.
 - 2026-12-24 — review feedback: clarified the no-filter `search_captures` result and the
   read-only settings/journal/search details in RFC-0020.
+- 2026-12-24 — second review pass: made the protocol version answer unconditional, named
+  the read-only memory search, and distinguished an absent settings file from an unreadable
+  or invalid one in RFC-0020.
