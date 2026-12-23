@@ -27,6 +27,7 @@ from app.interfaces.sidecar.annotations import (
 )
 from app.interfaces.sidecar.capture_image import (
     for_model as capture_image_for_model,
+    for_model_bytes as capture_image_for_model_bytes,
     resize_png as live_frame_for_model,
 )
 from app.interfaces.sidecar.llm_clients import (
@@ -40,6 +41,7 @@ from app.interfaces.sidecar.envelopes import (
     PROTO_VER,
     AskParams,
     LiveFrame,
+    WatchFrame,
     ErrorCode,
     ResearchParams,
     RpcError,
@@ -164,6 +166,18 @@ def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
         return "\n".join(kept)
     marker = f"[digest truncated: {dropped} more fact line(s) did not fit]"
     return "\n".join([*kept, "", marker])
+
+
+def _decode_watch_frame(encoded: str) -> bytes | None:
+    """One watched frame's PNG bytes, or ``None`` when the shell sent junk.
+
+    A frame that cannot be decoded is dropped with a log line rather than
+    failing the ask: the question is still answerable, just without that frame.
+    """
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 class SidecarServer:
@@ -907,11 +921,38 @@ class SidecarServer:
                         "image_url": {"url": f"data:image/png;base64,{encoded}"},
                     }
                 )
+        # R3 of `docs/prd/coach-the-game.md`: a watched window's last few
+        # seconds arrive as frames the shell already holds in memory — there is
+        # no id to look up, no path to read and no crop to run. They are
+        # attached oldest first, so the model reads them as a sequence.
+        watched = 0
+        for frame in params.frames:
+            raw = _decode_watch_frame(frame.png_b64)
+            if raw is None:
+                LOG.warning("watched frame is not base64; dropped")
+                continue
+            image = capture_image_for_model_bytes(raw)
+            if image is None:
+                continue
+            encoded = base64.b64encode(image).decode("ascii")
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                }
+            )
+            watched += 1
         system = (
             "You are Ruoxi, a zh/en study companion. "
             "Answer in the user's language; when a screenshot is attached, "
             "read it and answer about what matters in it."
         )
+        if watched:
+            system = system + (
+                "\n\nThe attached images are the last few seconds of the window "
+                "the user is watching, oldest first. Answer about what is "
+                "happening in them — the user asked without leaving that window."
+            )
         # The one place an answer's length is stated (R2 of
         # ``docs/prd/make-the-answer-length-count.md``): the base sentence used
         # to call the companion "concise" while the switch went unread, so the
