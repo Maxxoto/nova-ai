@@ -15,8 +15,8 @@ depends: []
 - **Status:** Proposed — awaiting review
 - **Refs:** QA bug #255 · `shell/src-tauri/src/lib.rs:118` (`research_start` registered) ·
   `shell/src-tauri/src/brain.rs:116-121` (validates the question and sends
-  `research.start`) · `shell/src-tauri/src/tray.rs:536-620` (tray menu has no Research item) ·
-  `shell/ui/src/App.tsx:589-628` (panel listens for research events) ·
+  `research.start`) · `shell/src-tauri/src/tray.rs:520-625` (tray menu has no Research item) ·
+  `shell/ui/src/App.tsx:582-631` (panel listens for research events) ·
   `shell/ui/src/components/models/ModelRows.tsx:1342` (Settings promises a research job can
   search the web) · `docs/evidence/2026-12-10/research-assistant/R6.md` (notes the
   user-facing trigger is not in R1–R8)
@@ -27,7 +27,7 @@ The desktop app builds a research job that no user can start. The Tauri command
 `research_start` is registered (`shell/src-tauri/src/lib.rs:118`), validates a question and
 sends `research.start` to the sidecar (`shell/src-tauri/src/brain.rs:116-121`), and the
 panel already listens for the job's plan, steps, brief and abort
-(`shell/ui/src/App.tsx:589-628`). But an actual search of the UI source finds no caller:
+(`shell/ui/src/App.tsx:582-631`). But an actual search of the UI source finds no caller:
 
 ```text
 $ grep -rn "research_start\|research\.start" shell/ui/src
@@ -36,8 +36,8 @@ $ grep -rn "research_start\|research\.start" shell/ui/src
 
 The tray menu installs Show Result Panel, Capture Region, Capture Window, Capture Whole
 Screen, Start Meeting, Timeline, Pause Captures, Offline Mode, Settings… and Quit Ruoxi
-(`shell/src-tauri/src/tray.rs:536-620`), with no Research item. The result panel only has
-voice push-to-talk (`shell/ui/src/components/panel/AnswerStream.tsx:166`). Meanwhile
+(`shell/src-tauri/src/tray.rs:520-625`), with no Research item. The result panel only has
+voice push-to-talk (`shell/ui/src/components/panel/AnswerStream.tsx:160-168`). Meanwhile
 Settings → Models tells the user "a research job can search the web"
 (`shell/ui/src/components/models/ModelRows.tsx:1342`), and the feature's own R6 evidence
 notes that the user-facing trigger "is not in R1–R8".
@@ -52,11 +52,26 @@ this as bug #255.
 Add one explicit entry point to the existing research job: a **Research…** item in the tray
 and a **Research…** button in the result panel. Either opens the panel in full mode with a
 labelled question composer focused. Submitting a non-empty, trimmed question invokes the
-existing `research_start({question})` command; the panel clears the previous answer and
-streams the job's plan, steps and brief through the existing events, with Esc keeping the
-abort-with-findings behaviour. An empty question is refused inline without sending
+existing `research_start({question})` command; only after the shell accepts the start does
+the panel clear the previous answer and research state, then stream the job's plan, steps
+and brief through the existing events. An empty question is refused inline without sending
 anything, a shell refusal keeps the typed question and shows its sentence, and a finished
 or aborted job offers **New research**.
+
+While a research job is running, both **Research…** entries — the tray item and the panel
+control — are disabled, so the composer cannot open over a running job and a second job
+cannot start; the submit control is also disabled while the invoke is pending. Because the
+composer never opens over a running job, Esc in an open composer always closes only the
+composer; Esc with the composer closed and a job running keeps the existing
+abort-with-findings behaviour.
+
+The offline brain link and the sidecar's Offline Mode are two different refusals. With the
+brain link offline, `research_start` returns `brain offline` before any job exists
+(`shell/src-tauri/src/brain.rs:51-54`, `:116-121`), so the composer stays open with the typed
+question and enters no job state. With the link online but the sidecar's Offline Mode on,
+the existing job still starts without web tools (`src/app/interfaces/sidecar/server.py:457-464`)
+and the panel renders the brief or refusal the sidecar returns, including the citation
+guard's unsourced-brief sentence, without faking citations.
 
 | Rejected | Reason |
 | --- | --- |
@@ -68,23 +83,23 @@ or aborted job offers **New research**.
 
 ## Northstar
 
-- **Metric:** Count of the feature's six working guarantees that hold on this Mac: the tray menu installs **Research…** and routes it to the panel composer, the panel control opens a labelled composer and focuses the field, an empty question is refused inline and sends no command, a non-empty question invokes `research_start` with the trimmed text and clears the prior answer, a shell refusal keeps the question and shows its sentence, and the visual evidence image shows the composer and a running job in both themes
-- **Command:** `bash scripts/northstar/research-entry-point.sh` → one number on stdout, exit 0 only when the count equals the target (each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, each Playwright leg requires its named test to pass, and the image leg requires the PNG and its PRD reference)
+- **Metric:** Count of the feature's six working guarantees that hold on this Mac: the tray menu installs **Research…**, routes it to the panel composer while idle and disables it during a run, the panel control opens a labelled composer and focuses the field (disabled during a run), an empty question is refused inline and sends no command, a non-empty question invokes `research_start` with the trimmed text and clears the prior answer only after the shell accepts, a shell refusal keeps the question and shows its sentence, and the visual evidence image shows the composer and a running job in both themes
+- **Command:** `bash scripts/northstar/research-entry-point.sh` → one number on stdout, exit 0 only when the count equals the target (each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, each Playwright leg requires its named test to pass with the focus and prior-answer-clearing assertions named in R2 and R3 included, and the image leg requires the PNG and its PRD reference)
 - **Target:** 6
 - **Last measured:** not yet measured
 
 ## 3. Requirements
 
-- [ ] R1 — When the user chooses **Research…** in the tray menu, the app shall open the result panel in full mode and tell the panel to show its research composer, without starting a job.
+- [ ] R1 — When no research job is running and the user chooses **Research…** in the tray menu, the app shall open the result panel in full mode and tell the panel to show its research composer, without starting a job; while a research job is running, the tray **Research…** item shall be disabled.
   - Serves: "the tray menu has no Research item and the job cannot be reached from the app".
   - Gate: `cd shell/src-tauri && cargo test --lib research_menu_item_opens_the_panel_composer` → `1 passed`
-- [ ] R2 — When the user chooses **Research…** in the result panel, the panel shall show a focused, labelled research question composer with **Start research** and **Cancel**; an empty or whitespace-only question shall show an inline refusal and send no command; Esc shall close the composer without starting a job.
+- [ ] R2 — When no research job is running and the user chooses **Research…** in the result panel, the panel shall show a focused, labelled research question composer with **Start research** and **Cancel**; an empty or whitespace-only question shall show an inline refusal and send no command; Esc shall close the composer without starting a job; while a research job is running, the panel **Research…** control shall be disabled and Esc with the composer closed shall keep the abort-with-findings behaviour. The named Playwright test shall assert that the question field has keyboard focus.
   - Serves: "no user-facing control starts a research job".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "opens the composer and refuses an empty question"` → `1 passed`
-- [ ] R3 — When a non-empty question is submitted, the panel shall call `research_start` with the trimmed question, clear the previous answer and research state, disable the composer while the invoke is pending, and render the job's plan and step from the existing research events.
+- [ ] R3 — When the shell accepts a non-empty, trimmed question, the panel shall call `research_start` with the trimmed question, clear the previous answer and research state only after the shell accepts the start, disable the composer while the invoke is pending, and render the job's plan and step from the existing research events; the named Playwright test shall assert the trimmed question and the cleared prior answer.
   - Serves: "a research job must stream its plan and steps from a real user action".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "submits the trimmed question and enters the job"` → `1 passed`
-- [ ] R4 — When `research_start` refuses the start, the panel shall keep the typed question and show the shell's sentence without entering a job state; after a finished or aborted job, **New research** shall reopen the composer.
+- [ ] R4 — When `research_start` refuses the start (including `brain offline` from the offline link), the panel shall keep the typed question and show the shell's sentence without entering a job state; a job that starts while the sidecar's Offline Mode is on shall render the brief or refusal the sidecar returns without faking citations; after a finished or aborted job, **New research** shall reopen the composer.
   - Serves: "a refused start must not look like a running job or lose the question".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "keeps the question on refusal and offers New research"` → `1 passed`
 - [ ] R5 — The PRD shall show the research composer and a running research job in the dawn and night themes.
@@ -121,3 +136,4 @@ Captured from the shipping `ResultPanel` with
 ## 6. History
 
 - 2026-12-24 — PRD written from QA bug #255 and the zero-caller grep over `shell/ui/src`.
+- 2026-12-24 — Review refinements: disabled entries while a job runs plus Esc precedence, the offline-link versus Offline-Mode distinction, R3 clearing only after the shell accepts, corrected citations, and explicit focus/clearing assertions in the named Playwright tests.

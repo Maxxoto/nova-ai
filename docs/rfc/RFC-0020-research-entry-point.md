@@ -13,17 +13,17 @@
 ## 1. Summary
 
 The research job is built and has no way to start from the app. The shell registers
-`research_start` (`shell/src-tauri/src/lib.rs:118`, `shell/src-tauri/src/brain.rs:116`) and
-the panel listens for a research job's plan, steps and brief
-(`shell/ui/src/App.tsx:589`), but no UI element invokes it:
+`research_start` (`shell/src-tauri/src/lib.rs:118`, `shell/src-tauri/src/brain.rs:116-121`)
+and the panel listens for a research job's plan, steps and brief
+(`shell/ui/src/App.tsx:582-631`), but no UI element invokes it:
 
 ```text
 $ grep -rn "research_start\|research\.start" shell/ui/src
 (no output, exit 1)
 ```
 
-The tray menu has no Research item (`shell/src-tauri/src/tray.rs:536-620`), and the result
-panel only offers voice push-to-talk (`shell/ui/src/components/panel/AnswerStream.tsx:166`)
+The tray menu has no Research item (`shell/src-tauri/src/tray.rs:520-625`), and the result
+panel only offers voice push-to-talk (`shell/ui/src/components/panel/AnswerStream.tsx:160-168`)
 while Settings → Models promises "a research job can search the web"
 (`shell/ui/src/components/models/ModelRows.tsx:1342`). The QA lane filed this as bug #255.
 
@@ -55,14 +55,19 @@ research implementation.
 2. A **Research…** control in the result panel that opens an inline question composer with a
    labelled text field, a **Start research** submit control and a **Cancel** control.
 3. Submitting a non-empty, trimmed question calls `research_start({question})`, clears the
-   previous answer and enters the existing research stream; an empty or whitespace-only
-   question is refused inline and sends nothing.
+   previous answer and research state only after the shell accepts the start, and enters
+   the existing research stream; an empty or whitespace-only question is refused inline
+   and sends nothing.
 4. A refusal from the shell (for example `brain offline`) keeps the composer open with the
    typed question and shows the shell's sentence; a successful or aborted job offers
    **New research** to reopen the composer.
-5. Esc closes the composer without starting a job; while a job is running Esc keeps the
-   existing abort-with-findings behaviour.
-6. A `research-entry` capture group and image showing the composer and a running job in the
+5. While a research job is running, the tray **Research…** item and the panel **Research…**
+   control are disabled so the composer cannot open over the running job and no second
+   job starts; the submit control is disabled while the invoke is pending.
+6. Esc in an open composer closes the composer without starting or aborting a job; with
+   the composer closed and a job running, Esc keeps the existing abort-with-findings
+   behaviour.
+7. A `research-entry` capture group and image showing the composer and a running job in the
    dawn and night themes, plus the northstar verification script.
 
 ### Out
@@ -81,11 +86,11 @@ research implementation.
 
 `brain::research_start` validates a non-empty question and sends `research.start` to the
 sidecar (`shell/src-tauri/src/brain.rs:116-121`); the supervisor pumps the response stream
-into panel events (`shell/src-tauri/src/supervisor.rs:442`, `:561-654`); `App.tsx` listens
-and updates `liveResearch`, `liveAnswer` and `liveState` (`shell/ui/src/App.tsx:589-628`).
+into panel events (`shell/src-tauri/src/supervisor.rs:442`, `:561-670`); `App.tsx` listens
+and updates `liveResearch`, `liveAnswer` and `liveState` (`shell/ui/src/App.tsx:582-631`).
 `ResultPanel` already renders the plan, step caption, brief and aborted state
-(`AnswerStream.tsx:200-300`). But `shell/ui/src` contains no caller of `research_start`,
-and the tray menu (`tray.rs:536-636`) has no item that shows the panel for research.
+(`AnswerStream.tsx:200-283`). But `shell/ui/src` contains no caller of `research_start`,
+and the tray menu (`tray.rs:520-625`) has no item that shows the panel for research.
 
 ### 4.2 The decision
 
@@ -94,6 +99,13 @@ panel to open its research composer. The composer is local UI state in the panel
 the existing Tauri command `research_start` on submit and nothing else. The tray route opens
 the panel in full `panel` mode and emits a `panel:research_compose` event; the panel listens
 for it, leaves mini mode if needed, and focuses the question field.
+
+While a research job is running, both doors are disabled (the tray item and the panel
+control), and the submit control is disabled while the invoke is pending, so a second job
+cannot start and the composer cannot open over a running job. Esc precedence is therefore
+clean: an open composer consumes Esc to close itself without starting or aborting a job;
+once the composer is closed, Esc while a job runs keeps the existing abort-with-findings
+path through `session.abort`.
 
 | Option | Cost | Why rejected |
 | --- | --- | --- |
@@ -114,8 +126,9 @@ and shows its sentence, and (6) the visual evidence image exists with the compos
 running job in both themes. `bash scripts/northstar/research-entry-point.sh` prints that
 count on stdout and exits 0 only at the target of 6. Each cargo leg requires the exact test
 name and `1 passed; 0 failed` in output; each Playwright leg requires its named test to
-pass; the image leg requires the PNG to exist and be referenced by the PRD. Run on this Mac
-against the committed tree; target is 6/6.
+pass with the focus and prior-answer-clearing assertions named in the PRD's R2 and R3, not
+only the surrounding flow; the image leg requires the PNG to exist and be referenced by the
+PRD. Run on this Mac against the committed tree; target is 6/6.
 
 ### 4.4 Packaging
 
@@ -153,11 +166,13 @@ Reverting the two UI entry points returns the app to §4.1 exactly.
 | Risk | How it shows up | Mitigation |
 | --- | --- | --- |
 | Composer steals keyboard focus from the target app | User loses focus in TextEdit after clicking the panel | The panel takes focus only when the composer is explicitly opened; closing or submitting returns the panel to its non-activating state; the write path's R9 focus rule is untouched |
-| Double submit starts two jobs | Two `research.start` requests and two budgets | Disable the submit control while the invoke is pending and ignore a second submit until it settles; the shell still refuses an empty question |
+| A second start while a job is running | Two `research.start` requests and two budgets, or two event streams interleaving in the panel | Disable the tray **Research…** item and the panel **Research…** control while a job is running, and disable the submit control while the invoke is pending; ignore a second submit until it settles. The shell still refuses an empty question |
+| An open composer collides with Esc on a running job | Esc closes the composer and aborts the job, or aborts the job while the user is editing the question | The entries are disabled during a run so the composer does not open over it; Esc in an open composer closes only the composer, and with the composer closed Esc keeps the abort-with-findings path |
 | The tray click arrives while the panel is hidden or in mini mode | Composer opens off-screen or in the 44 px mark | The tray route calls the panel's full-mode show first, then emits `panel:research_compose`; the panel switches out of mini mode on that event |
 | A refusal is swallowed and looks like a start | Spinner or stale answer with no job running | Keep the composer open with the typed question and show the shell's sentence in `role="alert"`; no job state is set on rejection |
 | Previous answer stays under the new job | User sees the old answer beside the new plan | Clear `liveAnswer`, `liveRefs`, `liveContextRow`, `liveTranscript` and prior `liveResearch` only after the shell accepts the start |
-| Offline mode has no search key | Job starts and replies with a refusal/empty brief | The existing sidecar/offline behaviour is unchanged; the composer surfaces a shell `brain offline` refusal and does not fake a job |
+| The brain link is offline (`BrainLink::is_online()` false) | `research_start` returns `Err("brain offline")` before the sidecar sees `research.start` (`brain.rs:51-54`, `:116-121`) | Keep the composer open with the typed question and show the shell sentence in `role="alert"`; no job state is set |
+| Sidecar Offline Mode is on while the link is online | The job starts, the tool registry registers no web tools (`server.py:457-464`), and with no Brave key `web_search` returns its configured-error string (`web.py:273-274`); the citation guard may return its unsourced-brief sentence | The existing sidecar/offline behaviour is unchanged; the composer renders the job and the brief or refusal the sidecar returns, and never fakes a sourced brief |
 | The visual capture fakes the composer | Reviewer cannot see the shipping control | Capture from the real `ResultPanel` through the dev-QA parameter, like the existing `research` group; the image includes dawn and night |
 
 ## 7. Open questions
@@ -178,6 +193,7 @@ panel control are enough to make the job reachable and can be measured first.
 | RFC section | Decision | PRD requirement | Gate |
 | --- | --- | --- | --- |
 | §4.2, §5 | Tray **Research…** opens the panel and emits the composer event | `R1` | `cd shell/src-tauri && cargo test --lib research_menu_item_opens_the_panel_composer` → `1 passed` |
+| §3, §4.2, §6 | Entries disable during a run and Esc in an open composer closes only the composer | `R1`, `R2` | `cargo test --lib research_menu_item_opens_the_panel_composer` → `1 passed`; `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "opens the composer and refuses an empty question"` → `1 passed` |
 | §4.2, §5 | Panel **Research…** opens a labelled focused composer and refuses empty input | `R2` | `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "opens the composer and refuses an empty question"` → `1 passed` |
 | §4.2, §5 | Submit sends the trimmed question to `research_start`, clears the prior answer and enters the stream | `R3` | `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "submits the trimmed question and enters the job"` → `1 passed` |
 | §4.2, §6 | Shell refusal keeps the question and shows its sentence; New research reopens after a job | `R4` | `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "keeps the question on refusal and offers New research"` → `1 passed` |
@@ -195,3 +211,6 @@ the research job's budget or privacy rules.
 - 2026-12-24 — RFC written from QA bug #255, the zero-caller grep over `shell/ui/src`, the
   existing `research_start` command and the panel research event listeners. Decision:
   tray + panel Research… controls opening a focused composer that calls the existing job.
+- 2026-12-24 — Review refinements: entries disabled during a run, Esc precedence, the
+  offline-link versus Offline-Mode behaviour, R3 clearing order, corrected citation ranges
+  and explicit focus/clearing assertions in the named Playwright tests.
