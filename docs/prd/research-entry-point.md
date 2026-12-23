@@ -90,24 +90,30 @@ guard's unsourced-brief sentence, without faking citations.
 
 ## 3. Requirements
 
-- [ ] R1 — When no research job is running and the user chooses **Research…** in the tray menu, the app shall open the result panel in full mode and tell the panel to show its research composer, without starting a job; while a research job is running, the tray **Research…** item shall be disabled.
+- [x] R1 — When no research job is running and the user chooses **Research…** in the tray menu, the app shall open the result panel in full mode and tell the panel to show its research composer, without starting a job; while a research job is running, the tray **Research…** item shall be disabled.
   - Serves: "the tray menu has no Research item and the job cannot be reached from the app".
   - Gate: `cd shell/src-tauri && cargo test --lib research_menu_item_opens_the_panel_composer` → `1 passed`
-- [ ] R2 — When no research job is running and the user chooses **Research…** in the result panel, the panel shall show a focused, labelled research question composer with **Start research** and **Cancel**; an empty or whitespace-only question shall show an inline refusal and send no command; Esc shall close the composer without starting a job; while a research job is running, the panel **Research…** control shall be disabled and Esc with the composer closed shall keep the abort-with-findings behaviour. The named Playwright test shall assert that the question field has keyboard focus.
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R1.md
+- [x] R2 — When no research job is running and the user chooses **Research…** in the result panel, the panel shall show a focused, labelled research question composer with **Start research** and **Cancel**; an empty or whitespace-only question shall show an inline refusal and send no command; Esc shall close the composer without starting a job; while a research job is running, the panel **Research…** control shall be disabled and Esc with the composer closed shall keep the abort-with-findings behaviour. The named Playwright test shall assert that the question field has keyboard focus.
   - Serves: "no user-facing control starts a research job".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "opens the composer and refuses an empty question"` → `1 passed`
-- [ ] R3 — When the shell accepts a non-empty, trimmed question, the panel shall call `research_start` with the trimmed question, clear the previous answer and research state only after the shell accepts the start, disable the composer while the invoke is pending, and render the job's plan and step from the existing research events; the named Playwright test shall assert the trimmed question and the cleared prior answer.
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R2.md
+- [x] R3 — When the shell accepts a non-empty, trimmed question, the panel shall call `research_start` with the trimmed question, clear the previous answer and research state only after the shell accepts the start, disable the composer while the invoke is pending, and render the job's plan and step from the existing research events; the named Playwright test shall assert the trimmed question and the cleared prior answer.
   - Serves: "a research job must stream its plan and steps from a real user action".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "submits the trimmed question and enters the job"` → `1 passed`
-- [ ] R4 — When `research_start` refuses the start (including `brain offline` from the offline link), the panel shall keep the typed question and show the shell's sentence without entering a job state; a job that starts while the sidecar's Offline Mode is on shall render the brief or refusal the sidecar returns without faking citations; after a finished or aborted job, **New research** shall reopen the composer.
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R3.md
+- [x] R4 — When `research_start` refuses the start (including `brain offline` from the offline link), the panel shall keep the typed question and show the shell's sentence without entering a job state; a job that starts while the sidecar's Offline Mode is on shall render the brief or refusal the sidecar returns without faking citations; after a finished or aborted job, **New research** shall reopen the composer.
   - Serves: "a refused start must not look like a running job or lose the question".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "keeps the question on refusal and offers New research"` → `1 passed`
-- [ ] R5 — The PRD shall show the research composer and a running research job in the dawn and night themes.
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R4.md
+- [x] R5 — The PRD shall show the research composer and a running research job in the dawn and night themes.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/research-entry-point/ui-research-entry.png` → exit 0
-- [ ] R6 — The feature's northstar check shall exist and print one number on stdout for the six working guarantees, exiting 0 only at the target.
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R5.md
+- [x] R6 — The feature's northstar check shall exist and print one number on stdout for the six working guarantees, exiting 0 only at the target.
   - Serves: a feature that cannot be measured cannot prove the user can start a job.
   - Gate: `bash scripts/northstar/research-entry-point.sh` → `6`
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R6.md
 
 ### Baseline gate
 
@@ -137,3 +143,9 @@ Captured from the shipping `ResultPanel` with
 
 - 2026-12-24 — PRD written from QA bug #255 and the zero-caller grep over `shell/ui/src`.
 - 2026-12-24 — Review refinements: disabled entries while a job runs plus Esc precedence, the offline-link versus Offline-Mode distinction, R3 clearing only after the shell accepts, corrected citations, and explicit focus/clearing assertions in the named Playwright tests.
+- 2026-12-24 — R6: added `scripts/northstar/research-entry-point.sh` for the six working guarantees and its evidence.
+- 2026-12-24 — R1 implemented: tray Research… item opens the full panel and emits `panel:research_compose` without starting a job, and disables itself while a research job runs.
+- 2026-12-24 — R2 implemented: panel Research… control opens a focused, labelled composer with Start research/Cancel, refuses an empty question inline with no command, closes on Esc, and disables itself while a research job runs.
+- 2026-12-24 — R3 implemented: submit sends the trimmed question to `research_start`, disables the composer while pending, clears the prior answer and research state only after the shell accepts, and renders the plan and step events.
+- 2026-12-24 — R4 implemented: a refused `research_start` keeps the typed question and shows the shell's sentence without entering a job state; the offline-mode brief renders verbatim; a finished or aborted research job offers **New research** to reopen the focused composer.
+- 2026-12-24 — R5 implemented: the `research-entry` capture group renders the focused composer (with its empty-question refusal) and a running job's plan and step in the dawn and night themes, and the committed image is embedded under `## Visual`.
