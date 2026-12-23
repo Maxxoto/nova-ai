@@ -13,6 +13,7 @@ pub mod capture;
 pub mod capture_gate;
 pub mod capture_note;
 pub mod capture_store;
+pub mod capture_text;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
@@ -189,6 +190,24 @@ pub fn run() {
             // live buffer and keeps the tray row truthful, for the life of the
             // process. Off until the person turns the switch on in Settings.
             live_context::spawn(app.handle().clone());
+            // RFC-0021 R3: existing captures get screen text once in the
+            // background, never blocking launch and never resurrecting a
+            // capture deleted while extraction ran.
+            {
+                let backfill_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    use tauri::Manager;
+                    let Ok(data_dir) = backfill_handle.path().app_data_dir() else {
+                        return;
+                    };
+                    let Ok(store) = capture_store::CaptureStore::open(&data_dir) else {
+                        return;
+                    };
+                    let _ = capture_text::backfill_missing(&store, &|bytes| {
+                        capture_text::extract_text(bytes)
+                    });
+                });
+            }
 
             // Apply the saved launch-at-login switch once, so a person who
             // turned it on in an earlier session still has an agent after an
