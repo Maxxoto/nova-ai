@@ -144,21 +144,37 @@ pub struct WindowMeta {
     pub focused: bool,
     pub w: u32,
     pub h: u32,
+    /// macOS window layer (`kCGWindowLayer`): 0 is a normal application
+    /// window; higher layers are menu-bar extras, panels and OS overlays.
+    /// Non-macOS builds use 0.
+    pub layer: i32,
 }
 
 fn is_system_app(app: &str) -> bool {
     matches!(
         app,
-        "" | "Window Server" | "Dock" | "SystemUIServer" | "ControlCenter" | "WindowManager"
+        "" | "Window Server"
+            | "WindowServer"
+            | "Dock"
+            | "SystemUIServer"
+            | "ControlCenter"
+            | "Control Center"
+            | "Notification Center"
+            | "WindowManager"
     )
 }
 
 /// Index of the frontmost capturable window: the focused one when it is not
 /// ours, else the first candidate in z-order. Minimized, zero-size, system,
-/// and own-process windows are never eligible.
+/// non-normal-layer, and own-process windows are never eligible.
 pub fn frontmost_candidate(windows: &[WindowMeta], own_pid: u32) -> Option<usize> {
     let eligible = |w: &WindowMeta| {
-        !w.minimized && w.w > 0 && w.h > 0 && w.pid != own_pid && !is_system_app(&w.app)
+        !w.minimized
+            && w.w > 0
+            && w.h > 0
+            && w.pid != own_pid
+            && w.layer == 0
+            && !is_system_app(&w.app)
     };
     windows
         .iter()
@@ -227,12 +243,65 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
 mod mac {
     use super::{Admitted, Captured, CaptureError, WindowMeta};
     use crate::capture_store::Scope;
+    use std::collections::HashMap;
     use xcap::{Monitor, Window};
+
+    /// macOS window layer by `kCGWindowNumber`, read once per window list so
+    /// the picker never calls the window server per window. A layer we could
+    /// not read is left absent and treated as ineligible, never as layer 0.
+    fn window_layers() -> HashMap<u32, i32> {
+        use core_foundation::base::{CFType, TCFType};
+        use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::CFString;
+        use core_graphics::window::{
+            copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
+            kCGWindowListOptionOnScreenOnly,
+        };
+
+        let mut layers = HashMap::new();
+        let Some(array) = copy_window_info(
+            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID,
+        ) else {
+            return layers;
+        };
+        let id_key = CFString::new("kCGWindowNumber");
+        let layer_key = CFString::new("kCGWindowLayer");
+        for item in array.iter() {
+            let dict_ref = *item as CFDictionaryRef;
+            if dict_ref.is_null() {
+                continue;
+            }
+            let dict: CFDictionary<CFString, CFType> =
+                unsafe { TCFType::wrap_under_get_rule(dict_ref) };
+            let id = dict
+                .find(&id_key)
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_i32());
+            let layer = dict
+                .find(&layer_key)
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_i32());
+            if let (Some(id), Some(layer)) = (id, layer) {
+                if id >= 0 {
+                    layers.insert(id as u32, layer);
+                }
+            }
+        }
+        layers
+    }
 
     /// One `xcap` window as the rules and the picker read it. A field the
     /// window server would not answer keeps the safe default: an unnamed window
-    /// is not a meeting and is not a capture target.
-    fn meta_of(window: &Window) -> WindowMeta {
+    /// is not a meeting and is not a capture target, and a window whose layer
+    /// could not be read is not a normal application window.
+    fn meta_of(window: &Window, layers: &HashMap<u32, i32>) -> WindowMeta {
+        let layer = window
+            .id()
+            .ok()
+            .and_then(|id| layers.get(&id).copied())
+            .unwrap_or(-1);
         WindowMeta {
             pid: window.pid().unwrap_or(0),
             app: window.app_name().unwrap_or_default(),
@@ -241,6 +310,7 @@ mod mac {
             focused: window.is_focused().unwrap_or(false),
             w: window.width().unwrap_or(0),
             h: window.height().unwrap_or(0),
+            layer,
         }
     }
 
@@ -315,7 +385,11 @@ mod mac {
 
     pub fn capture_window(_admitted: &Admitted, own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
-        let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
+        let layers = window_layers();
+        let metas: Vec<WindowMeta> = windows
+            .iter()
+            .map(|window| meta_of(window, &layers))
+            .collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
         let window = &windows[idx];
         let image = window.capture_image()?;
@@ -389,7 +463,11 @@ mod mac {
     /// does, so a refusal is reported once by the caller, not every tick.
     pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
         let windows = Window::all()?;
-        Ok(windows.iter().map(meta_of).collect())
+        let layers = window_layers();
+        Ok(windows
+            .iter()
+            .map(|window| meta_of(window, &layers))
+            .collect())
     }
 }
 
@@ -437,6 +515,7 @@ mod tests {
             focused,
             w,
             h,
+            layer: 0,
         }
     }
 
@@ -498,6 +577,40 @@ mod tests {
             meta(6, "Mail", false, false, 500, 500),
         ];
         assert_eq!(frontmost_candidate(&windows, 1), Some(4));
+    }
+
+    #[test]
+    fn overlay_windows_are_not_candidate_windows() {
+        let normal = |pid, app: &str, focused| WindowMeta {
+            layer: 0,
+            ..meta(pid, app, false, focused, 800, 600)
+        };
+        let overlay = |pid, app: &str, layer: i32, focused| WindowMeta {
+            layer,
+            ..meta(pid, app, false, focused, 1920, 1080)
+        };
+
+        // A Control Center menu-bar overlay sits above the focused TextEdit
+        // window in z-order but is not a normal application window.
+        let windows = vec![
+            overlay(10, "Control Center", 25, true),
+            overlay(11, "Notification Center", 25, false),
+            overlay(12, "Wallpaper", 1, false),
+            normal(20, "TextEdit", true),
+            overlay(13, "Dock", 20, false),
+        ];
+        assert_eq!(frontmost_candidate(&windows, 1), Some(3));
+
+        // With only OS chrome and overlays on screen there is no candidate at
+        // all, so the tray stays Waiting instead of naming OS chrome.
+        let overlays_only = vec![
+            overlay(30, "Control Center", 25, true),
+            overlay(31, "Notification Center", 25, false),
+            overlay(32, "Window Server", 0, true),
+            overlay(33, "ControlCenter", 25, true),
+            overlay(34, "Safari", 3, true),
+        ];
+        assert_eq!(frontmost_candidate(&overlays_only, 1), None);
     }
 
     #[test]

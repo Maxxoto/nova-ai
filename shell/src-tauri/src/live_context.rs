@@ -996,6 +996,7 @@ mod tests {
             focused,
             w: 800,
             h: 600,
+            layer: 0,
         };
         let listed = vec![
             meta(7, "Mail", "Inbox", false),

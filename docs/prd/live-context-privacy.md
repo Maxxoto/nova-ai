@@ -119,13 +119,13 @@ the buffer stay intact, and pause/off/power doors are unchanged (RFC-0022).
 
 ## 3. Requirements
 
-- [ ] R1 — While live context picks a window, the shell shall treat only normal application windows
+- [x] R1 — While live context picks a window, the shell shall treat only normal application windows
   (macOS window layer 0) as frontmost candidates and shall exclude `Control Center`,
   `Notification Center`, `Window Server`, `Dock`, `SystemUIServer`, `WindowManager` and the
   existing `ControlCenter` name, so a held frame comes from the user's normal window or the tray
   stays `Waiting` instead of naming OS chrome.
   - Serves: live context answers only from the user's normal window, never OS chrome or overlays.
-  - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::overlay_windows_are_not_candidate_windows` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::overlay_windows_are_not_candidate_windows` → `1 passed` · evidence: docs/evidence/2026-12-24/live-context-privacy/R1.md
 - [ ] R2 — When the saved live-context off-list gains an app, the shell shall immediately drop every
   held frame belonging to that app from the buffer and rebuild the tray mark from the remaining
   entries, while keeping frames from other apps and still refusing new frames from the
@@ -159,3 +159,6 @@ Every requirement also satisfies the repository gate:
   `live_context.rs`.
 - 2026-12-24 — Restored section numbering and aligned the `Serves` lines to the guarantees in
   response to review.
+- 2026-12-24 — R1 implemented: `WindowMeta.layer` read from `kCGWindowLayer`, system chrome
+  names completed and `frontmost_candidate` requires layer 0; gate
+  `capture::tests::overlay_windows_are_not_candidate_windows` passed.
