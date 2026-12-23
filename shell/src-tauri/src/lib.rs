@@ -676,6 +676,12 @@ fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedA
         if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
             eprintln!("ruoxi: panel:capture emit failed: {e}");
         }
+    } else if ask::panel_capture_cleared(&asked) {
+        // A refused retake dropped the old capture; tell the panel so the stale
+        // context row and citation do not stay on an answer that had no image.
+        if let Err(e) = handle.emit("panel:capture_cleared", serde_json::json!({})) {
+            eprintln!("ruoxi: panel:capture_cleared emit failed: {e}");
+        }
     }
     asked
 }
