@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -222,12 +223,28 @@ def extractive_digest(chunks: Sequence[TranscriptChunk]) -> MeetingDigest:
     )
 
 
+def offline_mode() -> bool:
+    """True when the brain was started with RFC-0009's offline kill-switch on."""
+    return os.environ.get("RUOXI_OFFLINE", "").strip().lower() in ("1", "true", "yes")
+
+
 async def summarize_meeting(
     context: MeetingContext,
     chunks: Sequence[TranscriptChunk],
     complete: Callable[[str], str | Awaitable[str]],
+    *,
+    offline: bool | None = None,
 ) -> MeetingDigest:
-    """Ask the model once, with meeting context, and keep only grounded lines."""
+    """Ask the model once, with meeting context, and keep only grounded lines.
+
+    R6 of `docs/prd/contextual-meeting-notes.md`: offline mode (or an explicit
+    `offline=True`) returns the deterministic extractive digest immediately and
+    never invokes `complete`, so no network or model call is possible.
+    """
+    if offline is None:
+        offline = offline_mode()
+    if offline:
+        return extractive_digest(chunks)
     answer = complete(summary_prompt(context, chunks))
     if inspect.isawaitable(answer):
         answer = await answer

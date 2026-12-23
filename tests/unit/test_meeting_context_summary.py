@@ -199,3 +199,85 @@ def test_rejects_unknown_citations():
     assert "Invented" not in rendered
     for heading in ("## Summary", "## Decisions", "## Action items"):
         assert heading in rendered
+
+
+def test_offline_fallback_needs_no_model_call(monkeypatch):
+    """R6: offline mode returns a structured cited note without touching a model."""
+    from app.interfaces.sidecar.server import SidecarServer
+
+    chunks = fixture_chunks()
+    ctx = context()
+    calls: list[str] = []
+
+    def forbidden_model(prompt: str) -> str:
+        calls.append(prompt)
+        raise AssertionError("offline mode must not call a model")
+
+    monkeypatch.setenv("RUOXI_OFFLINE", "1")
+
+    # The summary seam itself refuses to call the model while offline mode is on.
+    async def offline_summary():
+        return await summarize_meeting(ctx, chunks, forbidden_model)
+
+    first = asyncio.run(offline_summary())
+    second = asyncio.run(offline_summary())
+    assert calls == [], "offline mode made a model call"
+    assert first == second, "the offline fallback is deterministic"
+    assert first.summary and first.decisions and first.action_items
+    known = {chunk.index for chunk in chunks}
+    for line in (*first.summary, *first.decisions, *first.action_items):
+        assert set(line.cited_chunks()) <= known
+
+    rendered = render_note(
+        MeetingMeta(
+            meeting_id="01MAHJ8XN2915AG8ERWTPD23WM",
+            rule="manual",
+            started=datetime(2026, 12, 23, 10, 0, tzinfo=JAKARTA),
+            duration_seconds=83.9445625,
+        ),
+        chunks,
+        first,
+    )
+    for heading in ("## Summary", "## Decisions", "## Action items"):
+        assert heading in rendered
+
+    # The sidecar RPC path also answers offline without constructing a model client.
+    server = SidecarServer.__new__(SidecarServer)
+
+    def forbidden_client():
+        calls.append("client")
+        raise AssertionError("offline mode must not build a model client")
+
+    server._llm_client = forbidden_client  # type: ignore[method-assign]
+    params = {
+        "title": ctx.title,
+        "rule": ctx.rule,
+        "started_ms": int(ctx.started.timestamp() * 1000),
+        "duration_seconds": ctx.duration_seconds,
+        "language": ctx.language,
+        "sources": list(ctx.sources),
+        "keyterms": list(ctx.keyterms),
+        "chunks": [
+            {
+                "index": chunk.index,
+                "start": chunk.start,
+                "end": chunk.end,
+                "text": chunk.text,
+                "language": chunk.language,
+                "source": chunk.source,
+                "speaker": chunk.speaker,
+            }
+            for chunk in chunks
+        ],
+    }
+    result = asyncio.run(server._meeting_summarize(params))
+    assert calls == [], "offline sidecar touched the model"
+    assert result["mode"] == "extractive"
+    assert result["summary"] and result["decisions"] and result["action_items"]
+    returned_chunks = {
+        index
+        for section in ("summary", "decisions", "action_items")
+        for item in result[section]
+        for index in item["chunks"]
+    }
+    assert returned_chunks <= known

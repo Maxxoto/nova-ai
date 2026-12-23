@@ -95,10 +95,10 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
   rules.
   - Serves: the live stop path writes flat bullets while the structured renderer is unused
   - Gate: `cd shell/src-tauri && cargo test --lib meeting_stop_writes_structured_note` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R5.md
-- [ ] R6 — While offline mode is on, the meeting note shall still be structured using a
+- [x] R6 — While offline mode is on, the meeting note shall still be structured using a
   deterministic extractive fallback, with no network or model call.
   - Serves: an offline user gets no usable note or leaks a request
-  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_offline_fallback_needs_no_model_call` → `1 passed`
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_offline_fallback_needs_no_model_call` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R6.md
 - [ ] R7 — When the `meeting_context_summary` setting is `off`, closing a meeting shall
   write the existing flat-transcript note unchanged; when `on` (the default), closing a
   meeting shall write the structured note from R5.
@@ -140,3 +140,7 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
   grounded digest and writes front matter plus Summary, Decisions and Action items with
   citations into the daily vault note, falling back to the flat note when the brain is
   unavailable (`docs/evidence/2026-12-23/contextual-meeting-notes/R5.md`).
+- 2026-12-23 — R6 done: offline mode returns the deterministic extractive digest from
+  `summarize_meeting` without invoking the model seam, and the sidecar `meeting.summarize`
+  RPC answers offline with no model client call
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R6.md`).
