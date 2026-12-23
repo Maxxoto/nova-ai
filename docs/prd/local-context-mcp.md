@@ -100,9 +100,9 @@ local client opts in by naming the command in its own MCP configuration.
   section, refusing an unknown date/title and any path that resolves outside the vault. · evidence: docs/evidence/2026-12-24/local-context-mcp/R4.md
   - Serves: meeting decisions and action items cannot be read by the agent doing the follow-up work.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::meeting_tools_list_and_read_vault_notes` → `1 passed`
-- [ ] R5 — While the server runs, it shall advertise only read-only tools, never write,
+- [x] R5 — While the server runs, it shall advertise only read-only tools, never write,
   create, migrate or mutate a store, setting or vault note (including on an empty data
-  directory), and keep stdout valid JSON-RPC with diagnostics on stderr only.
+  directory), and keep stdout valid JSON-RPC with diagnostics on stderr only. · evidence: docs/evidence/2026-12-24/local-context-mcp/R5.md
   - Serves: a local helper must not silently alter the user's private data or break the protocol stream.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::read_only_local_tools_and_clean_stdout` → `1 passed`
 
@@ -146,3 +146,9 @@ name their own `cargo test --lib` gates above.
   lists `## <title>` sections newest date first, returns one day's markdown or
   one section, and refuses unknown dates/titles and escaping paths; evidence in
   `docs/evidence/2026-12-24/local-context-mcp/R4.md`.
+- 2026-12-24 — R5 done: `tools/list` advertises only the five read-only local
+  tools, an empty or missing data directory stays untouched after every tool
+  call, a populated capture/memory/settings/vault tree is byte-for-byte
+  unchanged, and stdout carries only JSON-RPC while diagnostics go to stderr;
+  added the five-leg `scripts/northstar/local-context-mcp.sh` command; evidence
+  in `docs/evidence/2026-12-24/local-context-mcp/R5.md`.

@@ -1069,4 +1069,211 @@ mod tests {
             .expect("error text")
             .contains("vault"));
     }
+
+    #[test]
+    fn read_only_local_tools_and_clean_stdout() {
+        use crate::capture_store::{CaptureStore, NewCapture, Scope};
+        use crate::memory::{MemoryEntry, MemoryStore, MemoryType};
+        use std::fs;
+
+        fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+            fn walk(root: &Path, dir: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+                let mut entries: Vec<_> = fs::read_dir(dir)
+                    .expect("read snapshot dir")
+                    .map(|entry| entry.expect("snapshot entry").path())
+                    .collect();
+                entries.sort();
+                for path in entries {
+                    if path.is_dir() {
+                        walk(root, &path, out);
+                    } else {
+                        let relative = path.strip_prefix(root).expect("relative path").to_path_buf();
+                        out.push((relative, fs::read(&path).expect("snapshot bytes")));
+                    }
+                }
+            }
+            let mut out = Vec::new();
+            walk(root, root, &mut out);
+            out
+        }
+
+        let call = |name: &str, arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            })
+            .to_string()
+        };
+
+        // Every advertised tool is one of the five read-only local tools and
+        // carries only read-only, non-destructive, closed-world annotations.
+        let tools = tool_definitions();
+        let names: Vec<&str> = tools
+            .iter()
+            .map(|tool| tool["name"].as_str().expect("tool name"))
+            .collect();
+        assert_eq!(
+            names,
+            vec![
+                "search_captures",
+                "get_capture",
+                "search_memory",
+                "list_meeting_notes",
+                "get_meeting_note"
+            ]
+        );
+        for tool in &tools {
+            assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+            assert_eq!(tool["annotations"]["openWorldHint"], false);
+        }
+
+        // On an empty data directory (and on a path that does not exist yet)
+        // every tool is a read-only error and nothing is created or migrated.
+        let empty = tempfile::tempdir().expect("empty tempdir");
+        let missing_dir = empty.path().join("not-created-yet");
+        let input = [
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).to_string(),
+            call("search_captures", json!({"query": "anything"})),
+            call("get_capture", json!({"capture_id": "cap_missing"})),
+            call("search_memory", json!({"query": "anything"})),
+            call("list_meeting_notes", json!({})),
+            call("get_meeting_note", json!({"date": "2026-12-24"})),
+            call("write_capture", json!({})),
+            json!({"jsonrpc": "2.0", "id": 2, "method": "does/not-exist"}).to_string(),
+            "{not json".to_string(),
+        ]
+        .join("\n")
+            + "\n";
+        let mut empty_out = Vec::new();
+        Server::new(Some(missing_dir.clone()))
+            .serve(Cursor::new(&input), &mut empty_out)
+            .expect("serve on missing data dir");
+        assert!(
+            !missing_dir.exists(),
+            "read-only server must not create the data directory"
+        );
+
+        // Every stdout line is valid JSON-RPC 2.0 and no diagnostic text leaks
+        // into it, even after malformed input, unknown methods and tool errors.
+        let raw = String::from_utf8(empty_out.clone()).expect("stdout utf8");
+        for line in raw.lines() {
+            let value: Value = serde_json::from_str(line).expect("stdout line is JSON-RPC");
+            assert_eq!(value["jsonrpc"], "2.0");
+        }
+        assert!(!raw.contains("ruoxi mcp:"), "diagnostics belong on stderr");
+        let empty_responses = parse_lines(&empty_out);
+        assert_eq!(empty_responses.len(), 9);
+        assert_eq!(empty_responses[0]["result"]["tools"].as_array().unwrap().len(), 5);
+        let empty_payloads = [1usize, 3];
+        for index in empty_payloads {
+            assert!(
+                empty_responses[index]["result"]["isError"].is_null(),
+                "empty-dir read should answer with empty data, not a crash: {}",
+                empty_responses[index]
+            );
+        }
+        let empty_captures = serde_json::from_str::<Value>(
+            empty_responses[1]["result"]["content"][0]["text"]
+                .as_str()
+                .expect("captures text"),
+        )
+        .expect("captures payload");
+        assert_eq!(empty_captures["captures"], json!([]));
+        let empty_hits = serde_json::from_str::<Value>(
+            empty_responses[3]["result"]["content"][0]["text"]
+                .as_str()
+                .expect("hits text"),
+        )
+        .expect("hits payload");
+        assert_eq!(empty_hits["hits"], json!([]));
+        for index in [2usize, 4, 5, 6] {
+            assert_eq!(
+                empty_responses[index]["result"]["isError"], true,
+                "empty-dir tool call {index} must be a tool error"
+            );
+        }
+        assert_eq!(empty_responses[7]["error"]["code"], -32601);
+        assert_eq!(empty_responses[8]["error"]["code"], -32700);
+        assert_eq!(fs::read_dir(empty.path()).expect("read empty").count(), 0);
+
+        // A populated data directory (capture store, memory store, settings
+        // and vault note) stays byte-for-byte unchanged after every tool runs.
+        let populated = tempfile::tempdir().expect("populated tempdir");
+        let data_dir = populated.path();
+        let vault = data_dir.join("vault");
+        fs::create_dir(&vault).expect("vault dir");
+        let vault = vault.canonicalize().expect("canonical vault");
+        let note = "# 2026-12-24\n\n## Standup\n\nread-only check\n";
+        fs::write(vault.join("2026-12-24.md"), note).expect("write note");
+        fs::write(
+            data_dir.join("settings.json"),
+            json!({"vault_path": vault.to_string_lossy()}).to_string(),
+        )
+        .expect("write settings");
+
+        let capture_store = CaptureStore::open(data_dir).expect("open captures");
+        let saved = capture_store
+            .insert(&NewCapture {
+                scope: Scope::Window,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: Some("Terminal".to_string()),
+                window_title: Some("mcp read only".to_string()),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"frame".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: None,
+            })
+            .expect("insert capture")
+            .record;
+        drop(capture_store);
+
+        let memory_store = MemoryStore::open(data_dir).expect("open memory");
+        let mut memory = MemoryEntry::new(
+            MemoryType::Semantic,
+            "# Facts\nquokka stays local".to_string(),
+        );
+        memory.origin = "user-save".to_string();
+        memory.source_refs = vec!["cap_quokka".to_string()];
+        memory_store.write(&memory).expect("write memory");
+        drop(memory_store);
+
+        let before = snapshot(data_dir);
+        let input = [
+            call("search_captures", json!({"query": "read"})),
+            call("get_capture", json!({"capture_id": saved.capture_id})),
+            call("search_memory", json!({"query": "quokka"})),
+            call("list_meeting_notes", json!({})),
+            call("get_meeting_note", json!({"date": "2026-12-24"})),
+        ]
+        .join("\n")
+            + "\n";
+        let mut out = Vec::new();
+        Server::new(Some(data_dir.to_path_buf()))
+            .serve(Cursor::new(input), &mut out)
+            .expect("serve on populated data dir");
+        let responses = parse_lines(&out);
+        assert_eq!(responses.len(), 5);
+        for (index, response) in responses.iter().enumerate() {
+            assert!(
+                response["result"]["isError"].is_null(),
+                "tool call {index} should succeed: {}",
+                response
+            );
+            assert!(response["result"]["content"][0]["text"].is_string());
+        }
+        assert_eq!(
+            snapshot(data_dir),
+            before,
+            "read-only MCP calls must not write, create, migrate or mutate stores, settings or vault notes"
+        );
+        assert_eq!(fs::read_to_string(vault.join("2026-12-24.md")).unwrap(), note);
+    }
 }
