@@ -182,22 +182,92 @@ pub fn brain_restart(revive: tauri::State<'_, Arc<Revive>>) -> Result<(), String
 /// decide between stopping the job and stopping the read-aloud.
 static RESEARCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// `true` while one ordinary ask's stream is being pumped. The panel's footer
+/// promises "Esc aborts" for these turns too, so Esc reads this as well as the
+/// research flag instead of treating an in-flight ask as idle. The supervisor
+/// pump awaits each request before popping the next, so asks are strictly
+/// serialised on one task and a single flag cannot be cleared by a sibling.
+static ASK_ACTIVE: AtomicBool = AtomicBool::new(false);
+
 /// Whether a research job is running in the shell right now.
 pub fn research_is_active() -> bool {
     RESEARCH_ACTIVE.load(Ordering::SeqCst)
 }
 
-/// Asks the sidecar to stop the running job. The job keeps what it already
-/// streamed — the abort is a stop, not a discard (`docs/prd/research-assistant.md`
-/// R6) — so the panel's findings stay on screen.
-pub fn abort_research(app: &tauri::AppHandle) -> bool {
+/// Whether an ordinary ask stream is running in the shell right now.
+pub fn ask_stream_is_active() -> bool {
+    ASK_ACTIVE.load(Ordering::SeqCst)
+}
+
+/// Whether either kind of turn is running: what Esc aborts.
+pub fn turn_is_active() -> bool {
+    research_is_active() || ask_stream_is_active()
+}
+
+/// Marks the ask stream active for as long as it pumps, clearing on every
+/// exit path (including cancellation), so Esc can never abort a finished turn
+/// or miss a running one.
+struct ActiveAskGuard;
+
+impl ActiveAskGuard {
+    fn begin() -> Self {
+        // The single flag is only sound while `handle_request` is awaited
+        // inline in the pump loop (see `supervise_once`): a second concurrent
+        // stream would overwrite the first one's guard and its completion
+        // would clear the flag while an ask is still running.
+        let overlapping = ask_stream_is_active();
+        debug_assert!(
+            !overlapping,
+            "ask streams must not overlap; a second guard would clobber the first"
+        );
+        if overlapping {
+            eprintln!(
+                "ruoxi: overlapping ask stream started; ASK_ACTIVE may clear while a turn is live"
+            );
+        }
+        ASK_ACTIVE.store(true, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for ActiveAskGuard {
+    fn drop(&mut self) {
+        ASK_ACTIVE.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Asks the sidecar to stop whichever turn is running. A research job keeps
+/// what it already streamed — the abort is a stop, not a discard
+/// (`docs/prd/research-assistant.md` R6) — and an ordinary ask settles with
+/// `ABORTED` without adding the cancelled turn to history.
+pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
-    if !research_is_active() {
+    // Return before touching managed state when there is no turn to stop.
+    if !turn_is_active() {
         return false;
     }
-    app.state::<BrainLink>()
-        .send("session.abort", serde_json::json!({}))
-        .is_ok()
+    abort_turn_if_active(&app.state::<BrainLink>())
+}
+
+/// The panel event a terminal ask signal emits: an aborted ask returns to its
+/// ready-to-ask state instead of painting a model error and offering Retry.
+fn ask_terminal_event(signal: &AskSignal) -> Option<(&'static str, Value)> {
+    match signal {
+        AskSignal::Aborted => Some(("panel:ask_cancelled", json!({}))),
+        AskSignal::Failed(message) => Some(("panel:error", json!({ "message": message }))),
+        _ => None,
+    }
+}
+
+/// Queues the turn-generic `session.abort` when a turn is active. Split from
+/// `abort_active_turn` so a test can pin that Esc's abort reaches the link
+/// with only an ask active, without an AppHandle. Reads `turn_is_active()`
+/// itself so a caller cannot hand it a stale answer.
+fn abort_turn_if_active(link: &BrainLink) -> bool {
+    if !turn_is_active() {
+        return false;
+    }
+    link.send("session.abort", serde_json::json!({})).is_ok()
 }
 
 pub async fn run(app: tauri::AppHandle, link: BrainLink, revive: Arc<Revive>) {
@@ -229,6 +299,12 @@ static BRAIN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// Requests a brain respawn on the next pump tick.
 pub fn request_brain_restart() {
     BRAIN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Test seam for code that must prove it requested a recycle.
+#[cfg(test)]
+pub(crate) fn brain_epoch() -> u64 {
+    BRAIN_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// One sidecar generation: spawn, pump until it dies, then kill it.
@@ -311,6 +387,8 @@ async fn supervise_once(
             PumpEvent::Ping => sidecar.ping(PING_TIMEOUT).await,
             PumpEvent::Closed => false,
             PumpEvent::Request(request) => {
+                // Awaited inline: at most one stream (and one ActiveAskGuard)
+                // can be live at a time, which the single ASK_ACTIVE flag relies on.
                 handle_request(app, &mut sidecar, requests, &mut deferred, request).await
             }
         };
@@ -382,6 +460,7 @@ async fn stream_ask(
     deferred: &mut VecDeque<BrainRequest>,
     params: &Value,
 ) -> bool {
+    let _active = ActiveAskGuard::begin();
     let ask_id = sidecar.request("session.ask", &params.to_string()).await;
     let deadline = Instant::now() + ASK_TIMEOUT;
     loop {
@@ -420,13 +499,34 @@ async fn stream_ask(
                 }
                 AskSignal::Complete {
                     answer,
+                    live_refs,
+                    live_window,
+                    live_seconds,
                     draw_ops,
                     dropped,
                 } => {
                     if dropped > 0 {
                         eprintln!("ruoxi: annotations dropped {dropped} op(s)");
                     }
-                    emit(app, "panel:complete", serde_json::json!({ "answer": answer }));
+                    let context_row = match (&live_window, live_seconds) {
+                        (Some(window), Some(seconds)) => {
+                            crate::panel::live_context_row(window, seconds)
+                        }
+                        _ => None,
+                    };
+                    emit(
+                        app,
+                        "panel:complete",
+                        serde_json::json!({
+                            "answer": answer,
+                            "live_source": {
+                                "window": live_window,
+                                "seconds": live_seconds,
+                                "refs": live_refs,
+                                "context_row": context_row,
+                            },
+                        }),
+                    );
                     // R7 of `docs/prd/annotate-the-screen.md`: the read-aloud path
                     // is handed the drawing too, so a label is named in the order
                     // its op is drawn instead of the voice running ahead of it.
@@ -434,15 +534,15 @@ async fn stream_ask(
                     log_episodic(app, params, &answer);
                     return true;
                 }
-                AskSignal::Aborted => {
-                    // An ask has no findings to keep: the panel shows the
-                    // interrupted answer as its error, as it always has.
-                    emit(app, "panel:error", serde_json::json!({ "message": "aborted by user" }));
-                    return true;
-                }
-                AskSignal::Failed(message) => {
-                    eprintln!("ruoxi: ask failed: {message}");
-                    emit(app, "panel:error", serde_json::json!({ "message": message }));
+                signal @ (AskSignal::Aborted | AskSignal::Failed(_)) => {
+                    if let AskSignal::Failed(message) = &signal {
+                        eprintln!("ruoxi: ask failed: {message}");
+                    }
+                    // The user stopped an ask: return to ready-to-ask instead of
+                    // claiming the model could not be reached.
+                    if let Some((event, payload)) = ask_terminal_event(&signal) {
+                        emit(app, event, payload);
+                    }
                     return true;
                 }
                 AskSignal::ResearchPlan(_) | AskSignal::Ignored => {}
@@ -583,11 +683,18 @@ enum AskSignal {
     /// The sub-questions a research job means to answer, announced before its
     /// first search (`research.plan`).
     ResearchPlan(Vec<String>),
-    /// The answer, with the drawing the sidecar emitted beside it (R1). An op
-    /// the shell cannot deserialize is dropped here rather than failing the
-    /// answer: the drawing is the second channel, never the message.
+    /// The answer, plus the frames a live-context answer read (R5 of
+    /// `docs/prd/live-companion.md`): named but never carried, so the panel
+    /// can hand them to a save and the note keeps its provenance.
+    ///
+    /// The answer also carries the drawing the sidecar emitted beside it (R1).
+    /// An op the shell cannot deserialize is dropped here rather than failing
+    /// the answer: the drawing is the second channel, never the message.
     Complete {
         answer: String,
+        live_refs: Vec<String>,
+        live_window: Option<String>,
+        live_seconds: Option<u64>,
         draw_ops: Vec<crate::annotations::DrawOp>,
         /// Ops the sidecar refused this turn (R2) — counted and surfaced in
         /// the log rather than left at the process boundary.
@@ -611,6 +718,22 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                 .get("answer")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
+            let live_refs = result
+                .pointer("/live_source/refs")
+                .and_then(Value::as_array)
+                .map(|refs| {
+                    refs.iter()
+                        .filter_map(|r| r.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let live_window = result
+                .pointer("/live_source/window")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let live_seconds = result
+                .pointer("/live_source/seconds")
+                .and_then(Value::as_u64);
             let draw_ops = result
                 .get("draw_ops")
                 .and_then(Value::as_array)
@@ -628,6 +751,9 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
                 .unwrap_or(0);
             return AskSignal::Complete {
                 answer: answer.to_string(),
+                live_refs,
+                live_window,
+                live_seconds,
                 draw_ops,
                 dropped,
             };
@@ -760,9 +886,23 @@ impl RequestRouter for ChainedRouter {
     }
 }
 
+/// R5 of `docs/prd/live-companion.md`: an answer grounded in the live buffer is
+/// the user's own screen, and it is not a record until they ask for it. Its
+/// provenance rides with the answer instead, so a save records which frames it
+/// used.
+fn remembers_turn(params: &Value) -> bool {
+    match params.get("live_context").and_then(Value::as_array) {
+        Some(frames) => frames.is_empty(),
+        None => true,
+    }
+}
+
 /// Episodic auto-log (RFC-0006 §4.3): every completed ask becomes a diary
 /// entry referencing its captures. Never agent-writable.
 fn log_episodic(app: &tauri::AppHandle, params: &Value, answer: &str) {
+    if !remembers_turn(params) {
+        return;
+    }
     use tauri::Manager;
     let Ok(dir) = app.path().app_data_dir() else {
         return;
@@ -972,6 +1112,7 @@ fn set_tooltip(app: &tauri::AppHandle, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::sync::mpsc::error::TryRecvError;
 
     struct Heard(std::cell::RefCell<Vec<LinkAnnouncement>>);
 
@@ -1106,6 +1247,9 @@ mod tests {
             classify_ask_line(done, 7),
             AskSignal::Complete {
                 answer: "done".to_string(),
+                live_refs: Vec::new(),
+                live_window: None,
+                live_seconds: None,
                 draw_ops: Vec::new(),
                 dropped: 0,
             }
@@ -1118,6 +1262,7 @@ mod tests {
             answer,
             draw_ops,
             dropped,
+            ..
         } = classify_ask_line(drawn, 7)
         else {
             panic!("a result is a complete answer");
@@ -1194,5 +1339,108 @@ mod tests {
         ));
         assert_eq!(run.ended, Some(ResearchEnd::Aborted));
         assert_eq!(run.text, findings);
+    }
+
+    #[test]
+    fn live_refs_ride_with_the_answer_and_nothing_else() {
+        // R5 of `docs/prd/live-companion.md`: an answer read from the buffer
+        // hands the shell the frames it used, named but not carried, so the
+        // panel can hand them to a save.
+        let live = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"live","live_source":{"window":"Terminal — \"make test\"","seconds":4,"refs":["live:Terminal@1000","live:Terminal@3000"]}}}"#;
+        let AskSignal::Complete {
+            live_refs,
+            live_window,
+            live_seconds,
+            ..
+        } = classify_ask_line(live, 7)
+        else {
+            panic!("a result is a complete answer");
+        };
+        assert_eq!(
+            live_refs,
+            vec!["live:Terminal@1000".to_string(), "live:Terminal@3000".to_string()]
+        );
+        assert_eq!(live_window.as_deref(), Some("Terminal — \"make test\""));
+        assert_eq!(live_seconds, Some(4));
+        // A capture-based answer claims no live source at all.
+        let plain = r#"{"jsonrpc":"2.0","id":7,"result":{"answer":"captured","live_source":{}}}"#;
+        let AskSignal::Complete { live_refs, .. } = classify_ask_line(plain, 7) else {
+            panic!("a result is a complete answer");
+        };
+        assert!(live_refs.is_empty());
+    }
+
+    /// Serialises tests that flip either process-wide turn flag (`ASK_ACTIVE`
+    /// or `RESEARCH_ACTIVE`) so a sibling test cannot change `turn_is_active()`
+    /// mid-assertion under the parallel runner.
+    static TURN_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {
+        let _serial = TURN_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert!(!ask_stream_is_active());
+        assert!(!turn_is_active());
+        {
+            let _active = ActiveAskGuard::begin();
+            assert!(ask_stream_is_active());
+            assert!(turn_is_active(), "Esc must abort an in-flight ask, not only research");
+        }
+        assert!(!ask_stream_is_active());
+        assert!(!turn_is_active());
+    }
+
+    #[test]
+    fn only_an_active_ask_turn_sends_the_turn_generic_abort() {
+        let _serial = TURN_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let link = BrainLink::new();
+        link.set_online(true);
+        let mut requests = link.take_receiver().expect("first take");
+        assert!(!abort_turn_if_active(&link));
+        assert!(matches!(requests.try_recv(), Err(TryRecvError::Empty)));
+        {
+            let _active = ActiveAskGuard::begin();
+            assert!(abort_turn_if_active(&link));
+        }
+        let request = requests.try_recv().expect("abort queued");
+        assert_eq!(request.method, "session.abort");
+        assert_eq!(request.params, serde_json::json!({}));
+        assert!(!abort_turn_if_active(&link));
+        assert!(
+            matches!(requests.try_recv(), Err(TryRecvError::Empty)),
+            "abort queued only while a turn is live"
+        );
+    }
+
+    #[test]
+    fn an_aborted_ask_sends_the_panel_back_not_the_error_banner() {
+        let line = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
+        let signal = classify_ask_line(line, 7);
+        assert_eq!(signal, AskSignal::Aborted);
+        assert_eq!(
+            ask_terminal_event(&signal),
+            Some(("panel:ask_cancelled", json!({})))
+        );
+        let failed = AskSignal::Failed("boom".to_string());
+        assert_eq!(
+            ask_terminal_event(&failed),
+            Some(("panel:error", json!({ "message": "boom" })))
+        );
+    }
+
+    #[test]
+    fn a_live_context_turn_is_not_written_to_memory_by_itself() {
+        // The first half of R5: an answer read from the live buffer is not a
+        // permanent record until the user saves it.
+        let live = serde_json::json!({ "transcript": "what was that?", "live_context": [{ "app": "Terminal", "at_ms": 1000 }] });
+        assert!(!remembers_turn(&live));
+        // An ordinary ask, or one with an empty buffer, keeps its diary entry.
+        let plain = serde_json::json!({ "transcript": "what was that?" });
+        assert!(remembers_turn(&plain));
+        let empty = serde_json::json!({ "transcript": "what was that?", "live_context": [] });
+        assert!(remembers_turn(&empty));
     }
 }

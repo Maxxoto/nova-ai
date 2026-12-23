@@ -76,6 +76,27 @@ fetched one at a time — so a page costs one query, not one decode per row.
 | A day picker that queries `day = …` per click | The day is a filter, not the order: it cannot answer "keep going older", and it makes the person guess the day — the same problem one step later |
 | A background loop that loads the store until it is exhausted | A 20 000-row store would make the window open slower than the app starts, for rows nobody asked to see |
 
+## Northstar
+
+- **Metric:** Count of the feature's seven reach guarantees that hold: the timeline query
+  carries the offset it was asked for to the store, an absent offset still asks for the
+  first page, the filter's offset reaches the store's paged statement, the window asks for
+  the next page at the offset it already holds, a page shorter than it asked for ends the
+  list on both the first and the older page, the count line names the rows still on disk and
+  offers the control that loads them and says "every" once exhausted, and the shipped
+  screenshot of the window past its first page is still in the repository
+- **Command:** `n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; if out=$(cd shell/src-tauri && cargo test --lib --quiet timeline::tests::the_query_carries_the_offset_it_was_asked_for 2>&1) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'northstar leg failed: the query carries the offset it was asked for\n' >&2; fi; if out=$(cd shell/src-tauri && cargo test --lib --quiet capture_store::tests::paging_over_one_timestamp_is_stable_and_never_skips_a_row 2>&1) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'northstar leg failed: the filter offset pages the store without skipping\n' >&2; fi; ui=$(NO_COLOR=1 pnpm --dir shell/ui exec playwright test e2e/timeline.spec.ts 2>&1); ui_status=$?; if [ "$ui_status" -eq 0 ] && printf '%s\n' "$ui" | grep -q '✓.*loads the next page of captures older than the newest page'; then n=$((n+1)); else printf 'northstar leg failed: the window asks for the next page at the loaded offset\n' >&2; fi; if printf '%s\n' "$ui" | grep -q '✓.*does not offer a load control when one full page is the whole store' && printf '%s\n' "$ui" | grep -q '✓.*loads the next page of captures older than the newest page'; then n=$((n+1)); else printf 'northstar leg failed: a short page ends the list\n' >&2; fi; if printf '%s\n' "$ui" | grep -q '✓.*says how many are left and loads them without walking the list' && printf '%s\n' "$ui" | grep -q '✓.*ignores an older page that lands after the store was cleared'; then n=$((n+1)); else printf 'northstar leg failed: the count line names what is left and the press reveals it\n' >&2; fi; if printf '%s\n' "$ui" | grep -q '✓.*caps the count-row control at one page when more than a page is left' && printf '%s\n' "$ui" | grep -q '✓.*keeps the older control usable when a page cannot be read'; then n=$((n+1)); else printf 'northstar leg failed: the paging controls stay usable\n' >&2; fi; if test -s docs/evidence/2026-12-10/reach-the-older-captures/ui-timeline.png; then n=$((n+1)); else printf 'northstar leg failed: the shipped screenshot is missing\n' >&2; fi; echo "$n"; test "$n" -eq 7` → one number on stdout, exit 0 only when the count equals the target
+  (anchors itself to the repo root and prints `0` with a non-zero status when it cannot find
+  it; each Rust leg requires `test result: ok. 1 passed; 0 failed` for the exact test name,
+  and the four UI legs run `e2e/timeline.spec.ts` through the Playwright harness rather than
+  grepping source, so a leg reads held only when the production build actually paged; the
+  workspace needs `shell/ui` dependencies installed (`pnpm --dir shell/ui install`) and the
+  Chromium binary fetched (`pnpm --dir shell/ui exec playwright install chromium` — package
+  installation does not download browsers), and a
+  leg that fails is named on stderr, so a short count says which guarantee broke)
+- **Target:** 7
+- **Last measured:** 7 — 2026-12-23
+
 ## 3. Requirements
 
 - [x] R1 — When a caller asks the timeline for a page, the shell shall pass that page's offset
@@ -155,3 +176,31 @@ group of `capture-design-screens.mjs` seeds one through the same
   `capture-design-screens.mjs`, which seeds the store through the invoke boundary the e2e
   harness already stubs.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: the seven reach guarantees — the query carries its offset, an
+  absent offset stays page one, the filter's offset reaches `LIMIT ?4 OFFSET ?5`, the window
+  asks at the offset it holds, a short page ends the list, the count line names what is left
+  and loads it, and the shipped screenshot exists — all hold, measured `7` against target
+  `7`.
+- 2026-12-20 — measured `7` against target `7`; evidence in
+  `docs/evidence/2026-12-20/reach-the-older-captures/northstar.md`. The audit of the paging
+  path found the count line kept the pre-delete total after a capture was deleted from the
+  viewer, leaving a false "older captures on disk" line and a dead Load control once the list
+  was exhausted; the viewer now refreshes the store stats and a regression test pins it.
+- 2026-12-23 — measured `7` against target `7`; evidence in
+  `docs/evidence/2026-12-23/reach-the-older-captures/northstar.md`. The audit found the end-of-list
+  "Load older captures" control still offered on a store whose first page was exactly full
+  (1000 rows) and held every row, contradicting the count line's "every one of your 1000
+  captures"; the control now follows the store count and the exhausted flag, with a regression
+  test in `shell/ui/e2e/timeline.spec.ts`.
+- 2026-12-23 — answered nova-ruoxi's non-blocking review on PR #228: the store's paged
+  statement now tie-breaks equal timestamps on `capture_id` (new Rust regression test), the
+  count-row load reveals every row of the page it just read, a reload ignores a stale page
+  that resolves after the store was cleared (new Playwright regression), the screenshot
+  anchor is timezone-independent, and the northstar command runs the real Rust/Playwright
+  tests instead of grepping source strings.
+- 2026-12-23 — answered nova-ruoxi's review on PR #234: reload's own `timeline_list` and
+  stats handlers now check the same generation as `loadOlder` (and a clear bumps it before
+  requesting the reload), older-page dedup/reveal reads the latest rows instead of the
+  press-time closure, the paged order has a `(ts DESC, capture_id DESC)` composite index with
+  a query-plan regression test, and the northstar prerequisites now name
+  `playwright install chromium` explicitly.

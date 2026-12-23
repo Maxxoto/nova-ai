@@ -9,6 +9,7 @@ use tauri::tray::TrayIconBuilder;
 use tauri::Emitter;
 
 use crate::capture_store::{self, ForgottenDay, LocalDay, Trimmed};
+use crate::live_context::LiveMark;
 use crate::{hotkeys, settings};
 
 /// Binary units, the same ladder and labels the timeline's `formatBytes` uses
@@ -41,6 +42,16 @@ static LAST_TRIM_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::On
 /// The installed forget-today item, kept so [`refresh_forget_line`] can rewrite
 /// its words and its enabled state as the day fills without rebuilding the menu.
 static FORGET_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+
+/// The id of the live-context row (R3 of `docs/prd/live-companion.md`). Its own
+/// id like every other record line: the tray is the surface that says whether
+/// the app is watching the screen, so the answer cannot be written over by a
+/// trim report or sit behind a settings window.
+pub const LIVE_ITEM_ID: &str = "live_context";
+
+/// The installed live-context row, kept so [`refresh_live_line`] can rewrite its
+/// words when the switch or the pause moves without rebuilding the menu.
+static LIVE_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 /// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
 /// call records. Rewritten in place by [`refresh_meeting_line`].
 static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
@@ -125,6 +136,70 @@ fn forgotten_label(forgotten: &ForgottenDay) -> String {
 /// and the line it came from cannot disagree about which day it is.
 fn today_local() -> LocalDay {
     capture_store::local_day(capture_store::now_ms(), capture_store::local_utc_offset_secs())
+}
+
+/// Defensive fallback when the half-open day-range invariant is ever broken:
+/// one minute, not one millisecond, so the refresher waits instead of waking
+/// roughly twice a second.
+const ROLLOVER_FALLBACK_MS: u64 = 60_000;
+
+/// Milliseconds from `now_ms` until the next local midnight — the instant the
+/// tray's forget line starts naming a different day. Pure so a test can pin
+/// the boundary in any offset; never zero, so a scheduler cannot spin.
+pub(crate) fn ms_until_next_local_day(now_ms: u64, offset_secs: i64) -> u64 {
+    let day = capture_store::local_day(now_ms, offset_secs);
+    let remaining = day.end_ms.saturating_sub(now_ms as i64);
+    if remaining <= 0 {
+        ROLLOVER_FALLBACK_MS
+    } else {
+        remaining as u64
+    }
+}
+
+/// The longest the rollover thread sleeps before re-reading the clock and the
+/// machine's offset. Capping the wait means a timezone or offset change
+/// mid-wait is seen within five minutes instead of pinning the old boundary
+/// for up to a day.
+const ROLLOVER_RECHECK_MS: u64 = 5 * 60 * 1000;
+/// A short margin after the boundary so the next iteration reads a clock that
+/// has actually crossed local midnight.
+const ROLLOVER_MARGIN_MS: u64 = 500;
+
+/// How long one cycle of the rollover thread sleeps before it re-derives the
+/// next local boundary. Capped at [`ROLLOVER_RECHECK_MS`] so the offset is
+/// re-read at least every five minutes, with the crossing margin only applied
+/// when the boundary itself is inside that window.
+pub(crate) fn rollover_wait_ms(now_ms: u64, offset_secs: i64) -> u64 {
+    ms_until_next_local_day(now_ms, offset_secs)
+        .saturating_add(ROLLOVER_MARGIN_MS)
+        .min(ROLLOVER_RECHECK_MS)
+}
+
+/// Keeps the forget line true across midnight: a tray that runs for weeks
+/// would otherwise keep yesterday's count and enabled state, and a click would
+/// forget a day it never named. Re-reads the day and offset at least every
+/// five minutes, refreshes when either changes (a local midnight or a
+/// timezone change mid-wait), and repeats for the life of the process.
+pub fn spawn_day_rollover_refresh(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut shown = {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            (capture_store::local_day(now, offset).day, offset)
+        };
+        loop {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            let today = (capture_store::local_day(now, offset).day, offset);
+            if today != shown {
+                refresh_forget_line(&app);
+                shown = today;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(rollover_wait_ms(
+                now, offset,
+            )));
+        }
+    });
 }
 
 /// Forgets `day` in the store at `root` and answers what the click should say.
@@ -237,16 +312,67 @@ fn apply_variant(app: &tauri::AppHandle, variant: StateVariant) {
     });
 }
 
+/// The words the live-context row carries: the state the buffer is in, said in
+/// the tray rather than left to be inferred from an icon that means something
+/// else. `Terminal — last 40 s` while it is holding, one word when it is not.
+fn live_label(mark: &LiveMark) -> String {
+    match mark {
+        LiveMark::Off => "Live Context: Off".to_string(),
+        LiveMark::Paused => "Live Context: Paused".to_string(),
+        LiveMark::LowPower => "Live Context: Low Power".to_string(),
+        LiveMark::DisplayAsleep => "Live Context: Display Asleep".to_string(),
+        LiveMark::Waiting => "Live Context: Waiting for a Frame".to_string(),
+        LiveMark::Watch { .. } => format!("Live Context: {}", mark.label()),
+    }
+}
+
 /// Re-derives the tray icon from persisted settings (paused wins over idle;
 /// the offline kill-switch is carried in words, not in the glyph).
 pub fn refresh_icon(app: &tauri::AppHandle) {
     let current = settings::load(app);
     apply_variant(app, state_variant(current.pause_captures));
+    // The row reads the one buffer the app holds, not a throwaway empty one:
+    // a running pump's Watch mark is the truth, and refreshing the icon must
+    // not clobber it back to Waiting (PR #140 review finding 2).
+    crate::live_context::sync_settings(&current);
+    let mark = crate::live_context::shared_mark();
+    refresh_live_line(app, &mark);
+}
+
+/// Writes the live-context row: `mark` is what the buffer is in — off, paused,
+/// waiting, or the window and seconds it is holding — and the row is the one
+/// place the tray says so without a click.
+///
+/// Applied on the main thread like every other tray write; a failure is logged
+/// and the previous words stay rather than the row going blank.
+pub fn refresh_live_line(app: &tauri::AppHandle, mark: &LiveMark) {
+    let label = live_label(mark);
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        let Some(item) = LIVE_ITEM.get() else {
+            eprintln!("ruoxi: live-context line skipped: tray menu not installed");
+            return;
+        };
+        if let Err(e) = item.set_text(label) {
+            eprintln!("ruoxi: live-context line text failed: {e}");
+        }
+    });
 }
 
 /// Shows the listening glyph while the push-to-talk mic is open.
 pub fn show_listening(app: &tauri::AppHandle) {
     apply_variant(app, StateVariant::Listening);
+}
+
+/// The words [`note_trim`] should write for an insert's report: a report
+/// carrying ids rewrites the line, while an empty one (this capture trimmed
+/// nothing) leaves the session's earlier report standing instead of claiming
+/// nothing was ever trimmed.
+fn trim_update(trimmed: &Trimmed) -> Option<String> {
+    if trimmed.capture_ids.is_empty() {
+        return None;
+    }
+    Some(trim_label(trimmed))
 }
 
 /// Puts the last trim in the menu, in the words [`trim_label`] gives it.
@@ -260,7 +386,9 @@ pub fn show_listening(app: &tauri::AppHandle) {
 /// Applied on the main thread like [`apply_variant`]; a failure is logged and
 /// the previous line stays rather than the menu losing its record.
 pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
-    let label = trim_label(trimmed);
+    let Some(label) = trim_update(trimmed) else {
+        return;
+    };
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = LAST_TRIM_ITEM.get() else {
@@ -273,19 +401,43 @@ pub fn note_trim(app: &tauri::AppHandle, trimmed: &Trimmed) {
     });
 }
 
+/// The forget-today line's words and enabled state for the store at `root`,
+/// read through the same `today_count` a capture insert counts with. Kept free
+/// of Tauri so a test can hold a delete from another surface to the line it
+/// leaves behind. A failed count falls back to zero — the empty-day label,
+/// disabled — so a broken count cannot arm the destructive control.
+pub(crate) fn forget_line_at(root: &std::path::Path) -> (String, bool) {
+    let count = match crate::capture_store::today_count(root) {
+        Ok(count) => count,
+        Err(e) => {
+            eprintln!("ruoxi: today's count failed: {e}");
+            0
+        }
+    };
+    (forget_label(count), forget_enabled(count))
+}
+
 /// Rewrites the forget-today line from the store: the title names today's
 /// count and the line is live only while that count is above zero.
 ///
-/// Called wherever a capture lands, because a count read once at install goes
-/// stale the moment the day fills — a line promising three captures while seven
-/// sit behind it is the same lie as a delete that takes the wrong day. The store
+/// Called wherever a capture lands or a capture leaves the store, because a
+/// count read once at install goes stale the moment the day fills or empties —
+/// a line promising three captures while seven sit behind it, or seven while
+/// none do, is the same lie as a delete that takes the wrong day. The store
 /// root is resolved here (the tray's own handle) and the menu is written on the
-/// main thread like [`note_trim`]; a failure is logged and the previous words
-/// stay rather than the line going blank.
+/// main thread like [`note_trim`]; a missing app data dir or a failed menu write
+/// is logged and the previous words stay, while a failed count installs the
+/// disabled empty-day line.
 pub fn refresh_forget_line(app: &tauri::AppHandle) {
-    let count = today_captures(app);
-    let label = forget_label(count);
-    let enabled = forget_enabled(count);
+    use tauri::Manager;
+    let root = match app.path().app_data_dir() {
+        Ok(root) => root,
+        Err(e) => {
+            eprintln!("ruoxi: today's count skipped: app data dir unavailable: {e}");
+            return;
+        }
+    };
+    let (label, enabled) = forget_line_at(&root);
     let runner = app.clone();
     let _ = runner.run_on_main_thread(move || {
         let Some(item) = FORGET_ITEM.get() else {
@@ -425,6 +577,25 @@ pub fn install(
     // Registered before the menu is built, so the first insert of the session
     // has a line to rewrite.
     let _ = FORGET_ITEM.set(forget_today.clone());
+    // R3: what the tray says about live context, read from the one buffer the
+    // app holds after the settings that just loaded were folded into it — off
+    // on a fresh profile, paused under `pause_captures`, and the window it is
+    // holding once the pump has filled it.
+    crate::live_context::sync_settings(&current);
+    let current_live = crate::live_context::shared_mark();
+    // The tray is where "is it watching me?" is answered. A record line, not a
+    // control — the switch is the person's, in settings — installed with the
+    // state the settings describe and rewritten in place as it changes.
+    let live = MenuItem::with_id(
+        app,
+        LIVE_ITEM_ID,
+        live_label(&current_live),
+        false,
+        None::<&str>,
+    )?;
+    // Registered before the menu is built, so a switch or a pause moved while
+    // the app is starting still has a row to rewrite.
+    let _ = LIVE_ITEM.set(live.clone());
     let settings_item = MenuItem::with_id(app, "show_settings", "Settings…", true, None::<&str>)?;
     let timeline_item = MenuItem::with_id(app, "open_timeline", "Timeline", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Ruoxi", true, None::<&str>)?;
@@ -441,6 +612,7 @@ pub fn install(
             &last_trim,
             &meeting,
             &forget_today,
+            &live,
             &sep1,
             &timeline_item,
             &sep2,
@@ -571,6 +743,42 @@ mod tests {
     }
 
     #[test]
+    fn the_live_row_says_what_the_tray_is_holding() {
+        // R3 of `docs/prd/live-companion.md`: the tray is where the person sees
+        // whether the app is watching, so the row carries the state in words
+        // instead of leaving it to an icon that means something else.
+        assert_eq!(live_label(&LiveMark::Off), "Live Context: Off");
+        assert_eq!(live_label(&LiveMark::Paused), "Live Context: Paused");
+        assert_eq!(
+            live_label(&LiveMark::LowPower),
+            "Live Context: Low Power",
+            "R4: the tray says why the feed stopped, not merely that it did"
+        );
+        assert_eq!(
+            live_label(&LiveMark::DisplayAsleep),
+            "Live Context: Display Asleep",
+            "R4: a sleeping display is its own reason"
+        );
+        assert_eq!(
+            live_label(&LiveMark::Waiting),
+            "Live Context: Waiting for a Frame"
+        );
+        assert_eq!(
+            live_label(&LiveMark::Watch {
+                app: "Terminal".to_string(),
+                secs: 40
+            }),
+            "Live Context: Terminal — last 40 s",
+            "a holding buffer names the window and the seconds it covers"
+        );
+
+        // Its own id: the trim record and the forget control rewrite their own
+        // lines in place, and a shared id would let one overwrite another.
+        assert_ne!(LIVE_ITEM_ID, TRIM_ITEM_ID);
+        assert_ne!(LIVE_ITEM_ID, FORGET_ITEM_ID);
+    }
+
+    #[test]
     fn the_forget_line_names_the_count() {
         // RFC-0003:134's delete-day control states what a click takes: the
         // title is today's count and nothing else, so the number on screen is
@@ -590,6 +798,60 @@ mod tests {
         // Its own id: the trim record rewrites `last_trim` in place, so a shared
         // id would let a trim replace a live control with a report of itself.
         assert_ne!(FORGET_ITEM_ID, TRIM_ITEM_ID);
+    }
+
+    #[test]
+    fn the_forget_line_refreshes_when_the_local_day_rolls_over() {
+        // An always-running tray line left on screen overnight would keep
+        // yesterday's count and enabled state, then click into a new day with
+        // nothing in it. The refresher sleeps until this boundary, never zero
+        // (which would spin) and never negative (which would panic).
+        const JAKARTA: i64 = 25_200;
+        let day = crate::capture_store::local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64 - 1_000, JAKARTA),
+            1_000,
+            "one second before local midnight waits one second"
+        );
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64, JAKARTA),
+            86_400_000,
+            "at the boundary the wait is the whole next day, never zero"
+        );
+        const NEW_YORK: i64 = -18_000;
+        let ny = crate::capture_store::local_day(1_758_132_000_000, NEW_YORK);
+        assert_eq!(
+            ms_until_next_local_day(ny.start_ms as u64, NEW_YORK),
+            86_400_000,
+            "the boundary follows the machine's own offset, not UTC"
+        );
+
+        // The loop re-reads the clock and the offset at least every five
+        // minutes, so a timezone change mid-wait cannot pin the old boundary
+        // for a day; only a boundary inside that window gets the crossing
+        // margin added.
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 1_000, JAKARTA),
+            1_500,
+            "a second before midnight sleeps through the boundary plus the margin"
+        );
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 500, JAKARTA),
+            1_000,
+            "the margin keeps the sleep above zero at the boundary"
+        );
+        let midday = day.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(midday, JAKARTA),
+            ROLLOVER_RECHECK_MS,
+            "midday sleeps one recheck window, not the rest of the day"
+        );
+        let ny_midday = ny.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(ny_midday, NEW_YORK),
+            ROLLOVER_RECHECK_MS,
+            "a different offset also stays capped until its own boundary nears"
+        );
     }
 
     #[test]
@@ -692,6 +954,17 @@ mod tests {
         assert_ne!(
             trim_label(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
             trim_label(&trimmed(&["cap_a", "cap_b"], 9 * 1024 * 1024))
+        );
+    }
+
+    #[test]
+    fn a_capture_that_trims_nothing_keeps_the_last_trim_line() {
+        // An insert that trims nothing must not overwrite the session's last
+        // report with "No captures trimmed this session".
+        assert_eq!(trim_update(&Trimmed::default()), None);
+        assert_eq!(
+            trim_update(&trimmed(&["cap_a"], 8 * 1024 * 1024)),
+            Some("Last trim — 1 capture · 8.0 MB".to_string())
         );
     }
 

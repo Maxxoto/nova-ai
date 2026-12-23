@@ -110,6 +110,7 @@ export default function AnswerStream({
   transcript,
   capture,
   captureSkipped,
+  liveContextRow,
   net,
   research,
   hotkeyLabel = "⌥⇧V",
@@ -124,6 +125,7 @@ export default function AnswerStream({
   transcript?: string;
   capture?: CaptureInfo;
   captureSkipped?: string | null;
+  liveContextRow?: string;
   net: NetState;
   research?: ResearchView | null;
   hotkeyLabel?: string;
@@ -149,7 +151,9 @@ export default function AnswerStream({
   if (state === "degraded")
     return <PanelBanner kind="degraded" phase="stopped" onAction={onRestartBrain} />;
 
-  const context = capture ? (
+  const context = liveContextRow ? (
+    <ContextRow live={liveContextRow} />
+  ) : capture ? (
     <ContextRow scope={capture.scope} width={capture.width} height={capture.height} />
   ) : captureSkipped ? (
     <div className="ctx ctx-skipped" role="status">
@@ -282,7 +286,7 @@ export default function AnswerStream({
       {context}
       <AnswerText text={answer} />
       <span className="mt-3 flex flex-wrap items-center gap-2">
-        {capture ? <CiteChip capture={capture} /> : null}
+        {capture && !liveContextRow ? <CiteChip capture={capture} /> : null}
         <ToolStepIndicator
           active={research?.step ? Math.max(0, research.step.step - 1) : 3}
           total={research?.step ? Math.max(research.step.step, research.step.of) : 3}

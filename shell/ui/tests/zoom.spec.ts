@@ -98,7 +98,7 @@ const OTHER_DAY_ROW = { ...ROWS[0], capture_id: "cap_zoom_other_day", ts_ms: DAY
 test("zoom steps and resets", async ({ page }) => {
   const dialog = await openTheViewer(page);
   const image = dialog.getByRole("img");
-  const stage = dialog.locator(".overflow-auto").first();
+  const stage = dialog.locator("[data-zoom-stage]");
 
   /* Fit on open: a 64 px frame in a much larger window is shown at its own
      size — fit scales down, never up. */
@@ -136,6 +136,40 @@ test("zoom steps and resets", async ({ page }) => {
   await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
   const reset = await image.boundingBox();
   expect(Math.round(reset?.width ?? 0)).toBe(64);
+});
+
+test("zoomed frame keeps its aspect and stays reachable", async ({ page }) => {
+  /* A narrow window makes the 8× frame wider than the stage: the img must not
+     inherit Tailwind's `max-width: 100%` and get squeezed while its height
+     keeps growing, and the overflow must scroll instead of clipping an edge. */
+  await page.setViewportSize({ width: 380, height: 400 });
+  const dialog = await openTheViewer(page);
+  const image = dialog.getByRole("img");
+  const stage = dialog.locator("[data-zoom-stage]");
+
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
+  await expect(dialog.getByLabel("Zoom 8 of 8")).toBeVisible();
+
+  /* The source is a 64 × 64 frame, so 8× is 512 × 512 — equal edges, not 322 × 512. */
+  const imageBox = await image.boundingBox();
+  expect(imageBox).not.toBeNull();
+  expect(Math.round(imageBox?.width ?? 0)).toBe(512);
+  expect(Math.round(imageBox?.height ?? 0)).toBe(512);
+
+  /* The frame's left/top edge sits inside the stage at scroll 0 and the rest
+     is reachable by scrolling, so panning never loses part of the capture. */
+  const stageBox = await stage.boundingBox();
+  expect(stageBox).not.toBeNull();
+  expect(imageBox!.x).toBeGreaterThanOrEqual(stageBox!.x - 1);
+  expect(imageBox!.y).toBeGreaterThanOrEqual(stageBox!.y - 1);
+  const overflow = await stage.evaluate((node) => ({
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  }));
+  expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
+  expect(overflow.scrollHeight).toBeGreaterThan(overflow.clientHeight);
 });
 
 test("shows the row metadata and offers reveal", async ({ page }) => {
@@ -230,4 +264,50 @@ test("delete from the viewer runs the same confirm", async ({ page }) => {
   /* The card that was deleted is gone from the Timeline: the list matches the
      store instead of leaving a hole that opens a missing file. */
   await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toHaveCount(0);
+});
+
+test("the viewer keeps keyboard focus inside the dialog", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+  const insideViewer = () =>
+    page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null);
+
+  /* Opening the viewer moves keyboard focus off the Timeline card and into
+     the dialog, so the next key lands on the viewer's own controls. */
+  await expect.poll(insideViewer).toBe(true);
+
+  /* Tab and Shift+Tab stay inside the viewer instead of walking the Timeline
+     controls behind the modal. */
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(await insideViewer()).toBe(true);
+  }
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await insideViewer()).toBe(true);
+  }
+
+  /* While the delete confirmation is open it owns the keyboard too: Tab stays
+     inside the confirmation instead of reaching the viewer or the Timeline
+     behind it. */
+  await dialog.getByRole("button", { name: "Delete capture" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this capture?" });
+  await expect(confirm).toBeVisible();
+  const insideConfirm = () =>
+    page.evaluate(() => document.activeElement?.closest("[data-confirm-delete='true']") !== null);
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(await insideConfirm()).toBe(true);
+  }
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await insideConfirm()).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeHidden();
+  await expect(dialog).toBeVisible();
+
+  /* Esc closes it and hands focus back to the card that opened it. */
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toBeFocused();
 });

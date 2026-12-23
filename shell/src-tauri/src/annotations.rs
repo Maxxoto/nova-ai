@@ -56,20 +56,25 @@ pub struct DisplayBounds {
 /// Used only to keep a baseline at the display's top edge from being clamped
 /// to the very pixel the text would spill above.
 pub const LABEL_ASCENT: f64 = 14.0;
+/// Conservative average glyph width, in logical points, for keeping a label's
+/// right edge inside the display when it is anchored near the right side.
+pub const LABEL_GLYPH_WIDTH: f64 = 8.0;
 /// Breathing room kept between a label baseline and the display edge.
 pub const LABEL_PADDING: f64 = 4.0;
 
-/// The colour token the sidecar's parser fills in when the model does not
-/// choose one (`annotations.py` `DrawOp.color`). It is therefore also the
-/// token that means "no choice", which is what R5's configured colour replaces.
+/// The parser's default colour token (`annotations.py` `DrawOp.color`), used
+/// when the person's own settings carry nothing and as the shell's default.
+/// An op that omitted `color` is told apart by the field being `None` — an
+/// explicit `red` is a choice and survives the person's configured colour.
 pub const DEFAULT_COLOR_TOKEN: &str = "red";
 
-/// The width token the parser fills in — `DrawOp.width` in `annotations.py`.
+/// The parser's default width token (`annotations.py` `DrawOp.width`); an op
+/// that omitted `width` arrives with the field unset.
 pub const DEFAULT_WIDTH_TOKEN: &str = "medium";
 
-/// The lifetime the parser fills in, and the same bounds it enforces: a copy
-/// of `annotations.py`'s `DEFAULT_TTL_MS` / `MIN_TTL_MS` / `MAX_TTL_MS`, so the
-/// shell's settings can never ask for a lifetime the sidecar refuses.
+/// The lifetime the parser defaults to, and the same bounds it enforces: a
+/// copy of `annotations.py`'s `DEFAULT_TTL_MS` / `MIN_TTL_MS` / `MAX_TTL_MS`,
+/// so the shell's settings can never ask for a lifetime the sidecar refuses.
 pub const DEFAULT_TTL_MS: u64 = 6000;
 pub const MIN_TTL_MS: u64 = 500;
 pub const MAX_TTL_MS: u64 = 30_000;
@@ -233,34 +238,24 @@ impl AnnotationSettings {
     }
 
     /// The style one op is drawn in: the person's colour, width and lifetime
-    /// where the op carries the parser's default token, the model's own choice
-    /// where it named a token other than the default, and the default palette
-    /// entry for a token the palette cannot resolve.
+    /// where the op omitted the field, the model's own choice where it named
+    /// one (including the token that happens to equal the default), and the
+    /// configured style for a token the palette cannot resolve.
     pub fn resolve(&self, op: &DrawOp) -> ResolvedStyle {
-        let colour_token = if op.color == DEFAULT_COLOR_TOKEN {
-            &self.color
-        } else {
-            &op.color
-        };
+        let colour_token = op.color.as_deref().unwrap_or(&self.color);
         let color = palette_color(colour_token)
             .or_else(|| palette_color(&self.color))
             .unwrap_or(PALETTE[0].1);
 
-        let width_token = if op.width == DEFAULT_WIDTH_TOKEN {
-            &self.width
-        } else {
-            &op.width
-        };
+        let width_token = op.width.as_deref().unwrap_or(&self.width);
         let width_pt = stroke_width_pt(width_token)
             .or_else(|| stroke_width_pt(&self.width))
             .unwrap_or(STROKE_WIDTHS[1].1);
 
-        let ttl_ms = if op.ttl_ms == DEFAULT_TTL_MS {
-            self.ttl_ms
-        } else {
-            op.ttl_ms
-        }
-        .clamp(MIN_TTL_MS, MAX_TTL_MS);
+        let ttl_ms = op
+            .ttl_ms
+            .unwrap_or(self.ttl_ms)
+            .clamp(MIN_TTL_MS, MAX_TTL_MS);
 
         ResolvedStyle {
             color,
@@ -272,16 +267,20 @@ impl AnnotationSettings {
 
 /// One draw operation as the sidecar emits it (`annotations.py`). Only the
 /// fields the shape uses are populated; the parser has already validated the
-/// vocabulary and ranges before this reaches the shell.
+/// vocabulary and ranges before this reaches the shell. Unknown fields are
+/// refused so the shell's schema stays as closed as the parser's.
 #[derive(Debug, Clone, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct DrawOp {
     pub shape: String,
-    #[serde(default = "default_color")]
-    pub color: String,
-    #[serde(default = "default_width")]
-    pub width: String,
-    #[serde(default = "default_ttl_ms")]
-    pub ttl_ms: u64,
+    /// `None` when the model did not choose a colour; an explicit token
+    /// (even `red`) is kept so it survives the person's settings.
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub width: Option<String>,
+    #[serde(default)]
+    pub ttl_ms: Option<u64>,
     #[serde(default)]
     pub start: Option<NormalisedPoint>,
     #[serde(default)]
@@ -338,13 +337,19 @@ pub fn map_point(point: NormalisedPoint, capture_cg: Rect, display: DisplayBound
 }
 
 /// The baseline of a label anchored at `at`: mapped through the same flip as
-/// every other point, then clamped so the baseline (and the text above it)
-/// stays inside the display bounds.
-pub fn label_baseline(at: NormalisedPoint, capture_cg: Rect, display: DisplayBounds) -> Point {
+/// every other point, then clamped so the text (including its rightward
+/// extent and the ascent above the baseline) stays inside the display bounds.
+pub fn label_baseline(
+    text: &str,
+    at: NormalisedPoint,
+    capture_cg: Rect,
+    display: DisplayBounds,
+) -> Point {
     let (x, y) = map_point(at, capture_cg, display);
     let (sx, sy, sw, sh) = display.screen_ns;
+    let text_width = text.chars().count() as f64 * LABEL_GLYPH_WIDTH;
     let min_x = sx + LABEL_PADDING;
-    let max_x = (sx + sw - LABEL_PADDING).max(min_x);
+    let max_x = (sx + sw - LABEL_PADDING - text_width).max(min_x);
     let min_y = sy + LABEL_PADDING;
     // Keep the baseline low enough that the text above it also fits inside
     // the display's top edge.
@@ -390,10 +395,13 @@ pub fn map_op(op: &DrawOp, capture_cg: Rect, display: DisplayBounds) -> Option<M
             center: point(op.center)?,
             radius: radius(op.radius)?,
         }),
-        "label" => Some(MappedOp::Label {
-            baseline: label_baseline(op.at?, capture_cg, display),
-            text: op.text.clone()?,
-        }),
+        "label" => {
+            let text = op.text.clone()?;
+            Some(MappedOp::Label {
+                baseline: label_baseline(&text, op.at?, capture_cg, display),
+                text,
+            })
+        }
         _ => None,
     }
 }
@@ -564,14 +572,11 @@ fn capture_monitor() -> Result<xcap::Monitor, String> {
 pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
-    if let Some(win) = app.get_webview_window(ANNOTATION_LAYER_LABEL) {
-        crate::panel::raise_above_fullscreen(app, &win, ANNOTATION_LAYER_LABEL, None);
-        return Ok(());
-    }
-
     // R3: the layer belongs on the display the capture came from, not
     // whichever display the pointer happens to be on now. Fall back to the
     // cursor display when no capture is held (or its id is not a display).
+    // `Monitor` geometry comes from macOS `CGDisplayBounds`, so x/y/width/
+    // height are already the AppKit logical points the window builder takes.
     let monitor = capture_monitor()?;
     let x = monitor.x().map_err(|e| e.to_string())? as f64;
     let y = monitor.y().map_err(|e| e.to_string())? as f64;
@@ -579,6 +584,14 @@ pub fn show_layer(app: &tauri::AppHandle) -> Result<(), String> {
     let h = monitor.height().map_err(|e| e.to_string())? as f64;
 
     let spec = ANNOTATION_LAYER_WINDOW;
+    if let Some(win) = app.get_webview_window(ANNOTATION_LAYER_LABEL) {
+        win.set_position(tauri::LogicalPosition::new(x, y))
+            .map_err(|e| format!("annotations: layer move: {e}"))?;
+        win.set_size(tauri::LogicalSize::new(w, h))
+            .map_err(|e| format!("annotations: layer resize: {e}"))?;
+        crate::panel::raise_above_fullscreen(app, &win, ANNOTATION_LAYER_LABEL, None);
+        return Ok(());
+    }
     let built = WebviewWindowBuilder::new(
         app,
         spec.label,
@@ -773,12 +786,23 @@ mod tests {
         // clamped onto the display bounds, including room for its text above
         // the baseline.
         let full_capture_cg = (100.0, 100.0, 1440.0, 900.0);
-        let top = label_baseline([0.5, 0.0], full_capture_cg, display);
-        let bottom = label_baseline([0.5, 1.0], full_capture_cg, display);
+        let top = label_baseline("the hypotenuse", [0.5, 0.0], full_capture_cg, display);
+        let bottom = label_baseline("the hypotenuse", [0.5, 1.0], full_capture_cg, display);
         assert!(top.0 >= 100.0 && top.0 <= 1540.0);
         assert!(top.1 >= 100.0 && top.1 + LABEL_ASCENT <= 1000.0);
         assert!(bottom.0 >= 100.0 && bottom.0 <= 1540.0);
         assert!(bottom.1 >= 100.0 && bottom.1 + LABEL_ASCENT <= 1000.0);
+
+        // A long label anchored at the right edge is clamped leftward by its
+        // estimated width, not only by its baseline point, so the text still
+        // fits on the display.
+        let long = "this label is long enough to run off the right edge of the display";
+        let right = label_baseline(long, [1.0, 0.5], full_capture_cg, display);
+        assert!(
+            right.0 + long.chars().count() as f64 * LABEL_GLYPH_WIDTH
+                <= 100.0 + 1440.0 - LABEL_PADDING + 1e-9,
+            "label extends past the display's right edge"
+        );
 
         // A capture on a secondary display still flips against that display's
         // own CG bounds and AppKit frame, not the primary's.
@@ -791,6 +815,26 @@ mod tests {
             map_point([0.25, 0.25], secondary_capture, secondary),
             (1590.0, 725.0)
         );
+    }
+
+    #[test]
+    fn draw_ops_refuse_unknown_fields() {
+        // The sidecar's parser uses `extra="forbid"`; the shell refuses the
+        // same payloads so an extra key cannot slip past one schema only.
+        let valid: Result<DrawOp, _> = serde_json::from_value(serde_json::json!({
+            "shape": "arrow",
+            "start": [0.1, 0.2],
+            "end": [0.8, 0.9]
+        }));
+        assert!(valid.is_ok());
+
+        let unknown: Result<DrawOp, _> = serde_json::from_value(serde_json::json!({
+            "shape": "arrow",
+            "start": [0.1, 0.2],
+            "end": [0.8, 0.9],
+            "svg": "<svg/>"
+        }));
+        assert!(unknown.is_err(), "an unknown field is refused");
     }
 
     #[test]
@@ -919,9 +963,9 @@ mod tests {
 
         // A token the model did choose is honoured as asked.
         let chosen = DrawOp {
-            color: "blue".to_string(),
-            width: "thin".to_string(),
-            ttl_ms: 4_000,
+            color: Some("blue".to_string()),
+            width: Some("thin".to_string()),
+            ttl_ms: Some(4_000),
             ..default_op.clone()
         };
         assert_eq!(
@@ -930,6 +974,25 @@ mod tests {
                 color: palette_color("blue").unwrap(),
                 width_pt: 1.5,
                 ttl_ms: 4_000,
+            }
+        );
+
+        // Choosing the value that happens to equal the parser's default is
+        // still a choice: an explicit `red` or 6000 survives the settings.
+        let explicit_default = op(serde_json::json!({
+            "shape": "arrow",
+            "start": [0.1, 0.2],
+            "end": [0.8, 0.9],
+            "color": "red",
+            "width": "medium",
+            "ttl_ms": 6_000
+        }));
+        assert_eq!(
+            style.resolve(&explicit_default),
+            ResolvedStyle {
+                color: palette_color("red").unwrap(),
+                width_pt: 3.0,
+                ttl_ms: 6_000,
             }
         );
 
@@ -947,9 +1010,9 @@ mod tests {
         // drawing the layer cannot paint, and an out-of-bounds lifetime is
         // clamped to the bound the parser would have enforced.
         let stale = DrawOp {
-            color: "magenta".to_string(),
-            width: "fat".to_string(),
-            ttl_ms: 1,
+            color: Some("magenta".to_string()),
+            width: Some("fat".to_string()),
+            ttl_ms: Some(1),
             ..default_op
         };
         assert_eq!(

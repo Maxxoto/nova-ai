@@ -67,6 +67,24 @@ new command for the stored file unchanged, which is the same bytes on disk that
 | Render the selection yourself on top of the image | The mark is baked into the stored pixels (`region_marked_png`). Drawing it again would show two rectangles that can disagree. |
 | Scroll-to-zoom a full-size image inside the card | A 2560 px image inside a 480 px card is a thumbnail with a scrollbar; the card keeps the crop-and-draw the timeline needs. |
 
+## Northstar
+
+- **Metric:** Count of the feature's six shipped checks that hold: five behavioural guarantees
+  — the stored frame is served byte for byte and a path outside the store is refused, the
+  viewer opens at fit and steps 1×–8× with a double-click reset, ← and → walk the captures of
+  the same day and Esc closes over an unmoved Timeline, the row's metadata is shown with
+  Reveal in Finder wired to the confined file, delete goes through the shared typed-DELETE
+  guard and closes the viewer — plus the committed visual proof referenced by this PRD
+- **Command:** `bash scripts/northstar/zoom-a-capture.sh` → one number on stdout, exit 0 only
+  at the target (anchors itself to the repo root and prints `0` with a non-zero status if it
+  cannot find it; runs each Rust test by exact name from `cargo test --lib -- --list` and
+  executes the four northstar legs in `shell/ui/tests/zoom.spec.ts` against the production
+  build, installing `shell/ui` dependencies offline from the pnpm store when a fresh worktree
+  has no `node_modules`; the visual leg requires the screenshot file and its markdown
+  reference in this PRD; a failed leg names itself and includes its diagnostics on stderr)
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-23
+
 ## 3. Requirements
 
 - [x] R1 — When a Timeline card is clicked, the viewer shall show the **stored
@@ -149,3 +167,26 @@ Captured from the shipping UI once R1 and R2 land.
 - 2026-12-11 — R4 landed: the viewer prints the row's app, window title, scope, local
   day and time, pixel size and bytes, and offers Reveal in Finder for the stored file
   through `capture_reveal` — the same confined path the viewer reads.
+- 2026-12-15 — northstar job: the metric counts the six shipped viewer guarantees (stored
+  bytes and confinement, fit/1×–8×/reset, day arrows and Esc, metadata and Reveal, typed
+  delete and close, screenshot); ran the command on this Mac and measured `6` against the
+  target `6`.
+- 2026-12-16 — review feedback: the northstar command is now
+  `scripts/northstar/zoom-a-capture.sh`, which executes all four `zoom.spec.ts` Playwright
+  tests and all three required Rust commands, keeps diagnostics on stderr, and leaves the PRD and
+  evidence pointing at one committed script; the metric wording names five behavioural
+  guarantees plus the committed visual proof; re-measured `6` against target `6`.
+- 2026-12-20 — measure job: ran `scripts/northstar/zoom-a-capture.sh`, measured `6`
+  against target `6` (`docs/evidence/2026-12-20/zoom-a-capture/northstar.md`). At target,
+  audited the viewer and fixed a real zoom defect: Tailwind's `img { max-width: 100% }`
+  clamped the zoomed frame's width to the stage while its inline height kept growing, so
+  a 64 × 64 frame at 8× rendered 322 × 512 instead of 512 × 512. The image now carries
+  `max-w-none`, pinned by `zoomed frame keeps its aspect and stays reachable` in
+  `shell/ui/tests/zoom.spec.ts` (red at 322, green at 512); re-measured `6`.
+- 2026-12-23 — measure job: ran `scripts/northstar/zoom-a-capture.sh`, measured `6`
+  against target `6` (`docs/evidence/2026-12-23/zoom-a-capture/northstar.md`). At target,
+  audited the viewer's keyboard path and fixed real modal focus friction: opening the viewer
+  left focus on the Timeline card behind the overlay, and Tab walked the Timeline's own
+  controls. The dialog now takes focus on open, traps Tab/Shift+Tab inside, and hands focus
+  back to the opening card on close, pinned by `the viewer keeps keyboard focus inside the
+  dialog` in `shell/ui/tests/zoom.spec.ts`; re-measured `6`.

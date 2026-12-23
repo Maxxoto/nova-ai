@@ -174,6 +174,25 @@ picked.
 | Change the trim mechanism, add per-scope caps, or make auto-delete the default | RFC-0003 §4.7 already fixed the mechanism (manual delete by default, optional window, LRU on the quota) and `trim-the-capture-store` landed it; this PRD adds only the control. |
 | Encrypt the store, or correct the `encrypted at rest` clause | A separate decision and a separate PRD (RFC-0009 §3 makes E2E encryption a non-goal for v0). R1 must not silently rewrite that clause. |
 
+## Northstar
+
+- **Metric:** Count of the feature's six shipped outcomes that hold: the
+  `Local store` row states the cap beside the bytes (default and saved); a valid
+  cap saves through `set_settings` unrounded with the rest of the profile intact;
+  values `normalize` rewrites or the store cannot hold are refused without
+  writing; picking a `Keep captures` window persists it (`Forever` as `null`);
+  stored out-of-list and zero windows render as stored without being newly
+  offered; and the committed Privacy screenshot exists and the PRD embeds it
+- **Command:** `bash scripts/northstar/set-the-store-policy.sh` → one number on
+  stdout, exit 0 only at the target (anchors itself to the repo root and prints
+  `0` with a non-zero status if it cannot find it; runs the nine named tests in
+  `shell/ui/e2e/store-policy.spec.ts` once through Playwright's production-build
+  harness, counting a test only when the list reporter marks that exact test ✓;
+  diagnostics on stderr name a failed leg and its missing test; the sixth leg
+  checks the shipped screenshot and the PRD's embed)
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-23
+
 ## 3. Requirements
 
 - [x] R1 — When the Privacy section draws the `Local store` row, it shall state
@@ -308,3 +327,29 @@ embed keeps the repo-root `docs/…` form `prd-check` requires, for the reason
   `capture_store_stats` through the invoke boundary and shoots `#privacy` in the
   dawn theme, so the PRD's image shows the row with both controls off their
   defaults beside the size line. Every requirement is ticked.
+- 2026-12-16 — Northstar added and measured at 6/6: the nine named tests in
+  `shell/ui/e2e/store-policy.spec.ts` pass through the production-build
+  Playwright harness and the committed Privacy screenshot exists and is embedded
+  in §4, all counted by `bash scripts/northstar/set-the-store-policy.sh`.
+- 2026-12-20 — Northstar remeasured at 6/6. Auditing the Local store row while
+  at target found `Save cap` and `Keep captures` persisted optimistically and
+  swallowed a rejected `set_settings`, leaving a refused cap or window shown as
+  saved; both now roll back to the saved value and show the shell's reason, with
+  `rolls back the cap and window when the shell refuses the write` added to
+  `shell/ui/e2e/store-policy.spec.ts` (failed before, passes after).
+- 2026-12-23 — Northstar remeasured at 6/6. Auditing the Local store row while
+  at target found two overlapping refused policy writes rolled back to the
+  first refused pick instead of the saved policy (a second refusal could show
+  `7 days` while the store still held `Forever`). The row now restores only the
+  field the refused write touched to the last policy the shell confirmed saved,
+  with `keeps the saved policy when overlapping writes are refused` added to
+  `shell/ui/e2e/store-policy.spec.ts` (failed before, passes after).
+- 2026-12-23 — Review on PR #250 (nova-ruoxi, approved with non-blocking
+  findings): confirmed `VaultRow`'s `onSaved` receives the full profile
+  `set_vault_path` returns from its locked update (`settings.rs:611-624`) and
+  that `set_settings` emits `settings:changed` (`settings.rs:719`) so
+  `applyFromShell` backstops the saved-policy ref. A success confirmation now
+  records only the field the write changed and only while the row still shows
+  its value, so a shell event that lands first keeps its other policy field;
+  `keeps a shell-reported policy when an earlier write resolves late` in
+  `shell/ui/e2e/store-policy.spec.ts` failed before and passes after.

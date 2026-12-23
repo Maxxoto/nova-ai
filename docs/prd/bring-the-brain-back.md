@@ -161,6 +161,13 @@ while a generation is alive.
 | A tray item instead of the panel banner | The failed ask lands in the panel, and the tray menu's contents are fixed by `DESIGN.md:274-282`; a tray line is its own decision |
 | One `resting` state with no phase | "Restarting" is false once the budget is spent — the wording would lie in the exact case the state exists for |
 
+## Northstar
+
+- **Metric:** Count of the feature's nine shipped recovery guarantees whose proof holds on this tree: the supervisor announces the link leaving and returning, the wire event names and payloads match what the panel listens for, a restart after giving up supervises again with a fresh budget, the resting banner shows both phases in their own words above the answer with the coming-back action disabled and the stopped action live, the spent-budget banner's Restart asks the shell for a restart, a refused ask ends in the resting banner with Retry requesting a restart and no queued ask, a Retry while a restart is scheduled sends nothing, an error that merely contains the refusal keeps the model's banner, and the shipped screenshot of the resting states exists. The three supervisor legs run their Rust tests; the five UI legs require `shell/ui` to type-check, pin the assertions inside each named test block of the shipping e2e specs, and pin the implementation wiring tokens in `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` and `PanelBanner.tsx` on non-comment source lines — they check that the specs still carry the assertions and the UI still wires them, not that a browser ran them — and the screenshot leg checks the committed image exists
+- **Command:** `bash scripts/northstar/bring-the-brain-back.sh` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each Rust leg requires the exact test name in `cargo test --lib -- --list` and runs it with `--exact`, requiring `1 passed; 0 failed` in its run output, and cargo's output is printed on a failed leg; `shell/ui` must type-check before any UI leg counts; each UI leg extracts the named `test("…")` block from the spec — at any indentation, ending at the next test declaration — and requires the assertions inside that block plus the stable implementation wiring tokens on non-comment lines, so a matcher elsewhere in the file or a commented-out copy cannot satisfy it; a failed leg is named on stderr, and a `--list` failure is named once; the screenshot leg checks the committed image exists)
+- **Target:** 9
+- **Last measured:** 9 — 2026-12-23
+
 ## 3. Requirements
 
 - [x] R1 — When a sidecar generation ends, the shell shall announce the brain link as `resting`
@@ -279,3 +286,43 @@ image, with a `### History` line naming the date.
   embeds — `restarting` with the action disabled, `stopped` with `Restart` live,
   each above the answer it keeps. Evidence:
   `docs/evidence/2026-12-11/bring-the-brain-back/R5.md`.
+- 2026-12-16 — Northstar added and measured at 9/9: the three supervisor tests
+  (`the_panel_hears_the_brain_leave_and_return`,
+  `the_announcement_names_the_events_the_panel_listens_for`,
+  `a_restart_after_giving_up_supervises_again`) pass, the resting e2e harness
+  pins both phases and the refused-ask Retry path, and the shipped screenshot
+  exists. Evidence: `docs/evidence/2026-12-16/bring-the-brain-back/northstar.md`.
+- 2026-12-16 — answered #173's review: the command moved to
+  `scripts/northstar/bring-the-brain-back.sh`, the UI legs now extract each
+  named test block before matching its assertions, and the metric says the UI
+  legs pin spec assertions rather than claiming a browser ran; re-measured 9/9
+  on the branch tree. `## Northstar` stays unnumbered because
+  `docs/templates/prd.md` defines it that way.
+- 2026-12-20 — re-measured the northstar at 9/9 on the stage-synced tree
+  (`bash scripts/northstar/bring-the-brain-back.sh` printed `9`, exit 0).
+  Audited the feature's user-visible path after the stage merge — the resting
+  banner in both phases, the stopped phase's `Restart`, the spent-budget
+  `degraded` banner's `Restart`, and the refused-ask `Retry` — each is wired to
+  `brain_restart` or `session_ask` as its phase allows and covered by the
+  resting e2e specs; no dead control or friction found. Evidence:
+  `docs/evidence/2026-12-20/bring-the-brain-back/northstar.md`.
+- 2026-12-20 — answered #205's review: the northstar script now type-checks
+  `shell/ui` before any UI leg counts, checks the implementation wiring in
+  `App.tsx`, `ResultPanel.tsx`, `AnswerStream.tsx` and `PanelBanner.tsx`
+  alongside the spec assertions, prints cargo output on a failed leg, matches
+  test blocks at any indentation, and uses here-strings instead of pipelines;
+  the 2026-12-20 evidence carries the honest UI-leg wording. Re-measured 9/9.
+- 2026-12-20 — answered #205's second review: restored `set -o pipefail`, runs
+  each Rust leg with `--exact`, matches stable UI wiring tokens on non-comment
+  source lines, pins the restarting-phase guard independently in the Retry
+  leg, and spells out the type-check and source pins in the metric wording.
+  Re-measured 9/9.
+- 2026-12-23 — re-measured the northstar at 9/9 on the stage-synced tree
+  (`bash scripts/northstar/bring-the-brain-back.sh` printed `9`, exit 0). The
+  at-target user-visible audit found one real gap: a voice/PTT ask refused by
+  the down link was dropped in silence (Rust logged it or discarded it), so
+  the panel stayed on “Transcribing…” forever. Both voiced routes now emit
+  the exact refusal as `panel:error` and the panel leaves the turn into the
+  resting banner through the same branch as the typed ask, never the
+  model-error banner; pinned by new e2e and Rust tests. Evidence:
+  `docs/evidence/2026-12-23/bring-the-brain-back/northstar.md`.

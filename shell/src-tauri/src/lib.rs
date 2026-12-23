@@ -17,6 +17,7 @@ pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod insert;
+pub mod live_context;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;
@@ -92,6 +93,7 @@ pub fn run() {
             settings::get_settings,
             settings::set_settings,
             settings::set_vault_path,
+            settings::stt_save_language,
             settings::show_settings,
             settings::show_onboarding,
             settings::hide_onboarding,
@@ -127,6 +129,7 @@ pub fn run() {
             tts::tts_save_flash_attn,
             tts::tts_save_voice,
             tts::tts_save_language,
+            tts::tts_default_voice,
             tts::tts_flash,
             annotations::show_annotation_layer,
             tts::tts_save_rate,
@@ -175,6 +178,14 @@ pub fn run() {
 
             tray::install(app.handle(), tray_intents)?;
             tray::refresh_icon(app.handle());
+            // Keep the forget line on today's count across midnight: the
+            // tray runs for weeks, and yesterday's number is a lie about the
+            // day a click would remove.
+            tray::spawn_day_rollover_refresh(app.handle().clone());
+            // R1–R4 of `docs/prd/live-companion.md`: the pump that fills the
+            // live buffer and keeps the tray row truthful, for the life of the
+            // process. Off until the person turns the switch on in Settings.
+            live_context::spawn(app.handle().clone());
 
             // Apply the saved launch-at-login switch once, so a person who
             // turned it on in an earlier session still has an agent after an
@@ -361,20 +372,42 @@ pub fn run() {
                 let dismiss = settings::load(app.handle()).dismiss_hotkey;
                 match dismiss.parse::<Shortcut>() {
                     Ok(shortcut) => {
-                        if let Err(e) =
-                            app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
+                        match app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
-                                    eprintln!(
-                                        "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
-                                    );
-                                    panel::hide(app);
-                                    if let Err(e) = annotations::clear_layer(app) {
-                                        eprintln!("ruoxi: clear annotations: {e}");
+                                    // `on_shortcut` is registered for the one
+                                    // configured dismiss shortcut (default ⌥⇧D)
+                                    // and no other key, so this callback has no
+                                    // second binding to tell `s` apart from.
+                                    if let Some(state) =
+                                        crate::meeting_capture::dismiss_shortcut_notified(
+                                            app,
+                                            crate::capture_store::now_ms(),
+                                            |record| crate::meeting_capture::file_note(app, record),
+                                        )
+                                    {
+                                        eprintln!("ruoxi: hotkey {s} -> stop meeting");
+                                        crate::meeting_notice::settle(
+                                            app,
+                                            &crate::meeting_notice::MeetingNotice::Idle,
+                                            &state.indicator,
+                                        );
+                                        crate::tray::refresh_meeting_line(app);
+                                    } else {
+                                        eprintln!(
+                                            "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
+                                        );
+                                        panel::hide(app);
+                                        if let Err(e) = annotations::clear_layer(app) {
+                                            eprintln!("ruoxi: clear annotations: {e}");
+                                        }
                                     }
                                 }
                             })
                         {
-                            eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}");
+                            Ok(()) => crate::hotkeys::set_active_dismiss_hotkey(&dismiss),
+                            Err(e) => {
+                                eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}")
+                            }
                         }
                     }
                     Err(e) => eprintln!("ruoxi: dismiss hotkey {dismiss:?} invalid: {e}"),
@@ -675,7 +708,16 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
             let asked = unboxed_ask_for(&handle, &transcript);
-            let _ = brain.send("session.ask", asked.params);
+            if let Err(e) = brain.send("session.ask", asked.params) {
+                /* R4 of `bring-the-brain-back`: the panel must hear the link's
+                   own refusal and leave its transcribing state instead of
+                   being dropped in silence. */
+                eprintln!("ruoxi: ask send failed: {e}");
+                let (event, payload) = ask::refused_ask_event(&e);
+                if let Err(emit_err) = handle.emit(event, payload) {
+                    eprintln!("ruoxi: {event} emit failed: {emit_err}");
+                }
+            }
             panel::show(&handle);
         }
         Ok(_) => eprintln!("ruoxi: no speech detected"),

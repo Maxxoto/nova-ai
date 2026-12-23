@@ -72,6 +72,13 @@ that language say so before it is used:
 | Ship a bigger multilingual Whisper model as the answer | Model size is a separate decision with its own RAM envelope (RFC-0004 §4.7). The defect here is the missing setting, not the model's size. |
 | Let the model guess and mark the note "language uncertain" | A note that says it might be in the wrong language is not usable. Refusing the combination is. |
 
+## Northstar
+
+- **Metric:** Count of the feature's six guarantees that hold: the model row reports the languages it serves, `stt_language` round-trips and rejects an unknown value, Parakeet refuses a language it cannot serve, the setting reaches the Whisper params, a meeting note records the language it was read in, and the language row screenshot exists
+- **Command:** `bash scripts/northstar/transcribe-my-language.sh` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output; the pytest leg requires its exact node id to run and report a line starting `1 passed`; a leg that fails is named on stderr with its output, a `--list` failure stops before any leg runs and is named once, and the image leg checks the newest `docs/evidence/*/transcribe-my-language/ui-language-row.png` capture, so a short count says which guarantee broke or that no rust leg could run at all)
+- **Target:** 6
+- **Last measured:** 6 — 2026-12-23
+
 ## 3. Requirements
 
 - [x] R1 — `stt_language` (`auto` | `en` | `id`, default `auto`) shall round-trip
@@ -158,3 +165,8 @@ once R5 lands.
   picker before it is chosen, and repeats the shell's refusal sentence when the
   current pair cannot work.
 - 2026-12-10 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar job: defined the metric as the six language guarantees (four Rust tests, the meeting-note test and the Settings screenshot), ran the command on this Mac and measured `6` against the target `6`.
+- 2026-12-20 — measured 6 of 6 again; the user-visible path was audited at target and Settings now has a `Speech to text language` picker (`auto` | `en` | `id`) persisted through `stt_save_language` and restored on reopen, instead of only showing the stored language as a read-only tag (`the Speech to text language picker pins the language and restores it`, `stt_save_language_stores_only_the_closed_names`).
+- 2026-12-20 — review pass: moved the northstar command into `scripts/northstar/transcribe-my-language.sh` so the three documents cannot drift, pointed its image leg at the fresh 2026-12-20 capture, and made a rejected `stt_save_language` put the picker back with the reason in an alert.
+- 2026-12-23 — measured 6 of 6 again; the user-visible audit found the Parakeet refusal and no-voice-model messages pointed at `Settings → Voice input`, a section that does not exist (the window calls it `Settings → Models`); corrected the shell messages and the Settings mirror, pinned by the refusal test asserting the real section name.
+- 2026-12-23 — review pass: recaptured the language row after the refusal fix and pointed the northstar image leg at the newest evidence capture, made `stt_save_language` refuse an unknown value with an error instead of silently resetting to `auto`, pinned the overwrite test from `en`, and matched the UI refusal mock to the shell's plain-string rejection.

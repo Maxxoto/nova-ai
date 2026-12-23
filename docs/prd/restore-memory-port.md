@@ -57,6 +57,13 @@ are untouched, and a second clear still reports success.
 | Import the port from `legacy/archive/src` | `legacy/` is archive, not a package the app ships; importing across it would make the archive load-bearing |
 | Clear by starting a "new conversation" id | Moves the leak instead of removing it: the old thread stays readable and the caller's id no longer resolves |
 
+## Northstar
+
+- **Metric:** Count of the feature's five guarantees that hold: the port resolves from the domain ports package, the adapter imports, a cleared thread reads back empty, other threads stay intact, and clearing twice succeeds
+- **Command:** `bash scripts/northstar/restore-memory-port.sh` → one number on stdout, exit 0 only at the target with pytest passing (the script holds the five exact node ids and fails closed on a red pytest or missing summary, so the PRD and dated evidence cannot drift)
+- **Target:** 5
+- **Last measured:** 5 — 2026-12-22
+
 ## 3. Requirements
 
 - [x] R1 — When the application imports the memory port, the module shall resolve from
@@ -117,3 +124,10 @@ are untouched, and a second clear still reports success.
   that never existed), so the requirement pins it; the test fails against a
   non-idempotent adapter, which was demonstrated by a temporary mutation and reverted.
 - 2026-12-08 — status set to `Implemented`: the record now says what merged, not what was ready to merge.
+- 2026-12-15 — northstar added: five memory-port and thread-clearing guarantees, measured 5/5 with the five unit tests that pin them.
+- 2026-12-19 — northstar measured again: 5/5 guarantees hold, no gap found in the harness surface.
+- 2026-12-19 — northstar command checks pytest's own exit status as well as the passed count, so a collection or teardown error cannot read as 5/5.
+- 2026-12-19 — northstar command captures pytest's exit status inside an `if` so it still prints a number under `set -e`, and tolerates a missing summary with `|| true`.
+- 2026-12-19 — evidence re-run block records the literal northstar command instead of a placeholder, so the measurement is copy-paste runnable.
+- 2026-12-22 — northstar measured again: 5/5 guarantees hold on the synced base; no dead path or friction found in the harness surface.
+- 2026-12-22 — review pass: moved the northstar command into `scripts/northstar/restore-memory-port.sh` so the PRD and both dated evidence files cite one script, and re-ran it under a plain shell and `bash -euo pipefail` to restore the reproducibility claim.
