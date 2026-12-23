@@ -72,11 +72,11 @@ local client opts in by naming the command in its own MCP configuration.
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell binary is started with the `mcp` argument, it shall serve MCP over
+- [x] R1 — When the shell binary is started with the `mcp` argument, it shall serve MCP over
   newline-delimited stdio without launching a window: answer `initialize` with its protocol
   version, server info and tools capability, ignore `notifications/initialized`, answer
   `ping`, list its five tools on `tools/list`, reject an unknown method with JSON-RPC error
-  `-32601`, and exit cleanly when stdin closes.
+  `-32601`, and exit cleanly when stdin closes. · evidence: docs/evidence/2026-12-24/local-context-mcp/R1.md
   - Serves: no external agent can reach the local stores today.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::serves_initialize_and_tools_list` → `1 passed`
 - [ ] R2 — When a client calls `search_captures`, the server shall filter captures by a
@@ -129,3 +129,6 @@ name their own `cargo test --lib` gates above.
 - 2026-12-24 — second review pass: made the protocol version answer unconditional, named
   the read-only memory search, and distinguished an absent settings file from an unreadable
   or invalid one in RFC-0020.
+- 2026-12-24 — R1 done: the `mcp` subcommand serves the initialize handshake, ping, five-tool
+  `tools/list` and `-32601` unknown-method error over newline-delimited stdio and exits on
+  EOF; evidence in `docs/evidence/2026-12-24/local-context-mcp/R1.md`.
