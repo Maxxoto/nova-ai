@@ -276,7 +276,9 @@ impl LiveContext {
     /// switch, `pause_captures` and the off-list. Pausing, a low-power Mac and
     /// a sleeping display keep what the buffer holds so waking can resume over
     /// it; turning the switch off is different, and throws every held frame
-    /// away so no screen outlives the person's consent.
+    /// away so no screen outlives the person's consent. An app newly added to
+    /// the off-list loses its already-held frames immediately, while other
+    /// apps' frames stay.
     pub fn retune(&mut self, settings: &Settings) {
         let was_enabled = self.enabled;
         self.enabled = settings.live_context.enabled;
@@ -286,10 +288,32 @@ impl LiveContext {
         if was_enabled && !self.enabled {
             self.clear();
         } else {
+            // Saving an app to Never watch these apps is a privacy control
+            // that must not wait for the buffer to age out: drop its held
+            // frames now, before the window bound is applied.
+            self.purge_off_listed();
             // A shorter window picked in Settings takes effect now, not at the
             // next launch: drop the frames that no longer fit, oldest first.
             self.evict_past_bounds();
         }
+    }
+
+    /// Drops every held frame whose app matches the current off-list, keeping
+    /// the other apps' frames in order. The tray mark reads the remaining
+    /// entries, so it is rebuilt from them without extra work.
+    fn purge_off_listed(&mut self) -> Vec<LiveEntry> {
+        let mut purged = Vec::new();
+        let mut kept = VecDeque::with_capacity(self.entries.len());
+        while let Some(entry) = self.entries.pop_front() {
+            if off_list_matches(&self.off_list, &entry.window.app) {
+                self.dropped += 1;
+                purged.push(entry);
+            } else {
+                kept.push_back(entry);
+            }
+        }
+        self.entries = kept;
+        purged
     }
 
     /// R4: records what the machine is doing. Being on low power or facing a
@@ -901,6 +925,61 @@ mod tests {
         assert_eq!(
             live.admit(&window("Terminal", "make test"), frame(12_000)),
             Err(LiveSkip::Off)
+        );
+    }
+
+    #[test]
+    fn off_list_change_purges_held_frames() {
+        // QA #254: adding an app to Never watch these apps must drop the frames
+        // already held from it, not wait for them to age out of the window.
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+
+        // Both TextEdit and 1Password were watched before the person configured
+        // the off-list, with 1Password the newest window in the buffer.
+        live.admit(&window("TextEdit", "live-qa-note.txt"), frame(0))
+            .expect("ordinary window admitted");
+        live.admit(&window("TextEdit", "live-qa-note.txt"), frame(2_000))
+            .expect("ordinary window admitted");
+        live.admit(&window("1Password", "Vault"), frame(4_000))
+            .expect("watched before it was off-listed");
+        live.admit(&window("1Password", "Vault"), frame(6_000))
+            .expect("watched before it was off-listed");
+        assert_eq!(live.len(), 4);
+        assert_eq!(
+            live.mark(),
+            LiveMark::Watch {
+                app: "1Password".to_string(),
+                secs: 6
+            }
+        );
+
+        // Saving 1Password to the off-list (different case) purges its held
+        // frames immediately and leaves the other app's frames intact.
+        settings.live_context.off_list = vec!["1password".to_string()];
+        live.retune(&settings);
+
+        let kept: Vec<(&str, u64)> = live
+            .entries()
+            .iter()
+            .map(|e| (e.window.app.as_str(), e.frame.at_ms))
+            .collect();
+        assert_eq!(kept, vec![("TextEdit", 0), ("TextEdit", 2_000)]);
+        assert_eq!(
+            live.mark(),
+            LiveMark::Watch {
+                app: "TextEdit".to_string(),
+                secs: 2
+            },
+            "the mark is rebuilt from the entries that remain"
+        );
+
+        // The off-list still refuses new frames from the purged app.
+        assert_eq!(
+            live.admit(&window("1Password", "Vault"), frame(8_000)),
+            Err(LiveSkip::OffList),
+            "a purged app stays off the buffer"
         );
     }
 
