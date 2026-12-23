@@ -1,10 +1,11 @@
 import type { ReactNode } from "react";
 import { invokeTauriAsync } from "../../tauri";
+import { FOCUS_RING } from "../settings/primitives";
 import ContextRow, { SCOPE_LABELS } from "./ContextRow";
 import PanelBanner from "./PanelBanner";
 import PttPill from "./PttPill";
 import ToolStepIndicator from "./ToolStepIndicator";
-import type { CaptureInfo, NetState, PanelState, ResearchView } from "./types";
+import type { AskMode, CaptureInfo, NetState, PanelState, ResearchView } from "./types";
 
 /** Renders the answer's inline markdown (**bold**) as real <strong> runs. */
 function renderInline(text: string): ReactNode[] {
@@ -104,6 +105,38 @@ function CiteChip({ capture }: { capture: { id: string; time: string } }) {
   );
 }
 
+function AskModeChoice({
+  mode,
+  onChange,
+}: {
+  mode: AskMode;
+  onChange: (mode: AskMode) => void;
+}) {
+  return (
+    <div
+      role="group"
+      aria-label="Ask or research"
+      className="inline-flex items-center gap-1 rounded-pill border border-border bg-card p-1"
+    >
+      {(["ask", "research"] as const).map((option) => (
+        <button
+          key={option}
+          type="button"
+          aria-pressed={mode === option}
+          onClick={() => onChange(option)}
+          className={`rounded-pill px-3 py-[3px] font-ui text-[11px] font-semibold transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] ${FOCUS_RING} ${
+            mode === option
+              ? "bg-primary-soft text-primary-active"
+              : "text-muted-foreground hover:text-foreground"
+          }`}
+        >
+          {option === "ask" ? "Ask" : "Research"}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 export default function AnswerStream({
   state,
   answer,
@@ -114,6 +147,8 @@ export default function AnswerStream({
   net,
   research,
   hotkeyLabel = "⌥⇧V",
+  askMode = "ask",
+  onAskModeChange,
   onPttStart,
   onPttStop,
   onPttCancel,
@@ -129,6 +164,8 @@ export default function AnswerStream({
   net: NetState;
   research?: ResearchView | null;
   hotkeyLabel?: string;
+  askMode?: AskMode;
+  onAskModeChange?: (mode: AskMode) => void;
   onPttStart?: () => void;
   onPttStop?: () => void;
   onPttCancel?: () => void;
@@ -140,6 +177,8 @@ export default function AnswerStream({
   const start = onPttStart ?? (() => undefined);
   const stop = onPttStop ?? (() => undefined);
   const cancel = onPttCancel ?? (() => undefined);
+  const changeAskMode = onAskModeChange ?? (() => undefined);
+  const researching = askMode === "research";
 
   if (state === "error") {
     return <PanelBanner kind="error" capture={capture} offline={net === "offline"} onAction={onRetry} />;
@@ -165,11 +204,21 @@ export default function AnswerStream({
     return (
       <>
         {context}
+        <div className="mb-2.5 flex justify-center">
+          <AskModeChoice mode={askMode} onChange={changeAskMode} />
+        </div>
         <div className="ask-stage">
-          <PttPill label={`Hold ${hotkeyLabel} to ask`} onPressStart={start} onRelease={stop} onCancel={cancel} />
+          <PttPill
+            label={researching ? `Hold ${hotkeyLabel} to research` : `Hold ${hotkeyLabel} to ask`}
+            onPressStart={start}
+            onRelease={stop}
+            onCancel={cancel}
+          />
         </div>
         <p className="ask-note font-ui text-[11px] font-medium leading-[1.4] text-muted-foreground">
-          Speak the question about what you captured. Release to send.
+          {researching
+            ? "Speak the research question. Release to start a research job."
+            : "Speak the question about what you captured. Release to send."}
         </p>
       </>
     );

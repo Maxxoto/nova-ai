@@ -113,18 +113,40 @@ pub enum Phase {
     Transcribing,
 }
 
+/// What the next push-to-talk take starts (`docs/prd/research-from-the-panel.md`).
+/// The mode lives beside the ask phase, defaults to Ask on launch and is never
+/// persisted: a hidden saved Research mode would turn a later ordinary ask
+/// into a 12-step research job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskMode {
+    Ask,
+    Research,
+}
+
+impl AskMode {
+    fn parse(mode: &str) -> Result<Self, String> {
+        match mode {
+            "ask" => Ok(Self::Ask),
+            "research" => Ok(Self::Research),
+            other => Err(format!("unknown ask mode: {other}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct AskState {
     phase: Phase,
     generation: u64,
+    mode: AskMode,
 }
 
-/// One mutex guards phase + generation, so the PTT release, the Esc tap, the
-/// hide path and the commands all read a single consistent value (the old
+/// One mutex guards phase + generation + mode, so the PTT release, the Esc tap,
+/// the hide path and the commands all read a single consistent value (the old
 /// separate `ASK_ACTIVE` atomic allowed a release/cancel TOCTOU).
 static ASK_STATE: Mutex<AskState> = Mutex::new(AskState {
     phase: Phase::Idle,
     generation: 0,
+    mode: AskMode::Ask,
 });
 
 fn ask_slot() -> std::sync::MutexGuard<'static, AskState> {
@@ -136,6 +158,23 @@ fn ask_slot() -> std::sync::MutexGuard<'static, AskState> {
 /// PTT release path and the Esc tap read.
 pub fn is_active() -> bool {
     ask_slot().phase != Phase::Idle
+}
+
+/// Updates the mode the next take uses. Accepts only the two wire labels the
+/// panel sends; anything else is refused and leaves the current mode alone.
+pub fn set_ask_mode(mode: &str) -> Result<(), String> {
+    let parsed = AskMode::parse(mode)?;
+    ask_slot().mode = parsed;
+    Ok(())
+}
+
+pub mod commands {
+    /// Tauri boundary for the panel's Ask/Research choice. The command keeps the
+    /// wire name `set_ask_mode` with `{ mode: "ask" | "research" }`.
+    #[tauri::command]
+    pub fn set_ask_mode(mode: String) -> Result<(), String> {
+        super::set_ask_mode(&mode)
+    }
 }
 
 /// Idle → Recording, bumping the generation. Pure, so tests pin the
@@ -1702,7 +1741,25 @@ mod tests {
         AskState {
             phase: Phase::Idle,
             generation: 0,
+            mode: AskMode::Ask,
         }
+    }
+
+    #[test]
+    fn set_ask_mode_accepts_ask_and_research_and_rejects_other() {
+        let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        *ask_slot() = fresh_state();
+        assert_eq!(ask_slot().mode, AskMode::Ask);
+        assert_eq!(set_ask_mode("research"), Ok(()));
+        assert_eq!(ask_slot().mode, AskMode::Research);
+        assert!(set_ask_mode("deep").is_err());
+        assert_eq!(
+            ask_slot().mode,
+            AskMode::Research,
+            "a bad mode leaves the selected mode alone"
+        );
+        assert_eq!(set_ask_mode("ask"), Ok(()));
+        assert_eq!(ask_slot().mode, AskMode::Ask);
     }
 
     #[test]

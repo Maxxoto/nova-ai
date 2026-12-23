@@ -109,6 +109,7 @@ pub fn run() {
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
+            ask::commands::set_ask_mode,
             insert::insert_answer,
             insert::undo_insertion,
             insert::panel_write_affordance,

@@ -76,12 +76,13 @@ cited brief render through the event path `research-assistant` R6 already built.
 
 ## 3. Requirements
 
-- [ ] R1 — In the panel's ready-to-ask state, the panel shall offer a visible Ask/Research
+- [x] R1 — In the panel's ready-to-ask state, the panel shall offer a visible Ask/Research
   choice defaulting to Ask; choosing Research shall relay that mode to the shell and label
   the push-to-talk take as a research job, while choosing Ask shall restore the ordinary
   ask label.
   - Serves: no control in the app lets a user choose a research job instead of an ask.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/panel-research.spec.ts -g "choosing Research labels the take and tells the shell"` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/research-from-the-panel/R1.md
 - [ ] R2 — When a push-to-talk take in Research mode ends with a usable transcript, the
   shell shall send that transcript as `{ "question": … }` to `research.start` and shall not
   send `session.ask` or take/attach a screen capture; an Ask-mode take shall keep sending
@@ -127,6 +128,9 @@ research-ready state with the Ask/Research choice on Research and the pill readi
 
 ## 6. History
 
+- 2026-12-24 — R1: the panel ready state offers Ask/Research (default Ask), sends
+  `set_ask_mode` to the shell and labels the Research take `Hold … to research`;
+  `docs/evidence/2026-12-24/research-from-the-panel/R1.md` records the gate.
 - 2026-12-24 — Review pass: the Visual section now names the target image rather than a
   capture already made, and RFC-0021 settles the `set_ask_mode`/`research_start` boundary,
   the Research-only helper, and `depends: []` versus the shipped runtime contract.

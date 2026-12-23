@@ -13,6 +13,8 @@ export type PanelState =
 
 export type NetState = "online" | "local_only" | "offline";
 
+export type AskMode = "ask" | "research";
+
 export const PANEL_STATES: PanelState[] = [
   "idle",
   "ask",

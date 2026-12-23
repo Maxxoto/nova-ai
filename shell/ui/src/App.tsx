@@ -19,7 +19,7 @@ import MiniMark from "./components/panel/MiniMark";
 import { PAUSED_WORDS } from "./components/panel/paused";
 import ResultPanel from "./components/panel/ResultPanel";
 import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
+import type { AskMode, CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -328,6 +328,7 @@ export default function App() {
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [livePaused, setLivePaused] = useState(false);
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
+  const [askMode, setAskMode] = useState<AskMode>("ask");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
   /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
      (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
@@ -739,6 +740,10 @@ export default function App() {
     pttHeldRef.current = false;
     invokeTauriAsync("voice_ask_cancel");
   };
+  const changeAskMode = (next: AskMode) => {
+    setAskMode(next);
+    invokeTauri("set_ask_mode", { mode: next });
+  };
 
   /* R4 of `bring-the-brain-back`: Retry is the panel's one way to ask again, so
      it is where a dead link is met. With the resting banner up it asks the
@@ -863,6 +868,8 @@ export default function App() {
           captureSkipped={isTauri ? liveCaptureSkipped : panelViewPaused ? PAUSED_WORDS : undefined}
           paused={isTauri ? livePaused : panelViewPaused}
           hotkeyLabel={hotkeyLabel}
+          askMode={askMode}
+          onAskModeChange={changeAskMode}
           reducedMotion={reducedMotion}
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
