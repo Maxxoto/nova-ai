@@ -131,3 +131,71 @@ def test_summarizes_decisions_actions_with_context():
     assert "## Action items" in rendered
     assert "owner: Fred" in rendered
     assert "deadline: Thursday afternoon" in rendered
+
+
+def test_rejects_unknown_citations():
+    """R4: invented citations are dropped; fallback keeps every citation real."""
+    chunks = fixture_chunks()
+    known = {chunk.index for chunk in chunks}
+
+    mixed = json.dumps(
+        {
+            "summary": [
+                {"text": "The team keeps the beta on Friday.", "chunks": [5]},
+                {"text": "They signed a contract with Mars.", "chunks": [99]},
+            ],
+            "decisions": [
+                {"text": "The beta stays on Friday.", "chunks": [5, 42]},
+            ],
+            "action_items": [
+                {
+                    "text": "Fix Google Workspace verification.",
+                    "owner": "Fred",
+                    "chunks": [4],
+                },
+                {"text": "Rewrite the pricing page tonight.", "chunks": [100]},
+            ],
+        }
+    )
+    digest = asyncio.run(
+        summarize_meeting(context(), chunks, lambda prompt: mixed)
+    )
+
+    lines = [*digest.summary, *digest.decisions, *digest.action_items]
+    assert [line.text for line in lines] == [
+        "The team keeps the beta on Friday.",
+        "Fix Google Workspace verification.",
+    ], "only lines whose every chunk exists survive"
+    assert all(set(line.cited_chunks()) <= known for line in lines)
+
+    invented = json.dumps(
+        {
+            "summary": [{"text": "Invented summary.", "chunks": [99]}],
+            "decisions": [{"text": "Invented decision.", "chunks": [100]}],
+            "action_items": [{"text": "Invented action.", "chunks": [101]}],
+        }
+    )
+    first = asyncio.run(
+        summarize_meeting(context(), chunks, lambda prompt: invented)
+    )
+    second = asyncio.run(
+        summarize_meeting(context(), chunks, lambda prompt: invented)
+    )
+    assert first == second, "the extractive fallback is deterministic"
+    fallback_lines = [*first.summary, *first.decisions, *first.action_items]
+    assert fallback_lines, "fallback still yields grounded lines"
+    assert all(set(line.cited_chunks()) <= known for line in fallback_lines)
+
+    rendered = render_note(
+        MeetingMeta(
+            meeting_id="01MAHJ8XN2915AG8ERWTPD23WM",
+            rule="manual",
+            started=datetime(2026, 12, 23, 10, 0, tzinfo=JAKARTA),
+            duration_seconds=83.9445625,
+        ),
+        chunks,
+        first,
+    )
+    assert "Invented" not in rendered
+    for heading in ("## Summary", "## Decisions", "## Action items"):
+        assert heading in rendered

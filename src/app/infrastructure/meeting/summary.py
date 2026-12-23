@@ -29,6 +29,7 @@ from app.infrastructure.meeting.note import (
     languages_heard,
     transcript_text,
 )
+from app.infrastructure.meeting.preprocess import preprocess_transcript
 
 
 @dataclass(frozen=True)
@@ -152,13 +153,84 @@ def parse_digest(answer: str) -> MeetingDigest:
     )
 
 
+def ground_digest(digest: MeetingDigest, chunks: Sequence[TranscriptChunk]) -> MeetingDigest:
+    """Drop every line that cites a chunk the meeting's transcript does not have.
+
+    R4 of `docs/prd/contextual-meeting-notes.md`: a decision or action item is
+    accepted only when every chunk it cites exists in the transcript. One bad
+    citation taints the whole line; grounded lines in the same answer survive.
+    """
+    known = {chunk.index for chunk in chunks}
+
+    def kept(lines: Sequence[CitedLine]) -> tuple[CitedLine, ...]:
+        return tuple(
+            line for line in lines if all(index in known for index in line.cited_chunks())
+        )
+
+    return MeetingDigest(
+        summary=kept(digest.summary),
+        decisions=kept(digest.decisions),
+        action_items=kept(digest.action_items),
+    )
+
+
+_DECISION_HINT = re.compile(
+    r"\b(decision|decided|approved|agreed|stays? on|keeps? the)\b", re.IGNORECASE
+)
+_ACTION_HINT = re.compile(
+    r"\b(i will|we will|i'll|can you|will fix|will check|will update|will add)\b",
+    re.IGNORECASE,
+)
+
+
+def extractive_digest(chunks: Sequence[TranscriptChunk]) -> MeetingDigest:
+    """A deterministic, citation-preserving digest of the cleaned transcript.
+
+    The fallback used when the model cannot answer or every line it returned is
+    ungrounded (R4/R6). It makes no model or network call: sentences come from
+    the deterministic preprocessor, and each keeps the real chunks it was said in.
+    """
+    sentences = preprocess_transcript(chunks)
+    known = {chunk.index for chunk in chunks}
+
+    def cited(sentence_text: str, indexes: tuple[int, ...]) -> CitedLine:
+        return CitedLine(
+            text=sentence_text.strip(),
+            chunk=indexes[0],
+            chunks=tuple(index for index in indexes if index in known),
+        )
+
+    grounded = [
+        sentence
+        for sentence in sentences
+        if sentence.text.strip()
+        and sentence.chunks
+        and all(index in known for index in sentence.chunks)
+    ]
+    summary = tuple(cited(s.text, s.chunks) for s in grounded[:3])
+    decisions = tuple(
+        cited(s.text, s.chunks)
+        for s in grounded
+        if _DECISION_HINT.search(s.text)
+    )
+    action_items = tuple(
+        cited(s.text, s.chunks) for s in grounded if _ACTION_HINT.search(s.text)
+    )
+    return MeetingDigest(
+        summary=summary, decisions=decisions, action_items=action_items
+    )
+
+
 async def summarize_meeting(
     context: MeetingContext,
     chunks: Sequence[TranscriptChunk],
     complete: Callable[[str], str | Awaitable[str]],
 ) -> MeetingDigest:
-    """Ask the model once, with meeting context, and parse its structured digest."""
+    """Ask the model once, with meeting context, and keep only grounded lines."""
     answer = complete(summary_prompt(context, chunks))
     if inspect.isawaitable(answer):
         answer = await answer
-    return parse_digest(str(answer))
+    digest = ground_digest(parse_digest(str(answer)), chunks)
+    if not (digest.summary or digest.decisions or digest.action_items):
+        return extractive_digest(chunks)
+    return digest

@@ -83,12 +83,12 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
   and Action items, naming an owner and deadline whenever the transcript states them.
   - Serves: the note is a raw wall of text with no decisions or follow-ups
   - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_summarizes_decisions_actions_with_context` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R3.md
-- [ ] R4 — When the summarizer returns a decision or action item, the note pipeline shall
+- [x] R4 — When the summarizer returns a decision or action item, the note pipeline shall
   accept it only if every cited chunk exists in the meeting's transcript; an unknown
   citation shall be rejected and the deterministic fallback used when no grounded line
   remains.
   - Serves: an action item cannot be checked against what was actually said
-  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_rejects_unknown_citations` → `1 passed`
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_rejects_unknown_citations` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R4.md
 - [ ] R5 — When a meeting stops in the live desktop app, the shell shall write the
   structured note (front matter plus Summary, Decisions and Action items with citations)
   into the configured daily vault note, keeping the existing append-only and atomic-replace
@@ -133,3 +133,6 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
   duration, language, sources, keyterms), parses Summary/Decisions/Action items with
   citations, and renders action-item owners and deadlines
   (`docs/evidence/2026-12-23/contextual-meeting-notes/R3.md`).
+- 2026-12-23 — R4 done: citations to chunks that do not exist are rejected, and the
+  deterministic extractive fallback is used when no grounded line remains
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R4.md`).
