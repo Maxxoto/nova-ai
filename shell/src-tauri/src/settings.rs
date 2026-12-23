@@ -323,6 +323,11 @@ pub struct Settings {
     /// validated — never re-derived from a relative string at write time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vault_path: Option<PathBuf>,
+    /// RFC-0019 §4.5: when on (default), a closed meeting asks the brain for a
+    /// grounded structured digest; when off, the shell writes the existing
+    /// flat-transcript note unchanged.
+    #[serde(default = "default_true")]
+    pub meeting_context_summary: bool,
     /// research-assistant R1: a Brave Search key is on file in the Keychain. The
     /// key itself is never in this file — only the fact that the Settings row
     /// should read "stored in Keychain" on the next launch.
@@ -472,6 +477,7 @@ impl Default for Settings {
             retention_days: None,
             quota_gb: default_quota_gb(),
             vault_path: None,
+            meeting_context_summary: true,
             search_key_set: false,
         }
     }
@@ -1106,6 +1112,7 @@ mod tests {
             retention_days: Some(14),
             quota_gb: 2.5,
             vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
+            meeting_context_summary: false,
             search_key_set: true,
         };
         let text = serde_json::to_string(&settings).unwrap();
@@ -1114,6 +1121,7 @@ mod tests {
         assert_eq!(back.ping_interval_secs, 2);
         assert!(back.launch_at_login && back.pause_captures);
         assert!(!back.offline);
+        assert!(!back.meeting_context_summary);
         assert!(back.read_aloud);
         assert_eq!(back.answer_length, "normal");
         assert_eq!(back.theme, "night");

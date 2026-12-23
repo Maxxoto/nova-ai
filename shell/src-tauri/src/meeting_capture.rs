@@ -666,11 +666,15 @@ fn write_note_with_summary<F>(
     vault: &std::path::Path,
     title: &str,
     record: &SessionRecord,
+    structured_summary: bool,
     summarize: F,
 ) -> std::result::Result<std::path::PathBuf, String>
 where
     F: FnOnce(&serde_json::Value) -> std::result::Result<serde_json::Value, String>,
 {
+    if !structured_summary {
+        return crate::meeting_note::write(root, vault, title, record);
+    }
     let structured = (|| {
         let request = crate::meeting_note::summary_request(root, title, record)?;
         let digest = summarize(&request)?;
@@ -699,7 +703,9 @@ where
 /// the meeting, and nothing it can say would make the meeting run again.
 pub(crate) fn file_note(app: &tauri::AppHandle, record: &SessionRecord) {
     use tauri::Manager;
-    let vault = match settings::load(app).vault_path {
+    let settings = settings::load(app);
+    let structured_summary = settings.meeting_context_summary;
+    let vault = match settings.vault_path {
         Some(vault) => vault,
         None => {
             eprintln!(
@@ -718,9 +724,14 @@ pub(crate) fn file_note(app: &tauri::AppHandle, record: &SessionRecord) {
     // The heading is the name the tray showed for this call, not the id on disk.
     let title = remembered_title();
     let brain = app.state::<crate::brain::BrainLink>();
-    match write_note_with_summary(&root, &vault, &title, record, |request| {
-        brain.rpc("meeting.summarize", request.clone())
-    }) {
+    match write_note_with_summary(
+        &root,
+        &vault,
+        &title,
+        record,
+        structured_summary,
+        |request| brain.rpc("meeting.summarize", request.clone()),
+    ) {
         Ok(path) => eprintln!("ruoxi: meeting note written to {}", path.display()),
         Err(e) => eprintln!("ruoxi: meeting note skipped: {e}"),
     }
@@ -1046,6 +1057,7 @@ mod tests {
                     vault.path(),
                     title,
                     record,
+                    true,
                     |request| {
                         let chunks = request["chunks"].as_array().expect("chunks");
                         assert!(!chunks.is_empty(), "the closed transcript is sent");
@@ -1101,6 +1113,82 @@ mod tests {
             "action item keeps owner, deadline and citation: {note}"
         );
         assert!(!note.contains("_None noted._"), "{note}");
+    }
+
+    #[test]
+    fn meeting_context_summary_off_writes_flat_note() {
+        // R7: with `meeting_context_summary` off, stopping a meeting writes the
+        // existing flat-transcript note unchanged and never asks the brain.
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+
+        let store = tempfile::tempdir().expect("store");
+        let vault = tempfile::tempdir().expect("vault");
+        let expected_vault = tempfile::tempdir().expect("expected vault");
+        let started_ms = 1_767_000_000_000u64;
+        let title = "Meet with Andi";
+        let transcribe: Transcribe = Box::new(|_: &[f32]| "we ship on friday".to_string());
+        let mut recorder = MeetingRecorder::start(
+            store.path(),
+            MANUAL_RULE,
+            title,
+            started_ms,
+            transcribe,
+        )
+        .expect("start");
+        recorder
+            .push_audio(&tone(16_000 * 10, 16_000))
+            .expect("ten seconds of audio");
+        recorder.settle();
+        crate::meeting_recorder::install(recorder).expect("install");
+
+        let default_settings = crate::settings::Settings::default();
+        assert!(
+            default_settings.meeting_context_summary,
+            "structured meeting summaries are on by default"
+        );
+        let settings = crate::settings::Settings {
+            meeting_context_summary: false,
+            ..default_settings
+        };
+
+        let mut noted: Option<std::path::PathBuf> = None;
+        stop_meeting(started_ms + 10_000, |record| {
+            noted = Some(
+                write_note_with_summary(
+                    store.path(),
+                    vault.path(),
+                    title,
+                    record,
+                    settings.meeting_context_summary,
+                    |_| -> Result<serde_json::Value, String> {
+                        panic!("off must not ask the brain to summarize")
+                    },
+                )
+                .expect("flat note written"),
+            );
+            crate::meeting_note::write(store.path(), expected_vault.path(), title, record)
+                .expect("flat reference note written");
+        });
+
+        let path = noted.expect("the stop filed the note");
+        let written = std::fs::read_to_string(&path).expect("read the note");
+        let expected_path = crate::meeting_note::daily_note_name(
+            &crate::meeting_note::day_of(started_ms),
+        );
+        let expected = std::fs::read_to_string(expected_vault.path().join(expected_path))
+            .expect("read reference");
+        assert_eq!(written, expected, "off writes the flat note unchanged");
+        assert!(
+            !written.contains("## Summary")
+                && !written.contains("## Decisions")
+                && !written.contains("## Action items"),
+            "no structured sections when off: {written}"
+        );
+        assert!(
+            written.contains("we ship on friday"),
+            "flat transcript kept: {written}"
+        );
     }
 
     #[test]
