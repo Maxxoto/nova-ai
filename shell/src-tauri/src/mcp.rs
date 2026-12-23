@@ -122,9 +122,8 @@ impl Server {
             "search_captures" => self.search_captures(&args),
             "get_capture" => self.get_capture(&args),
             "search_memory" => self.search_memory(&args),
-            "list_meeting_notes" | "get_meeting_note" => {
-                Err(format!("tool {name} is not implemented yet"))
-            }
+            "list_meeting_notes" => self.list_meeting_notes(&args),
+            "get_meeting_note" => self.get_meeting_note(&args),
             other => Err(format!("unknown tool: {other}")),
         };
         match outcome {
@@ -195,6 +194,102 @@ impl Server {
         Ok(value)
     }
 
+    fn list_meeting_notes(&self, args: &Value) -> Result<Value, String> {
+        let limit = arg_limit(args, 20, 100)? as usize;
+        let vault = self.configured_vault()?;
+        let mut days: Vec<(String, PathBuf)> = std::fs::read_dir(&vault)
+            .map_err(|e| format!("read vault {}: {e}", vault.display()))?
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                let day = name.strip_suffix(".md")?;
+                if !is_day(day) {
+                    return None;
+                }
+                match crate::meeting_note::daily_note(&vault, day) {
+                    Ok(path) => Some((day.to_string(), path)),
+                    Err(e) => {
+                        eprintln!("ruoxi mcp: skipping vault note {day}: {e}");
+                        None
+                    }
+                }
+            })
+            .collect();
+        days.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let mut notes = Vec::new();
+        for (day, path) in days {
+            if notes.len() >= limit {
+                break;
+            }
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("read meeting note {}: {e}", path.display()))?;
+            for line in text.lines() {
+                if notes.len() >= limit {
+                    break;
+                }
+                if let Some(title) = line.strip_prefix("## ") {
+                    let title = title.trim();
+                    if !title.is_empty() {
+                        notes.push(json!({
+                            "date": day,
+                            "title": title,
+                            "path": path.display().to_string()
+                        }));
+                    }
+                }
+            }
+        }
+        Ok(json!({"notes": notes}))
+    }
+
+    fn get_meeting_note(&self, args: &Value) -> Result<Value, String> {
+        let date = arg_str(args, "date")?
+            .filter(|date| is_day(date))
+            .ok_or_else(|| "date is required as YYYY-MM-DD".to_string())?;
+        let wanted_title = arg_str(args, "title")?;
+        let vault = self.configured_vault()?;
+        let path = crate::meeting_note::daily_note(&vault, &date)?;
+        let markdown = std::fs::read_to_string(&path)
+            .map_err(|e| format!("meeting note for {date} not found: {e}"))?;
+        let (title, markdown) = match wanted_title {
+            Some(title) => {
+                let section = extract_section(&markdown, &title)
+                    .ok_or_else(|| format!("meeting note {date} has no section {title:?}"))?;
+                (json!(title), section)
+            }
+            None => (Value::Null, markdown),
+        };
+        Ok(json!({
+            "date": date,
+            "title": title,
+            "path": path.display().to_string(),
+            "markdown": markdown
+        }))
+    }
+
+    /// The configured vault, canonicalized and checked without creating or
+    /// writing anything; absent settings mean no vault configured, while an
+    /// unreadable or corrupt settings file is reported with its cause.
+    fn configured_vault(&self) -> Result<PathBuf, String> {
+        let path = self.resolved_data_dir().join("settings.json");
+        let settings = crate::settings::read_path_checked(&path).map_err(|e| {
+            eprintln!("ruoxi mcp: settings error: {e}");
+            e
+        })?;
+        let vault = settings
+            .unwrap_or_default()
+            .vault_path
+            .ok_or_else(|| "vault is not configured: no vault_path in settings.json".to_string())?;
+        let root = vault
+            .canonicalize()
+            .map_err(|e| format!("configured vault {} is missing or unreadable: {e}", vault.display()))?;
+        if !root.is_dir() {
+            return Err(format!("configured vault {} is not a directory", vault.display()));
+        }
+        Ok(root)
+    }
+
     fn search_memory(&self, args: &Value) -> Result<Value, String> {
         let query = arg_str(args, "query")?
             .filter(|query| !query.trim().is_empty())
@@ -207,6 +302,49 @@ impl Server {
             .search_read_only(&query, kinds.as_deref(), k as usize)
             .map_err(|e| e.to_string())?;
         Ok(json!({"hits": hits}))
+    }
+}
+
+/// Whether `raw` is a `YYYY-MM-DD` date, the only shape a daily note name may
+/// have. Keeps a crafted `date` argument from walking out of the vault.
+fn is_day(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    if !(digits(0..4) && digits(5..7) && digits(8..10)) {
+        return false;
+    }
+    let month: u32 = raw[5..7].parse().unwrap_or(0);
+    let day: u32 = raw[8..10].parse().unwrap_or(0);
+    (1..=12).contains(&month) && (1..=31).contains(&day)
+}
+
+/// The `## <title>` section of a daily note, including its heading and up to
+/// the next `## ` heading, trimmed of trailing blank lines.
+fn extract_section(markdown: &str, title: &str) -> Option<String> {
+    let wanted = title.trim();
+    let mut section = String::new();
+    let mut in_section = false;
+    for line in markdown.lines() {
+        if let Some(heading) = line.strip_prefix("## ") {
+            if in_section {
+                break;
+            }
+            if heading.trim() == wanted {
+                in_section = true;
+            }
+        }
+        if in_section {
+            section.push_str(line);
+            section.push('\n');
+        }
+    }
+    if in_section {
+        Some(section.trim_end().to_string())
+    } else {
+        None
     }
 }
 
@@ -764,5 +902,171 @@ mod tests {
             .expect("lookup")
             .expect("semantic entry");
         assert!(untouched.last_accessed.is_none());
+    }
+
+    #[test]
+    fn meeting_tools_list_and_read_vault_notes() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().join("vault");
+        fs::create_dir(&vault).expect("vault dir");
+        let vault = vault.canonicalize().expect("canonical vault");
+        let day23 = "# 2026-12-23\n\n## Retro\n\n- shipped the capture filter\n";
+        let day24 = "---\nsource: ruoxi\n---\n\n## Standup\n\ntalked about MCP\n\n## Planning\n\nnext steps are read-only\n";
+        fs::write(vault.join("2026-12-23.md"), day23).expect("write 23");
+        fs::write(vault.join("2026-12-24.md"), day24).expect("write 24");
+        fs::write(vault.join("notes.md"), "## Not a daily note\n").expect("write notes");
+        fs::write(
+            dir.path().join("settings.json"),
+            json!({"vault_path": vault.to_string_lossy()}).to_string(),
+        )
+        .expect("write settings");
+
+        // A day note that resolves out of the vault must be refused, never read.
+        let outside = dir.path().join("outside.md");
+        fs::write(&outside, "## Secret\n\nprivate\n").expect("outside");
+        std::os::unix::fs::symlink(&outside, vault.join("2026-12-22.md")).expect("symlink");
+
+        let call = |name: &str, arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments}
+            })
+            .to_string()
+        };
+        let input = [
+            call("list_meeting_notes", json!({})),
+            call("list_meeting_notes", json!({"limit": 2})),
+            call("get_meeting_note", json!({"date": "2026-12-24"})),
+            call("get_meeting_note", json!({"date": "2026-12-23", "title": "Retro"})),
+            call("get_meeting_note", json!({"date": "1999-01-01"})),
+            call("get_meeting_note", json!({"date": "2026-12-23", "title": "Missing"})),
+            call("get_meeting_note", json!({"date": "../../etc/passwd"})),
+            call("get_meeting_note", json!({"date": "2026-12-22"})),
+        ]
+        .join("\n")
+            + "\n";
+
+        let mut out = Vec::new();
+        Server::new(Some(dir.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut out)
+            .expect("serve");
+        let responses = parse_lines(&out);
+        assert_eq!(responses.len(), 8);
+
+        let tool_payload = |response: &Value| -> Value {
+            let text = response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content");
+            serde_json::from_str(text).expect("tool payload json")
+        };
+        let notes_of = |response: &Value| -> Vec<Value> {
+            tool_payload(response)["notes"]
+                .as_array()
+                .expect("notes array")
+                .clone()
+        };
+
+        // Newest date first, both sections of the newest day, then the older day.
+        let all = notes_of(&responses[0]);
+        assert_eq!(all.len(), 3);
+        assert_eq!(all[0]["date"], "2026-12-24");
+        assert_eq!(all[0]["title"], "Standup");
+        assert_eq!(all[1]["date"], "2026-12-24");
+        assert_eq!(all[1]["title"], "Planning");
+        assert_eq!(all[2]["date"], "2026-12-23");
+        assert_eq!(all[2]["title"], "Retro");
+        let listed_path = PathBuf::from(all[0]["path"].as_str().expect("path"));
+        assert!(listed_path.is_absolute());
+        assert_eq!(listed_path, vault.join("2026-12-24.md"));
+
+        // The limit bounds the section count.
+        let limited = notes_of(&responses[1]);
+        assert_eq!(limited.len(), 2);
+        assert_eq!(limited[0]["title"], "Standup");
+        assert_eq!(limited[1]["title"], "Planning");
+
+        // A whole day's markdown is returned when no title is given.
+        let whole = tool_payload(&responses[2]);
+        assert_eq!(whole["date"], "2026-12-24");
+        assert_eq!(whole["markdown"], day24);
+        assert_eq!(whole["path"], listed_path.display().to_string());
+
+        // With a title only that section's markdown is returned.
+        let section = tool_payload(&responses[3]);
+        assert_eq!(section["date"], "2026-12-23");
+        assert_eq!(section["title"], "Retro");
+        let markdown = section["markdown"].as_str().expect("section markdown");
+        assert!(markdown.starts_with("## Retro"));
+        assert!(markdown.contains("shipped the capture filter"));
+        assert!(!markdown.contains("# 2026-12-23"));
+
+        // Unknown date, unknown title, a traversal date and an escaping symlink are errors.
+        for index in 4..8 {
+            assert_eq!(
+                responses[index]["result"]["isError"], true,
+                "response {index}: {}",
+                responses[index]
+            );
+        }
+        assert!(responses[6]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("date"));
+        assert!(responses[7]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("outside the vault"));
+
+        // Unconfigured settings and a missing vault are named causes, not silent empties.
+        let empty = tempfile::tempdir().expect("empty data dir");
+        let mut unconfigured_out = Vec::new();
+        let input = call("list_meeting_notes", json!({})) + "\n";
+        Server::new(Some(empty.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut unconfigured_out)
+            .expect("serve");
+        let unconfigured = parse_lines(&unconfigured_out);
+        assert_eq!(unconfigured[0]["result"]["isError"], true);
+        assert!(unconfigured[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("vault"));
+
+        // A corrupt settings file is reported as a settings error, not as unconfigured.
+        let corrupt = tempfile::tempdir().expect("corrupt data dir");
+        fs::write(corrupt.path().join("settings.json"), "{not json").expect("corrupt settings");
+        let mut corrupt_out = Vec::new();
+        let input = call("list_meeting_notes", json!({})) + "\n";
+        Server::new(Some(corrupt.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut corrupt_out)
+            .expect("serve");
+        let corrupt_responses = parse_lines(&corrupt_out);
+        assert_eq!(corrupt_responses[0]["result"]["isError"], true);
+        let message = corrupt_responses[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(message.contains("settings"), "{message}");
+
+        // A configured vault that was deleted is a tool error naming it.
+        let missing = tempfile::tempdir().expect("missing vault data dir");
+        fs::write(
+            missing.path().join("settings.json"),
+            json!({"vault_path": dir.path().join("gone")}).to_string(),
+        )
+        .expect("settings");
+        let mut missing_out = Vec::new();
+        let input = call("get_meeting_note", json!({"date": "2026-12-24"})) + "\n";
+        Server::new(Some(missing.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut missing_out)
+            .expect("serve");
+        let missing_responses = parse_lines(&missing_out);
+        assert_eq!(missing_responses[0]["result"]["isError"], true);
+        assert!(missing_responses[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("vault"));
     }
 }

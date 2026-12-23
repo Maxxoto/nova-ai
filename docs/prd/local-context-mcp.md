@@ -93,11 +93,11 @@ local client opts in by naming the command in its own MCP configuration.
   archived notes. · evidence: docs/evidence/2026-12-24/local-context-mcp/R3.md
   - Serves: remembered facts stay trapped in the app and cannot be cited by an outside agent.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::memory_search_returns_cited_hits` → `1 passed`
-- [ ] R4 — When a client calls `list_meeting_notes`, the server shall list `date`, `title`
+- [x] R4 — When a client calls `list_meeting_notes`, the server shall list `date`, `title`
   and `path` for the meeting note sections in the configured vault newest-first (up to the
   requested 1–100 limit) and report an unconfigured or missing vault as a tool error;
   `get_meeting_note` shall return the requested day's markdown or one named `## <title>`
-  section, refusing an unknown date/title and any path that resolves outside the vault.
+  section, refusing an unknown date/title and any path that resolves outside the vault. · evidence: docs/evidence/2026-12-24/local-context-mcp/R4.md
   - Serves: meeting decisions and action items cannot be read by the agent doing the follow-up work.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::meeting_tools_list_and_read_vault_notes` → `1 passed`
 - [ ] R5 — While the server runs, it shall advertise only read-only tools, never write,
@@ -141,3 +141,8 @@ name their own `cargo test --lib` gates above.
   with a shared `search_read_only` query path, cited hits, optional type filtering, clamped
   `k` and archived-note exclusion, without writing `last_accessed`; evidence in
   `docs/evidence/2026-12-24/local-context-mcp/R3.md`.
+- 2026-12-24 — R4 done: `tools/call` serves `list_meeting_notes` and
+  `get_meeting_note` over the configured vault read through checked settings,
+  lists `## <title>` sections newest date first, returns one day's markdown or
+  one section, and refuses unknown dates/titles and escaping paths; evidence in
+  `docs/evidence/2026-12-24/local-context-mcp/R4.md`.

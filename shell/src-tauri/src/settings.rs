@@ -529,15 +529,26 @@ pub fn load(app: &tauri::AppHandle) -> Settings {
     }
 }
 
+/// Reads the profile without creating anything, preserving the cause when the
+/// file exists but cannot be read or parsed. `NotFound` is `Ok(None)` so a
+/// caller that only reads settings defaults to no vault; any other error is
+/// returned rather than misreported as an unconfigured profile (RFC-0020 §5).
+pub fn read_path_checked(path: &Path) -> Result<Option<Settings>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read settings {}: {e}", path.display())),
+    };
+    let mut settings: Settings = serde_json::from_str(&text)
+        .map_err(|e| format!("settings {} is invalid JSON: {e}", path.display()))?;
+    settings.normalize();
+    Ok(Some(settings))
+}
+
 /// The profile as the file holds it, normalized — the read half of the seam a
 /// test drives, so the write rule below is proved without a live app handle.
 fn read_path(path: &Path) -> Settings {
-    let mut settings = match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => Settings::default(),
-    };
-    settings.normalize();
-    settings
+    read_path_checked(path).ok().flatten().unwrap_or_default()
 }
 
 /// One write lock for the whole profile (PR #120 review, finding 3).
