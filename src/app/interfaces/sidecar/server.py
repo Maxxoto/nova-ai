@@ -866,8 +866,26 @@ class SidecarServer:
         used = set(re.findall(r"\[(mem_[A-Za-z0-9]+|cap_[A-Za-z0-9]+)\]", answer))
         bogus = used - valid
         cleaned = answer
-        for bad in bogus:
-            cleaned = cleaned.replace(f"[{bad}]", "")
+        for bad in sorted(bogus):
+            marker = re.escape(bad)
+            # A marker that opens a line takes only the space after it, so the
+            # line's indentation stays put.
+            cleaned = re.sub(
+                rf"(?m)^([ \t]*)\[{marker}\][ \t]*(?=\S)", r"\1", cleaned
+            )
+            # A marker alone on its line leaves no whitespace-only line behind.
+            cleaned = re.sub(
+                rf"(?m)^[ \t]*\[{marker}\][ \t]*(?=\r?$)", "", cleaned
+            )
+            # Anywhere else the marker takes the horizontal gap before it with
+            # it, and the gap after it only when punctuation or a closing
+            # bracket follows, so the artifact stays closed without rewriting
+            # unrelated prose, code indentation or hard breaks.
+            cleaned = re.sub(
+                rf"[ \t]*\[{marker}\][ \t]*(?=[.,;:!?)\]}}])|[ \t]*\[{marker}\]",
+                "",
+                cleaned,
+            )
         return cleaned, len(bogus)
 
     async def _build_messages(
