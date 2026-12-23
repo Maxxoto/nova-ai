@@ -94,9 +94,10 @@ guard's unsourced-brief sentence, without faking citations.
   - Serves: "the tray menu has no Research item and the job cannot be reached from the app".
   - Gate: `cd shell/src-tauri && cargo test --lib research_menu_item_opens_the_panel_composer` → `1 passed`
   - evidence: docs/evidence/2026-12-24/research-entry-point/R1.md
-- [ ] R2 — When no research job is running and the user chooses **Research…** in the result panel, the panel shall show a focused, labelled research question composer with **Start research** and **Cancel**; an empty or whitespace-only question shall show an inline refusal and send no command; Esc shall close the composer without starting a job; while a research job is running, the panel **Research…** control shall be disabled and Esc with the composer closed shall keep the abort-with-findings behaviour. The named Playwright test shall assert that the question field has keyboard focus.
+- [x] R2 — When no research job is running and the user chooses **Research…** in the result panel, the panel shall show a focused, labelled research question composer with **Start research** and **Cancel**; an empty or whitespace-only question shall show an inline refusal and send no command; Esc shall close the composer without starting a job; while a research job is running, the panel **Research…** control shall be disabled and Esc with the composer closed shall keep the abort-with-findings behaviour. The named Playwright test shall assert that the question field has keyboard focus.
   - Serves: "no user-facing control starts a research job".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "opens the composer and refuses an empty question"` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/research-entry-point/R2.md
 - [ ] R3 — When the shell accepts a non-empty, trimmed question, the panel shall call `research_start` with the trimmed question, clear the previous answer and research state only after the shell accepts the start, disable the composer while the invoke is pending, and render the job's plan and step from the existing research events; the named Playwright test shall assert the trimmed question and the cleared prior answer.
   - Serves: "a research job must stream its plan and steps from a real user action".
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-entry.spec.ts --grep "submits the trimmed question and enters the job"` → `1 passed`
@@ -139,3 +140,4 @@ Captured from the shipping `ResultPanel` with
 - 2026-12-24 — PRD written from QA bug #255 and the zero-caller grep over `shell/ui/src`.
 - 2026-12-24 — Review refinements: disabled entries while a job runs plus Esc precedence, the offline-link versus Offline-Mode distinction, R3 clearing only after the shell accepts, corrected citations, and explicit focus/clearing assertions in the named Playwright tests.
 - 2026-12-24 — R1 implemented: tray Research… item opens the full panel and emits `panel:research_compose` without starting a job, and disables itself while a research job runs.
+- 2026-12-24 — R2 implemented: panel Research… control opens a focused, labelled composer with Start research/Cancel, refuses an empty question inline with no command, closes on Esc, and disables itself while a research job runs.

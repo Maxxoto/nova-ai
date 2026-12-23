@@ -328,6 +328,11 @@ export default function App() {
      (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
      the banner shows over an answer instead of taking its place. */
   const [liveResting, setLiveResting] = useState<RestingPhase | null>(null);
+  /* R2: the tray's `panel:research_compose` event (or the dev-QA
+     `?research_compose=open`) bumps this to open the panel composer. */
+  const [composeSignal, setComposeSignal] = useState(() =>
+    params.get("research_compose") === "open" ? 1 : 0,
+  );
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
 
@@ -657,6 +662,14 @@ export default function App() {
           setMode(readPanelMode(p?.mode ?? null));
         }),
       );
+      /* R1/R2: the tray's Research… route asks the panel for its composer.
+         Leave mini mode first so the composer opens in the full panel. */
+      track(
+        await listenTauri("panel:research_compose", () => {
+          setMode("panel");
+          setComposeSignal((count) => count + 1);
+        }),
+      );
 
       /* R9: the panel shows the meeting the shell is recording. It is read on
          show and refreshed on the interval a call's clock needs — the shell
@@ -828,6 +841,12 @@ export default function App() {
              command the app sends instead of a stand-in. */
           onRestartBrain={() => invokeTauri("brain_restart")}
           research={isTauri ? liveResearch : panelViewResearch.view}
+          composeSignal={composeSignal}
+          onStartResearch={
+            isTauri
+              ? (question) => invokeTauriAsync("research_start", { question }) ?? undefined
+              : undefined
+          }
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}

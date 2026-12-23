@@ -1,0 +1,114 @@
+import { expect, test, type Page } from "@playwright/test";
+
+/**
+ * Requirement gate for `docs/prd/research-entry-point.md` R2 (and later R3/R4).
+ * The browser has no shell: this spec stands in at the two boundaries the shell
+ * owns — the invoke command boundary and the event callbacks — and reads what
+ * the shipping `ResultPanel` does with them.
+ */
+
+type StubCall = { cmd: string; args?: Record<string, unknown> };
+
+async function openPanelAsShell(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    const calls: StubCall[] = [];
+    const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
+    const listeners = new Map<string, number[]>();
+    let nextCallback = 1;
+
+    scope.__CALLS__ = calls;
+    scope.__LISTENERS__ = listeners;
+    scope.__EMIT__ = (event: string, payload: unknown) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+    };
+
+    scope.__TAURI_INTERNALS__ = {
+      transformCallback: (cb: (ev: { event: string; payload: unknown }) => void) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+          return Promise.resolve(handler);
+        }
+        if (cmd === "research_start") {
+          return Promise.resolve(null);
+        }
+        return Promise.resolve(null);
+      },
+    };
+  });
+  await page.goto("/?view=panel");
+}
+
+async function waitForListeners(page: Page): Promise<void> {
+  await page.waitForFunction(() => {
+    const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
+      | Map<string, number[]>
+      | undefined;
+    if (!listeners) return false;
+    return ["panel:research_plan", "panel:research_compose"].every(
+      (event) => (listeners.get(event) ?? []).length > 0,
+    );
+  });
+}
+
+async function emit(page: Page, event: string, payload: unknown = {}): Promise<void> {
+  await page.evaluate(
+    ({ event, payload }) => {
+      const emitEvent = (window as unknown as Record<string, unknown>).__EMIT__ as (
+        event: string,
+        payload: unknown,
+      ) => void;
+      emitEvent(event, payload);
+    },
+    { event, payload },
+  );
+}
+
+async function shellCalls(page: Page): Promise<StubCall[]> {
+  return page.evaluate(
+    () => ((window as unknown as Record<string, unknown>).__CALLS__ as StubCall[]) ?? [],
+  );
+}
+
+test("opens the composer and refuses an empty question", async ({ page }) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+
+  const research = page.getByRole("button", { name: "Research…" });
+  await expect(research).toBeVisible();
+  await expect(research).toBeEnabled();
+  await research.click();
+
+  const composer = page.getByRole("region", { name: "Start a research job" });
+  await expect(composer).toBeVisible();
+  const field = page.getByLabel("Research question");
+  await expect(field).toBeVisible();
+  await expect(field).toBeFocused();
+  await expect(page.getByRole("button", { name: "Start research" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+
+  await field.fill("   ");
+  await page.getByRole("button", { name: "Start research" }).click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  expect((await shellCalls(page)).filter((call) => call.cmd === "research_start")).toHaveLength(0);
+
+  await field.fill("Does Esc start this?");
+  await page.keyboard.press("Escape");
+  await expect(composer).toHaveCount(0);
+  expect((await shellCalls(page)).filter((call) => call.cmd === "research_start")).toHaveLength(0);
+
+  await expect(research).toBeEnabled();
+  await emit(page, "panel:research_plan", { questions: ["What is the cap?"] });
+  await expect(page.getByText("What is the cap?")).toBeVisible();
+  await expect(research).toBeDisabled();
+});

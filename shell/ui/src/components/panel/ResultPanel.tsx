@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactElement } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
@@ -107,6 +107,11 @@ export type ResultPanelProps = {
   onPttStart?: () => void;
   onPttStop?: () => void;
   onPttCancel?: () => void;
+  /** Bumped by the tray's `panel:research_compose` event (or the dev-QA
+   *  `?research_compose=open`) to open the composer and focus its field. */
+  composeSignal?: number;
+  /** R2/R3: submits the trimmed question to the shell's `research_start`. */
+  onStartResearch?: (question: string) => Promise<unknown> | void;
 };
 
 export default function ResultPanel({
@@ -136,13 +141,27 @@ export default function ResultPanel({
   onPttStart,
   onPttStop,
   onPttCancel,
+  composeSignal = 0,
+  onStartResearch,
 }: ResultPanelProps) {
   const [reading, setReading] = useState(false);
   const [entering, setEntering] = useState(true);
   const [leaving, setLeaving] = useState(false);
+  const [composerOpen, setComposerOpen] = useState(false);
+  const [question, setQuestion] = useState("");
+  const [composerRefusal, setComposerRefusal] = useState<string | null>(null);
+  const questionRef = useRef<HTMLTextAreaElement | null>(null);
+  const questionId = useId();
   const readingRef = useRef(false);
   const leavingRef = useRef(false);
   const readTimerRef = useRef<number | null>(null);
+
+  /* R2: a research job is running while the panel is thinking/streaming with
+     a research view; its two doors (the tray item and this control) are
+     disabled so a second job cannot start and Esc keeps its abort meaning. */
+  const researchRunning = Boolean(research) && (state === "thinking" || state === "streaming");
+  const researchRunningRef = useRef(researchRunning);
+  researchRunningRef.current = researchRunning;
 
   /* The panel rises in once, on mount (`rise-in 200ms --ease-out`); the class
      is dropped after the gesture so a later state change cannot replay it. */
@@ -196,10 +215,64 @@ export default function ResultPanel({
     if (state !== "complete") stopReading();
   }, [state]);
 
+  const closeComposer = useCallback(() => {
+    setComposerOpen(false);
+    setQuestion("");
+    setComposerRefusal(null);
+  }, []);
+
+  /* The tray route asks for the composer through `panel:research_compose`
+     (App bumps composeSignal) or the dev-QA `?research_compose=open`. Only
+     open it while no research job runs, never repeatedly when the job ends. */
+  useEffect(() => {
+    if (composeSignal > 0 && !researchRunningRef.current) {
+      setComposerRefusal(null);
+      setComposerOpen(true);
+    }
+  }, [composeSignal]);
+
+  /* R2: opening the composer puts keyboard focus in the question field. */
+  useEffect(() => {
+    if (composerOpen) questionRef.current?.focus();
+  }, [composerOpen]);
+
+  const openComposer = () => {
+    if (researchRunning) return;
+    setComposerRefusal(null);
+    setComposerOpen(true);
+  };
+
+  const submitResearch = (event: FormEvent) => {
+    event.preventDefault();
+    if (researchRunning) return;
+    const trimmed = question.trim();
+    if (!trimmed) {
+      setComposerRefusal("Type a research question first.");
+      return;
+    }
+    setComposerRefusal(null);
+    Promise.resolve()
+      .then(() => onStartResearch?.(trimmed))
+      .then(
+        () => {
+          setComposerOpen(false);
+          setQuestion("");
+        },
+        (error) => setComposerRefusal(refusalMessage(error)),
+      );
+  };
+
   useEffect(() => {
     if (!onDismiss) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      /* R2: an open composer consumes Esc to close itself without starting
+         or aborting a job; a closed composer keeps the shell's Esc path. */
+      if (composerOpen) {
+        e.preventDefault();
+        closeComposer();
+        return;
+      }
       if (onEscape?.()) return;
       stopReading();
       /* A bare Esc never dismisses the Tauri panel (the dismiss hotkey owns
@@ -208,7 +281,7 @@ export default function ResultPanel({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onDismiss, onEscape, requestDismiss]);
+  }, [onDismiss, onEscape, requestDismiss, composerOpen, closeComposer]);
 
   useEffect(
     () => () => {
@@ -417,6 +490,48 @@ export default function ResultPanel({
             <PanelBanner kind="degraded" phase={resting} onAction={onRestartBrain} />
           </div>
         ) : null}
+        {composerOpen ? (
+          <div
+            role="region"
+            aria-label="Start a research job"
+            className="mb-3 rounded-[10px] border border-border bg-card p-2.5"
+          >
+            <form onSubmit={submitResearch} className="flex flex-col gap-2">
+              <label htmlFor={questionId} className="font-ui text-[12px] font-semibold text-foreground">
+                Research question
+              </label>
+              <textarea
+                id={questionId}
+                ref={questionRef}
+                value={question}
+                onChange={(event) => {
+                  setQuestion(event.target.value);
+                  if (composerRefusal) setComposerRefusal(null);
+                }}
+                rows={2}
+                placeholder="What should Ruoxi research?"
+                className={`w-full resize-none rounded border border-border bg-background px-2.5 py-1.5 font-ui text-[13px] leading-[1.4] text-foreground focus:border-primary ${FOCUS_RING}`}
+              />
+              {composerRefusal ? (
+                <p role="alert" className="panel-write-notice">
+                  {composerRefusal}
+                </p>
+              ) : null}
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={closeComposer}
+                  className={`panel-secondary-action ${FOCUS_RING}`}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className={`panel-primary-action ${FOCUS_RING}`}>
+                  Start research
+                </button>
+              </div>
+            </form>
+          </div>
+        ) : null}
         <AnswerStream
           state={state}
           answer={answer}
@@ -495,6 +610,23 @@ export default function ResultPanel({
               <span>{affordance.trust}</span>
             </button>
           ) : null}
+        </div>
+      ) : null}
+      {!composerOpen ? (
+        <div
+          data-tauri-drag-region="deep"
+          onMouseDown={beginDragIfNotControl}
+          className="flex items-center justify-end border-t border-border px-3 py-2.5"
+        >
+          <button
+            type="button"
+            onClick={openComposer}
+            disabled={researchRunning}
+            title={researchRunning ? "A research job is already running" : "Start a research job"}
+            className={`panel-secondary-action ${FOCUS_RING}`}
+          >
+            Research…
+          </button>
         </div>
       ) : null}
     </section>
