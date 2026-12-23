@@ -68,42 +68,42 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
 
 ## 3. Requirements
 
-- [ ] R1 — When a meeting closes, the transcript preprocessor shall collapse the 2 s
+- [x] R1 — When a meeting closes, the transcript preprocessor shall collapse the 2 s
   window-overlap duplicates and repair sentence boundaries across adjacent windows while
   preserving each surviving line's original chunk index and timestamp citation.
   - Serves: duplicate boundary text and truncated fragments in the meeting note
-  - Gate: `uv run pytest -q tests/unit/test_meeting_preprocess.py::test_overlap_dedupe_keeps_citations` → `1 passed`
-- [ ] R2 — When a transcript line is captured, the shell shall record whether it came from
+  - Gate: `uv run pytest -q tests/unit/test_meeting_preprocess.py::test_overlap_dedupe_keeps_citations` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R1.md
+- [x] R2 — When a transcript line is captured, the shell shall record whether it came from
   the microphone or the call audio (and an optional speaker cluster when available), and
   the note pipeline shall carry that source label into the summary input.
   - Serves: an action item has no owner because the mixed timeline lost who said what
-  - Gate: `cd shell/src-tauri && cargo test --lib meeting_transcript_lines_carry_source_label` → `1 passed`
-- [ ] R3 — When a meeting is summarized, the brain shall use the meeting's context (title,
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_transcript_lines_carry_source_label` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R2.md
+- [x] R3 — When a meeting is summarized, the brain shall use the meeting's context (title,
   rule, date, duration, language, source labels, keyterms) to produce Summary, Decisions
   and Action items, naming an owner and deadline whenever the transcript states them.
   - Serves: the note is a raw wall of text with no decisions or follow-ups
-  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_summarizes_decisions_actions_with_context` → `1 passed`
-- [ ] R4 — When the summarizer returns a decision or action item, the note pipeline shall
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_summarizes_decisions_actions_with_context` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R3.md
+- [x] R4 — When the summarizer returns a decision or action item, the note pipeline shall
   accept it only if every cited chunk exists in the meeting's transcript; an unknown
   citation shall be rejected and the deterministic fallback used when no grounded line
   remains.
   - Serves: an action item cannot be checked against what was actually said
-  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_rejects_unknown_citations` → `1 passed`
-- [ ] R5 — When a meeting stops in the live desktop app, the shell shall write the
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_rejects_unknown_citations` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R4.md
+- [x] R5 — When a meeting stops in the live desktop app, the shell shall write the
   structured note (front matter plus Summary, Decisions and Action items with citations)
   into the configured daily vault note, keeping the existing append-only and atomic-replace
   rules.
   - Serves: the live stop path writes flat bullets while the structured renderer is unused
-  - Gate: `cd shell/src-tauri && cargo test --lib meeting_stop_writes_structured_note` → `1 passed`
-- [ ] R6 — While offline mode is on, the meeting note shall still be structured using a
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_stop_writes_structured_note` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R5.md
+- [x] R6 — While offline mode is on, the meeting note shall still be structured using a
   deterministic extractive fallback, with no network or model call.
   - Serves: an offline user gets no usable note or leaks a request
-  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_offline_fallback_needs_no_model_call` → `1 passed`
-- [ ] R7 — When the `meeting_context_summary` setting is `off`, closing a meeting shall
+  - Gate: `uv run pytest -q tests/unit/test_meeting_context_summary.py::test_offline_fallback_needs_no_model_call` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R6.md
+- [x] R7 — When the `meeting_context_summary` setting is `off`, closing a meeting shall
   write the existing flat-transcript note unchanged; when `on` (the default), closing a
   meeting shall write the structured note from R5.
   - Serves: the rollback toggle is advertised without a gate, so the safety net can regress silently
-  - Gate: `cd shell/src-tauri && cargo test --lib meeting_context_summary_off_writes_flat_note` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib meeting_context_summary_off_writes_flat_note` → `1 passed` · evidence: docs/evidence/2026-12-23/contextual-meeting-notes/R7.md
 
 ### Baseline gate
 
@@ -123,3 +123,27 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
   transcript preprocessing and grounded summarization.
 - 2026-12-23 — review fixes: added R7 for the `meeting_context_summary` off rollback path,
   pinned the committed `tests/fixtures/meeting-context/` fixture, renumbered History.
+- 2026-12-23 — R1 done: transcript preprocessor collapses overlap duplicates and repairs
+  sentence boundaries while keeping original chunk/timestamp citations
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R1.md`).
+- 2026-12-23 — R2 done: shell transcript lines carry `source` (`microphone` | `call`) and
+  optional `speaker`, and the note summary input includes the source label
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R2.md`).
+- 2026-12-23 — R3 done: the summary prompt carries meeting context (title, rule, date,
+  duration, language, sources, keyterms), parses Summary/Decisions/Action items with
+  citations, and renders action-item owners and deadlines
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R3.md`).
+- 2026-12-23 — R4 done: citations to chunks that do not exist are rejected, and the
+  deterministic extractive fallback is used when no grounded line remains
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R4.md`).
+- 2026-12-23 — R5 done: live meeting stop asks the brain's `meeting.summarize` RPC for a
+  grounded digest and writes front matter plus Summary, Decisions and Action items with
+  citations into the daily vault note, falling back to the flat note when the brain is
+  unavailable (`docs/evidence/2026-12-23/contextual-meeting-notes/R5.md`).
+- 2026-12-23 — R6 done: offline mode returns the deterministic extractive digest from
+  `summarize_meeting` without invoking the model seam, and the sidecar `meeting.summarize`
+  RPC answers offline with no model client call
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R6.md`).
+- 2026-12-23 — R7 done: `meeting_context_summary` defaults on, and when off the live stop
+  path writes the flat-transcript note unchanged without asking the brain
+  (`docs/evidence/2026-12-23/contextual-meeting-notes/R7.md`).

@@ -351,9 +351,8 @@ fn forward(
         loop {
             match call.try_recv() {
                 Ok(block) => {
-                    let mixed = timeline.push_system(&block, 1);
-                    if !mixed.is_empty() {
-                        meeting_recorder::push_audio(&mixed);
+                    for mixed in timeline.push_system_blocks(&block, 1) {
+                        meeting_recorder::push_block(&mixed);
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -362,9 +361,8 @@ fn forward(
         }
         match microphone.recv_timeout(std::time::Duration::from_millis(BLOCK_WAIT_MS)) {
             Ok(block) => {
-                let mixed = timeline.push_microphone(&block);
-                if !mixed.is_empty() {
-                    meeting_recorder::push_audio(&mixed);
+                for mixed in timeline.push_microphone_blocks(&block) {
+                    meeting_recorder::push_block(&mixed);
                 }
             }
             // A quiet device did not stop the meeting: keep waiting.
@@ -387,23 +385,20 @@ fn forward(
     // call is drained first so the microphone's tail is mixed with it rather
     // than left waiting for a side that will not deliver again.
     while let Ok(block) = call.try_recv() {
-        let mixed = timeline.push_system(&block, 1);
-        if !mixed.is_empty() {
-            meeting_recorder::push_audio(&mixed);
+        for mixed in timeline.push_system_blocks(&block, 1) {
+            meeting_recorder::push_block(&mixed);
         }
     }
     while let Ok(block) = microphone.try_recv() {
-        let mixed = timeline.push_microphone(&block);
-        if !mixed.is_empty() {
-            meeting_recorder::push_audio(&mixed);
+        for mixed in timeline.push_microphone_blocks(&block) {
+            meeting_recorder::push_block(&mixed);
         }
     }
     // And whatever the timeline itself is still holding — up to two seconds it
     // was keeping back for a side that owed it audio. The recorder is closed by
     // the stop that joined this thread, so this is the last block it can take.
-    let tail = timeline.release();
-    if !tail.is_empty() {
-        meeting_recorder::push_audio(&tail);
+    for mixed in timeline.release_blocks() {
+        meeting_recorder::push_block(&mixed);
     }
     drop(stream);
 }
@@ -663,12 +658,54 @@ pub fn meeting_stop(
     Ok(state)
 }
 
+/// Writes a closed meeting's note, structured when the brain returns a digest
+/// and the existing flat-transcript note when the brain is unavailable or slow
+/// (RFC-0019 §6/§4.5). Every path keeps the append-only atomic vault write.
+fn write_note_with_summary<F>(
+    root: &std::path::Path,
+    vault: &std::path::Path,
+    title: &str,
+    record: &SessionRecord,
+    structured_summary: bool,
+    summarize: F,
+) -> std::result::Result<std::path::PathBuf, String>
+where
+    F: FnOnce(&serde_json::Value) -> std::result::Result<serde_json::Value, String>,
+{
+    if !structured_summary {
+        return crate::meeting_note::write(root, vault, title, record);
+    }
+    let structured = (|| {
+        let request = crate::meeting_note::summary_request(root, title, record)?;
+        let digest = summarize(&request)?;
+        let path = crate::meeting_note::write_structured(root, vault, title, record, &digest)?;
+        let mode = digest
+            .get("mode")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown");
+        Ok::<_, String>((path, mode.to_string()))
+    })();
+    match structured {
+        Ok((path, mode)) => {
+            eprintln!("ruoxi: meeting note summarized ({mode})");
+            Ok(path)
+        }
+        Err(reason) => {
+            eprintln!("ruoxi: meeting note fallback: {reason}");
+            crate::meeting_note::write(root, vault, title, record)
+        }
+    }
+}
+
 /// Writes the note a closed meeting owes, if this Mac has a vault.
 ///
 /// Everything here is a report, never an error: the caller has already stopped
 /// the meeting, and nothing it can say would make the meeting run again.
 pub(crate) fn file_note(app: &tauri::AppHandle, record: &SessionRecord) {
-    let vault = match settings::load(app).vault_path {
+    use tauri::Manager;
+    let settings = settings::load(app);
+    let structured_summary = settings.meeting_context_summary;
+    let vault = match settings.vault_path {
         Some(vault) => vault,
         None => {
             eprintln!(
@@ -685,7 +722,16 @@ pub(crate) fn file_note(app: &tauri::AppHandle, record: &SessionRecord) {
         }
     };
     // The heading is the name the tray showed for this call, not the id on disk.
-    match crate::meeting_note::write(&root, &vault, &remembered_title(), record) {
+    let title = remembered_title();
+    let brain = app.state::<crate::brain::BrainLink>();
+    match write_note_with_summary(
+        &root,
+        &vault,
+        &title,
+        record,
+        structured_summary,
+        |request| brain.rpc("meeting.summarize", request.clone()),
+    ) {
         Ok(path) => eprintln!("ruoxi: meeting note written to {}", path.display()),
         Err(e) => eprintln!("ruoxi: meeting note skipped: {e}"),
     }
@@ -972,6 +1018,176 @@ mod tests {
         assert!(
             dismiss_shortcut(1_700_000_011_000, |_| {}).is_none(),
             "a second press falls through to dismissing the panel"
+        );
+    }
+
+    #[test]
+    fn meeting_stop_writes_structured_note() {
+        // R5: the live stop path asks the brain for a grounded digest and writes
+        // front matter plus Summary, Decisions and Action items, every line
+        // cited, into the configured daily vault note.
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+
+        let store = tempfile::tempdir().expect("store");
+        let vault = tempfile::tempdir().expect("vault");
+        let started_ms = 1_767_000_000_000u64;
+        let title = "Meet with Andi";
+        let transcribe: Transcribe = Box::new(|_: &[f32]| "we ship on friday".to_string());
+        let mut recorder = MeetingRecorder::start(
+            store.path(),
+            MANUAL_RULE,
+            title,
+            started_ms,
+            transcribe,
+        )
+        .expect("start");
+        let id = recorder.id().to_string();
+        recorder
+            .push_audio(&tone(16_000 * 10, 16_000))
+            .expect("ten seconds of audio");
+        recorder.settle();
+        crate::meeting_recorder::install(recorder).expect("install");
+
+        let mut noted: Option<std::path::PathBuf> = None;
+        stop_meeting(started_ms + 10_000, |record| {
+            noted = Some(
+                write_note_with_summary(
+                    store.path(),
+                    vault.path(),
+                    title,
+                    record,
+                    true,
+                    |request| {
+                        let chunks = request["chunks"].as_array().expect("chunks");
+                        assert!(!chunks.is_empty(), "the closed transcript is sent");
+                        assert_eq!(chunks[0]["index"], 0);
+                        Ok(serde_json::json!({
+                            "summary": [
+                                {"text": "The team ships on Friday.", "chunks": [0], "time": "00:00"}
+                            ],
+                            "decisions": [
+                                {"text": "Ship the beta on Friday.", "chunks": [0], "time": "00:00"}
+                            ],
+                            "action_items": [
+                                {
+                                    "text": "Ship the build.",
+                                    "owner": "Andi",
+                                    "deadline": "Friday",
+                                    "chunks": [0],
+                                    "time": "00:00"
+                                }
+                            ],
+                            "mode": "llm",
+                            "language": "en"
+                        }))
+                    },
+                )
+                .expect("structured note written"),
+            );
+        });
+
+        let path = noted.expect("the stop filed the note");
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(
+                crate::meeting_note::daily_note_name(&crate::meeting_note::day_of(started_ms))
+                    .as_str()
+            ),
+            "the structured note lands in the configured daily vault note"
+        );
+        let note = std::fs::read_to_string(&path).expect("read the note");
+        assert!(note.contains(&format!("meeting: {id}")), "{note}");
+        assert!(note.contains("## Meet with Andi"), "{note}");
+        for heading in ["## Summary", "## Decisions", "## Action items"] {
+            assert!(note.contains(heading), "missing {heading}: {note}");
+        }
+        assert!(
+            note.contains("- The team ships on Friday. [chunk 0 · 00:00]"),
+            "summary keeps its real chunk citation: {note}"
+        );
+        assert!(
+            note.contains(
+                "- Ship the build. (owner: Andi; deadline: Friday) [chunk 0 · 00:00]"
+            ),
+            "action item keeps owner, deadline and citation: {note}"
+        );
+        assert!(!note.contains("_None noted._"), "{note}");
+    }
+
+    #[test]
+    fn meeting_context_summary_off_writes_flat_note() {
+        // R7: with `meeting_context_summary` off, stopping a meeting writes the
+        // existing flat-transcript note unchanged and never asks the brain.
+        let _turn = crate::meeting_recorder::exclusive_slot();
+        let _ = crate::meeting_recorder::take_active();
+
+        let store = tempfile::tempdir().expect("store");
+        let vault = tempfile::tempdir().expect("vault");
+        let expected_vault = tempfile::tempdir().expect("expected vault");
+        let started_ms = 1_767_000_000_000u64;
+        let title = "Meet with Andi";
+        let transcribe: Transcribe = Box::new(|_: &[f32]| "we ship on friday".to_string());
+        let mut recorder = MeetingRecorder::start(
+            store.path(),
+            MANUAL_RULE,
+            title,
+            started_ms,
+            transcribe,
+        )
+        .expect("start");
+        recorder
+            .push_audio(&tone(16_000 * 10, 16_000))
+            .expect("ten seconds of audio");
+        recorder.settle();
+        crate::meeting_recorder::install(recorder).expect("install");
+
+        let default_settings = crate::settings::Settings::default();
+        assert!(
+            default_settings.meeting_context_summary,
+            "structured meeting summaries are on by default"
+        );
+        let settings = crate::settings::Settings {
+            meeting_context_summary: false,
+            ..default_settings
+        };
+
+        let mut noted: Option<std::path::PathBuf> = None;
+        stop_meeting(started_ms + 10_000, |record| {
+            noted = Some(
+                write_note_with_summary(
+                    store.path(),
+                    vault.path(),
+                    title,
+                    record,
+                    settings.meeting_context_summary,
+                    |_| -> Result<serde_json::Value, String> {
+                        panic!("off must not ask the brain to summarize")
+                    },
+                )
+                .expect("flat note written"),
+            );
+            crate::meeting_note::write(store.path(), expected_vault.path(), title, record)
+                .expect("flat reference note written");
+        });
+
+        let path = noted.expect("the stop filed the note");
+        let written = std::fs::read_to_string(&path).expect("read the note");
+        let expected_path = crate::meeting_note::daily_note_name(
+            &crate::meeting_note::day_of(started_ms),
+        );
+        let expected = std::fs::read_to_string(expected_vault.path().join(expected_path))
+            .expect("read reference");
+        assert_eq!(written, expected, "off writes the flat note unchanged");
+        assert!(
+            !written.contains("## Summary")
+                && !written.contains("## Decisions")
+                && !written.contains("## Action items"),
+            "no structured sections when off: {written}"
+        );
+        assert!(
+            written.contains("we ship on friday"),
+            "flat transcript kept: {written}"
         );
     }
 

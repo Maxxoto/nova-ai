@@ -56,6 +56,16 @@ from app.interfaces.sidecar.research import (
     run_research_job,
     save_brief,
 )
+from datetime import datetime
+from app.infrastructure.meeting.chunker import TranscriptChunk
+from app.infrastructure.meeting.summary import (
+    MeetingContext,
+    digest_params,
+    extractive_digest,
+    ground_digest,
+    parse_digest,
+    summary_prompt,
+)
 
 _STARTED_AT = time.monotonic()
 
@@ -1132,6 +1142,20 @@ class SidecarServer:
         elif method == "config.test":
             result = await asyncio.to_thread(llm_config_test, request.params if isinstance(request.params, dict) else None)
             await self._send(RpcResponse(id=request.id, result=result))
+        elif method == "meeting.summarize":
+            try:
+                result = await self._meeting_summarize(
+                    request.params if isinstance(request.params, dict) else {}
+                )
+            except Exception as exc:
+                await self._send(
+                    RpcResponse(
+                        id=request.id,
+                        error=_err(ErrorCode.INVALID_PARAMS, f"bad params: {exc}"),
+                    )
+                )
+            else:
+                await self._send(RpcResponse(id=request.id, result=result))
         elif method == "session.abort":
             self._abort.set()
             self._cancel_ask()
@@ -1226,6 +1250,80 @@ class SidecarServer:
         finally:
             self._busy = False
             self._ask_task = None
+
+    async def _meeting_summarize(self, params: dict[str, object]) -> dict[str, object]:
+        """R5 of `docs/prd/contextual-meeting-notes.md`: one structured digest.
+
+        The shell sends the closed meeting's context and transcript chunks on
+        stop. Offline mode (or an unconfigured/failed model) returns the
+        deterministic extractive digest with no model call; online, the
+        configured model is asked once and every citation is checked against
+        the real chunks before the digest is returned.
+        """
+        raw_chunks = params.get("chunks")
+        if not isinstance(raw_chunks, list):
+            raise ValueError("chunks must be a list")
+        chunks: list[TranscriptChunk] = []
+        for position, raw in enumerate(raw_chunks):
+            if not isinstance(raw, dict):
+                raise ValueError(f"chunk {position} must be an object")
+            chunks.append(
+                TranscriptChunk(
+                    index=int(raw.get("index", position)),
+                    start=float(raw.get("start", 0.0)),
+                    end=float(raw.get("end", 0.0)),
+                    text=str(raw.get("text", "")),
+                    language=str(raw.get("language", "") or ""),
+                    source=str(raw.get("source", "") or ""),
+                    speaker=str(raw.get("speaker", "") or ""),
+                )
+            )
+        started_ms = int(params.get("started_ms", 0) or 0)
+        started = datetime.fromtimestamp(started_ms / 1000.0).astimezone()
+        sources = params.get("sources")
+        keyterms = params.get("keyterms")
+        context = MeetingContext(
+            title=str(params.get("title", "") or ""),
+            rule=str(params.get("rule", "") or ""),
+            started=started,
+            duration_seconds=float(params.get("duration_seconds", 0.0) or 0.0),
+            language=str(params.get("language", "") or ""),
+            sources=tuple(str(s) for s in sources) if isinstance(sources, list) else (),
+            keyterms=tuple(str(k) for k in keyterms) if isinstance(keyterms, list) else (),
+        )
+        if offline_mode():
+            LOG.info("meeting.summarize | offline — extractive fallback, %d chunk(s)", len(chunks))
+            return digest_params(extractive_digest(chunks), chunks, "extractive")
+        scripted = bool(os.environ.get("RUOXI_LLM_SCRIPT", "").strip())
+        base_url = os.environ.get("RUOXI_LLM_BASE_URL", "").strip()
+        api_key = os.environ.get("RUOXI_LLM_API_KEY", "").strip()
+        if not scripted and (not base_url or not api_key):
+            LOG.info("meeting.summarize | model unconfigured — extractive fallback")
+            return digest_params(extractive_digest(chunks), chunks, "extractive")
+        try:
+            response = await self._llm_client().chat_completion(
+                messages=[{"role": "user", "content": summary_prompt(context, chunks)}]
+            )
+            content = ""
+            if isinstance(response, dict):
+                content = str(response.get("response") or "")
+                if not content:
+                    try:
+                        content = str(response["choices"][0]["message"]["content"] or "")
+                    except (KeyError, IndexError, TypeError):
+                        pass
+            digest = ground_digest(parse_digest(content), chunks)
+            if not (digest.summary or digest.decisions or digest.action_items):
+                LOG.info("meeting.summarize | no grounded lines — extractive fallback")
+                return digest_params(extractive_digest(chunks), chunks, "extractive")
+            LOG.info(
+                "meeting.summarize | llm: %d summary, %d decisions, %d actions",
+                len(digest.summary), len(digest.decisions), len(digest.action_items),
+            )
+            return digest_params(digest, chunks, "llm")
+        except Exception as exc:  # noqa: BLE001 — a failed summary falls back, never loses the note
+            LOG.warning("meeting.summarize | model failed (%s) — extractive fallback", exc)
+            return digest_params(extractive_digest(chunks), chunks, "extractive")
 
     async def _notify_research_plan(
         self, answer_id: str, plan: ResearchPlan
