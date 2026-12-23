@@ -81,9 +81,10 @@ local client opts in by naming the command in its own MCP configuration.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::serves_initialize_and_tools_list` → `1 passed`
 - [ ] R2 — When a client calls `search_captures`, the server shall filter captures by a
   case-insensitive substring over `capture_id`, `app` and `window_title` plus optional
-  `day`, exact `app` and a 1–50 `limit`, returning metadata (no image bytes) newest first;
-  `get_capture` shall return one record with its absolute image path and report a missing id
-  as a tool error instead of crashing.
+  `day`, exact `app` and a 1–50 `limit` (all supplied filters ANDed; with no filter, the
+  newest captures), returning metadata (no image bytes) newest first; `get_capture` shall
+  return one record with its absolute image path and report a missing id as a tool error
+  instead of crashing.
   - Serves: an agent cannot find the capture of what the user just saw.
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::capture_tools_filter_and_lookup` → `1 passed`
 - [ ] R3 — When a client calls `search_memory` with a query, optional memory types and a
@@ -123,3 +124,5 @@ name their own `cargo test --lib` gates above.
 ## 5. History
 
 - 2026-12-24 — PRD written.
+- 2026-12-24 — review feedback: clarified the no-filter `search_captures` result and the
+  read-only settings/journal/search details in RFC-0020.

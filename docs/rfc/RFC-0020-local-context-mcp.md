@@ -140,25 +140,42 @@ only removes the subcommand from the next build.
 - Methods: `initialize` (returns `protocolVersion`, `capabilities.tools`, `serverInfo`),
   `notifications/initialized` (ignored), `ping` (`{}`), `tools/list` (five tool schemas),
   `tools/call` (`{name, arguments}` → `{content:[{type:"text", text:<JSON>}], isError?}`).
-  Unknown method → JSON-RPC error `-32601`; unknown tool → `isError: true` with message.
+  `initialize` pins protocol version `2025-06-18`: it echoes the client's requested version
+  when that is one of `2024-11-05`, `2025-03-26` or `2025-06-18`, and answers `2025-06-18`
+  for any other or missing version. Unknown method → JSON-RPC error `-32601`; unknown tool →
+  `isError: true` with message.
 - `search_captures` args: `query?` (case-insensitive substring over `capture_id`, `app`,
   `window_title`), `day?` (`YYYY-MM-DD`), `app?` (exact), `limit?` (1..=50, default 20).
-  Returns `{captures: [{capture_id, ts, day, scope, app, window_title, w_px, h_px, path}]}`
-  newest first; metadata only, never image bytes.
+  All supplied filters are ANDed; with no `query`, `day` or `app` the call returns the
+  newest `limit` captures across the whole store. Returns `{captures: [{capture_id, ts, day,
+  scope, app, window_title, w_px, h_px, path}]}` newest first; metadata only, never image
+  bytes.
 - `get_capture` args: `capture_id` required. Returns the capture record plus `abs_path`
-  resolved under the data directory; missing id is a tool error.
+  resolved under the data directory; missing id is a tool error. `abs_path` is deliberate:
+  the client opted in to the server and can open the screenshot itself instead of copying
+  it through the protocol.
 - `search_memory` args: `query` required, `types?` subset of `episodic|semantic|procedural`,
   `k?` clamped 1..=10 (default 5). Returns `{hits: [{id, kind, created, snippet, score,
-  source_refs}]}` from `MemoryStore::search`.
+  source_refs}]}` from `MemoryStore::search`. Archived notes are excluded because
+  `MemoryStore::archive` deletes the row from the `memory` table and moves the markdown to
+  `memory/archive/` (`memory.rs:631-648`), so search never sees them. The read-only server
+  path uses a read-only search that skips the post-query `last_accessed` UPDATE in
+  `MemoryStore::search` (`memory.rs:866-873`), so a query never writes the index.
 - `list_meeting_notes` args: `limit?` (1..=100, default 20). Returns `{notes: [{date,
   title, path}]}` newest date first from the configured vault; missing/unconfigured vault is
   a tool error naming the cause.
 - `get_meeting_note` args: `date` (`YYYY-MM-DD`) required, `title?` optional. Returns
   `{date, title, path, markdown}`; with `title`, returns only that `## <title>` section;
   unknown date/title or a path resolving outside the vault is a tool error.
+- Settings read: the server reads `<data_dir>/settings.json` with the existing pure
+  parse-and-normalize path (`settings::read_path`, `settings.rs:534-544`) without creating
+  the file or its directory; an absent or unreadable settings file yields default settings,
+  with `vault_path: None`, so the meeting tools return the unconfigured-vault tool error.
 - Store openers: `CaptureStore::open_read_only(root)` and `MemoryStore::open_read_only(root)`
   open existing SQLite files read-only without creating directories, running migrations,
-  rebuilding FTS or writing side files; absent stores read as empty.
+  rebuilding FTS or writing side files; absent stores read as empty. Neither store sets
+  `PRAGMA journal_mode`, so both stay on SQLite's default DELETE journal (no `-wal` file to
+  replay); the read-only connection keeps `busy_timeout(5s)`.
 
 ## 6. Risks and failure modes
 
@@ -167,9 +184,9 @@ only removes the subcommand from the next build.
 | A log line on stdout corrupts the JSON-RPC stream | Client drops the connection on parse error | All diagnostics go to stderr; a test parses every stdout line as JSON while logging |
 | Read-only open mutates the store | Helper process creates dirs/indexes or buzzes FTS | Dedicated read-only openers tested against an empty and a populated root with no new files and unchanged bytes |
 | Path traversal through `date`/`title` or vault symlink | A crafted request reads outside the vault/data dir | Validate `date` as `YYYY-MM-DD`, reuse canonicalized vault containment from `meeting_note.rs`, resolve capture paths under the store root |
-| Store locked by the running app | Tool call blocks or errors | Existing `busy_timeout(5s)` on capture/memory SQLite; read-only queries retry/fail with a tool error, never hang |
+| Store locked by the running app or a hot rollback journal | Tool call blocks or errors | Journal mode is SQLite's default DELETE (no WAL `-wal` replay); the read-only connection keeps the existing `busy_timeout(5s)` and maps any open/query failure to a tool error, never a write or hang |
 | Large result sets flood the client | Slow or truncated context | Hard caps: capture limit ≤50, memory k ≤10, note limit ≤100, snippets 160 chars; no image bytes returned |
-| A local client reads data the user forgot exists | Privacy surprise | Read-only, stdio-only, spawned only by explicit client config; no port; offline by construction |
+| A local client reads data the user forgot exists | Privacy surprise | Read-only, stdio-only, spawned only by explicit client config; no port; offline by construction. `get_capture` deliberately returns `abs_path` so the configured client can open the screenshot file — an explicit grant, not an oversight |
 
 ## 7. Open questions
 
@@ -207,3 +224,7 @@ action-item features, which can then appear as additional MCP tools without a ne
 ## 11. Changelog
 
 - 2026-12-24 — RFC written.
+- 2026-12-24 — review feedback: pinned the MCP protocol version and negotiation, stated the
+  no-filter capture result, the archived-note exclusion and the write-free memory search,
+  the read-only settings read, the default DELETE journal mode, and the deliberate
+  `get_capture` `abs_path` grant.
