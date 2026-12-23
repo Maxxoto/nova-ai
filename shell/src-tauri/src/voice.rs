@@ -421,9 +421,11 @@ impl Utterance {
 
     /// Whether this is worth asking a question with. A decode whisper gave up
     /// on is not: the words are a guess, and a guess becomes a search query, a
-    /// paid completion and something read aloud.
+    /// paid completion and something read aloud. Whitespace-only text is no
+    /// speech either — `send_research` trims its question, so a blank take
+    /// must reach the cancelled path, not a refused send.
     pub fn usable(&self) -> bool {
-        !self.text.is_empty() && !self.gave_up
+        !self.text.trim().is_empty() && !self.gave_up
     }
 }
 
@@ -1415,6 +1417,24 @@ mod tests {
             ..good
         };
         assert!(!empty.usable(), "nothing decoded is nothing to ask");
+    }
+
+    /// R3: whitespace-only text is no speech either. `send_research` refuses a
+    /// blank question after trimming, so treating an untrimmed blank transcript
+    /// as usable would emit `panel:transcript` and then a model-shaped
+    /// `panel:error` instead of the cancelled-take path that leaves the panel
+    /// in its research-ready state.
+    #[test]
+    fn usable_refuses_a_whitespace_only_transcript() {
+        let blank = Utterance {
+            text: "   \n\t ".to_string(),
+            language: Some("en".to_string()),
+            avg_logprob: Some(-0.31),
+            no_speech: 0.0,
+            gave_up: false,
+            wall_ms: 640.0,
+        };
+        assert!(!blank.usable(), "whitespace is no speech to ask about");
     }
 
     /// The language a decode ran in is on the app's log now, so `nn` is

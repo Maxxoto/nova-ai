@@ -116,3 +116,51 @@ test("choosing Research labels the take and tells the shell", async ({ page }) =
       { cmd: "set_ask_mode", args: { mode: "ask" } },
     ]);
 });
+
+test("a refused or empty research take leaves the panel ready", async ({ page }) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+  await emit(page, "panel:ask_cancelled");
+
+  const research = page.getByRole("button", { name: "Research", exact: true });
+  await research.click();
+  await expect(research).toHaveAttribute("aria-pressed", "true");
+
+  /* A cancelled or empty take: the shell announces transcribing and then the
+     existing ask-cancelled event, so the panel must return to the same
+     research-ready state with the choice, pill label and no job started. */
+  await emit(page, "panel:transcribing");
+  await expect(page.locator(".panel-surface")).toHaveAttribute("data-phase", "transcribing");
+  await emit(page, "panel:ask_cancelled");
+  await expect(page.locator(".panel-surface")).toHaveAttribute("data-phase", "ask");
+  await expect(research).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".ptt-label")).toHaveText("Hold ⌥⇧V to research");
+
+  /* A take whose brain link refuses the job (`brain offline`) shows the
+     existing resting banner over the research-ready panel, never the model
+     error banner, a spinner or a stale research plan from an earlier job. */
+  await emit(page, "panel:research_plan", { questions: ["stale earlier question"] });
+  await emit(page, "panel:tool_step", { step: 5, of: 12, tool: "web_fetch" });
+  await expect(page.locator(".panel-surface")).toHaveAttribute("data-phase", "thinking");
+  await emit(page, "panel:transcribing");
+  await expect(page.locator(".panel-surface")).toHaveAttribute("data-phase", "transcribing");
+  await expect(page.getByText("stale earlier question")).toHaveCount(0);
+  await emit(page, "panel:transcript", { text: "what changed in the release?" });
+  await emit(page, "panel:error", { message: "brain offline" });
+  await expect(page.locator(".panel-surface")).toHaveAttribute("data-phase", "ask");
+  const resting = page.getByRole("status").filter({ hasText: "Ruoxi is resting" });
+  await expect(resting).toBeVisible();
+  await expect(resting).toHaveAttribute("data-resting-phase", "stopped");
+  await expect(page.getByText("stale earlier question")).toHaveCount(0);
+  await expect(page.getByText("Step 5 of 12")).toHaveCount(0);
+  await expect(research).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator(".ptt-label")).toHaveText("Hold ⌥⇧V to research");
+
+  const calls = await shellCalls(page);
+  expect(
+    calls.filter((call) =>
+      ["research_start", "session_ask", "voice_ask_stop", "voice_ask_start"].includes(call.cmd),
+    ),
+  ).toEqual([]);
+});

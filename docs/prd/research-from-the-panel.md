@@ -90,12 +90,13 @@ cited brief render through the event path `research-assistant` R6 already built.
   - Serves: the spoken question always goes to a three-step ask, so a research job can never be started.
   - Gate: `cd shell/src-tauri && cargo test --lib research_mode_sends_research_start_and_ask_still_sends_session_ask` → `1 passed`
   - evidence: docs/evidence/2026-12-24/research-from-the-panel/R2.md
-- [ ] R3 — When a Research-mode take is cancelled, hears no usable speech, or the brain
+- [x] R3 — When a Research-mode take is cancelled, hears no usable speech, or the brain
   link refuses the job, no research job shall start and the panel shall return to its
   research-ready state (an offline refusal showing the existing resting banner), never
   staying stuck in transcribing or thinking with a stale brief.
   - Serves: a failed or empty take must not leave a spinner or spend a research budget.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/panel-research.spec.ts -g "a refused or empty research take leaves the panel ready"` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/research-from-the-panel/R3.md
 - [ ] R4 — The PRD shall show the panel's research-ready state with Research selected and
   a running research job with its plan and step visible.
   - Serves: a review of a visible change nobody can see.
@@ -129,6 +130,11 @@ research-ready state with the Ask/Research choice on Research and the pill readi
 
 ## 6. History
 
+- 2026-12-24 — R3: a cancelled, empty or refused Research take starts no job and returns
+the panel to its research-ready state (the link refusal with the existing resting
+banner), clears any stale plan/step, and a whitespace-only transcript is no longer usable
+speech in the shell; `docs/evidence/2026-12-24/research-from-the-panel/R3.md` records the
+gate.
 - 2026-12-24 — R2: a Research-mode take sends its transcript to `research.start` with
   `{ "question": … }` and takes no capture, while Ask mode keeps the capture-scoped
   `session.ask` path; the selected mode is snapshotted with the take's generation;
