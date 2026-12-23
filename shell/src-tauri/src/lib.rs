@@ -27,6 +27,7 @@ pub mod meeting_notice;
 pub mod meeting_recorder;
 pub mod meeting_session;
 pub mod meeting_audio;
+pub mod mcp;
 mod mixer;
 mod system_audio;
 pub mod models;

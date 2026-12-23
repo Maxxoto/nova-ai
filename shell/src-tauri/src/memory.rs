@@ -29,7 +29,7 @@ impl MemoryType {
         }
     }
 
-    fn from_wire(raw: &str) -> Option<Self> {
+    pub(crate) fn from_wire(raw: &str) -> Option<Self> {
         match raw {
             "episodic" => Some(MemoryType::Episodic),
             "semantic" => Some(MemoryType::Semantic),
@@ -284,6 +284,42 @@ impl MemoryStore {
         };
         store.rebuild_if_drifted().map_err(|e| e.to_string())?;
         Ok(store)
+    }
+
+    /// Opens the memory index without creating directories, files, schemas or
+    /// writing anything (RFC-0020 §5). An absent index reads as an empty store
+    /// from an in-memory connection; an existing index is opened read-only
+    /// with a busy timeout and no migration or FTS rebuild.
+    pub fn open_read_only(root: &Path) -> Result<Self, String> {
+        let memory_root = root.join("memory");
+        let db = memory_root.join("index.sqlite");
+        let conn = if db.is_file() {
+            let conn =
+                Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .map_err(|e| e.to_string())?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))
+                .map_err(|e| e.to_string())?;
+            conn
+        } else {
+            let conn = Connection::open_in_memory().map_err(|e| e.to_string())?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))
+                .map_err(|e| e.to_string())?;
+            conn.execute_batch(INDEX_SCHEMA).map_err(|e| e.to_string())?;
+            conn
+        };
+        let fts = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'memory_fts'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count > 0)
+            .unwrap_or(false);
+        Ok(Self {
+            conn: std::sync::Mutex::new(conn),
+            root: memory_root,
+            fts,
+        })
     }
 
     fn entry_path(&self, entry: &MemoryEntry) -> PathBuf {
@@ -744,6 +780,31 @@ impl MemoryStore {
         kinds: Option<&[MemoryType]>,
         k: usize,
     ) -> Result<Vec<MemoryHit>, String> {
+        self.search_impl(query, kinds, k, true)
+    }
+
+    /// Read-only twin of [`Self::search`] for the MCP server (RFC-0020 §5):
+    /// same query, ranking and diversification, without the post-query
+    /// `last_accessed` UPDATE that would write the index.
+    pub fn search_read_only(
+        &self,
+        query: &str,
+        kinds: Option<&[MemoryType]>,
+        k: usize,
+    ) -> Result<Vec<MemoryHit>, String> {
+        self.search_impl(query, kinds, k, false)
+    }
+
+    fn search_impl(
+        &self,
+        query: &str,
+        kinds: Option<&[MemoryType]>,
+        k: usize,
+        record_access: bool,
+    ) -> Result<Vec<MemoryHit>, String> {
+        if matches!(kinds, Some(ks) if ks.is_empty()) {
+            return Ok(Vec::new());
+        }
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let type_filter = kinds
             .map(|ks| {
@@ -856,19 +917,21 @@ impl MemoryStore {
             }
         }
 
-        // Retrieval resets the recency clock on what it surfaced — the next
-        // search sees these as fresher (Generative Agents).
-        let now = iso_utc(
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_millis() as u64)
-                .unwrap_or(0),
-        );
-        for hit in &diversified {
-            let _ = conn.execute(
-                "UPDATE memory SET last_accessed = ?1 WHERE id = ?2",
-                rusqlite::params![now, hit.id],
+        if record_access {
+            // Retrieval resets the recency clock on what it surfaced — the next
+            // search sees these as fresher (Generative Agents).
+            let now = iso_utc(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0),
             );
+            for hit in &diversified {
+                let _ = conn.execute(
+                    "UPDATE memory SET last_accessed = ?1 WHERE id = ?2",
+                    rusqlite::params![now, hit.id],
+                );
+            }
         }
 
         Ok(diversified)
