@@ -1112,8 +1112,6 @@ export default function SettingsWindow({
     quota_gb: settings.quota_gb,
     retention_days: settings.retention_days,
   });
-  /** Latest Launch at login write; a stale rejection must not undo a newer toggle. */
-  const launchWriteRef = useRef(0);
   const [stats, setStats] = useState<CaptureStats | null>(null);
   const [displays, setDisplays] = useState<Display[] | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);
@@ -1125,9 +1123,15 @@ export default function SettingsWindow({
     setSettings(next);
   };
 
+  /* Last values the shell reported as persisted, so a rollback after several
+     optimistic clicks restores disk instead of an earlier unpersisted click. */
+  const persistedScope = useRef<CaptureScope>(settings.default_scope);
+  const persistedLaunch = useRef(settings.launch_at_login);
   /** Apply a profile the shell returned, so a later refused write restores the
    *  policy the shell actually holds. */
   const applyFromShell = (next: Settings) => {
+    persistedScope.current = next.default_scope;
+    persistedLaunch.current = next.launch_at_login;
     savedPolicyRef.current = {
       quota_gb: next.quota_gb,
       retention_days: next.retention_days,
@@ -1144,6 +1148,12 @@ export default function SettingsWindow({
   const [offListDraft, setOffListDraft] = useState<string | null>(null);
   const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const [startupNote, setStartupNote] = useState<string | null>(null);
+  const [scopeNote, setScopeNote] = useState<string | null>(null);
+  /* Monotonic per-click tokens: a late rejection may only roll back when no
+     later write has been issued, even if that later write chose the same
+     value again. */
+  const scopeWriteSeq = useRef(0);
+  const launchWriteSeq = useRef(0);
   /* Bumped after a successful clear so the mounted Memory section re-reads the
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
@@ -1368,9 +1378,8 @@ export default function SettingsWindow({
      value, so roll the switch back and show the shell's reason rather than
      leaving it claiming a state that was never applied. */
   const commitLaunchAtLogin = async (next: boolean) => {
-    const previous = settingsRef.current.launch_at_login;
-    if (next === previous) return;
-    const generation = ++launchWriteRef.current;
+    if (next === settingsRef.current.launch_at_login) return;
+    const seq = ++launchWriteSeq.current;
     const nextSettings = { ...settingsRef.current, launch_at_login: next };
     apply(nextSettings);
     setStartupNote(null);
@@ -1378,10 +1387,42 @@ export default function SettingsWindow({
     if (!write) return;
     try {
       await write;
+      persistedLaunch.current = next;
     } catch (error) {
-      if (generation !== launchWriteRef.current) return;
-      apply({ ...settingsRef.current, launch_at_login: previous });
+      // A newer click owns the switch now; a late rejection of this earlier
+      // write must only roll back to the last value the shell persisted.
+      if (launchWriteSeq.current !== seq) return;
+      apply({ ...settingsRef.current, launch_at_login: persistedLaunch.current });
       setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
+    }
+  };
+
+  /* The default capture scope is wired into the next unboxed ask, so a
+     rejected write must put the switch back and say why rather than leaving it
+     claiming a scope the shell never stored. */
+  const commitDefaultScope = async (next: CaptureScope) => {
+    if (next === settingsRef.current.default_scope) return;
+    const seq = ++scopeWriteSeq.current;
+    const persistedAtClick = persistedScope.current;
+    const nextSettings = { ...settingsRef.current, default_scope: next };
+    apply(nextSettings);
+    setScopeNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    // A null write only means there is no shell (browser preview), where the
+    // optimistic update above is the intended local-only behaviour.
+    if (!write) return;
+    try {
+      await write;
+      persistedScope.current = next;
+    } catch (error) {
+      // A newer click owns the switch now; a late rejection of this earlier
+      // write must not roll back a newer choice, even one to the same scope.
+      if (scopeWriteSeq.current !== seq) return;
+      // Another shell-confirmed save persisted this exact scope while this
+      // write was pending, so the rejected request changed nothing visible.
+      if (persistedScope.current === next && persistedAtClick !== next) return;
+      apply({ ...settingsRef.current, default_scope: persistedScope.current });
+      setScopeNote(`Couldn't change the default capture scope — ${settingsErrorMessage(error)}`);
     }
   };
 
@@ -1413,7 +1454,7 @@ export default function SettingsWindow({
         message: "Couldn't save that hotkey — your previous shortcut is unchanged.",
       };
     }
-    apply(next);
+    applyFromShell(next);
     return { ok: true };
   };
 
@@ -1445,7 +1486,7 @@ export default function SettingsWindow({
         message: "Couldn't save that hotkey — your previous shortcut is unchanged.",
       };
     }
-    apply(next);
+    applyFromShell(next);
     return { ok: true };
   };
 
@@ -1967,7 +2008,7 @@ export default function SettingsWindow({
               <Segmented
                 ariaLabel="Default capture scope"
                 value={settings.default_scope}
-                onChange={(next) => setField({ default_scope: next })}
+                onChange={(next) => void commitDefaultScope(next)}
                 options={[
                   { value: "window", label: "Active window" },
                   { value: "fullscreen", label: "Whole screen" },
@@ -1975,6 +2016,11 @@ export default function SettingsWindow({
               />
             }
           />
+          {scopeNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {scopeNote}
+            </p>
+          ) : null}
         </div>
       </Section>
 
