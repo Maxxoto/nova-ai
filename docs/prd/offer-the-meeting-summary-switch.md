@@ -85,7 +85,7 @@ meeting keeps using the existing flat-transcript path RFC-0019 §4.5 already own
 - **Metric:** Count of the three guarantees that hold: Settings → Meetings draws a `Meeting context summary` switch from the saved `meeting_context_summary` value with an on default, toggling persists through `set_settings` and survives reload with a refused write rolled back and explained, and the committed Settings image shows the switch in the Meetings section in both themes
 - **Command:** `bash scripts/northstar/offer-the-meeting-summary-switch.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** not yet measured
+- **Last measured:** 3 — 2026-12-24
 
 ## 3. Requirements
 
@@ -147,3 +147,6 @@ Once R3 lands, capture it from the shipping components with
 - 2026-12-24 — R3 done: the `meeting-summary` capture group renders the shipping
   Settings → Meetings section with the switch on and off in the dawn and night themes
   (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/ui-meeting-summary.png`).
+- 2026-12-24 — Northstar measured 3/3: added the missing checked-in command, both
+  Meeting context summary Settings tests pass, and the committed image is linked from
+  the PRD (`docs/evidence/2026-12-24/offer-the-meeting-summary-switch/northstar.md`).
