@@ -110,10 +110,10 @@ own Playwright/image commands.
 
 ![The panel's Ask/Research choice with Research selected and a running research job](docs/evidence/2026-12-24/research-from-the-panel/ui-research-mode.png)
 
-The shipping `ResultPanel` in the dawn and night themes: first the research-ready state
-with the Ask/Research choice on Research and the pill reading `Hold ⌥⇧V to research`, then a
-running research job with its plan and step caption (`Step 5 of 12 — web_fetch`). Captured
-from the shipping components with
+The target image shows the shipping `ResultPanel` in the dawn and night themes: first the
+research-ready state with the Ask/Research choice on Research and the pill reading
+`Hold ⌥⇧V to research`, then a running research job with its plan and step caption
+(`Step 5 of 12 — web_fetch`). Once R4 lands, capture it from the shipping components with
 `node shell/ui/scripts/capture-design-screens.mjs --only research-mode --out docs/evidence/2026-12-24/research-from-the-panel`.
 
 ## 5. Out of scope
@@ -127,5 +127,8 @@ from the shipping components with
 
 ## 6. History
 
+- 2026-12-24 — Review pass: the Visual section now names the target image rather than a
+  capture already made, and RFC-0020 settles the `set_ask_mode`/`research_start` boundary,
+  the Research-only helper, and `depends: []` versus the shipped runtime contract.
 - 2026-12-24 — PRD written from QA bug #255 and the research-assistant R6 evidence note;
   a refinement that makes the shipped research job reachable from the panel.

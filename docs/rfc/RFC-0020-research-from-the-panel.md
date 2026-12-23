@@ -116,7 +116,15 @@ Put a two-option Ask / Research choice beside the existing PTT pill in the panel
 state. The choice is held in React state for the panel session and mirrored into the
 shell's existing ask state through a `set_ask_mode` command; `finish_ask` branches on that
 mode after transcription. Research mode sends `research.start` with the transcript as
-`question` and takes no capture; Ask mode is unchanged.
+`question` and takes no capture; Ask mode is unchanged. The panel never invokes
+`research_start`: it invokes only `set_ask_mode`, so the PRD's
+`git grep -n "research_start" -- shell/ui/src | wc -l` stays 0 as before-state evidence,
+not a post-change assertion; R1's boundary is the `set_ask_mode` invoke. In the shell,
+`finish_ask` sends `research.start` directly over the existing `BrainLink` (the same link
+its `session.ask` branch uses), through a shared validation/send helper
+`brain::send_research(&BrainLink, String)` that the registered `brain::research_start`
+command also delegates to. `brain::research_start` stays registered in `lib.rs` for direct
+Tauri callers; it is not the panel's path.
 
 | Option | Cost | Why rejected |
 | --- | --- | --- |
@@ -176,10 +184,14 @@ migration or cleanup is needed.
 - Tauri command `set_ask_mode { mode: "ask" | "research" }` — registered beside the
   existing ask commands in `shell/src-tauri/src/lib.rs` and invoked by the panel when the
   choice changes.
-- Pure routing helper `ask::voiced_request(mode: AskMode, transcript: &str) -> (&'static str,
-  Value)` — `Research` returns `("research.start", {"question": transcript})`; `Ask` is
-  handled by the existing `unboxed_ask_for` path and keeps `("session.ask", params)`. The
-  unit gate drives this helper and the panel's spec drives the command boundary.
+- Pure routing helper `ask::research_request(transcript: &str) -> (&'static str, Value)` —
+  Research-only, returning `("research.start", {"question": transcript})` so the unit gate
+  can drive it from a transcript alone. Ask mode never calls this helper: `finish_ask`
+  keeps the existing `unboxed_ask_for` path that builds `("session.ask", params)` from
+  capture and selection. The panel's spec drives the `set_ask_mode` command boundary.
+- `brain::send_research(&BrainLink, String)` — validates a non-empty question and sends
+  `research.start`; shared by `finish_ask` and the registered `brain::research_start`
+  command.
 - `AskMode::Research` does not call `unboxed_ask_for`, `take_unboxed_capture`,
   `live_context::attach_frames` or `insert::read_selection_for_ask`: a research job is about
   the spoken question and must not write a capture row or attach a screenshot.
@@ -216,6 +228,12 @@ separate product decision and is out of scope here.
 | [RFC-0007](RFC-0007-agent-brain.md) | RFC | current | Sidecar `research.start` method and event stream |
 | [RFC-0009](RFC-0009-privacy-offline.md) | RFC | current | Offline/egress behavior the research job already follows |
 
+`research-assistant` is already shipped on `stage` (all eight PRD boxes ticked and its
+`research.start` path present), so it is a runtime contract this refinement reaches, not an
+unmet blocker. The PRD's `depends: []` lists only dependencies that must be carried or
+awaited at branch cut, and none is open; RFC-level runtime references stay recorded in
+this table.
+
 ## 9. Acceptance mapping
 
 | RFC section | Decision | PRD requirement | Gate |
@@ -234,5 +252,9 @@ giving them a real user entry point.
 
 ## 11. Changelog
 
+- 2026-12-24 — Review pass: pinned `finish_ask` to the brain link through a shared
+  `brain::send_research` helper, stated that the panel calls only `set_ask_mode`, made the
+  routing helper Research-only, and separated the shipped `research-assistant` runtime
+  contract from the PRD's `depends: []` branch-cut list.
 - 2026-12-24 — RFC written from QA bug #255, the `research-assistant` R6 evidence note and
   `shell/ui/src` callers of `research_start`.
