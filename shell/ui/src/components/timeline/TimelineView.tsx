@@ -187,6 +187,15 @@ function CaptureCard({
         </div>
         <div className="flex flex-col gap-2 p-3">
           <span className="font-ui text-[13px] font-semibold leading-[1.4] text-foreground">{title}</span>
+          {row.text_match ? (
+            <span
+              data-text-match
+              title="Recognized screen text"
+              className="rounded-md bg-muted px-2 py-1 font-mono text-[11px] leading-[1.45] text-muted-foreground"
+            >
+              {row.text_match}
+            </span>
+          ) : null}
           <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
             <span className="truncate">{row.capture_id}</span>
             <span className="flex-none tabular-nums">{formatClock(row.ts_ms)}</span>
@@ -232,6 +241,8 @@ export default function TimelineView({
   const [stats, setStats] = useState<CaptureStats | null>(demo ? sampleStats(SAMPLE_ROWS) : null);
   const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState("");
+  const queryText = query.trim();
+  const trimmed = queryText.toLowerCase();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -257,7 +268,8 @@ export default function TimelineView({
     if (demo) {
       setMode("demo");
       setRows(SAMPLE_ROWS);
-      setStats(sampleStats(SAMPLE_ROWS));
+      setPaging(false);
+      setExhausted(false);
       return;
     }
     if (!isTauri) {
@@ -266,29 +278,52 @@ export default function TimelineView({
     }
     let active = true;
     const generation = (generationRef.current += 1);
-    setMode("loading");
+    if (!queryText) setMode("loading");
     setPaging(false);
     setExhausted(false);
-    const list = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT } });
-    if (!list) {
-      setMode("fallback");
-      return;
+
+    const run = () => {
+      const filter: Record<string, unknown> = { limit: LOAD_LIMIT };
+      if (queryText) filter.text = queryText;
+      const list = invokeTauriAsync("timeline_list", { filter });
+      if (!list) {
+        if (active && generation === generationRef.current) setMode("fallback");
+        return;
+      }
+      list.then(
+        (raw) => {
+          if (!active || generation !== generationRef.current) return;
+          const page = normalizeCaptureRows(raw);
+          setRows(page);
+          setExhausted(page.length < LOAD_LIMIT);
+          setMode("ready");
+        },
+        () => {
+          if (active && generation === generationRef.current) setMode("error");
+        },
+      );
+    };
+
+    let timer: number | undefined;
+    if (queryText) {
+      /* Debounce typing: a query is one request after the pause, and its
+         generation token keeps an older answer from replacing it. */
+      timer = window.setTimeout(run, 150);
+    } else {
+      run();
     }
-    list.then(
-      (raw) => {
-        if (!active || generation !== generationRef.current) return;
-        const page = normalizeCaptureRows(raw);
-        setRows(page);
-        setExhausted(page.length < LOAD_LIMIT);
-        setMode("ready");
-      },
-      () => {
-        if (active && generation === generationRef.current) setMode("error");
-      },
-    );
+    return () => {
+      active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, [demo, isTauri, reloadKey, queryText]);
+
+  useEffect(() => {
+    if (demo || !isTauri) return;
+    let active = true;
     invokeTauriAsync("capture_store_stats")?.then(
       (raw) => {
-        if (active && generation === generationRef.current) setStats(normalizeCaptureStats(raw));
+        if (active) setStats(normalizeCaptureStats(raw));
       },
       () => undefined,
     );
@@ -297,14 +332,17 @@ export default function TimelineView({
     };
   }, [demo, isTauri, reloadKey]);
 
-  const trimmed = query.trim().toLowerCase();
   const filtered = useMemo(() => {
     if (!trimmed) return rows;
+    /* The shell already applied the text filter across the whole store; only
+       the demo view filters its sample rows in the browser. */
+    if (!demo && isTauri) return rows;
     return rows.filter((row) => {
       const haystack = [
         row.capture_id,
         row.app ?? "",
         row.window_title ?? "",
+        row.text_match ?? "",
         row.scope,
         localDayKey(row.ts_ms),
         formatDayLabel(row.ts_ms),
@@ -313,7 +351,7 @@ export default function TimelineView({
         .toLowerCase();
       return haystack.includes(trimmed);
     });
-  }, [rows, trimmed]);
+  }, [rows, trimmed, demo, isTauri]);
 
   useEffect(() => {
     setShown(RENDER_STEP);
@@ -364,9 +402,12 @@ export default function TimelineView({
   const loadOlder = () => {
     if (paging || exhausted || !hasOlderOnDisk) return;
     const generation = generationRef.current;
-    const pending = invokeTauriAsync("timeline_list", {
-      filter: { limit: LOAD_LIMIT, offset: rowsRef.current.length },
-    });
+    const filter: Record<string, unknown> = {
+      limit: LOAD_LIMIT,
+      offset: rowsRef.current.length,
+    };
+    if (queryText) filter.text = queryText;
+    const pending = invokeTauriAsync("timeline_list", { filter });
     if (!pending) return;
     setPaging(true);
     pending.then(
@@ -476,7 +517,7 @@ export default function TimelineView({
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter by app, window, capture id, or day…"
+            placeholder="Filter by app, window, capture id, day, or screen text…"
             aria-label="Filter captures"
             spellCheck={false}
             autoComplete="off"
@@ -489,7 +530,7 @@ export default function TimelineView({
           ) : null}
         </div>
         <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">
-          Filters your local timeline as you type. Asking Ruoxi about your memory arrives with memory search.
+          Searches app, window, capture id, day, and recognized screen text across your whole local store as you type.
         </p>
       </div>
 
@@ -505,7 +546,7 @@ export default function TimelineView({
       <div className="flex flex-col gap-6" role="region" aria-label="Capture timeline">
         {mode === "loading" ? (
           <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">Reading the local store…</p>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && !trimmed ? (
           <EmptyCard
             title="Nothing captured yet."
             body="Save something and it lands here — the timeline is the proof, not a sync log. Until then, there is nothing to show."

@@ -138,13 +138,14 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
   - Serves: existing screenshots stay invisible and deleted screen text would remain searchable.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::migration_backfill_rebuild_and_delete_keep_text_in_step` → `1 passed`
   · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R3.md
-- [ ] R4 — When the person types in the timeline search box, the window shall request
+- [x] R4 — When the person types in the timeline search box, the window shall request
   `text` matches from the shell across the whole store (keeping the current paging and
   ignoring responses from an older query), restore the unfiltered newest-first timeline
   when cleared, and display a short excerpt of the captured screen text on a card whose
   match came from that text.
   - Serves: a remembered word must find a capture outside the loaded page and show why it matched.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/timeline-text-search.spec.ts --grep "searches the whole store and explains a screen text match"` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R4.md
 - [ ] R5 — The PRD shall show the shipping timeline with a search query matching a capture
   by its screen text, with the match excerpt visible, in the dawn and night themes.
   - Serves: a review of a visible change nobody can see.
@@ -192,3 +193,8 @@ from the shipping components.
   `capture_text::backfill_missing` scan rows missing text without holding the index lock
   and never resurrect a capture deleted mid-extraction; startup spawns the background
   backfill; migration, rebuild and every delete path keep the text index in step.
+- 2026-12-24 — R4 implemented: the timeline search box debounces a whole-store
+  `timeline_list` request carrying `text`, guards stale responses with a request token,
+  keeps `text` on older pages, reloads the unfiltered first page when cleared, and renders
+  `text_match` under a card matched by screen text; placeholder and help copy name screen
+  text.
