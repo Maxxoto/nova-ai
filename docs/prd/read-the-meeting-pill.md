@@ -54,11 +54,11 @@ $ nl -ba shell/ui/src/components/meeting/MeetingPill.tsx | sed -n '125,135p'
    134	          {pill.shortcut ? <kbd>{pill.shortcut}</kbd> : null}
 ```
 
-The pill's window is fixed at 320 px (`meeting_notice.rs:569`). The twelve-character
+The pill's window is fixed at 320 px (`meeting_notice.rs:569`). The eleven-character
 accelerator makes the Stop control about 150 px wide, leaving the title span roughly ten
 visible characters before its `truncate` class cuts it off (`MeetingPill.tsx:120`).
 
-Cost: during a call the user sees `Meet - r3b-n...` cannot identify which meeting is
+Cost: during a call the user sees `Meet - r3b-n...` and cannot identify which meeting is
 recording without hovering or opening the tray, and the control they click reads
 `Alt+Shift+D` instead of the `⌥⇧D` the panel and the PRD's own visual promise.
 
@@ -67,9 +67,10 @@ recording without hovering or opening the tray, and the control they click reads
 Format the pill's reported shortcut with the existing `formatMeetingStopKey` helper so
 the `<kbd>`, the Stop control's `title` and its `aria-label` show macOS glyphs (`⌥⇧D`,
 or a rebound `Alt+Shift+M` as `⌥⇧M`) with `⌥⇧D` as the empty fallback, and widen the
-indicator window to 420 px so a typical 29-character Google Meet title fits beside the
+indicator window to 420 px so a typical 30-character Google Meet title fits beside the
 clock and the now-smaller Stop control; the capture harness's pill viewport follows the
-same width (RFC-0032).
+same width (RFC-0032). The panel banner already formats and falls back through this same
+helper; the pill is the surface that skipped it.
 
 | Rejected | Reason |
 | --- | --- |
@@ -80,7 +81,7 @@ same width (RFC-0032).
 
 ## Northstar
 
-- **Metric:** Count of the three shipped guarantees that hold: the pill renders the default and a rebound shortcut as Mac glyphs in its control, title and aria-label; a real 29-character Google Meet title fits without clipping at the shell's indicator window width; and the shipping pill evidence image exists
+- **Metric:** Count of the three shipped guarantees that hold: the pill renders the default and a rebound shortcut as Mac glyphs in its control, title and aria-label; a real 30-character Google Meet title fits without clipping at the shell's indicator window width; and the shipping pill evidence image exists
 - **Command:** `bash scripts/northstar/read-the-meeting-pill.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
 - **Last measured:** not yet measured
@@ -127,3 +128,6 @@ cover (Rust, the UI, packaging) names its own build command above as well.
 ## 6. History
 
 - 2026-12-24 — PRD written from QA issue #244 and the current pill render path.
+- 2026-12-24 — Review feedback: corrected the character counts, clarified that the empty
+  fallback matches the panel banner, and documented the pill's full painted hit area in
+  RFC-0032.

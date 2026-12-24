@@ -51,10 +51,11 @@ glyph Stop control with the clock and control still fully visible.
   accelerator spelling, not the keys on a Mac keyboard. The panel already says `⌥⇧D`,
   so the two surfaces disagree about the same shortcut while the pill is the one the
   user clicks to stop.
-- **The raw token steals the width the meeting title needs.** The twelve-character token
+- **The raw token steals the width the meeting title needs.** The eleven-character token
   makes the Stop control about 150 px wide in a 320 px window, leaving roughly ten
   characters of the title; a real browser title such as `Meet - r3b-new - Google Chrome`
-  is cut before its meeting code, so two calls cannot be told apart without a hover.
+  (30 characters) is cut before its meeting code, so two calls cannot be told apart
+  without a hover.
 - **A reviewer and a QA run already reproduced it.** QA issue #244 carries before
   screenshots (`07-pill-t5.png`) and the shipping PRD visual shows `Meet with Andi`
   with `⌥⇧D` (`docs/evidence/2026-12-10/notice-a-meeting/ui-meeting-notice.png`).
@@ -65,12 +66,17 @@ glyph Stop control with the clock and control still fully visible.
 
 1. Format the pill's reported shortcut with `formatMeetingStopKey` on read, covering the
    live shell value, the dev-QA preview and the empty-shortcut fallback, in the Stop
-   button's visible `kbd`, its `title` and its `aria-label`.
+   button's visible `kbd`, its `title` and its `aria-label`. The panel banner already
+   behaves this way (its `normalizeMeeting` runs `formatMeetingStopKey`, whose empty
+   result is `⌥⇧D`); today's pill hides the `<kbd>` and drops the shortcut from its
+   title and aria-label when the value is empty, so R1 brings the pill in line.
 2. Widen the indicator window from 320 px to 420 px in `meeting_notice.rs` and keep the
-   capture harness's `PILL_SIZE` in step, so a 29-character Google Meet title renders
+   capture harness's `PILL_SIZE` in step, so a 30-character Google Meet title renders
    unclipped beside the clock and glyph Stop control.
-3. A Playwright spec covering glyph rendering for the default and a rebound shortcut and
-   the title-fit geometry at the shell's registered width.
+3. A Playwright spec covering glyph rendering for the default, a rebound shortcut and
+   the empty fallback, plus the title-fit geometry at the shell's registered width. All
+   three shortcut cases live in the one test the R1 gate greps, so that gate stays
+   `1 passed`.
 4. A shipping evidence image of the pill with the real title, clock and glyph shortcut in
    the dawn and night themes, plus a northstar script that counts the shipped guarantees.
 
@@ -99,6 +105,9 @@ glyph Stop control with the clock and control still fully visible.
 - `shell/ui/src/components/panel/meeting.ts:55-64` already maps the same accelerator
   tokens to `⌥⇧⌃⌘⇧` glyphs through `formatMeetingStopKey`, and
   `MeetingBanner.tsx:50` uses it; `MeetingPill.tsx:3` imports only `formatElapsed`.
+  `MeetingPill.tsx:128-134` prints the shortcut only when it is non-empty, so an empty
+  shell value paints no `<kbd>` and leaves the shortcut out of the title and aria-label;
+  the panel's `normalizeMeeting` already runs the formatter and falls back to `⌥⇧D`.
 - `shell/src-tauri/src/meeting_notice.rs:569` fixes `INDICATOR_W` at `320.0`;
   `shell/ui/scripts/capture-design-screens.mjs:169` fixes `PILL_SIZE` at width 320.
 - `shell/ui/tests/meeting-stop-shortcut.spec.ts` tests the panel banner's formatted
@@ -114,7 +123,7 @@ Normalize on read in `readPill` with `formatMeetingStopKey`, and widen `INDICATO
 | --- | --- | --- |
 | Strip `Alt+`/`Shift+` in the shell before sending | Bakes a display format into the shell's accelerator contract and breaks Settings' `Alt+Shift+M` strings | The shell owns accelerators; the UI already has one formatter used by the panel |
 | Keep 320 px and show only initials or an ellipsized title with a tooltip | Keeps the meeting code hidden at rest, which is the QA finding | The title is the only way to tell two calls apart without hovering |
-| Auto-size the Tauri window from the title length | Needs a measurement round-trip from the webview or a font-width estimate in Rust | A fixed 420 px fits a real 29-character title and avoids resize flicker |
+| Auto-size the Tauri window from the title length | Needs a measurement round-trip from the webview or a font-width estimate in Rust | A fixed 420 px fits a real 30-character title and avoids resize flicker |
 | Put the shortcut only in the tooltip and remove the `<kbd>` | Hides the working shortcut from the visible control | The panel and PRD visual both promise the shortcut on the control |
 
 ### 4.3 Measurement protocol
@@ -162,8 +171,8 @@ setting key, persisted file or command signature changes, so rollback is a code 
 | The capture script keeps the old 320 px viewport after the shell widens the window | Evidence image still truncates the title while the app does not | `PILL_SIZE` and `INDICATOR_W` change in the same commit; the Playwright spec reads `INDICATOR_W` from the Rust source to catch drift |
 | A rebound shortcut formats differently from the panel banner | Pill shows one key, panel shows another | Both call `formatMeetingStopKey`; R1 tests the default and a rebound `Alt+Shift+M` |
 | An empty shortcut paints an empty `<kbd>` or blank aria-label | Old shell payload leaves the control without a key hint | `formatMeetingStopKey` falls back to `⌥⇧D`; R1 includes the empty case |
-| A very long title still overflows 420 px | Unusual window titles truncate with an ellipsis instead of breaking the pill | The 420 px bound fits a real 29-character title; `title` tooltip keeps the full text |
-| The pill's window spans more screen than intended | The transparent window could block clicks around the pill | The shell renders no page background; the pill keeps its existing padding and the shell's `accept_first_mouse` behavior is unchanged |
+| A very long title still overflows 420 px | Unusual window titles truncate with an ellipsis instead of breaking the pill | The 420 px bound fits a real 30-character title; `title` tooltip keeps the full text |
+| The pill's window spans more screen than intended | The transparent Tauri window hit-tests its whole 420 px frame, so the extra 100 px is a clickable strip | The pill's `panel-surface` is a block flex row and stretches to fill the webview width, so the visible pill itself spans the 420 px frame (only the 4 px `.meeting-indicator-shell` padding is transparent); the window keeps its existing hit-testing and `accept_first_mouse`, and no extra dead transparent area is added outside the painted pill |
 
 ## 7. Open questions
 
@@ -196,3 +205,6 @@ independent of the open rebind-capture-hotkeys slice and can land without a new 
 ## 11. Changelog
 
 - 2026-12-24 — RFC written from QA issue #244 and the current `MeetingPill` render path.
+- 2026-12-24 — Review feedback: corrected the character counts, documented the panel's
+  existing empty-shortcut fallback and the one-test R1 scope, and named the pill's full
+  painted hit area instead of claiming click-through.
