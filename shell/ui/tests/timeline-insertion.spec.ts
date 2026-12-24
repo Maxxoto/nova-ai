@@ -45,6 +45,8 @@ async function openTimeline(page: Page): Promise<void> {
         h_px: 700,
         scale: 2,
         bytes: 92_000,
+        // Today's backend emits only accessibility/clipboard; this pins the
+        // fallback an unknown future method would hit.
         inserted: { target_app: null, method: "script" },
       },
       {
@@ -58,6 +60,18 @@ async function openTimeline(page: Page): Promise<void> {
         scale: 2,
         bytes: 91_000,
         inserted: { target_app: "Notes", method: "" },
+      },
+      {
+        capture_id: "cap-blank-insertion",
+        ts_ms: anchor - 50_000,
+        scope: "window",
+        app: "Calendar",
+        window_title: "Planning",
+        w_px: 1050,
+        h_px: 700,
+        scale: 2,
+        bytes: 89_000,
+        inserted: { target_app: "", method: "" },
       },
       {
         capture_id: "cap-untouched",
@@ -118,10 +132,32 @@ test("a timeline card and viewer say where an inserted answer went", async ({ pa
   await expect(untouchedCard).toBeVisible();
   await expect(untouchedCard.locator("[data-inserted]")).toHaveCount(0);
 
-  await insertedCard.locator('[data-capture-id="cap-inserted"]').click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator("[data-capture-metadata]")).toContainText(
-    "Written to Google Chrome · Accessibility",
-  );
+  const blankInsertionCard = page
+    .locator("article")
+    .filter({ has: page.locator('[data-capture-id="cap-blank-insertion"]') });
+  await expect(blankInsertionCard).toBeVisible();
+  await expect(blankInsertionCard.locator("[data-inserted]")).toHaveCount(0);
+
+  /* The viewer renders the same formatter on every row shape, not only the
+     first accessibility case: pin each label and the both-empty drop there. */
+  for (const { id, title, text } of [
+    { id: "cap-inserted", title: "Weekly review", text: "Written to Google Chrome · Accessibility" },
+    { id: "cap-clipboard", title: "Reference", text: "Written to Safari · Clipboard" },
+    { id: "cap-raw", title: "Shell", text: "Written · script" },
+    { id: "cap-app-only", title: "Scratch", text: "Written to Notes" },
+  ]) {
+    await page.locator(`article [data-capture-id="${id}"]`).click();
+    const dialog = page.getByRole("dialog", { name: title });
+    await expect(dialog).toBeVisible();
+    await expect(dialog.locator("[data-capture-metadata]")).toContainText(text);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  }
+
+  await page.locator('article [data-capture-id="cap-blank-insertion"]').click();
+  const blankDialog = page.getByRole("dialog", { name: "Planning" });
+  await expect(blankDialog).toBeVisible();
+  await expect(blankDialog.locator("[data-capture-metadata]")).not.toContainText("Written");
+  await page.keyboard.press("Escape");
+  await expect(blankDialog).toBeHidden();
 });
