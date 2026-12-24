@@ -116,10 +116,11 @@ abort and link-refusal early branches exactly as they are (RFC-0031).
   error banner or storing its message.
   - Serves: a stale refusal must not attach to a later answer, and the link-resting contract must stay intact.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/panel-error-message.spec.ts --grep "clears a stale refusal and keeps abort and link refusals out"` → `1 passed`
-- [ ] R4 — The PRD shall show the shipping panel error banner with the shell's corrupt
+- [x] R4 — The PRD shall show the shipping panel error banner with the shell's corrupt
   model refusal sentence, the capture-safe detail line and Retry.
   - Serves: a review of a visible change nobody can see
   - Gate: `test -s docs/evidence/2026-12-24/show-the-panel-refusal/ui-panel-error.png` → exit 0
+  · evidence: docs/evidence/2026-12-24/show-the-panel-refusal/R4.md
 
 ### Baseline gate
 
@@ -155,3 +156,6 @@ detail line below and the Retry control beside it.
 - 2026-12-24 — R1 landed: the trimmed `panel:error` message is carried into the error
   banner as its primary sentence; gate `1 passed`; evidence at
   `docs/evidence/2026-12-24/show-the-panel-refusal/R1.md`.
+- 2026-12-24 — R4 landed: added the `panel-error` capture group and committed the
+  shipping error-banner image with the shell's corrupt-model refusal sentence; gate
+  `test -s` exit 0; evidence at `docs/evidence/2026-12-24/show-the-panel-refusal/R4.md`.
