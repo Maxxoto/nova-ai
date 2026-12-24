@@ -405,6 +405,7 @@ export default function ResultPanel({
       onMouseDown={beginDragIfNotControl}
       data-state={canonical}
       data-phase={state}
+      data-error-message={errorMessage || undefined}
       className={`panel-surface w-[400px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-e3${
         entering ? " is-entering" : ""
       }${leaving ? " is-leaving" : ""}${reducedMotion ? " reduced-motion" : ""}`}

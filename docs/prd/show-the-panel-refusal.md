@@ -110,12 +110,13 @@ abort and link-refusal early branches exactly as they are (RFC-0031).
   locally.” sentence so the error banner is never blank.
   - Serves: an older or malformed event must not paint an empty error banner.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/panel-error-message.spec.ts --grep "falls back to the generic sentence"` → `1 passed`
-- [ ] R3 — When a later ask starts or the panel enters another non-error state after an
+- [x] R3 — When a later ask starts or the panel enters another non-error state after an
   error, the panel shall discard the previous refusal sentence, and an `aborted by user`
   or link-refusal `panel:error` shall still take its existing path without painting the
   error banner or storing its message.
   - Serves: a stale refusal must not attach to a later answer, and the link-resting contract must stay intact.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/panel-error-message.spec.ts --grep "clears a stale refusal and keeps abort and link refusals out"` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/show-the-panel-refusal/R3.md
 - [x] R4 — The PRD shall show the shipping panel error banner with the shell's corrupt
   model refusal sentence, the capture-safe detail line and Retry.
   - Serves: a review of a visible change nobody can see
@@ -159,3 +160,6 @@ detail line below and the Retry control beside it.
 - 2026-12-24 — R4 landed: added the `panel-error` capture group and committed the
   shipping error-banner image with the shell's corrupt-model refusal sentence; gate
   `test -s` exit 0; evidence at `docs/evidence/2026-12-24/show-the-panel-refusal/R4.md`.
+- 2026-12-24 — R3 landed: `setLiveState` clears the carried refusal on every non-error
+  transition (new ask, terminal event, abort, link refusal, Retry); gate `1 passed`;
+  evidence at `docs/evidence/2026-12-24/show-the-panel-refusal/R3.md`.

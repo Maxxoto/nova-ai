@@ -89,3 +89,63 @@ test("shows the shell's refusal sentence", async ({ page }) => {
   await expect(banner.getByRole("button", { name: "Retry" })).toBeVisible();
   await expect(banner).toContainText("Last attempt 09:41 · capture cap-refuse kept on disk");
 });
+
+test("clears a stale refusal and keeps abort and link refusals out", async ({ page }) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+
+  const surface = page.locator(".panel-surface");
+  const banner = page.locator(".panel-error-banner");
+  await emit(page, "panel:capture", {
+    id: "cap-stale",
+    time: "09:41",
+    scope: "window",
+    width: 1440,
+    height: 900,
+  });
+
+  await emit(page, "panel:error", { message: "first refusal — Settings → Models" });
+  await expect(surface).toHaveAttribute("data-error-message", "first refusal — Settings → Models");
+  await expect(banner).toContainText("first refusal — Settings → Models");
+
+  /* A later ask starts and the stale refusal must not survive it. */
+  await emit(page, "panel:listening", {});
+  await expect(surface).toHaveAttribute("data-phase", "listening");
+  await expect(surface).not.toHaveAttribute("data-error-message");
+  await expect(banner).toHaveCount(0);
+
+  /* A terminal event clears the previous refusal too. */
+  await emit(page, "panel:error", { message: "second refusal" });
+  await expect(surface).toHaveAttribute("data-error-message", "second refusal");
+  await emit(page, "panel:complete", { answer: "done" });
+  await expect(surface).toHaveAttribute("data-phase", "complete");
+  await expect(surface).not.toHaveAttribute("data-error-message");
+  await expect(banner).toHaveCount(0);
+
+  /* `aborted by user` takes the ask path and stores nothing. */
+  await emit(page, "panel:error", { message: "third refusal" });
+  await expect(surface).toHaveAttribute("data-error-message", "third refusal");
+  await emit(page, "panel:error", { message: "aborted by user" });
+  await expect(surface).toHaveAttribute("data-phase", "ask");
+  await expect(surface).not.toHaveAttribute("data-error-message");
+  await expect(banner).toHaveCount(0);
+
+  /* Retry leaves the error state and drops the refusal sentence. */
+  await emit(page, "panel:error", { message: "fourth refusal" });
+  await expect(surface).toHaveAttribute("data-error-message", "fourth refusal");
+  await banner.getByRole("button", { name: "Retry" }).click();
+  await expect(surface).toHaveAttribute("data-phase", "thinking");
+  await expect(surface).not.toHaveAttribute("data-error-message");
+  await expect(banner).toHaveCount(0);
+
+  /* A link refusal keeps an existing answer and the resting banner, never the error banner. */
+  await emit(page, "panel:complete", { answer: "kept answer" });
+  await emit(page, "panel:error", { message: "fifth refusal" });
+  await expect(surface).toHaveAttribute("data-error-message", "fifth refusal");
+  await emit(page, "panel:error", { message: "brain offline" });
+  await expect(surface).toHaveAttribute("data-phase", "complete");
+  await expect(surface).not.toHaveAttribute("data-error-message");
+  await expect(banner).toHaveCount(0);
+  await expect(page.locator(".panel-surface")).toContainText("kept answer");
+});
