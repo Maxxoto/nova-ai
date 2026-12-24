@@ -72,7 +72,7 @@ rollback.
 - **Metric:** Count of the three shipped guarantees that hold: a pointer drag pans an overflowing zoomed capture in both axes to its far corner, plain wheel still zooms without moving scroll offsets while the frame overflows, and the committed screenshot `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` exists and is non-empty
 - **Command:** `bash scripts/northstar/pan-a-zoomed-capture.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** not yet measured
+- **Last measured:** 3 — 2026-12-24
 
 ## 3. Requirements
 
@@ -144,3 +144,6 @@ from the shipping UI once R1 lands.
 - 2026-12-24 — R4 landed: `scripts/northstar/pan-a-zoomed-capture.sh` runs the two
   Playwright guarantee tests and checks the committed screenshot, printing `3` and
   exiting 0 only at the target.
+- 2026-12-24 — Northstar measured at 3/3 via
+  `bash scripts/northstar/pan-a-zoomed-capture.sh`; the viewer's zoom/pan path was
+  audited for dead controls and friction and none was found.
