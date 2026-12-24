@@ -805,11 +805,11 @@ mod tests {
         );
 
         // Case-insensitive substring over capture_id, app and window_title.
-        // The space keeps this query from matching a random capture id.
         assert_eq!(
             ids(&tool_payload(&responses[0])),
             vec![c.capture_id.clone(), a.capture_id.clone()]
         );
+        // The ZSH B query's space keeps it from matching a random capture id.
         assert_eq!(
             ids(&tool_payload(&responses[1])),
             vec![c.capture_id.clone()]
