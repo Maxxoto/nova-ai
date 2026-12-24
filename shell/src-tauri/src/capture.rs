@@ -146,7 +146,8 @@ pub struct WindowMeta {
     pub h: u32,
     /// macOS window layer (`kCGWindowLayer`): 0 is a normal application
     /// window; higher layers are menu-bar extras, panels and OS overlays.
-    /// Non-macOS builds use 0.
+    /// Only the macOS window list reads this; non-macOS builds have no window
+    /// list to offer.
     pub layer: i32,
 }
 
@@ -164,14 +165,23 @@ fn is_system_app(app: &str) -> bool {
     )
 }
 
+/// Minimum height in logical points of an eligible layer-0 candidate. A
+/// 32-point auxiliary title strip is not a content window; 64 points accepts
+/// every normal content window while skipping the strip QA issue #296 saw.
+/// `xcap::Window::height()` reads `kCGWindowBounds` in Quartz global display
+/// points, so this is a point threshold, not a backing-pixel one.
+const MIN_APP_WINDOW_HEIGHT: u32 = 64;
+
 /// Index of the frontmost capturable window: the focused one when it is not
 /// ours, else the first candidate in z-order. Minimized, zero-size, system,
-/// non-normal-layer, and own-process windows are never eligible.
+/// non-normal-layer, untitled, sub-64-point and own-process windows are never
+/// eligible.
 pub fn frontmost_candidate(windows: &[WindowMeta], own_pid: u32) -> Option<usize> {
     let eligible = |w: &WindowMeta| {
         !w.minimized
             && w.w > 0
-            && w.h > 0
+            && w.h >= MIN_APP_WINDOW_HEIGHT
+            && !w.title.trim().is_empty()
             && w.pid != own_pid
             && w.layer == 0
             && !is_system_app(&w.app)
@@ -263,31 +273,37 @@ mod mac {
     /// the picker never calls the window server per window. A layer we could
     /// not read is left absent and treated as ineligible, never as layer 0.
     fn window_layers() -> HashMap<u32, i32> {
+        use core_foundation::array::CFArray;
         use core_foundation::base::{CFType, TCFType};
-        use core_foundation::dictionary::{CFDictionary, CFDictionaryRef};
+        use core_foundation::dictionary::CFDictionary;
         use core_foundation::number::CFNumber;
         use core_foundation::string::CFString;
         use core_graphics::window::{
-            copy_window_info, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
+            CGWindowListCopyWindowInfo, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
             kCGWindowListOptionOnScreenOnly,
         };
 
         let mut layers = HashMap::new();
-        let Some(array) = copy_window_info(
-            kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
-            kCGNullWindowID,
-        ) else {
-            return layers;
+        // The on-screen-only scope matches what the picker can actually see:
+        // an xcap window this snapshot misses (another Space, or one that
+        // appeared between the two calls) has no layer entry and stays at -1,
+        // which fails closed as ineligible rather than trusting a stale layer.
+        let array_ref = unsafe {
+            CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID,
+            )
         };
+        if array_ref.is_null() {
+            return layers;
+        }
+        // Typed from the start: every element is a window-info dictionary, so
+        // no per-item raw cast or unsafe wrap is needed.
+        let array: CFArray<CFDictionary<CFString, CFType>> =
+            unsafe { TCFType::wrap_under_create_rule(array_ref) };
         let id_key = CFString::new("kCGWindowNumber");
         let layer_key = CFString::new("kCGWindowLayer");
-        for item in array.iter() {
-            let dict_ref = *item as CFDictionaryRef;
-            if dict_ref.is_null() {
-                continue;
-            }
-            let dict: CFDictionary<CFString, CFType> =
-                unsafe { TCFType::wrap_under_get_rule(dict_ref) };
+        for dict in array.iter() {
             let id = dict
                 .find(&id_key)
                 .and_then(|value| value.downcast::<CFNumber>())
@@ -622,8 +638,67 @@ mod tests {
             overlay(32, "Window Server", 0, true),
             overlay(33, "ControlCenter", 25, true),
             overlay(34, "Safari", 3, true),
+            // `meta_of` leaves the layer at -1 when the window server did
+            // not answer; an unread layer is never a normal window.
+            overlay(35, "Unknown", -1, true),
         ];
         assert_eq!(frontmost_candidate(&overlays_only, 1), None);
+    }
+
+    #[test]
+    fn auxiliary_layer0_windows_are_not_candidates() {
+        let window = |pid, title: &str, focused, h| WindowMeta {
+            pid,
+            app: "Orca".to_string(),
+            title: title.to_string(),
+            minimized: false,
+            focused,
+            w: 1512,
+            h,
+            layer: 0,
+        };
+
+        // QA #296: the app's untitled 1512x32 layer-0 strip sits ahead of its
+        // titled 1512x949 content window in z-order and must never win.
+        let windows = vec![
+            window(40, "", false, 32),
+            window(41, "Document", false, 949),
+        ];
+        assert_eq!(
+            frontmost_candidate(&windows, 1),
+            Some(1),
+            "an untitled layer-0 auxiliary strip is skipped for the content window"
+        );
+
+        // A list of only auxiliary windows — untitled, blank-titled or shorter
+        // than 64 points — yields no candidate rather than a blank strip.
+        let auxiliary_only = vec![
+            window(40, "", false, 32),
+            window(42, "Thin strip", true, 32),
+            window(43, "   ", false, 800),
+            window(44, "Short window", false, 63),
+        ];
+        assert_eq!(frontmost_candidate(&auxiliary_only, 1), None);
+
+        // 64 logical points is the inclusive boundary for a titled window.
+        let boundary = vec![window(45, "Panel", false, 64)];
+        assert_eq!(frontmost_candidate(&boundary, 1), Some(0));
+    }
+
+    #[test]
+    fn off_space_window_with_unread_layer_is_not_a_candidate() {
+        // window_layers() snapshots on-screen windows only, so a window on a
+        // hidden Space (or racing the snapshot) reads layer -1 and fails
+        // closed: it cannot win even when the window server calls it focused.
+        let off_space = WindowMeta {
+            layer: -1,
+            ..meta(50, "Notes", false, true, 900, 700)
+        };
+        let on_screen = WindowMeta {
+            layer: 0,
+            ..meta(51, "Safari", false, false, 800, 600)
+        };
+        assert_eq!(frontmost_candidate(&[off_space, on_screen], 1), Some(1));
     }
 
     #[test]
