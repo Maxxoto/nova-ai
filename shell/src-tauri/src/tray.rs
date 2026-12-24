@@ -566,8 +566,6 @@ pub fn install(
         None::<&str>,
     )?;
     let show_panel = MenuItem::with_id(app, "show_panel", "Show Result Panel", true, None::<&str>)?;
-    let (research_id, research_label) = crate::research::menu_entry();
-    let research_item = MenuItem::with_id(app, research_id, research_label, true, None::<&str>)?;
     let capture_region =
         MenuItem::with_id(app, "capture_region", "Capture Region", true, None::<&str>)?;
     // A meeting is started and stopped from here (R8): the same line changes
@@ -657,7 +655,6 @@ pub fn install(
         app,
         &[
             &show_panel,
-            &research_item,
             &capture_region,
             &capture_window,
             &capture_fullscreen,
@@ -692,7 +689,6 @@ pub fn install(
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "quit" => app.exit(0),
             "show_panel" => crate::panel::show(app),
-            crate::research::MENU_ID => crate::research::show(app),
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),

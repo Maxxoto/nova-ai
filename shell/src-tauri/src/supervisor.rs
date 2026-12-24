@@ -182,12 +182,6 @@ pub fn brain_restart(revive: tauri::State<'_, Arc<Revive>>) -> Result<(), String
 /// decide between stopping the job and stopping the read-aloud.
 static RESEARCH_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// `true` from the moment `apply_start` accepts a question until
-/// `stream_research` starts pumping it. Kept apart from `RESEARCH_ACTIVE` so a
-/// job that is only queued behind an ask is refused for a second start but is
-/// not mistaken by Esc for a streaming turn.
-static RESEARCH_PENDING: AtomicBool = AtomicBool::new(false);
-
 /// `true` while one ordinary ask's stream is being pumped. The panel's footer
 /// promises "Esc aborts" for these turns too, so Esc reads this as well as the
 /// research flag instead of treating an in-flight ask as idle. The supervisor
@@ -195,39 +189,9 @@ static RESEARCH_PENDING: AtomicBool = AtomicBool::new(false);
 /// serialised on one task and a single flag cannot be cleared by a sibling.
 static ASK_ACTIVE: AtomicBool = AtomicBool::new(false);
 
-/// A research job's stream is running in the shell right now. A queued job
-/// that has not begun streaming is deliberately excluded: Esc aborts the
-/// turn that is actually streaming, not a pending start.
+/// Whether a research job is running in the shell right now.
 pub fn research_is_active() -> bool {
     RESEARCH_ACTIVE.load(Ordering::SeqCst)
-}
-
-/// Whether a research job is queued or streaming, i.e. the single slot is
-/// taken and another question must be refused.
-pub fn research_slot_claimed() -> bool {
-    RESEARCH_ACTIVE.load(Ordering::SeqCst) || RESEARCH_PENDING.load(Ordering::SeqCst)
-}
-
-/// Claims the single research slot when a question is accepted, before the
-/// supervisor picks the queued request up. The compare-exchange claims the
-/// pending bit atomically first, then re-checks the active flag and releases
-/// the claim on conflict so a handoff racing this call cannot leave two jobs
-/// queued.
-pub fn claim_research() -> Result<(), String> {
-    RESEARCH_PENDING
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .map_err(|_| "a research job is already running".to_string())?;
-    if RESEARCH_ACTIVE.load(Ordering::SeqCst) {
-        RESEARCH_PENDING.store(false, Ordering::SeqCst);
-        return Err("a research job is already running".to_string());
-    }
-    Ok(())
-}
-
-/// Releases the queued claim when an accepted question could not be queued or
-/// its request was dropped before `stream_research` could take it over.
-pub fn release_research() {
-    RESEARCH_PENDING.store(false, Ordering::SeqCst);
 }
 
 /// Whether an ordinary ask stream is running in the shell right now.
@@ -235,8 +199,7 @@ pub fn ask_stream_is_active() -> bool {
     ASK_ACTIVE.load(Ordering::SeqCst)
 }
 
-/// Whether either kind of turn is streaming: what Esc aborts. A pending
-/// research start is not a turn yet, so it cannot make Esc send an abort.
+/// Whether either kind of turn is running: what Esc aborts.
 pub fn turn_is_active() -> bool {
     research_is_active() || ask_stream_is_active()
 }
@@ -523,23 +486,8 @@ async fn supervise_once(
         }
     }
 
-    // Requests deferred behind a turn that ended because the sidecar died are
-    // dropped with this generation: release a queued research claim so the
-    // next question is not refused forever.
-    release_abandoned_research(&mut deferred);
-
     link.set_online(false);
     sidecar.kill().await;
-}
-
-/// Drops deferred requests and releases the research claim when one of them
-/// was a queued `research.start` that will never reach `stream_research`.
-fn release_abandoned_research(deferred: &mut VecDeque<BrainRequest>) {
-    let dropped_research = deferred.iter().any(|request| request.method == "research.start");
-    deferred.clear();
-    if dropped_research {
-        release_research();
-    }
 }
 
 enum PumpEvent {
@@ -704,24 +652,6 @@ async fn stream_ask(
 /// the final brief replaces them. Esc aborts the job through `session.abort`,
 /// and an aborted job ends with `panel:aborted` carrying what it already found
 /// — never `panel:error`, which would throw the findings away.
-struct ActiveResearchGuard;
-
-impl ActiveResearchGuard {
-    /// Takes over the queued claim: active is set before pending is cleared so
-    /// `research_slot_claimed()` never reads false during the handoff.
-    fn begin() -> Self {
-        RESEARCH_ACTIVE.store(true, Ordering::SeqCst);
-        RESEARCH_PENDING.store(false, Ordering::SeqCst);
-        Self
-    }
-}
-
-impl Drop for ActiveResearchGuard {
-    fn drop(&mut self) {
-        RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
-    }
-}
-
 async fn stream_research(
     app: &tauri::AppHandle,
     sidecar: &mut SidecarProcess,
@@ -729,9 +659,11 @@ async fn stream_research(
     deferred: &mut VecDeque<BrainRequest>,
     params: &Value,
 ) -> bool {
-    let _active = ActiveResearchGuard::begin();
     let research_id = sidecar.request("research.start", &params.to_string()).await;
-    pump_research(app, sidecar, requests, deferred, research_id).await
+    RESEARCH_ACTIVE.store(true, Ordering::SeqCst);
+    let alive = pump_research(app, sidecar, requests, deferred, research_id).await;
+    RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
+    alive
 }
 
 async fn pump_research(
@@ -1531,189 +1463,6 @@ mod tests {
     /// or `RESEARCH_ACTIVE`) so a sibling test cannot change `turn_is_active()`
     /// mid-assertion under the parallel runner.
     static TURN_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn reset_turn_flags() {
-        RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
-        RESEARCH_PENDING.store(false, Ordering::SeqCst);
-        ASK_ACTIVE.store(false, Ordering::SeqCst);
-    }
-
-    #[test]
-    fn a_question_accepted_for_research_reserves_the_slot_before_the_pump_starts() {
-        let _serial = TURN_FLAG_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        reset_turn_flags();
-        let link = BrainLink::new();
-        link.set_online(true);
-        let mut requests = link.take_receiver().expect("request queue");
-
-        assert_eq!(
-            crate::research::reserve_research_start("what changed?", &link),
-            Ok(vec![
-                crate::research::StartEffect::HideQuestionWindow,
-                crate::research::StartEffect::ShowPanel,
-            ]),
-            "the accepted question queues the start and returns its effects"
-        );
-        assert!(
-            research_slot_claimed(),
-            "the slot is claimed at acceptance, before the supervisor pumps"
-        );
-        assert!(
-            !research_is_active() && !turn_is_active(),
-            "a queued job is not streaming yet, so Esc must not treat it as an active turn"
-        );
-        assert_eq!(
-            crate::research::reserve_research_start("and again?", &link),
-            Err("a research job is already running".to_string()),
-            "a second question in the gap is refused without touching the brain"
-        );
-        let sent = requests.try_recv().expect("research.start queued");
-        assert_eq!(sent.method, "research.start");
-        assert!(
-            requests.try_recv().is_err(),
-            "only the first question was sent"
-        );
-
-        release_research();
-        assert!(!research_slot_claimed());
-        assert_eq!(
-            crate::research::reserve_research_start("   ", &link),
-            Err("a research job needs a question".to_string())
-        );
-        assert!(
-            !research_slot_claimed(),
-            "a refused question releases the slot for the next try"
-        );
-    }
-
-    #[test]
-    fn a_pending_research_job_refuses_a_second_start_without_triggering_esc_abort() {
-        let _serial = TURN_FLAG_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        reset_turn_flags();
-        let link = BrainLink::new();
-        link.set_online(true);
-        let mut requests = link.take_receiver().expect("request queue");
-
-        claim_research().expect("the first question claims the slot");
-        assert!(research_slot_claimed());
-        assert!(!research_is_active());
-        assert!(
-            !turn_is_active(),
-            "a research start queued behind an ask is not a streaming research turn"
-        );
-        assert!(!abort_turn_if_active(&link));
-        assert!(
-            matches!(requests.try_recv(), Err(TryRecvError::Empty)),
-            "pending only sends no session.abort"
-        );
-        assert_eq!(
-            claim_research(),
-            Err("a research job is already running".to_string()),
-            "a second question is refused while the first is pending"
-        );
-
-        {
-            let _ask = ActiveAskGuard::begin();
-            assert!(turn_is_active(), "the streaming ask is still abortable");
-            assert!(abort_turn_if_active(&link));
-        }
-        let abort = requests.try_recv().expect("abort queued for the ask");
-        assert_eq!(abort.method, "session.abort");
-
-        release_research();
-        assert!(!research_slot_claimed());
-    }
-
-    #[test]
-    fn claim_refuses_an_active_job_without_leaving_a_pending_claim() {
-        let _serial = TURN_FLAG_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        reset_turn_flags();
-        RESEARCH_ACTIVE.store(true, Ordering::SeqCst);
-        assert_eq!(
-            claim_research(),
-            Err("a research job is already running".to_string())
-        );
-        assert!(
-            !RESEARCH_PENDING.load(Ordering::SeqCst),
-            "a claim that loses to an active job releases its pending bit"
-        );
-        assert!(research_is_active() && research_slot_claimed());
-        reset_turn_flags();
-        assert!(!research_slot_claimed());
-    }
-
-    #[test]
-    fn the_active_research_guard_takes_over_pending_and_clears_active_on_drop() {
-        let _serial = TURN_FLAG_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        reset_turn_flags();
-        claim_research().expect("queued question claims the slot");
-        {
-            let _active = ActiveResearchGuard::begin();
-            assert!(research_is_active());
-            assert!(research_slot_claimed());
-            assert!(
-                !RESEARCH_PENDING.load(Ordering::SeqCst),
-                "the handoff leaves only the active bit set"
-            );
-            assert_eq!(
-                claim_research(),
-                Err("a research job is already running".to_string()),
-                "a claim during the stream refuses and does not leave pending set"
-            );
-            assert!(!RESEARCH_PENDING.load(Ordering::SeqCst));
-        }
-        assert!(!research_is_active());
-        assert!(
-            !research_slot_claimed(),
-            "dropping the stream guard frees the slot on every exit path"
-        );
-    }
-
-    #[test]
-    fn a_dropped_queued_research_start_releases_the_slot() {
-        let _serial = TURN_FLAG_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        reset_turn_flags();
-        let link = BrainLink::new();
-        link.set_online(true);
-        let mut requests = link.take_receiver().expect("request queue");
-        claim_research().expect("queued question claims the slot");
-        link.send("research.start", json!({ "question": "what changed?" }))
-            .expect("queued");
-        let mut deferred = VecDeque::new();
-        deferred.push_back(requests.try_recv().expect("research.start queued"));
-        assert!(research_slot_claimed());
-
-        release_abandoned_research(&mut deferred);
-        assert!(deferred.is_empty());
-        assert!(
-            !research_slot_claimed(),
-            "a queued start dropped with its generation releases the slot"
-        );
-
-        claim_research().expect("the next question can claim again");
-        let mut unrelated = VecDeque::new();
-        unrelated.push_back(BrainRequest {
-            method: "session.ask".to_string(),
-            params: json!({}),
-            reply: None,
-        });
-        release_abandoned_research(&mut unrelated);
-        assert!(
-            research_slot_claimed(),
-            "dropping an unrelated request leaves the research claim alone"
-        );
-        release_research();
-    }
 
     #[test]
     fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {
