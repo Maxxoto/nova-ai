@@ -1373,6 +1373,36 @@ mod tests {
         assert_eq!(crate::supervisor::brain_epoch(), before + 2);
     }
 
+    /// Northstar measurement fixture (PRD `keep-the-brain-running-on-setting-changes`):
+    /// flip Answer length Short → Normal → Short through the real save and
+    /// serialized `settings:changed` listener path, and print the number of
+    /// brain recycles the shipping code requested. The northstar command
+    /// reads this count and compares it with the target 0.
+    #[test]
+    fn northstar_answer_length_toggle_recycles() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let baseline = std::sync::Mutex::new(read_path(&path));
+        let mut recycles = 0u64;
+        for answer_length in ["normal", "short"] {
+            let saved = update_path(&path, |settings| {
+                settings.answer_length = answer_length.to_string();
+                settings.clone()
+            })
+            .expect("save answer length");
+            let payload = serde_json::to_string(&saved).expect("serialize emitted payload");
+            let before = crate::supervisor::brain_epoch();
+            crate::supervisor::handle_settings_changed(&baseline, &payload);
+            recycles += crate::supervisor::brain_epoch() - before;
+        }
+        println!("NORTHSTAR_RECYCLES={recycles}");
+        assert_eq!(
+            recycles, 0,
+            "toggling Answer length must not recycle the brain"
+        );
+    }
+
     #[test]
     fn partial_json_fills_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();

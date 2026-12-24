@@ -57,7 +57,7 @@ Tell the running sidecar apart from the saved profile: a preference the sidecar 
 - **Metric:** Count of sidecar recycles triggered by flipping a per-use preference (Answer length Short → Normal → Short with the panel open), measured as `brain settings changed — recycling sidecar` / new `brain sidecar spawned` lines in the app log
 - **Command:** `bash scripts/northstar/keep-the-brain-running-on-setting-changes.sh` → one number on stdout, exit 0
 - **Target:** 0
-- **Last measured:** not yet measured
+- **Last measured:** 0 — 2026-12-24
 
 ## 3. Requirements
 
@@ -96,3 +96,8 @@ The shipping result panel with an answer and the Settings Answer length control 
 - 2026-12-24 — R1 landed: `settings::brain_recycle_needed`, the listener baseline helper and `llm_save_config`/`llm_clear_api_key` silent baseline refresh; per-use saves leave the brain epoch untouched.
 - 2026-12-24 — R2 landed: every spawn-read field requests exactly one recycle on change (repeated announcements do not), and the silent LLM config/key helpers stay non-recycling while the explicit keychain path remains.
 - 2026-12-24 — R3 landed: the `brain-running` capture group renders the shipping panel keeping its answer with no resting banner beside Settings → Voice and answers on Answer length Normal in both themes, and the PRD embeds the image.
+- 2026-12-24 — Northstar measured 0 recycles against target 0: added the missing
+  checked-in command `scripts/northstar/keep-the-brain-running-on-setting-changes.sh`
+  and its Short → Normal → Short listener-path fixture, and audited the Answer length
+  control through the passing Playwright Settings test
+  (`docs/evidence/2026-12-24/keep-the-brain-running-on-setting-changes/northstar.md`).
