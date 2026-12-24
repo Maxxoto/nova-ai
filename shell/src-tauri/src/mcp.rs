@@ -244,7 +244,7 @@ impl Server {
                     continue;
                 }
             };
-            for (index, (title, _)) in collect_sections(&text).into_iter().enumerate() {
+            for (index, title) in collect_section_titles(&text).into_iter().enumerate() {
                 if notes.len() >= limit {
                     break;
                 }
@@ -377,6 +377,25 @@ fn is_day(raw: &str) -> bool {
     (1..=12).contains(&month) && (1..=31).contains(&day)
 }
 
+/// The non-empty `## <title>` heading rule shared by listing and reading:
+/// blank headings are skipped by both paths, so positions cannot drift
+/// (RFC-0029 §4.2).
+fn section_heading(line: &str) -> Option<&str> {
+    line.strip_prefix("## ")
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+}
+
+/// The non-empty `## <title>` headings of a daily note in document order,
+/// without reading or copying section bodies. Used by the listing path.
+fn collect_section_titles(markdown: &str) -> Vec<String> {
+    markdown
+        .lines()
+        .filter_map(section_heading)
+        .map(str::to_string)
+        .collect()
+}
+
 /// The non-empty `## <title>` sections of a daily note in document order:
 /// each entry is the trimmed heading text and the section markdown including
 /// its heading, with trailing blank lines trimmed. Listing and reading share
@@ -385,12 +404,11 @@ fn collect_sections(markdown: &str) -> Vec<(String, String)> {
     let mut sections: Vec<(String, String)> = Vec::new();
     let mut current: Option<(String, String)> = None;
     for line in markdown.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
+        if line.starts_with("## ") {
             if let Some(done) = current.take() {
                 sections.push(done);
             }
-            let title = heading.trim();
-            if !title.is_empty() {
+            if let Some(title) = section_heading(line) {
                 let mut body = String::new();
                 body.push_str(line);
                 body.push('\n');
@@ -439,7 +457,9 @@ fn arg_section(args: &Value) -> Result<Option<usize>, String> {
             if raw < 1 {
                 return Err("argument section must be a positive integer".to_string());
             }
-            Ok(Some(raw as usize))
+            let position = usize::try_from(raw)
+                .map_err(|_| "argument section must be a positive integer".to_string())?;
+            Ok(Some(position))
         }
     }
 }
@@ -1277,7 +1297,9 @@ mod tests {
         fs::create_dir(&vault).expect("vault dir");
         let vault = vault.canonicalize().expect("canonical vault");
         let day24 = "# 2026-12-24\n\n## Meeting\n\nfirst meeting\n\n##   \n\n## Meeting\n\nsecond meeting\n";
+        let day22 = "# 2026-12-22\n\njust a note with no sections\n";
         fs::write(vault.join("2026-12-24.md"), day24).expect("write 24");
+        fs::write(vault.join("2026-12-22.md"), day22).expect("write 22");
         fs::write(
             dir.path().join("settings.json"),
             json!({"vault_path": vault.to_string_lossy()}).to_string(),
@@ -1303,6 +1325,7 @@ mod tests {
             call(json!({"date": "2026-12-24", "section": "2"})),
             call(json!({"date": "2026-12-24", "section": 1.5})),
             call(json!({"date": "2026-12-24", "section": 3})),
+            call(json!({"date": "2026-12-22", "section": 1})),
         ]
         .join("\n")
             + "\n";
@@ -1311,7 +1334,7 @@ mod tests {
             .serve(Cursor::new(input), &mut out)
             .expect("serve");
         let responses = parse_lines(&out);
-        assert_eq!(responses.len(), 9);
+        assert_eq!(responses.len(), 10);
 
         let tool_payload = |response: &Value| -> Value {
             let text = response["result"]["content"][0]["text"]
@@ -1334,7 +1357,7 @@ mod tests {
         assert!(responses[2]["result"]["isError"].is_null());
         assert_eq!(agreed["markdown"], "## Meeting\n\nsecond meeting");
 
-        for index in 3..9 {
+        for index in 3..10 {
             assert_eq!(
                 responses[index]["result"]["isError"], true,
                 "request {index} must be a tool error"
@@ -1352,6 +1375,10 @@ mod tests {
             .as_str()
             .expect("error text");
         assert!(out_of_range.contains("2"), "{out_of_range}");
+        let no_sections = responses[9]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(no_sections.contains("0 sections"), "{no_sections}");
     }
 
     #[test]
