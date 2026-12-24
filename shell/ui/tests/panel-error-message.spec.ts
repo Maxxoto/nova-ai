@@ -149,3 +149,38 @@ test("clears a stale refusal and keeps abort and link refusals out", async ({ pa
   await expect(banner).toHaveCount(0);
   await expect(page.locator(".panel-surface")).toContainText("kept answer");
 });
+
+test("falls back to the generic sentence", async ({ page }) => {
+  await openPanelAsShell(page);
+  await expect(page.locator(".panel-surface")).toBeVisible();
+  await waitForListeners(page);
+
+  const surface = page.locator(".panel-surface");
+  const banner = page.locator(".panel-error-banner");
+  const generic = "Couldn’t reach the model. Your capture is safe locally.";
+
+  await emit(page, "panel:capture", {
+    id: "cap-blank",
+    time: "09:42",
+    scope: "window",
+    width: 1440,
+    height: 900,
+  });
+  await expect(surface).toContainText("Context · Window");
+
+  const payloads: unknown[] = [null, {}, { message: "" }, { message: "  \t\n  " }];
+  for (const payload of payloads) {
+    await emit(page, "panel:listening", {});
+    await expect(surface).toHaveAttribute("data-phase", "listening");
+
+    await emit(page, "panel:error", payload);
+
+    await expect(banner).toBeVisible();
+    const headline = banner.locator('[role="status"] span.flex-1');
+    await expect(headline).toHaveText(generic);
+    await expect(headline).not.toBeEmpty();
+    await expect(surface).not.toHaveAttribute("data-error-message");
+    await expect(banner.getByRole("button", { name: "Retry" })).toBeVisible();
+    await expect(banner).toContainText("Last attempt 09:42 · capture cap-blank kept on disk");
+  }
+});
