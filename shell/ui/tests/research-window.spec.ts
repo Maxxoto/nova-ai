@@ -21,10 +21,33 @@ type StubState = {
 async function installStub(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const state: StubState = { calls: [], mode: "pending", resolve: null };
+    const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+    const listeners = new Map<string, number[]>();
+    let nextId = 1;
     (window as unknown as Record<string, unknown>).__RESEARCH_STUB__ = state;
+    (window as unknown as Record<string, unknown>).__emitTauri = (
+      event: string,
+      payload?: unknown,
+    ) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    };
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      transformCallback: (cb: (ev: { payload: unknown }) => void) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
       invoke: async (cmd: string, args?: Record<string, unknown>) => {
         state.calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          const list = listeners.get(event) ?? [];
+          list.push(handler);
+          listeners.set(event, list);
+          return nextId++;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
         if (cmd === "research_start") {
           if (state.mode === "refuse") throw "brain offline";
           if (state.mode === "pending") {
@@ -99,6 +122,34 @@ test("submits a typed question, shows the panel and keeps the text on shell refu
   expect((await researchStarts(page))[1].args).toEqual({ question: "why did the build fail?" });
   await expect(page.getByRole("alert")).toHaveText("brain offline");
   await expect(field).toHaveValue("  why did the build fail?  ");
+});
+
+test("refocuses the question field when the window regains focus", async ({ page }) => {
+  await installStub(page);
+  await page.goto("/?view=research");
+
+  const field = page.getByLabel("Question");
+  await expect(field).toBeFocused();
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__RESEARCH_STUB__ as StubState).calls.some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Start research" }).focus();
+  await expect(field).not.toBeFocused();
+
+  await page.evaluate(() => {
+    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+      "tauri://focus",
+    );
+  });
+  await expect(field).toBeFocused();
 });
 
 test("refuses blank input and closes on Esc without starting a job", async ({ page }) => {

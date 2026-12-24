@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, FormEvent, KeyboardEvent as ReactKeyboardEvent } from "react";
-import { invokeTauriAsync } from "../../tauri";
+import { invokeTauriAsync, listenTauri } from "../../tauri";
 import { FOCUS_RING, GHOST_BUTTON_SM, PRIMARY_BUTTON_SM } from "../settings/primitives";
 
 /** In-place refusal for a whitespace-only question (R3, RFC-0026 §4.2). */
@@ -32,25 +32,36 @@ export default function ResearchWindow() {
 
   useEffect(() => {
     fieldRef.current?.focus();
+    let cancelled = false;
+    let off: (() => void) | null = null;
+    void (async () => {
+      const unsubscribe = await listenTauri("tauri://focus", () => {
+        if (!cancelled) fieldRef.current?.focus();
+      });
+      if (cancelled) unsubscribe();
+      else off = unsubscribe;
+    })();
+    return () => {
+      cancelled = true;
+      off?.();
+    };
   }, []);
 
-  const close = () => {
+  const close = useCallback(() => {
     setQuestion("");
     setAlert(null);
     invokeTauriAsync("hide_research")?.catch(() => undefined);
-  };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
-      setQuestion("");
-      setAlert(null);
-      invokeTauriAsync("hide_research")?.catch(() => undefined);
+      close();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [close]);
 
   const submit = () => {
     if (submittingRef.current) return;

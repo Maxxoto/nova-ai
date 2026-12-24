@@ -194,6 +194,25 @@ pub fn research_is_active() -> bool {
     RESEARCH_ACTIVE.load(Ordering::SeqCst)
 }
 
+/// Claims the single research slot when a question is accepted, before the
+/// supervisor picks the queued request up, so a second question cannot pass
+/// the check in the gap while `research_is_active()` is still false.
+pub fn claim_research() -> Result<(), String> {
+    if RESEARCH_ACTIVE
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        Ok(())
+    } else {
+        Err("a research job is already running".to_string())
+    }
+}
+
+/// Releases the claim when an accepted question could not be queued.
+pub fn release_research() {
+    RESEARCH_ACTIVE.store(false, Ordering::SeqCst);
+}
+
 /// Whether an ordinary ask stream is running in the shell right now.
 pub fn ask_stream_is_active() -> bool {
     ASK_ACTIVE.load(Ordering::SeqCst)
@@ -1463,6 +1482,51 @@ mod tests {
     /// or `RESEARCH_ACTIVE`) so a sibling test cannot change `turn_is_active()`
     /// mid-assertion under the parallel runner.
     static TURN_FLAG_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn a_question_accepted_for_research_reserves_the_slot_before_the_pump_starts() {
+        let _serial = TURN_FLAG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        release_research();
+        let link = BrainLink::new();
+        link.set_online(true);
+        let mut requests = link.take_receiver().expect("request queue");
+
+        assert_eq!(
+            crate::research::reserve_research_start("what changed?", &link),
+            Ok(vec![
+                crate::research::StartEffect::HideQuestionWindow,
+                crate::research::StartEffect::ShowPanel,
+            ]),
+            "the accepted question queues the start and returns its effects"
+        );
+        assert!(
+            research_is_active(),
+            "the slot is claimed at acceptance, before the supervisor pumps"
+        );
+        assert_eq!(
+            crate::research::reserve_research_start("and again?", &link),
+            Err("a research job is already running".to_string()),
+            "a second question in the gap is refused without touching the brain"
+        );
+        let sent = requests.try_recv().expect("research.start queued");
+        assert_eq!(sent.method, "research.start");
+        assert!(
+            requests.try_recv().is_err(),
+            "only the first question was sent"
+        );
+
+        release_research();
+        assert_eq!(
+            crate::research::reserve_research_start("   ", &link),
+            Err("a research job needs a question".to_string())
+        );
+        assert!(
+            !research_is_active(),
+            "a refused question releases the slot for the next try"
+        );
+    }
 
     #[test]
     fn an_active_ask_turn_is_visible_to_esc_and_clears_afterwards() {

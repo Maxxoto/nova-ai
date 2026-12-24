@@ -24,6 +24,7 @@ pub fn show(app: &tauri::AppHandle) {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
     if let Some(win) = app.get_webview_window(WINDOW_LABEL) {
+        let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
         return;
@@ -64,15 +65,6 @@ pub enum StartEffect {
     ShowPanel,
 }
 
-/// Refuses a second job while one is already streaming, before the brain is
-/// touched (`docs/prd/start-a-research-job.md` R2).
-fn ensure_no_active_research(active: bool) -> Result<(), String> {
-    if active {
-        return Err("a research job is already running".to_string());
-    }
-    Ok(())
-}
-
 /// Trims and validates the question, forwards `research.start`, and returns
 /// the ordered shell effects for an accepted job. Empty or offline input is
 /// refused without returning any effect, so the window stays open.
@@ -85,6 +77,24 @@ pub fn start_effects(question: &str, brain: &BrainLink) -> Result<Vec<StartEffec
     Ok(vec![StartEffect::HideQuestionWindow, StartEffect::ShowPanel])
 }
 
+/// Claims the single research slot and queues the trimmed question. A refusal
+/// from the shell (blank or offline) releases the slot so the window can be
+/// tried again; a queued question keeps it claimed until the pump finishes, so
+/// a second question cannot slip in before `research_is_active()` turns true.
+pub fn reserve_research_start(
+    question: &str,
+    brain: &BrainLink,
+) -> Result<Vec<StartEffect>, String> {
+    crate::supervisor::claim_research()?;
+    match start_effects(question, brain) {
+        Ok(effects) => Ok(effects),
+        Err(reason) => {
+            crate::supervisor::release_research();
+            Err(reason)
+        }
+    }
+}
+
 /// Applies the question-window start path: refuses a running job first, then
 /// queues the trimmed question and only on success hides the question window
 /// and shows the result panel so progress streams visibly.
@@ -93,8 +103,7 @@ pub fn apply_start(
     brain: &BrainLink,
     question: &str,
 ) -> Result<(), String> {
-    ensure_no_active_research(crate::supervisor::research_is_active())?;
-    let effects = start_effects(question, brain)?;
+    let effects = reserve_research_start(question, brain)?;
     for effect in effects {
         match effect {
             StartEffect::HideQuestionWindow => hide(app),
@@ -102,11 +111,6 @@ pub fn apply_start(
         }
     }
     Ok(())
-}
-
-#[tauri::command]
-pub fn show_research(app: tauri::AppHandle) {
-    show(&app);
 }
 
 #[tauri::command]
@@ -138,14 +142,19 @@ mod tests {
         );
 
         let source = include_str!("research.rs");
+        let implementation = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("implementation before the test module");
         assert!(
-            source.contains("app.get_webview_window(WINDOW_LABEL)")
-                && source.contains("win.set_focus()"),
-            "an already-open research window is focused instead of duplicated"
+            implementation.contains("app.get_webview_window(WINDOW_LABEL)")
+                && implementation.contains("win.unminimize()")
+                && implementation.contains("win.set_focus()"),
+            "an already-open research window is restored and focused instead of duplicated"
         );
         assert!(
-            source.contains(".decorations(true)")
-                && source.contains(".always_on_top(false)"),
+            implementation.contains(".decorations(true)")
+                && implementation.contains(".always_on_top(false)"),
             "the question window is ordinary and focusable, not a floating panel"
         );
     }
@@ -188,20 +197,18 @@ mod tests {
         assert_eq!(sent.params, json!({ "question": "what changed?" }));
         assert!(requests.try_recv().is_err(), "exactly one request queued");
 
-        assert_eq!(
-            ensure_no_active_research(true),
-            Err("a research job is already running".to_string()),
-            "a streaming job refuses a second question without touching the brain"
-        );
-        assert_eq!(ensure_no_active_research(false), Ok(()));
-
         let source = include_str!("research.rs");
+        let implementation = source
+            .split("#[cfg(test)]")
+            .next()
+            .expect("implementation before the test module");
         assert!(
-            source.contains("ensure_no_active_research(crate::supervisor::research_is_active())?")
-                && source.contains("let effects = start_effects(question, brain)?;")
-                && source.contains("StartEffect::HideQuestionWindow => hide(app)")
-                && source.contains("StartEffect::ShowPanel => crate::panel::show(app)"),
-            "apply_start refuses active jobs first, then applies hide before show on success"
+            implementation.contains("let effects = reserve_research_start(question, brain)?;")
+                && implementation.contains("crate::supervisor::claim_research()?")
+                && implementation.contains("crate::supervisor::release_research();")
+                && implementation.contains("StartEffect::HideQuestionWindow => hide(app)")
+                && implementation.contains("StartEffect::ShowPanel => crate::panel::show(app)"),
+            "apply_start claims the slot before queueing, releases a refusal, then applies hide before show"
         );
         let brain = include_str!("brain.rs");
         assert!(
@@ -210,9 +217,9 @@ mod tests {
         );
         let lib = include_str!("lib.rs");
         assert!(
-            lib.contains("research::show_research")
-                && lib.contains("research::hide_research"),
-            "the question window commands are registered beside research_start"
+            lib.contains("research::hide_research")
+                && !lib.contains("research::show_research"),
+            "only the question window command the UI invokes is registered"
         );
     }
 }

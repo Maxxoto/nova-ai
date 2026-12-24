@@ -447,7 +447,7 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !researchView && !promptView && !indicatorView && !noteView) {
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !researchView && !promptView && !indicatorView && !noteView) {
       root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
       return;
     }
@@ -459,7 +459,7 @@ export default function App() {
     return () => {
       root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, timelineView, researchView, promptView, indicatorView, noteView]);
+  }, [panelView, onboardingView, overlayView, settingsView, researchView, promptView, indicatorView, noteView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
