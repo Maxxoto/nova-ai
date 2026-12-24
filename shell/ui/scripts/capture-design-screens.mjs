@@ -356,6 +356,7 @@ async function openTimeline(browser, { baseUrl, rows, colorScheme = "light", siz
             h_px: row.h_px,
             scale: row.scale,
             bytes: row.bytes,
+            ...(row.inserted ? { inserted: row.inserted } : {}),
           };
           return text_match ? { ...base, text_match } : base;
         });
@@ -1462,6 +1463,57 @@ const GROUPS = {
       captureStoreViews(browser, { baseUrl, colorScheme: "dark" }),
     ]);
     return [{ name: "ui-store-views.png", png: composeRows([[dawn], [night]]) }];
+  },
+
+  /** The timeline card for a capture whose answer was inserted, in the dawn
+   *  and night themes: the one card carries the recorded target and path from
+   *  `inserted`, and the untouched capture beside it carries no such line
+   *  (`docs/prd/write-the-answer-in-place.md`, R8 refinement). The browser has
+   *  no Rust store, so the rows come through the same invoke boundary the e2e
+   *  harness stubs; the timeline and its card are the shipping components. */
+  async "timeline-insertion"(browser, baseUrl) {
+    const rows = [
+      {
+        capture_id: "cap-inserted-answer",
+        ts_ms: new Date(2026, 11, 24, 12, 0, 0).getTime(),
+        scope: "window",
+        app: "Google Chrome",
+        window_title: "Weekly review",
+        w_px: 1440,
+        h_px: 900,
+        scale: 2,
+        bytes: 284_620,
+        inserted: { target_app: "Google Chrome", method: "accessibility" },
+      },
+      {
+        capture_id: "cap-untouched-note",
+        ts_ms: new Date(2026, 11, 24, 11, 40, 0).getTime(),
+        scope: "window",
+        app: "Notes",
+        window_title: "Meeting notes",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 188_410,
+      },
+    ];
+    const capture = async (colorScheme) => {
+      const page = await openTimeline(browser, { baseUrl, rows, colorScheme });
+      try {
+        await page.locator("[data-inserted]").waitFor({ state: "visible", timeout: 15_000 });
+        await page.getByText("Weekly review", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 15_000,
+        });
+        await page.mouse.move(1, 1);
+        await page.waitForTimeout(400);
+        return await page.screenshot();
+      } finally {
+        await page.close();
+      }
+    };
+    const [dawn, night] = await Promise.all([capture("light"), capture("dark")]);
+    return [{ name: "ui-timeline-insertion.png", png: composeRows([[dawn], [night]]) }];
   },
 
   /** The timeline holding captures older than its first page
