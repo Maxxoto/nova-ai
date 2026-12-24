@@ -236,6 +236,62 @@ test("drag pans a zoomed capture", async ({ page }) => {
   await expect.poll(async () => stage.evaluate((node) => node.scrollLeft + node.scrollTop)).toBe(0);
 });
 
+test("wheel still zooms without panning", async ({ page }) => {
+  /* A narrow stage keeps the 2× frame wider and taller than the viewport, so
+     the wheel step from 4× to 2× still overflows while the next step to 1× fits. */
+  await page.setViewportSize({ width: 140, height: 200 });
+  const dialog = await openTheViewer(page);
+  const image = dialog.getByRole("img");
+  const stage = dialog.locator("[data-zoom-stage]");
+
+  for (let step = 0; step < 2; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
+  await expect(dialog.getByLabel("Zoom 4 of 8")).toBeVisible();
+
+  /* Pan to a non-zero offset inside both axes; the 2× frame still overflows far
+     enough to hold the same offset. */
+  const box = await stage.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down({ button: "left" });
+  await page.mouse.move(box!.x + box!.width / 2 - 20, box!.y + box!.height / 2 - 20, { steps: 4 });
+  await page.mouse.up({ button: "left" });
+  const panned = await stage.evaluate((node) => ({
+    left: node.scrollLeft,
+    top: node.scrollTop,
+  }));
+  expect(panned.left).toBeGreaterThan(0);
+  expect(panned.top).toBeGreaterThan(0);
+
+  /* A downward wheel notch over the stage still steps the zoom (4× → 2×) and
+     leaves the offsets unchanged while the frame still overflows. */
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, 120);
+  await expect(dialog.getByLabel("Zoom 2 of 8")).toBeVisible();
+  const overflow = await stage.evaluate((node) => ({
+    left: node.scrollLeft,
+    top: node.scrollTop,
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  }));
+  expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
+  expect(overflow.scrollHeight).toBeGreaterThan(overflow.clientHeight);
+  expect({ left: overflow.left, top: overflow.top }).toEqual(panned);
+
+  /* The next downward notch reaches fit: both offsets clamp to 0 and the
+     fitted frame re-centers in the stage. */
+  await page.mouse.wheel(0, 120);
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+  await expect.poll(async () => stage.evaluate((node) => node.scrollLeft + node.scrollTop)).toBe(0);
+  const imageBox = await image.boundingBox();
+  const stageBox = await stage.boundingBox();
+  expect(imageBox).not.toBeNull();
+  expect(stageBox).not.toBeNull();
+  expect(Math.abs(imageBox!.x + imageBox!.width / 2 - (stageBox!.x + stageBox!.width / 2))).toBeLessThanOrEqual(1);
+  expect(Math.abs(imageBox!.y + imageBox!.height / 2 - (stageBox!.y + stageBox!.height / 2))).toBeLessThanOrEqual(1);
+});
+
 test("shows the row metadata and offers reveal", async ({ page }) => {
   const dialog = await openTheViewer(page);
 
