@@ -13,10 +13,12 @@
 set -uo pipefail
 
 root="$(git rev-parse --show-toplevel)" || {
+  printf 'find-a-capture-by-its-text northstar: not inside a git checkout\n' >&2
   echo 0
   exit 1
 }
 cd "$root" || {
+  printf 'find-a-capture-by-its-text northstar: cannot enter %s\n' "$root" >&2
   echo 0
   exit 1
 }
@@ -47,8 +49,11 @@ rust_test() {
 # Playwright lives in shell/ui's gitignored node_modules; install offline from
 # the local pnpm store when a fresh checkout does not have it yet.
 if [ ! -d shell/ui/node_modules ]; then
-  pnpm --dir shell/ui install --offline --frozen-lockfile >&2 ||
-    printf 'find-a-capture-by-its-text northstar: offline pnpm install failed\n' >&2
+  if ! pnpm --dir shell/ui install --offline --frozen-lockfile >&2; then
+    printf 'find-a-capture-by-its-text northstar: offline pnpm install failed, retrying with registry\n' >&2
+    pnpm --dir shell/ui install --frozen-lockfile >&2 ||
+      printf 'find-a-capture-by-its-text northstar: pnpm install failed\n' >&2
+  fi
 fi
 
 if rust_test capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails; then
@@ -77,12 +82,18 @@ else
   printf 'find-a-capture-by-its-text northstar leg failed: timeline search box queries the shell and shows the snippet\n%s\n' "$ui_out" >&2
 fi
 
-image="$(find docs/evidence -path '*/find-a-capture-by-its-text/ui-capture-text.png' \
-  -type f -size +0c 2>/dev/null | sort | tail -n 1)"
-if [ -n "$image" ] && grep -qF "]($image)" docs/prd/find-a-capture-by-its-text.md; then
+# Read the image link from the PRD itself and check that file, so a re-capture
+# into a new dated directory is measured instead of demanding the newest file.
+prd="docs/prd/find-a-capture-by-its-text.md"
+image="$(
+  grep -oE '\]\(((\./)?docs/evidence/[^)]*find-a-capture-by-its-text/ui-capture-text\.png)\)' "$prd" 2>/dev/null |
+    sed -E 's/^\]\((.*)\)$/\1/' |
+    tail -n 1
+)"
+if [ -n "$image" ] && [ -f "$image" ] && [ -s "$image" ]; then
   n=$((n + 1))
 else
-  printf 'find-a-capture-by-its-text northstar leg failed: PRD does not carry a non-empty timeline image\n' >&2
+  printf 'find-a-capture-by-its-text northstar leg failed: PRD does not carry a non-empty timeline image link (%s)\n' "${image:-no link}" >&2
 fi
 
 echo "$n"

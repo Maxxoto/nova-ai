@@ -208,3 +208,6 @@ from the shipping components.
   both-theme visual proof; recorded the result and audited the timeline search
   path (search box wired to whole-store `timeline_list`, clear control, snippet
   rendering, no dead controls).
+- 2026-12-24 — northstar command hardened after review: the image leg reads the
+  PRD's own markdown link and checks that file, pnpm retries with the registry
+  when the offline store is cold, and early failures diagnose on stderr.
