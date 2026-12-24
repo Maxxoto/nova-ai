@@ -20,6 +20,34 @@ type StoreViewsStub = {
   releaseRefresh: () => void;
 };
 
+type TimelineRow = {
+  capture_id: string;
+  ts_ms: number;
+  scope: string;
+  app: string;
+  window_title: string;
+  w_px: number;
+  h_px: number;
+  scale: number;
+  bytes: number;
+};
+
+type TimelineStub = {
+  calls: Call[];
+  rows: TimelineRow[];
+  holdCount: number;
+  heldCompleted: number;
+  releaseRefresh: () => void;
+};
+
+declare global {
+  interface Window {
+    __STORE_VIEWS_STUB__: StoreViewsStub;
+    __STORE_VIEWS_TIMELINE_STUB__: TimelineStub;
+    __emitTauri: (event: string, payload?: unknown) => void;
+  }
+}
+
 async function openSettingsWithStub(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const stub: StoreViewsStub = {
@@ -52,11 +80,9 @@ async function openSettingsWithStub(page: Page): Promise<void> {
     const listeners = new Map<string, number[]>();
     let nextId = 1;
     window.__STORE_VIEWS_STUB__ = stub;
-    window.__emitTauri = (
-      event: string,
-      payload?: unknown,
-    ) => {
-      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    window.__emitTauri = (event: string, payload?: unknown) => {
+      for (const id of listeners.get(event) ?? [])
+        callbacks.get(id)?.({ payload });
     };
     window.__TAURI_INTERNALS__ = {
       transformCallback: (cb: (ev: { payload: unknown }) => void) => {
@@ -109,7 +135,11 @@ async function openSettingsWithStub(page: Page): Promise<void> {
         if (cmd === "memory_archived_list") return [];
         if (cmd === "list_displays") return [];
         if (cmd === "permissions_status") {
-          return { screen_recording: true, microphone: "granted", accessibility: true };
+          return {
+            screen_recording: true,
+            microphone: "granted",
+            accessibility: true,
+          };
         }
         return null;
       },
@@ -132,7 +162,9 @@ test("Settings memory re-reads the swept refs when the window regains focus", as
     .poll(async () =>
       page.evaluate(() =>
         window.__STORE_VIEWS_STUB__.calls.some(
-          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+          (call) =>
+            call.cmd === "plugin:event|listen" &&
+            call.args?.event === "tauri://focus",
         ),
       ),
     )
@@ -172,14 +204,18 @@ test("Settings memory keeps the newer focus refresh when an older in-flight answ
     .poll(async () =>
       page.evaluate(() =>
         window.__STORE_VIEWS_STUB__.calls.some(
-          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+          (call) =>
+            call.cmd === "plugin:event|listen" &&
+            call.args?.event === "tauri://focus",
         ),
       ),
     )
     .toBe(true);
 
   // The first focus refresh reads the stale label and is held in flight.
-  const beforeHeldCalls = await page.evaluate(() => window.__STORE_VIEWS_STUB__.calls.length);
+  const beforeHeldCalls = await page.evaluate(
+    () => window.__STORE_VIEWS_STUB__.calls.length,
+  );
   await page.evaluate(() => {
     const stub = window.__STORE_VIEWS_STUB__;
     stub.snippet = "stale-answer";
@@ -213,44 +249,13 @@ test("Settings memory keeps the newer focus refresh when an older in-flight answ
   });
   await expect
     .poll(async () =>
-      page.evaluate(
-        () =>
-          window.__STORE_VIEWS_STUB__.heldCompleted,
-      ),
+      page.evaluate(() => window.__STORE_VIEWS_STUB__.heldCompleted),
     )
     .toBe(1);
   await settleUi(page);
   await expect(memory).toContainText("fresh-answer");
   await expect(memory).not.toContainText("stale-answer");
 });
-
-type TimelineRow = {
-  capture_id: string;
-  ts_ms: number;
-  scope: string;
-  app: string;
-  window_title: string;
-  w_px: number;
-  h_px: number;
-  scale: number;
-  bytes: number;
-};
-
-type TimelineStub = {
-  calls: Call[];
-  rows: TimelineRow[];
-  holdCount: number;
-  heldCompleted: number;
-  releaseRefresh: () => void;
-};
-
-declare global {
-  interface Window {
-    __STORE_VIEWS_STUB__: StoreViewsStub;
-    __STORE_VIEWS_TIMELINE_STUB__: TimelineStub;
-    __emitTauri: (event: string, payload?: unknown) => void;
-  }
-}
 
 /** Let any pending result delivery and React commit finish before asserting. */
 async function settleUi(page: Page): Promise<void> {
@@ -306,11 +311,9 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
     const listeners = new Map<string, number[]>();
     let nextId = 1;
     window.__STORE_VIEWS_TIMELINE_STUB__ = stub;
-    window.__emitTauri = (
-      event: string,
-      payload?: unknown,
-    ) => {
-      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    window.__emitTauri = (event: string, payload?: unknown) => {
+      for (const id of listeners.get(event) ?? [])
+        callbacks.get(id)?.({ payload });
     };
     window.__TAURI_INTERNALS__ = {
       transformCallback: (cb: (ev: { payload: unknown }) => void) => {
@@ -329,8 +332,12 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
         }
         if (cmd === "plugin:event|unlisten") return null;
         if (cmd === "timeline_list") {
-          const filter = ((args?.filter ?? {}) as Record<string, unknown>) ?? {};
-          const text = typeof filter.text === "string" ? filter.text.trim().toLowerCase() : "";
+          const filter =
+            ((args?.filter ?? {}) as Record<string, unknown>) ?? {};
+          const text =
+            typeof filter.text === "string"
+              ? filter.text.trim().toLowerCase()
+              : "";
           const matching = text
             ? rows.filter((row) =>
                 [row.capture_id, row.app, row.window_title].some((value) =>
@@ -339,8 +346,11 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
               )
             : rows;
           const offset = typeof filter.offset === "number" ? filter.offset : 0;
-          const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
-          const result = matching.slice(offset, offset + limit).map((row) => ({ ...row }));
+          const limit =
+            typeof filter.limit === "number" ? filter.limit : matching.length;
+          const result = matching
+            .slice(offset, offset + limit)
+            .map((row) => ({ ...row }));
           if (await holdRefresh()) stub.heldCompleted += 1;
           return result;
         }
@@ -374,13 +384,17 @@ test("Timeline store views: keeps its store count and cards in step on focus and
 
   await expect(page.locator("[data-capture-id]")).toHaveCount(26);
   await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
-  await expect(scopeCard).toContainText("Counts cover every one of your 26 captures.");
+  await expect(scopeCard).toContainText(
+    "Counts cover every one of your 26 captures.",
+  );
 
   await expect
     .poll(async () =>
       page.evaluate(() =>
         window.__STORE_VIEWS_TIMELINE_STUB__.calls.some(
-          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+          (call) =>
+            call.cmd === "plugin:event|listen" &&
+            call.args?.event === "tauri://focus",
         ),
       ),
     )
@@ -389,8 +403,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   // A capture saved elsewhere arrives while Timeline stays open. Until the
   // window is focused again it still shows the snapshot it loaded.
   const beforeFocusCalls = await page.evaluate(
-    () =>
-      window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
+    () => window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
   );
   await page.evaluate(
     ({ captureId, tsMs }) => {
@@ -413,29 +426,29 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
 
   // Focusing the window re-reads the rows and the store stats together.
-  await page.evaluate(() =>
-    window.__emitTauri(
-      "tauri://focus",
-    ),
-  );
+  await page.evaluate(() => window.__emitTauri("tauri://focus"));
   await expect(page.locator('[data-capture-id="cap_27"]')).toBeVisible();
   await expect(page.locator("[data-capture-id]")).toHaveCount(27);
   await expect(storeCard.getByText("27", { exact: true })).toBeVisible();
-  await expect(scopeCard).toContainText("Counts cover every one of your 27 captures.");
+  await expect(scopeCard).toContainText(
+    "Counts cover every one of your 27 captures.",
+  );
 
   const focusCalls = await page.evaluate(
-    (since) =>
-      window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since),
+    (since) => window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since),
     beforeFocusCalls,
   );
   expect(
     focusCalls.some(
       (call) =>
         call.cmd === "timeline_list" &&
-        ((call.args?.filter ?? {}) as Record<string, unknown>).text === undefined,
+        ((call.args?.filter ?? {}) as Record<string, unknown>).text ===
+          undefined,
     ),
   ).toBe(true);
-  expect(focusCalls.some((call) => call.cmd === "capture_store_stats")).toBe(true);
+  expect(focusCalls.some((call) => call.cmd === "capture_store_stats")).toBe(
+    true,
+  );
 
   // A second capture arrives, then the text filter changes: the stats must be
   // re-read in the same pass as the rows instead of keeping the older count.
@@ -456,7 +469,9 @@ test("Timeline store views: keeps its store count and cards in step on focus and
     },
     { captureId: "cap_28", tsMs: Date.UTC(2026, 11, 24, 12, 2, 0) },
   );
-  const beforeFilterCalls = await page.evaluate(() => window.__STORE_VIEWS_TIMELINE_STUB__.calls.length);
+  const beforeFilterCalls = await page.evaluate(
+    () => window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
+  );
   const filter = page.getByLabel("Filter captures");
   await filter.fill("Capture");
   await expect
@@ -465,24 +480,28 @@ test("Timeline store views: keeps its store count and cards in step on focus and
         window.__STORE_VIEWS_TIMELINE_STUB__.calls.some(
           (call) =>
             call.cmd === "timeline_list" &&
-            ((call.args?.filter ?? {}) as Record<string, unknown>).text === "Capture",
+            ((call.args?.filter ?? {}) as Record<string, unknown>).text ===
+              "Capture",
         ),
       ),
     )
     .toBe(true);
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
   const filterCalls = await page.evaluate(
-    (since) =>
-      window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since),
+    (since) => window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since),
     beforeFilterCalls,
   );
-  expect(filterCalls.some((call) => call.cmd === "capture_store_stats")).toBe(true);
+  expect(filterCalls.some((call) => call.cmd === "capture_store_stats")).toBe(
+    true,
+  );
 
   await filter.fill("");
   await expect(page.locator('[data-capture-id="cap_28"]')).toBeVisible();
   await expect(page.locator("[data-capture-id]")).toHaveCount(28);
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
-  await expect(scopeCard).toContainText("Counts cover every one of your 28 captures.");
+  await expect(scopeCard).toContainText(
+    "Counts cover every one of your 28 captures.",
+  );
 
   // A second focus refresh proves the listener stays live after the first: the
   // handler bumps the reload key with the functional update form.
@@ -507,7 +526,9 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   await expect(page.locator('[data-capture-id="cap_29"]')).toBeVisible();
   await expect(page.locator("[data-capture-id]")).toHaveCount(29);
   await expect(storeCard.getByText("29", { exact: true })).toBeVisible();
-  await expect(scopeCard).toContainText("Counts cover every one of your 29 captures.");
+  await expect(scopeCard).toContainText(
+    "Counts cover every one of your 29 captures.",
+  );
 });
 
 test("Timeline store views: keeps the newer refresh when an older in-flight refresh answers last", async ({
@@ -522,12 +543,16 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   });
   await expect(page.locator("[data-capture-id]")).toHaveCount(26);
   await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
-  await expect(scopeCard).toContainText("Counts cover every one of your 26 captures.");
+  await expect(scopeCard).toContainText(
+    "Counts cover every one of your 26 captures.",
+  );
   await expect
     .poll(async () =>
       page.evaluate(() =>
         window.__STORE_VIEWS_TIMELINE_STUB__.calls.some(
-          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+          (call) =>
+            call.cmd === "plugin:event|listen" &&
+            call.args?.event === "tauri://focus",
         ),
       ),
     )
@@ -536,8 +561,7 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   // The first focus refresh is in flight while a second capture arrives; its
   // rows and stats answers are computed now (27) and held until released.
   const beforeHeldCalls = await page.evaluate(
-    () =>
-      window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
+    () => window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
   );
   await page.evaluate(
     ({ captureId, tsMs }) => {
@@ -560,16 +584,13 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   );
   await expect
     .poll(async () =>
-      page.evaluate(
-        (since) => {
-          const calls = window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since);
-          return (
-            calls.some((call) => call.cmd === "timeline_list") &&
-            calls.some((call) => call.cmd === "capture_store_stats")
-          );
-        },
-        beforeHeldCalls,
-      ),
+      page.evaluate((since) => {
+        const calls = window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since);
+        return (
+          calls.some((call) => call.cmd === "timeline_list") &&
+          calls.some((call) => call.cmd === "capture_store_stats")
+        );
+      }, beforeHeldCalls),
     )
     .toBe(true);
 
@@ -603,15 +624,14 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   });
   await expect
     .poll(async () =>
-      page.evaluate(
-        () =>
-          window.__STORE_VIEWS_TIMELINE_STUB__.heldCompleted,
-      ),
+      page.evaluate(() => window.__STORE_VIEWS_TIMELINE_STUB__.heldCompleted),
     )
     .toBe(2);
   await settleUi(page);
   await expect(page.locator('[data-capture-id="cap_28"]')).toBeVisible();
   await expect(page.locator("[data-capture-id]")).toHaveCount(28);
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
-  await expect(scopeCard).toContainText("Counts cover every one of your 28 captures.");
+  await expect(scopeCard).toContainText(
+    "Counts cover every one of your 28 captures.",
+  );
 });
