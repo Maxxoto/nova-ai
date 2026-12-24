@@ -85,7 +85,7 @@ state.
 
 ## 3. Requirements
 
-- [ ] R1 — The shell `Settings` shall store `capture_region_hotkey`,
+- [x] R1 — The shell `Settings` shall store `capture_region_hotkey`,
   `capture_window_hotkey` and `capture_fullscreen_hotkey` with defaults
   `Alt+Shift+R`, `Alt+Shift+W` and `Alt+Shift+F`, round-trip them through
   `get_settings`/`set_settings`, and on load normalize a blank or unmappable value back to
@@ -158,6 +158,7 @@ rendered and the "Applies on the next start." note visible.
 
 ## 6. History
 
+- 2026-12-24 — R1 implemented: capture hotkey fields, defaults, round-trip and §4.6 load normalization; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R1.md`.
 - 2026-12-24 — PRD written.
 - 2026-12-24 — Review: R1 now covers load collision normalization and R2 pins startup registration to `configured_capture_accelerators(&Settings)` with per-shortcut failure logging; RFC-0024 §4.1 line ranges reconciled and §4.6 added.
 - 2026-12-24 — Second review: R1's gate enumerates the §4.6 collision cases, R2 covers only the configured-table dispatch its test checks, per-slot independent registration and refusal logging moved to R7 with its own gate, and RFC-0024 §3/§4.1/§4.6/§5 line ranges and the §4.6 termination invariant were corrected.
