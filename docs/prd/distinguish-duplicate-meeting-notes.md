@@ -84,16 +84,21 @@ rollback.
 
 ## 3. Requirements
 
-- [ ] R1 — When `list_meeting_notes` lists any daily note, each entry shall carry a distinct 1-based `section` position in document order among that day's non-empty `## ` headings (blank `## ` headings skipped), while keeping `date`, `title` and `path` and still applying the requested limit to the number of listed sections as today. The gate test includes a duplicate title and a blank `## ` heading and asserts both are handled by the same counting rule as reading.
+- [x] R1 — When `list_meeting_notes` lists any daily note, each entry shall carry a distinct 1-based `section` position in document order among that day's non-empty `## ` headings (blank `## ` headings skipped), while keeping `date`, `title` and `path` and still applying the requested limit to the number of listed sections as today. The gate test includes a duplicate title and a blank `## ` heading and asserts both are handled by the same counting rule as reading.
+  · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R1.md
   - Serves: "three identical entries leave the caller no key to choose among the duplicate `## Meeting` sections."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_listed_with_positions` → `1 passed`
-- [ ] R2 — When `get_meeting_note` is given a `date` and a `section` from the listing, it shall return exactly that section's heading and body (including for duplicate titles); positions count the same non-empty `## ` headings in document order as R1; when `title` is also supplied it must agree with that heading, and a non-positive/non-integer/out-of-range `section` or a mismatch shall be a tool error. The gate test includes a blank `## ` heading and asserts reading skips it by the same counting rule as listing.
+- [x] R2 — When `get_meeting_note` is given a `date` and a `section` from the listing, it shall return exactly that section's heading and body (including for duplicate titles); positions count the same non-empty `## ` headings in document order as R1; when `title` is also supplied it must agree with that heading, and a non-positive/non-integer/out-of-range `section` or a mismatch shall be a tool error. The gate test includes a blank `## ` heading and asserts reading skips it by the same counting rule as listing.
+  · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R2.md
   - Serves: "no `title` value can reach the second or third `## Meeting` section, so the transcript is unreachable."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_readable_by_position` → `1 passed`
-- [ ] R3 — When `get_meeting_note` is given a duplicated `title` without `section`, it shall return a tool error naming the number of matching sections and the `section` argument, never silently returning the first section; a unique title, a whole-day read and all existing date/path/vault refusals shall behave as before.
+- [x] R3 — When `get_meeting_note` is given a duplicated `title` without `section`, it shall return a tool error naming the number of matching sections and the `section` argument, never silently returning the first section; a unique title, a whole-day read and all existing date/path/vault refusals shall behave as before.
+  · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R3.md
   - Serves: "the duplicate-title read succeeds with the empty first heading and hides that the title was ambiguous."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_title_read_refuses_ambiguity` → `1 passed`
-- [ ] R4 — The repository shall carry `scripts/northstar/distinguish-duplicate-meeting-notes.sh` that runs the three guarantee tests, prints their passing count as one number, and exits 0 only when the count equals the target.
+- [x] R4 — The repository shall carry `scripts/northstar/distinguish-duplicate-meeting-notes.sh` that runs the three guarantee tests, prints their passing count as one number, and exits 0 only when the count equals the target.
+
+  · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R4.md
   - Serves: the feature's northstar number must be reproducible on this Mac after the change lands.
   - Gate: `bash scripts/northstar/distinguish-duplicate-meeting-notes.sh` → `3`
 
@@ -116,3 +121,7 @@ R4 adds a bash script with its own gate.
 - 2026-12-24 — PRD written from QA issue #288's duplicate-title evidence and the current MCP reader.
 - 2026-12-24 — Review follow-up: one counting rule for blank `## ` headings (skipped by both list and get), `section` applies to every listed entry, R2 limits errors to non-positive/non-integer/out-of-range/mismatch, and the limit semantics are cited from the current reader.
 - 2026-12-24 — Review follow-up: stated that the raw `## ` line rule wins over Markdown fence parsing, and mirrored the blank-heading fixture in the R2 gate test.
+- 2026-12-24 — R1 implemented: `list_meeting_notes` entries carry a per-day 1-based `section` position skipping blank `## ` headings; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R1.md`.
+- 2026-12-24 — R2 implemented: `get_meeting_note` accepts a 1-based `section` position, compares an optional `title` with that heading, and refuses non-positive/non-integer/out-of-range positions and mismatches; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R2.md`.
+- 2026-12-24 — R3 implemented: a duplicated title without `section` is refused with the match count and the `section` argument, while unique-title, whole-day and existing date/path/vault refusals stay unchanged; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R3.md`.
+- 2026-12-24 — Review follow-up: listing reads titles only through the shared `section_heading` rule, `section` parsing uses `usize::try_from`, the R2 test covers a day with no `## ` sections, and all four evidence files were re-run and re-recorded on this head (the four-test count jump came from the stage sync in `14d268de`).
