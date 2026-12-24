@@ -12,6 +12,12 @@
 # on stderr.
 set -uo pipefail
 
+# shellcheck source=scripts/northstar/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+northstar_slug="find-a-capture-by-its-text"
+northstar_exact=1
+
 root="$(git rev-parse --show-toplevel)" || {
   printf 'find-a-capture-by-its-text northstar: not inside a git checkout\n' >&2
   echo 0
@@ -31,20 +37,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-rust_test() {
-  local t="$1"
-  if ! printf '%s\n' "$list" | grep -qx "$t: test"; then
-    printf 'find-a-capture-by-its-text northstar leg failed: %s is not in the test list\n' "$t" >&2
-    return 1
-  fi
-  local out
-  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" -- --exact 2>&1)" &&
-    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
-    return 0
-  fi
-  printf 'find-a-capture-by-its-text northstar leg failed: %s\n%s\n' "$t" "$out" >&2
-  return 1
-}
 
 # Playwright lives in shell/ui's gitignored node_modules; install offline from
 # the local pnpm store when a fresh checkout does not have it yet.
@@ -56,19 +48,19 @@ if [ ! -d shell/ui/node_modules ]; then
   fi
 fi
 
-if rust_test capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails; then
+if northstar_rust_test capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails; then
   n=$((n + 1))
 else
   printf 'find-a-capture-by-its-text northstar leg failed: on-device extraction saves text and survives failure\n' >&2
 fi
 
-if rust_test capture_store::tests::text_query_searches_whole_store_with_filters_and_paging; then
+if northstar_rust_test capture_store::tests::text_query_searches_whole_store_with_filters_and_paging; then
   n=$((n + 1))
 else
   printf 'find-a-capture-by-its-text northstar leg failed: whole-store text query with filters and paging\n' >&2
 fi
 
-if rust_test capture_store::tests::migration_backfill_rebuild_and_delete_keep_text_in_step; then
+if northstar_rust_test capture_store::tests::migration_backfill_rebuild_and_delete_keep_text_in_step; then
   n=$((n + 1))
 else
   printf 'find-a-capture-by-its-text northstar leg failed: migration, rebuild, backfill and delete keep text in step\n' >&2

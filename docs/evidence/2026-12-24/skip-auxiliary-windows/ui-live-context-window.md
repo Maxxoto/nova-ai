@@ -6,6 +6,10 @@
 - **Build:** debug `nova-shell` built from this branch, launched through
   `NOVA_REPO=~/orca/workspaces/nova-ai/feature-lane-2 bash ~/.orca/automations/nova-ai-loop/qa-app.sh start`
 - **Screenshot:** [`ui-live-context-window.png`](ui-live-context-window.png)
+- **Redactions:** personal details were black-boxed before commit — the browser sidebar,
+  Gmail inbox rows, the panel transcript, the Gmail address and the unread count — keeping
+  the tray row `Live Context: Yab — last 55 s` and the panel context row
+  `Yab — "Inbox - Gmail" — last 18 s` visible.
 - **QA #296 tie:** the same Electron/Chromium layer-0 auxiliary strip pattern QA reported
   (an untitled 1512-wide strip beside the app's titled content window). On this Mac the
   reproduction ran with Yab fullscreen on Gmail; QA #296 recorded Yab among the apps whose
@@ -30,7 +34,7 @@
 6. Capture the full desktop with the panel and the open tray menu in one image:
    `screencapture -x docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png`.
    The tray menu shows `Live Context: Yab — last 55 s`; the panel context row shows
-   `Yab — "Inbox (12) - ahmatdanis24@gmail.com - Gmail" — last 18 s`.
+   `Yab — "Inbox - Gmail" — last 18 s`.
 
 ## Window-server list
 
@@ -45,16 +49,16 @@ win 81369 owner=Notification Center name=Notification Center layer=25 x=0 y=0 w=
 win 111102 owner=Window Server name=Menubar layer=24 x=0 y=0 w=1512 h=33
 win 111168 owner=Ruoxi QA name=Ruoxi — Timeline layer=0 x=266 y=128 w=980 h=760
 win 111085 owner=Yab name= layer=0 x=0 y=33 w=1512 h=68
-win 74015 owner=Yab name=Inbox (12) - ahmatdanis24@gmail.com - Gmail layer=0 x=0 y=33 w=1512 h=949
+win 74015 owner=Yab name=Inbox ([redacted]) - [redacted] - Gmail layer=0 x=0 y=33 w=1512 h=949
 ```
 
 - **Untitled layer-0 strip (skipped):** `win 111085 owner=Yab name= layer=0 x=0 y=33
   w=1512 h=68` — on-screen, non-minimized, non-zero size, foreign pid, layer 0, Yab is not
   a system app, so the pre-fix picker would have accepted it; its blank title now fails the
   content-window check even though its height is ≥ 64.
-- **Chosen titled content window:** `win 74015 owner=Yab name=Inbox (12) -
-  ahmatdanis24@gmail.com - Gmail layer=0 x=0 y=33 w=1512 h=949` — the next eligible
-  layer-0 window, which the tray and panel name (`Yab` / `Inbox (12) - ... - Gmail`).
+- **Chosen titled content window:** `win 74015 owner=Yab name=Inbox ([redacted]) -
+  [redacted] - Gmail layer=0 x=0 y=33 w=1512 h=949` — the next eligible
+  layer-0 window, which the tray and panel name (`Yab` / `Inbox ([redacted]) - ... - Gmail`).
 
 ## App log excerpt
 

@@ -939,6 +939,10 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     let previous = finish_settings_save(result, applied_from, |enabled| {
         login_item::sync(enabled).map(|_| ())
     })?;
+    // Fold the saved profile into the live-context buffer before the command
+    // returns, so an off-list or window change purges held frames now rather
+    // than waiting for the next pump tick (R2, R3).
+    crate::live_context::sync_settings(&settings);
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
@@ -2641,5 +2645,24 @@ mod tests {
                 "{module} does not encode the profile itself"
             );
         }
+    }
+
+    /// PR #317 review finding 4: saving the profile must fold the switch,
+    /// pause and off-list into the live-context buffer synchronously instead
+    /// of leaving an off-list purge to the next pump tick.
+    #[test]
+    fn set_settings_syncs_live_context_on_save() {
+        let source = include_str!("settings.rs");
+        let production = &source[..source.find("#[cfg(test)]").expect("a tests module")];
+        let start = production
+            .find("pub async fn set_settings(")
+            .expect("set_settings is declared");
+        let body = &production[start..];
+        let end = body.find("\n}\n").expect("set_settings closes");
+        let body = &body[..end];
+        assert!(
+            body.contains("crate::live_context::sync_settings(&settings)"),
+            "set_settings must fold the saved profile into the live-context buffer before returning"
+        );
     }
 }

@@ -55,7 +55,10 @@ candidate must have a title with at least one non-whitespace character and a hei
 least 64 logical points, alongside the existing minimized, size, own-process, layer-0 and
 system-app checks. An untitled 32pt auxiliary strip is skipped, so the picker selects the
 app's real content window when one is visible and returns no candidate (tray `Waiting`) when
-only auxiliary windows are listed. The live-context pump, the manual window capture path and
+only auxiliary windows are listed. Because the window-layer snapshot covers on-screen windows
+only, a titled layer-0 window on a hidden Space (or one that appears between the two reads)
+has no layer entry and fails closed as ineligible rather than trusting a stale layer. The
+live-context pump, the manual window capture path and
 the tray/panel labels all read the one corrected picker; no new control, storage, or sidecar
 method is added. RFC-0028 records the rule and the alternatives.
 
@@ -148,10 +151,15 @@ image-and-manifest gate; R4 adds a bash script with its own gate.
   proves the live-context pump holds the titled content window when an auxiliary strip is
   listed beside it and returns `NoWindow` without capturing when only the strip is listed.
 - 2026-12-24 — R3 evidenced: the running debug build named Yab's titled Gmail content window
-  in the tray (`Live Context: Yab — last 55 s`) and panel (`Yab — "Inbox (12) - ..." —
+  in the tray (`Live Context: Yab — last 55 s`) and panel (`Yab — "Inbox - ..." —
   last 18 s`) while the untitled 1512×68 layer-0 auxiliary strip was on the window server;
   the committed screenshot and repro manifest sit beside each other, and the sidecar attached
   five 3024×1898 content frames, never the 3024×136 strip.
 - 2026-12-24 — R4 implemented: `scripts/northstar/skip-auxiliary-windows.sh` counts the two
   Rust guarantee tests, the committed screenshot and its repro manifest, prints `3` on
   stdout, exits 0 only at the target, and keeps diagnostics on stderr.
+- 2026-12-24 — review feedback: pinned the off-Space/unread-layer fail-closed rule with a test
+  and PRD note, made `set_settings` sync the saved profile into the live-context buffer
+  synchronously, documented that xcap reports logical points, removed the raw dictionary cast
+  in `window_layers`, redacted personal details from the R3 screenshot and manifest, and
+  extracted the shared Rust-test helper in `scripts/northstar/lib.sh`.
