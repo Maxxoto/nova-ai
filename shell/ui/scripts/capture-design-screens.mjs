@@ -85,6 +85,13 @@
  *             has no capture store, so the group seeds one row and its stored
  *             frame through the same invoke boundary the viewer's test stubs;
  *             the viewer and its zoom are the shipping `CaptureViewer`.
+ *   zoom-pan → ui-zoom-pan.png — the capture viewer at 4× after a
+ *             primary-button pointer drag pans an overflowing stored frame to
+ *             its lower-right region (`docs/prd/pan-a-zoomed-capture.md`, R3).
+ *             The browser has no capture store, so the group seeds one row and
+ *             its stored frame through the same invoke boundary the viewer's
+ *             test stubs; the viewer, its drag-pan and its scroll offsets are
+ *             the shipping `CaptureViewer`.
  *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
  *             `Keep captures` window both off their defaults, so the two
  *             controls are legible beside the store's size and the `Delete
@@ -750,7 +757,7 @@ const VIEWER_SELECTION = { x: 943, y: 108, w: 1034, h: 672 };
 /** The stored frame: the whole display with one region marked, so the viewer
  *  shows the mark that is in the pixels instead of drawing a second rectangle. */
 function viewerFrame() {
-  const { w, h } = VIEWER_ROW;
+  const { w_px: w, h_px: h } = VIEWER_ROW;
   const mark = VIEWER_SELECTION;
   /* Rows of a document, drawn as text lines: a 2560 × 1080 screen is mostly
      prose, and the lines are what a reader zooms in to check. */
@@ -1885,6 +1892,62 @@ const GROUPS = {
       const zoomed = await dialog.screenshot();
 
       return [{ name: "ui-viewer.png", png: compose({ top: [fitted], bottom: zoomed }) }];
+    } finally {
+      await page.close();
+    }
+  },
+  /** The viewer at 4× panned by a primary-button drag to the lower-right of
+   *  the overflowing stored frame (`docs/prd/pan-a-zoomed-capture.md`, R3).
+   *  The frame is seeded through the invoke boundary because a browser has no
+   *  capture store; the viewer, its drag-pan and its scroll offsets are the
+   *  shipping `CaptureViewer`. */
+  async "zoom-pan"(browser, baseUrl) {
+    const page = await openViewer(browser, { baseUrl, row: VIEWER_ROW, frame: viewerFrame() });
+    try {
+      const card = page.locator(`[data-capture-id="${VIEWER_ROW.capture_id}"]`).first();
+      await card.waitFor({ state: "visible", timeout: 15_000 });
+      await card.click();
+
+      const dialog = page.getByRole("dialog", { name: VIEWER_ROW.window_title });
+      await dialog.waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[aria-label="Zoom 1 of 8"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.waitForTimeout(400);
+
+      /* Fit (1×) → 2× → 4×, the scale the PRD's image names. */
+      const modifier = process.platform === "darwin" ? "Meta" : "Control";
+      await page.keyboard.press(`${modifier}+=`);
+      await page.keyboard.press(`${modifier}+=`);
+      await page.locator('[aria-label="Zoom 4 of 8"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+
+      /* The 4× frame overflows the stage in both axes: drag from the
+         lower-right toward the upper-left, the gesture QA #256 reported,
+         until the frame scrolls to its lower-right corner. */
+      const stage = dialog.locator("[data-zoom-stage]");
+      const box = await stage.boundingBox();
+      if (!box) throw new Error("capture: the viewer stage has no box to drag");
+      let panned = { left: 0, top: 0, maxLeft: 1, maxTop: 1 };
+      for (let drag = 0; drag < 12; drag += 1) {
+        await page.mouse.move(box.x + box.width - 30, box.y + box.height - 30);
+        await page.mouse.down({ button: "left" });
+        await page.mouse.move(box.x + 2, box.y + 2, { steps: 8 });
+        await page.mouse.up({ button: "left" });
+        const next = await stage.evaluate((node) => ({
+          left: node.scrollLeft,
+          top: node.scrollTop,
+          maxLeft: node.scrollWidth - node.clientWidth,
+          maxTop: node.scrollHeight - node.clientHeight,
+        }));
+        const moved = next.left > panned.left || next.top > panned.top;
+        panned = next;
+        if ((panned.left >= panned.maxLeft && panned.top >= panned.maxTop) || !moved) break;
+      }
+      if (panned.maxLeft <= 0 || panned.maxTop <= 0 || panned.left < panned.maxLeft || panned.top < panned.maxTop) {
+        throw new Error(`capture: the viewer did not pan to its lower-right (${JSON.stringify(panned)})`);
+      }
+      await page.waitForTimeout(150);
+      const pannedShot = await dialog.screenshot();
+      return [{ name: "ui-zoom-pan.png", png: compose({ top: [pannedShot] }) }];
     } finally {
       await page.close();
     }
