@@ -123,7 +123,7 @@ Reverting the UI commit restores the previous snapshot-on-mount behaviour in bot
 | RFC section | Decision | PRD requirement | Gate |
 | --- | --- | --- | --- |
 | §4.2 | Settings focus refreshes Memory beside stats and permissions | `R1` | `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Settings memory re-reads the swept refs when the window regains focus"` → `1 passed` |
-| §4.2 | Timeline refetches rows and stats on focus and filter change | `R2` | `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step on focus and filter change"` → `1 passed` |
+| §4.2 | Timeline refetches rows and stats on focus and filter change | `R2` | `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline store views:"` → `2 passed` |
 | §4.3 | Committed visual proof of the agreeing Timeline | `R3` | `test -s docs/evidence/2026-12-24/keep-the-store-views-current/ui-store-views.png` → exit 0 |
 
 ## 10. Milestone alignment

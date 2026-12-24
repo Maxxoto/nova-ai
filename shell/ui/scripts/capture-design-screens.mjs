@@ -35,6 +35,15 @@
  *             `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs; the
  *             timeline, the search box and the excerpt are the shipping
  *             components.
+ *   store-views → ui-store-views.png — the timeline after a capture arrives
+ *             while the window is open and the window regains focus: the
+ *             `STORE` card, the `CAPTURES BY SCOPE` caption and the rendered
+ *             cards all count the same store, in the dawn and night themes
+ *             (`docs/prd/keep-the-store-views-current.md`, R3). The browser has
+ *             no Rust store or shell focus event, so the group seeds the store
+ *             and emits `tauri://focus` through the same invoke/event boundary
+ *             the e2e harness stubs; the timeline and its cards are the
+ *             shipping components.
  *   language → ui-language-row.png — the Settings speech-to-text row: the
  *             language a transcript is taken in, the English-only mark on
  *             Parakeet before it is picked, and the refusal when the pinned
@@ -433,6 +442,139 @@ async function captureTimelineText(browser, { baseUrl, colorScheme }) {
       state: "visible",
       timeout: 15_000,
     });
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(400);
+    return await page.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/** The timeline after a capture arrives while the window is open and the
+ *  window regains focus (`docs/prd/keep-the-store-views-current.md`, R3).
+ *  The browser has no Rust store or shell focus event, so the store and the
+ *  `tauri://focus` event come through the same invoke/event boundary the e2e
+ *  harness stubs; the timeline, its stats cards and its capture cards are the
+ *  shipping components. */
+async function captureStoreViews(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: { width: TIMELINE_SIZE.width, height: 1080 },
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    const anchor = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const rows = Array.from({ length: 5 }, (_, index) => ({
+      capture_id: `cap_${String(index + 1).padStart(2, "0")}`,
+      ts_ms: anchor - index * 60_000,
+      scope: index % 2 === 0 ? "window" : "region",
+      app: index % 2 === 0 ? "Safari" : "Notes",
+      window_title: `Capture ${index + 1}`,
+      w_px: 800,
+      h_px: 600,
+      scale: 2,
+      bytes: 120_000,
+    }));
+    const stub = { rows, focusListening: false };
+    const callbacks = new Map();
+    const listeners = new Map();
+    let nextId = 1;
+    window.__STORE_VIEWS_CAPTURE_STUB__ = stub;
+    window.__emitTauri = (event, payload) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (cb) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd, args) => {
+        if (cmd === "plugin:event|listen") {
+          const event = String((args && args.event) || "");
+          const list = listeners.get(event) ?? [];
+          list.push(Number(args && args.handler));
+          listeners.set(event, list);
+          if (event === "tauri://focus") stub.focusListening = true;
+          return nextId++;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "timeline_list") {
+          const filter = (args && args.filter) || {};
+          const text = typeof filter.text === "string" ? filter.text.trim().toLowerCase() : "";
+          const matching = text
+            ? rows.filter((row) =>
+                [row.capture_id, row.app, row.window_title].some((value) =>
+                  value.toLowerCase().includes(text),
+                ),
+              )
+            : rows;
+          const offset = typeof filter.offset === "number" ? filter.offset : 0;
+          const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
+          return matching.slice(offset, offset + limit).map((row) => ({ ...row }));
+        }
+        if (cmd === "capture_store_stats") {
+          return {
+            count: rows.length,
+            bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+            oldest_ms: rows.length > 0 ? rows[rows.length - 1].ts_ms : null,
+          };
+        }
+        if (cmd === "capture_thumbnail") return null;
+        return null;
+      },
+    };
+  });
+  try {
+    const response = await page.goto(url(baseUrl, { view: "timeline" }), {
+      waitUntil: "networkidle",
+    });
+    if (!response || !response.ok()) {
+      throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+    }
+    await page.getByText("Capture 1", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page.waitForFunction(
+      () => window.__STORE_VIEWS_CAPTURE_STUB__?.focusListening === true,
+      undefined,
+      { timeout: 15_000 },
+    );
+
+    /* A capture saved elsewhere lands in the store while Timeline is open;
+       focusing the window re-reads rows and stats in one pass. */
+    await page.evaluate(() => {
+      const stub = window.__STORE_VIEWS_CAPTURE_STUB__;
+      stub.rows.unshift({
+        capture_id: "cap_06",
+        ts_ms: Date.UTC(2026, 11, 24, 12, 1, 0),
+        scope: "window",
+        app: "Terminal",
+        window_title: "New capture",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 140_000,
+      });
+      window.__emitTauri("tauri://focus");
+    });
+
+    await page.locator('[data-capture-id="cap_06"]').waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    const storeCard = page.locator("section", {
+      has: page.getByRole("heading", { name: "Store" }),
+    });
+    await storeCard.getByText("6", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page
+      .getByText("Counts cover every one of your 6 captures.")
+      .waitFor({ state: "visible", timeout: 15_000 });
     await page.mouse.move(1, 1);
     await page.waitForTimeout(400);
     return await page.screenshot();
@@ -1301,6 +1443,18 @@ const GROUPS = {
       captureTimelineText(browser, { baseUrl, colorScheme: "dark" }),
     ]);
     return [{ name: "ui-capture-text.png", png: composeRows([[dawn], [night]]) }];
+  },
+
+  /** The timeline after a capture arrives while the window is open and the
+   *  window regains focus (`docs/prd/keep-the-store-views-current.md`, R3):
+   *  the STORE card, scope caption and cards agree on the new store, in the
+   *  dawn and night themes. */
+  async "store-views"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      captureStoreViews(browser, { baseUrl, colorScheme: "light" }),
+      captureStoreViews(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [{ name: "ui-store-views.png", png: composeRows([[dawn], [night]]) }];
   },
 
   /** The timeline holding captures older than its first page

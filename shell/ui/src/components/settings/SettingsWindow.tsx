@@ -1271,17 +1271,18 @@ export default function SettingsWindow({
   }, []);
 
   /* The store changes while this window sits in the background — a capture's
-     insert trims it, or the tray forgets a day — so the size line re-reads the
-     store when the shell reports the window focused (`tauri://focus` follows
-     the OS window, including a title-bar click that never hands the webview
-     DOM focus) instead of showing the count from when the window opened. The
-     permission rows re-read with it for the same reason. */
+     insert trims it, the tray forgets a day, or another window clears it — so
+     the size line, the Memory list and the permission rows re-read the store
+     when the shell reports the window focused (`tauri://focus` follows the OS
+     window, including a title-bar click that never hands the webview DOM
+     focus) instead of showing the snapshot from when the window opened. */
   useEffect(() => {
     let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
       const unsubscribe = await listenTauri("tauri://focus", () => {
         if (!cancelled) {
+          setMemoryKey((key) => key + 1);
           refreshStats();
           refreshPermissions();
         }

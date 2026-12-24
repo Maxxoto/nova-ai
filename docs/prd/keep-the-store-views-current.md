@@ -90,14 +90,15 @@ needed for these paths.
 
 ## 3. Requirements
 
-- [ ] R1 — When the Settings window regains focus after the capture store or memory changed
+- [x] R1 — When the Settings window regains focus after the capture store or memory changed
   in another window (for example a Timeline clear marking a deleted capture ref), the Memory
   section shall re-read so the row shows `[deleted-capture]` and the store stats stay
   current, without closing or reopening Settings.
   - Serves: "a person who clears captures for privacy still reads a deleted capture id in
     Settings."
   - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Settings memory re-reads the swept refs when the window regains focus"` → `1 passed`
-- [ ] R2 — When the Timeline window regains focus after a capture was saved elsewhere, or
+  - Evidence: `docs/evidence/2026-12-24/keep-the-store-views-current/R1.md`
+- [x] R2 — When the Timeline window regains focus after a capture was saved elsewhere, or
   its text filter changes, it shall re-read the current rows and the store stats together
   so the `STORE` card, the `CAPTURES BY SCOPE` caption and the rendered cards agree, and a
   capture saved elsewhere appears on focus without typing and clearing a filter. This
@@ -106,14 +107,17 @@ needed for these paths.
   fires no focus event and appears only on the next focus regain or filter change. The gate
   spec drives both halves through the existing `plugin:event|listen` / `__emitTauri` stub:
   one case changes the text filter, and one emits `tauri://focus` on an unchanged filter, so
-  the on-focus half cannot ship ungated.
+  the on-focus half cannot ship ungated. A second case holds an older in-flight refresh until
+  after a newer one lands and asserts the newer cards, `STORE` count and scope caption win.
   - Serves: "a person who captures something new still reads the old count in Timeline until
     they find a workaround."
-  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step on focus and filter change"` → `1 passed`
-- [ ] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
+  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline store views:"` → `2 passed`
+  - Evidence: `docs/evidence/2026-12-24/keep-the-store-views-current/R2.md`
+- [x] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
   agreeing after a capture arrives while the window is open.
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/keep-the-store-views-current/ui-store-views.png` → exit 0
+  - Evidence: `docs/evidence/2026-12-24/keep-the-store-views-current/R3.md`
 
 ### Baseline gate
 
@@ -151,3 +155,14 @@ R3 image is captured from the built UI after the change.
 - 2026-12-24 — review follow-up: cited the non-activating shell facts behind the stays-focused
   exclusion (`shell/src-tauri/src/panel.rs:596`, `:343-388`, `lib.rs:339-361`, `panel.rs:1424`) and renamed the R2
   gate to name both halves, with the spec emitting `tauri://focus` through `__emitTauri`.
+- 2026-12-24 — R1 implemented: Settings focus bumps `memoryKey` so Memory re-reads, with a per-refresh
+  generation guard in `MemorySection`; evidence `docs/evidence/2026-12-24/keep-the-store-views-current/R1.md`.
+- 2026-12-24 — R2 implemented: Timeline subscribes to `tauri://focus` and re-reads rows and store stats
+  in one generation-guarded pass, with stats refreshed on filter changes; evidence
+  `docs/evidence/2026-12-24/keep-the-store-views-current/R2.md`.
+- 2026-12-24 — R3 implemented: added the `store-views` capture group and captured the agreeing
+  Timeline after a new capture arrives and the window regains focus; evidence
+  `docs/evidence/2026-12-24/keep-the-store-views-current/R3.md`.
+- 2026-12-24 — review follow-up: R2 gate now also pins the out-of-order refresh race, replacing the
+  fixed sleep with a held-call completion count and asserting the scope caption after release.
+- 2026-12-24 — review follow-up: tightened the R2 gate to the `Timeline store views:` test namespace so a third Timeline test cannot silently invalidate the recorded `2 passed` gate.
