@@ -140,6 +140,7 @@ type TimelineStub = {
   calls: Call[];
   rows: TimelineRow[];
   holdCount: number;
+  heldCompleted: number;
   releaseRefresh: () => void;
 };
 
@@ -161,12 +162,13 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
       calls: [] as Call[],
       rows,
       holdCount: 0,
+      heldCompleted: 0,
       releaseRefresh: () => {},
     };
     let holdPromise: Promise<void> | null = null;
     let holdResolve: (() => void) | null = null;
-    const holdRefresh = async () => {
-      if (stub.holdCount <= 0) return;
+    const holdRefresh = async (): Promise<boolean> => {
+      if (stub.holdCount <= 0) return false;
       stub.holdCount -= 1;
       if (!holdPromise) {
         holdPromise = new Promise<void>((resolve) => {
@@ -174,6 +176,7 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
         });
       }
       await holdPromise;
+      return true;
     };
     stub.releaseRefresh = () => {
       stub.holdCount = 0;
@@ -220,7 +223,7 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
           const offset = typeof filter.offset === "number" ? filter.offset : 0;
           const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
           const result = matching.slice(offset, offset + limit).map((row) => ({ ...row }));
-          await holdRefresh();
+          if (await holdRefresh()) stub.heldCompleted += 1;
           return result;
         }
         if (cmd === "capture_store_stats") {
@@ -229,7 +232,7 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
             bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
             oldest_ms: rows[rows.length - 1]?.ts_ms ?? null,
           };
-          await holdRefresh();
+          if (await holdRefresh()) stub.heldCompleted += 1;
           return result;
         }
         if (cmd === "capture_thumbnail") return null;
@@ -422,8 +425,12 @@ test("Timeline keeps the newer refresh when an older in-flight refresh answers l
   const storeCard = page.locator("section", {
     has: page.getByRole("heading", { name: "Store" }),
   });
+  const scopeCard = page.locator("section", {
+    has: page.getByRole("heading", { name: "Captures by scope" }),
+  });
   await expect(page.locator("[data-capture-id]")).toHaveCount(26);
   await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
+  await expect(scopeCard).toContainText("Counts cover every one of your 26 captures.");
   await expect
     .poll(async () =>
       page.evaluate(() =>
@@ -518,8 +525,19 @@ test("Timeline keeps the newer refresh when an older in-flight refresh answers l
       .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
     stub.releaseRefresh();
   });
-  await page.waitForTimeout(150);
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          (
+            (window as unknown as Record<string, unknown>)
+              .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+          ).heldCompleted,
+      ),
+    )
+    .toBe(2);
   await expect(page.locator('[data-capture-id="cap_28"]')).toBeVisible();
   await expect(page.locator("[data-capture-id]")).toHaveCount(28);
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
+  await expect(scopeCard).toContainText("Counts cover every one of your 28 captures.");
 });

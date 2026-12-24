@@ -107,10 +107,11 @@ needed for these paths.
   fires no focus event and appears only on the next focus regain or filter change. The gate
   spec drives both halves through the existing `plugin:event|listen` / `__emitTauri` stub:
   one case changes the text filter, and one emits `tauri://focus` on an unchanged filter, so
-  the on-focus half cannot ship ungated.
+  the on-focus half cannot ship ungated. A second case holds an older in-flight refresh until
+  after a newer one lands and asserts the newer cards, `STORE` count and scope caption win.
   - Serves: "a person who captures something new still reads the old count in Timeline until
     they find a workaround."
-  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step on focus and filter change"` → `1 passed`
+  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps"` → `2 passed`
   - Evidence: `docs/evidence/2026-12-24/keep-the-store-views-current/R2.md`
 - [x] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
   agreeing after a capture arrives while the window is open.
@@ -162,3 +163,5 @@ R3 image is captured from the built UI after the change.
 - 2026-12-24 — R3 implemented: added the `store-views` capture group and captured the agreeing
   Timeline after a new capture arrives and the window regains focus; evidence
   `docs/evidence/2026-12-24/keep-the-store-views-current/R3.md`.
+- 2026-12-24 — review follow-up: R2 gate now also pins the out-of-order refresh race, replacing the
+  fixed sleep with a held-call completion count and asserting the scope caption after release.
