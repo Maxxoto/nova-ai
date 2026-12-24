@@ -85,7 +85,7 @@ decorated window, like Settings and Timeline.
 - **Metric:** Count of the three end-to-end guarantees that hold: the tray offers a working `Research…` entry that opens a focused question window, submitting a typed question sends `research.start` and shows the panel while a blank question is refused and Esc cancels without starting, and the committed capture shows the question window
 - **Command:** `bash scripts/northstar/start-a-research-job.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** not yet measured
+- **Last measured:** 3 — 2026-12-24
 
 ## 3. Requirements
 
@@ -147,3 +147,4 @@ dawn and night themes, captured with
 - 2026-12-24 — R3 landed: `?view=research` renders `ResearchWindow` with a focused `Question` field; submit and Enter call `research_start` with the trimmed question, blank input is refused in place, rejected starts keep the draft and show the shell sentence verbatim, and Esc/Cancel call `hide_research` without starting a job.
   - 2026-12-24 — R4 landed: the `research-question` capture group renders the shipping `ResearchWindow` with a typed question in the dawn and night themes into `docs/evidence/2026-12-24/start-a-research-job/ui-research-question.png`, embedded under `## 4. Visual`.
 - 2026-12-24 — Review feedback: the implementation self-checks ignore the test module, the research slot is claimed at acceptance before the pump starts, a minimized window is unminimized before focus, the question field re-focuses on `tauri://focus`, Esc reuses `close`, the unused `show_research` command is removed, and the status line reflects R1–R4.
+- 2026-12-24 — Northstar measured at 3/3: added `scripts/northstar/start-a-research-job.sh` so the PRD's Command runs on this Mac and counts the tray entry point (R1 Rust test), the submit/refuse/cancel window path (R2 Rust test plus the 3-playwright R3 spec), and the committed embedded question-window capture (R4).
