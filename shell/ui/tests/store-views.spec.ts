@@ -14,11 +14,40 @@ type Call = { cmd: string; args?: Record<string, unknown> };
 type StoreViewsStub = {
   calls: Call[];
   cleared: boolean;
+  snippet: string;
+  holdMemory: boolean;
+  heldCompleted: number;
+  releaseRefresh: () => void;
 };
 
 async function openSettingsWithStub(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const stub: StoreViewsStub = { calls: [], cleared: false };
+    const stub: StoreViewsStub = {
+      calls: [],
+      cleared: false,
+      snippet: "A fact learned from a capture.",
+      holdMemory: false,
+      heldCompleted: 0,
+      releaseRefresh: () => {},
+    };
+    let holdPromise: Promise<void> | null = null;
+    let holdResolve: (() => void) | null = null;
+    const holdMemory = async (): Promise<boolean> => {
+      if (!stub.holdMemory) return false;
+      stub.holdMemory = false;
+      if (!holdPromise) {
+        holdPromise = new Promise<void>((resolve) => {
+          holdResolve = resolve;
+        });
+      }
+      await holdPromise;
+      return true;
+    };
+    stub.releaseRefresh = () => {
+      holdResolve?.();
+      holdPromise = null;
+      holdResolve = null;
+    };
     const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
     let nextId = 1;
@@ -65,15 +94,17 @@ async function openSettingsWithStub(page: Page): Promise<void> {
             : { count: 1, bytes: 120_000, oldest_ms: 1_758_211_353_000 };
         }
         if (cmd === "memory_list") {
-          return [
+          const result = [
             {
               id: "mem_deleted_ref",
               kind: "semantic",
               created: "2026-12-15T00:00:00.000Z",
               source_refs: [stub.cleared ? "[deleted-capture]" : "cap_del_01"],
-              snippet: "A fact learned from a capture.",
+              snippet: stub.snippet,
             },
           ];
+          if (await holdMemory()) stub.heldCompleted += 1;
+          return result;
         }
         if (cmd === "memory_archived_list") return [];
         if (cmd === "list_displays") return [];
@@ -122,6 +153,103 @@ test("Settings memory re-reads the swept refs when the window regains focus", as
   await expect(memory).toContainText("[deleted-capture]");
   await expect(memory).not.toContainText("cap_del_01");
   await expect(privacy).toContainText("No captures yet.");
+
+  // A second focus refresh proves the Settings listener stays live after the
+  // first: restoring the store in another window re-reads the original refs.
+  await page.evaluate(() => {
+    const stub = (window as unknown as Record<string, unknown>)
+      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    stub.cleared = false;
+    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+      "tauri://focus",
+    );
+  });
+  await expect(memory).toContainText("cap_del_01");
+  await expect(memory).not.toContainText("[deleted-capture]");
+  await expect(privacy).toContainText("1 capture");
+});
+
+test("Settings memory keeps the newer focus refresh when an older in-flight answer lands last", async ({
+  page,
+}) => {
+  await openSettingsWithStub(page);
+  const memory = page.locator("#memory");
+  await expect(memory).toContainText("A fact learned from a capture.");
+
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (
+          (window as unknown as Record<string, unknown>).__STORE_VIEWS_STUB__ as StoreViewsStub
+        ).calls.some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // The first focus refresh reads the stale label and is held in flight.
+  const beforeHeldCalls = await page.evaluate(
+    () =>
+      (
+        (window as unknown as Record<string, unknown>)
+          .__STORE_VIEWS_STUB__ as StoreViewsStub
+      ).calls.length,
+  );
+  await page.evaluate(() => {
+    const stub = (window as unknown as Record<string, unknown>)
+      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    stub.snippet = "stale-answer";
+    stub.holdMemory = true;
+    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+      "tauri://focus",
+    );
+  });
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (since) =>
+          (
+            (window as unknown as Record<string, unknown>)
+              .__STORE_VIEWS_STUB__ as StoreViewsStub
+          ).calls
+            .slice(since)
+            .some((call) => call.cmd === "memory_list"),
+        beforeHeldCalls,
+      ),
+    )
+    .toBe(true);
+
+  // A newer focus refresh answers fresh-answer before the held one lands.
+  await page.evaluate(() => {
+    const stub = (window as unknown as Record<string, unknown>)
+      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    stub.snippet = "fresh-answer";
+    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+      "tauri://focus",
+    );
+  });
+  await expect(memory).toContainText("fresh-answer");
+
+  // Release the older answer last; the generation guard keeps fresh-answer.
+  await page.evaluate(() => {
+    const stub = (window as unknown as Record<string, unknown>)
+      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    stub.releaseRefresh();
+  });
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        () =>
+          (
+            (window as unknown as Record<string, unknown>)
+              .__STORE_VIEWS_STUB__ as StoreViewsStub
+          ).heldCompleted,
+      ),
+    )
+    .toBe(1);
+  await expect(memory).toContainText("fresh-answer");
+  await expect(memory).not.toContainText("stale-answer");
 });
 
 type TimelineRow = {
