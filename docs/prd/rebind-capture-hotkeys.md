@@ -91,14 +91,17 @@ state.
   `get_settings`/`set_settings`, and on load normalize a blank or unmappable value back to
   that slot's default and resolve any collision with another capture slot, push-to-talk or
   dismiss deterministically (RFC-0024 §4.6) so the five loaded shortcuts are distinct.
+  - The gate test shall assert defaults and round-trip, blank/unmappable fallback, a
+    capture-vs-capture collision, a capture-vs-PTT and capture-vs-dismiss collision, and the
+    `Alt+Shift+V`/blank-PTT/`Alt+Shift+R` step-3 re-walk from RFC-0024 §4.6, not round-trip
+    alone.
   - Serves: capture shortcuts are compile-time constants, so a person cannot move a key that collides with another app.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_hotkeys_default_round_trip_and_normalize` → `1 passed`
-- [ ] R2 — At startup the shell shall build the capture registration list from
-  `configured_capture_accelerators(&Settings)`, register each configured accelerator
-  independently so one refused key does not stop the other two and logs the refusal, and
-  dispatch each configured accelerator to its `CaptureIntent` (region, window, full screen),
-  so a rebound key fires its own gesture after restart rather than matching fixed `r/w/f`
-  letters.
+- [ ] R2 — At startup the shell shall derive the three capture accelerators from
+  `configured_capture_accelerators(&Settings)` and map each configured accelerator back to
+  its `CaptureIntent` (region, window, full screen) through
+  `intent_for_configured_accelerator`, so a rebound key fires its own gesture after restart
+  rather than matching fixed `r/w/f` letters.
   - Serves: a saved shortcut must be the one the shell registers and the gesture it fires must follow its slot.
   - Gate: `cd shell/src-tauri && cargo test --lib configured_capture_hotkeys_dispatch_their_intents` → `1 passed`
 - [ ] R3 — When a capture accelerator is validated, the shell shall refuse a blank or
@@ -123,12 +126,19 @@ state.
   hotkey rows and their saved keycaps.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/rebind-capture-hotkeys/ui-capture-hotkeys.png` → exit 0
+- [ ] R7 — At startup the shell shall register each configured capture accelerator in its
+  own `on_shortcut` slot through a `register_capture_accelerators(register)` helper that
+  attempts all three slots even when one is refused, reports the refused chord in the
+  helper's result and logs `ruoxi: capture hotkey ... register failed`, instead of passing
+  the list to `Builder::with_shortcuts` whose first refusal aborts the plugin.
+  - Serves: one key owned by another app must not take the other two capture gestures down at startup.
+  - Gate: `cd shell/src-tauri && cargo test --lib capture_hotkeys_register_each_slot_independently` → `1 passed`
 
 ### Baseline gate
 
 Every requirement also satisfies the repository gate: `bash ~/.orca/automations/nova-ai-loop/gate.sh`
-prints `GATE: PASS`. R1–R3 touch the Rust shell and name their own `cargo test --lib` commands;
-R4–R5 touch the UI and name their Playwright specs; R6 names its image gate.
+prints `GATE: PASS`. R1–R3 and R7 touch the Rust shell and name their own `cargo test --lib`
+commands; R4–R5 touch the UI and name their Playwright specs; R6 names its image gate.
 
 ## 4. Visual
 
@@ -150,3 +160,4 @@ rendered and the "Applies on the next start." note visible.
 
 - 2026-12-24 — PRD written.
 - 2026-12-24 — Review: R1 now covers load collision normalization and R2 pins startup registration to `configured_capture_accelerators(&Settings)` with per-shortcut failure logging; RFC-0024 §4.1 line ranges reconciled and §4.6 added.
+- 2026-12-24 — Second review: R1's gate enumerates the §4.6 collision cases, R2 covers only the configured-table dispatch its test checks, per-slot independent registration and refusal logging moved to R7 with its own gate, and RFC-0024 §3/§4.1/§4.6/§5 line ranges and the §4.6 termination invariant were corrected.
