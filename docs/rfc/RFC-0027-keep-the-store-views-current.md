@@ -38,8 +38,8 @@ QA issue #226 reproduced the first: after Timeline cleared the local store, an o
 
 1. Settings' `tauri://focus` listener bumps `memoryKey` so the mounted Memory section re-reads `memory_list` and `memory_archived_list` beside the store stats and permissions it already refreshes. `MemorySection` gains a per-refresh generation guard so a focus-triggered read cannot be overwritten by an earlier in-flight answer.
 2. Timeline subscribes to `tauri://focus` and re-reads the current page (`timeline_list` with the active filter and its limit) and the store stats together.
-3. Timeline refreshes `capture_store_stats` whenever its rows reload for a filter change, reusing the existing `generationRef` request guard for both rows and stats so a stale stats answer cannot overwrite a newer one.
-4. Playwright gates for both behaviours in a new `shell/ui/tests/store-views.spec.ts`, using the existing `plugin:event|listen` / `__emitTauri` stub pattern from `settings-controls.spec.ts` and `search-key.spec.ts`, plus one committed visual proof of the Timeline's agreeing counts.
+3. Timeline refreshes `capture_store_stats` whenever its rows reload for a filter change, reusing the existing `generationRef` request guard for both rows and stats so a stale stats answer cannot overwrite a newer one. One refresh pass takes one `generationRef` increment before issuing both requests, and both responses check that same captured generation, so a filter change does not bump the ref twice and drop its own rows page.
+4. Playwright gates for both behaviours in a new `shell/ui/tests/store-views.spec.ts`, using the existing `plugin:event|listen` / `__emitTauri` stub pattern from `settings-controls.spec.ts` and `search-key.spec.ts`: the Timeline spec changes the filter for one case and emits `tauri://focus` through `__emitTauri` for the on-focus case, so both halves of R2 are gated; plus one committed visual proof of the Timeline's agreeing counts.
 
 ### Out
 
@@ -59,6 +59,7 @@ QA issue #226 reproduced the first: after Timeline cleared the local store, an o
 - `MemorySection` has no generation guard today (`MemorySection.tsx:82-101`): each `refresh(query)` promise applies its result unconditionally. Adding the focus-triggered refresh therefore introduces a per-refresh generation counter there, in §3 scope.
 - `StatsRow` derives the `STORE` card from `stats` and the `CAPTURES BY SCOPE` caption from `stats.count` and the loaded `rows` (`TimelineView.tsx:82-126`). When those inputs come from different moments, the card says 26 and the caption says 27.
 - `listenTauri` (`shell/ui/src/tauri.ts:34-56`) is the existing event subscription helper; outside Tauri or in a test that does not stub `plugin:event|listen` it resolves to a no-op.
+- The result panel is non-activating, and the shell has no path that shows it activating: `panel_style_policy` sets `nonactivating: true` (`shell/src-tauri/src/panel.rs:271-279`), `apply_macos_panel_style` sets `NS_STYLE_NONACTIVATING` (`:343-388`) and swaps in `RuoxiPanel`, whose `canBecomeKeyWindow`/`canBecomeMainWindow` return false (`:281-311`); `panel::show` (`:627-650`) reaches `show_panel_style`, which calls `orderFrontRegardless` (`:596`) and never `set_focus`. The panel window is built only under `#[cfg(target_os = "macos")]` (`shell/src-tauri/src/lib.rs:339-361`) with `.focused(false)`, and the unit test `panel_click_never_activates_or_steals_focus` (`panel.rs:1424`) asserts the policy.
 
 ### 4.2 The decision
 
@@ -97,7 +98,7 @@ Reverting the UI commit restores the previous snapshot-on-mount behaviour in bot
 
 | Risk | How it shows up | Mitigation |
 | --- | --- | --- |
-| A focus event arrives while a text query response is in flight, and an older response overwrites the newer page | Filter text and cards disagree after returning to the window | Timeline reuses its existing `generationRef` (`TimelineView.tsx:256-262`) for both rows and stats reloads; `MemorySection` introduces a per-refresh generation counter (§3) so only the newest generation applies |
+| A focus event arrives while a text query response is in flight, and an older response overwrites the newer page | Filter text and cards disagree after returning to the window | Timeline reuses its existing `generationRef` (`TimelineView.tsx:256-262`) for both rows and stats reloads; one increment per refresh pass is captured by both requests (never one per effect), so a filter change does not double-increment and drop its own rows page. `MemorySection` introduces a per-refresh generation counter (§3) so only the newest generation applies |
 | The focus listener is registered twice or leaks after unmount | Multiple `memory_list` or `timeline_list` calls per focus, or a warning after closing | Follow the existing `listenTauri` async cleanup pattern in `SettingsWindow.tsx:1283-1296`, unsubscribing if unmounted before subscription resolves |
 | Stats and rows are fetched separately and still resolve from different store moments | `STORE` card and caption disagree during a capture insert | Trigger both reads from the same effect pass (same filter/reload state) and let the same generation guard apply both; a momentary difference during the two promises is resolved by the second result landing, and the test asserts the settled state |
 | A focus stub in tests is absent outside Tauri | No listener registered in browser preview | `listenTauri` already returns a no-op when the Tauri internals are missing (`shell/ui/src/tauri.ts:34-56`) |
@@ -105,7 +106,7 @@ Reverting the UI commit restores the previous snapshot-on-mount behaviour in bot
 ## 7. Open questions
 
 1. Should a future change emit a live `captures:changed` event so an unfocused Timeline updates while another window captures? — not blocking; the owner can ask for it after this proposal lands.
-2. Should a capture saved while Timeline stays focused update live? The result panel is non-activating (`panel::show` calls `orderFrontRegardless` without taking focus), so `tauri://focus` does not fire; R2 refreshes on the next focus regain or filter change, and live stays-focused updates are out of scope.
+2. Should a capture saved while Timeline stays focused update live? The result panel is non-activating (`panel::show` calls `orderFrontRegardless` without taking focus, `panel.rs:596`, `:627-650`; the panel is macOS-only, `lib.rs:339-361`), so `tauri://focus` does not fire; R2 refreshes on the next focus regain or filter change, and live stays-focused updates are out of scope.
 
 ## 8. Dependencies
 
@@ -122,7 +123,7 @@ Reverting the UI commit restores the previous snapshot-on-mount behaviour in bot
 | RFC section | Decision | PRD requirement | Gate |
 | --- | --- | --- | --- |
 | §4.2 | Settings focus refreshes Memory beside stats and permissions | `R1` | `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Settings memory re-reads the swept refs when the window regains focus"` → `1 passed` |
-| §4.2 | Timeline refetches rows and stats on focus and filter change | `R2` | `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step after a capture and filter change"` → `1 passed` |
+| §4.2 | Timeline refetches rows and stats on focus and filter change | `R2` | `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step on focus and filter change"` → `1 passed` |
 | §4.3 | Committed visual proof of the agreeing Timeline | `R3` | `test -s docs/evidence/2026-12-24/keep-the-store-views-current/ui-store-views.png` → exit 0 |
 
 ## 10. Milestone alignment
@@ -133,3 +134,4 @@ Post-M3 refinement: it repairs two shipped surfaces (Settings Memory and Timelin
 
 - 2026-12-24 — RFC written.
 - 2026-12-24 — review clarification: confirmed Timeline's existing `generationRef` (`TimelineView.tsx:256-262`), scoped a `MemorySection` generation guard, and recorded the stays-focused focus assumption.
+- 2026-12-24 — review follow-up: cited the non-activating panel facts (`panel.rs:271-279`, `:281-311`, `:343-388`, `:596`, `:627-650`; `lib.rs:339-361`), specified one `generationRef` increment per refresh pass captured by both requests, and named both halves of the R2 gate with `tauri://focus` driven via `__emitTauri`.

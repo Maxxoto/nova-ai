@@ -101,12 +101,15 @@ needed for these paths.
   its text filter changes, it shall re-read the current rows and the store stats together
   so the `STORE` card, the `CAPTURES BY SCOPE` caption and the rendered cards agree, and a
   capture saved elsewhere appears on focus without typing and clearing a filter. This
-  relies on `tauri://focus`: the result panel is non-activating, so a hotkey capture saved
-  while Timeline stays focused fires no focus event and appears only on the next focus
-  regain or filter change (see §5).
+  relies on `tauri://focus`: the result panel is non-activating (`shell/src-tauri/src/panel.rs:596`,
+  `orderFrontRegardless`; see §5), so a hotkey capture saved while Timeline stays focused
+  fires no focus event and appears only on the next focus regain or filter change. The gate
+  spec drives both halves through the existing `plugin:event|listen` / `__emitTauri` stub:
+  one case changes the text filter, and one emits `tauri://focus` on an unchanged filter, so
+  the on-focus half cannot ship ungated.
   - Serves: "a person who captures something new still reads the old count in Timeline until
     they find a workaround."
-  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step after a capture and filter change"` → `1 passed`
+  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step on focus and filter change"` → `1 passed`
 - [ ] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
   agreeing after a capture arrives while the window is open.
   - Serves: a review of a visual change nobody can see.
@@ -129,8 +132,12 @@ R3 image is captured from the built UI after the change.
   focus refresh covers the reproduced paths; a later PRD can add the event if live updates
   are wanted.
 - A capture saved while Timeline stays focused with no filter change — `tauri://focus` does
-  not fire because the result panel is non-activating; the next focus regain or filter change
-  picks it up.
+  not fire because the result panel is non-activating: `panel::show` orders it front with
+  `orderFrontRegardless` (`shell/src-tauri/src/panel.rs:596`, `:627-650`) and never calls
+  `set_focus`, `apply_macos_panel_style` sets `NS_STYLE_NONACTIVATING` (`:343-388`), the
+  panel is built only on macOS (`shell/src-tauri/src/lib.rs:339-361`) with `.focused(false)`,
+  and `panel_click_never_activates_or_steals_focus` (`panel.rs:1424`) asserts the policy; the
+  next focus regain or filter change picks it up.
 - Background polling of the store.
 - Changing capture-store commands, trim policy, or the memory sweep semantics.
 - Redesigning the Settings or Timeline layout, copy, or controls.
@@ -141,3 +148,6 @@ R3 image is captured from the built UI after the change.
 - 2026-12-24 — PRD written.
 - 2026-12-24 — review clarification: scoped R2 to the `tauri://focus` seam and recorded that a
   capture saved while Timeline stays focused does not fire it.
+- 2026-12-24 — review follow-up: cited the non-activating shell facts behind the stays-focused
+  exclusion (`shell/src-tauri/src/panel.rs:596`, `:343-388`, `lib.rs:339-361`, `panel.rs:1424`) and renamed the R2
+  gate to name both halves, with the spec emitting `tauri://focus` through `__emitTauri`.
