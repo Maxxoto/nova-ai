@@ -111,7 +111,7 @@ needed for these paths.
   after a newer one lands and asserts the newer cards, `STORE` count and scope caption win.
   - Serves: "a person who captures something new still reads the old count in Timeline until
     they find a workaround."
-  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps"` → `2 passed`
+  - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline store views:"` → `2 passed`
   - Evidence: `docs/evidence/2026-12-24/keep-the-store-views-current/R2.md`
 - [x] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
   agreeing after a capture arrives while the window is open.
@@ -165,3 +165,4 @@ R3 image is captured from the built UI after the change.
   `docs/evidence/2026-12-24/keep-the-store-views-current/R3.md`.
 - 2026-12-24 — review follow-up: R2 gate now also pins the out-of-order refresh race, replacing the
   fixed sleep with a held-call completion count and asserting the scope caption after release.
+- 2026-12-24 — review follow-up: tightened the R2 gate to the `Timeline store views:` test namespace so a third Timeline test cannot silently invalidate the recorded `2 passed` gate.

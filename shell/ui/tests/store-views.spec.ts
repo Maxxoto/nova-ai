@@ -243,7 +243,7 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
   await page.goto("/?view=timeline");
 }
 
-test("Timeline keeps its store count and cards in step on focus and filter change", async ({
+test("Timeline store views: keeps its store count and cards in step on focus and filter change", async ({
   page,
 }) => {
   await openTimelineWithStub(page, 26);
@@ -418,7 +418,7 @@ test("Timeline keeps its store count and cards in step on focus and filter chang
   await expect(scopeCard).toContainText("Counts cover every one of your 29 captures.");
 });
 
-test("Timeline keeps the newer refresh when an older in-flight refresh answers last", async ({
+test("Timeline store views: keeps the newer refresh when an older in-flight refresh answers last", async ({
   page,
 }) => {
   await openTimelineWithStub(page, 26);
