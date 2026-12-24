@@ -112,7 +112,7 @@ actions keep their contracts (RFC-0023).
 - **Metric:** Count of the feature's four shipped safety guarantees that hold: the configured PTT chord is consumed before the target app, clicking or dragging the panel never activates Ruoxi or changes focus, an insertion is confirmed by a changed target text snapshot or refused without recording, and the committed image shows the refusal beside the untouched target
 - **Command:** `bash scripts/northstar/write-the-answer-safely.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 4
-- **Last measured:** not yet measured
+- **Last measured:** 4 — 2026-12-24
 
 ## 3. Requirements
 
@@ -171,3 +171,4 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 - 2026-12-24 — R2 done: the panel is hosted by the non-activating `RuoxiPanel` `NSPanel` subclass (no key/main, first mouse accepted), with the policy and a secure-input click refusal covered by `panel::tests::panel_click_never_activates_or_steals_focus`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R2.md`.
 - 2026-12-24 — R3 done: both write paths read the focused target text before and after the write and return `TextUnchanged` or `TargetUnreadable` without recording an insertion, covered by `insert::tests::insert_refuses_when_target_text_did_not_change`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R3.md`.
 - 2026-12-24 — R4 done: the `safe-insert` capture group drives the shipping panel through the click on Insert against the shell's `TextUnchanged` refusal and composes the refusal beside a real screenshot of TextEdit's untouched target text, captured to `docs/evidence/2026-12-24/write-the-answer-safely/ui-safe-insert.png`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R4.md`.
+- 2026-12-24 — Northstar measured at 4 of 4: the PTT chord consumption, panel non-activation, verified write refusal and committed refusal image guarantees all hold; the measurement command is `scripts/northstar/write-the-answer-safely.sh`, evidence in `docs/evidence/2026-12-24/write-the-answer-safely/northstar.md`.
