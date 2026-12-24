@@ -97,11 +97,11 @@ rollback.
   after a pointer drag, proving the pan affordance on the real UI.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` → exit 0 · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R3.md
-- [ ] R4 — The repository shall carry `scripts/northstar/pan-a-zoomed-capture.sh` that runs
+- [x] R4 — The repository shall carry `scripts/northstar/pan-a-zoomed-capture.sh` that runs
   the two guarantee tests, prints their passing count plus the screenshot check as one
   number, and exits 0 only when the count equals the target.
   - Serves: the northstar number must be reproducible on this Mac after the feature lands.
-  - Gate: `bash scripts/northstar/pan-a-zoomed-capture.sh` → `3`
+  - Gate: `bash scripts/northstar/pan-a-zoomed-capture.sh` → `3` · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R4.md
 
 ### Baseline gate
 
@@ -141,3 +141,6 @@ from the shipping UI once R1 lands.
   zooms to 4×, drags the stage to its lower-right corner and commits
   `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png`; `viewerFrame` now reads
   `w_px`/`h_px` so the full 2560 × 1080 frame renders instead of being clipped.
+- 2026-12-24 — R4 landed: `scripts/northstar/pan-a-zoomed-capture.sh` runs the two
+  Playwright guarantee tests and checks the committed screenshot, printing `3` and
+  exiting 0 only at the target.
