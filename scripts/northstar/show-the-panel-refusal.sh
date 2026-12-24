@@ -26,19 +26,27 @@ n=0
 
 # Playwright lives in shell/ui's gitignored node_modules; install offline from
 # the local pnpm store when a fresh worktree does not have it yet.
+# Exit 2 marks an infrastructure failure (dependencies or browser unavailable)
+# so it is never mistaken for a below-target refusal count (exit 1).
+infra_fail() {
+  printf 'show-the-panel-refusal northstar: %s\n' "$1" >&2
+  echo 0
+  exit 2
+}
+
 if [ ! -d shell/ui/node_modules ]; then
-  if ! pnpm --dir shell/ui install --offline --frozen-lockfile >&2; then
+  if ! (cd shell/ui && pnpm install --offline --frozen-lockfile) >&2; then
     printf 'show-the-panel-refusal northstar: offline pnpm install failed, retrying with registry\n' >&2
-    pnpm --dir shell/ui install --frozen-lockfile >&2 ||
-      printf 'show-the-panel-refusal northstar: pnpm install failed\n' >&2
+    (cd shell/ui && pnpm install --frozen-lockfile) >&2 ||
+      infra_fail "pnpm install failed"
   fi
 fi
 
 # pnpm blocks dependency postinstall scripts by default, so a fresh install may
 # not carry the Chromium binary Playwright needs. Install it when absent; this
 # is a no-op when the browser is already in the local cache.
-if ! pnpm --dir shell/ui exec playwright install chromium >&2; then
-  printf 'show-the-panel-refusal northstar: playwright chromium install failed\n' >&2
+if ! (cd shell/ui && pnpm exec playwright install chromium) >&2; then
+  infra_fail "playwright chromium install failed"
 fi
 
 ui_run() {
