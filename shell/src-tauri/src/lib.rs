@@ -34,6 +34,7 @@ mod system_audio;
 pub mod models;
 pub mod overlay;
 pub mod reflect;
+pub mod research;
 pub mod search;
 pub mod panel;
 pub mod permissions;
