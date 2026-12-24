@@ -80,7 +80,7 @@ rollback.
 - **Metric:** Count of the three shipped guarantees that hold: duplicate-titled sections are listed with distinct 1-based positions, reading a listed section by position returns its own heading and body, and a duplicate title-only read returns an error while unique-title and whole-day reads stay unchanged
 - **Command:** `bash scripts/northstar/distinguish-duplicate-meeting-notes.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** not yet measured
+- **Last measured:** 3 — 2026-12-24
 
 ## 3. Requirements
 
@@ -125,3 +125,4 @@ R4 adds a bash script with its own gate.
 - 2026-12-24 — R2 implemented: `get_meeting_note` accepts a 1-based `section` position, compares an optional `title` with that heading, and refuses non-positive/non-integer/out-of-range positions and mismatches; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R2.md`.
 - 2026-12-24 — R3 implemented: a duplicated title without `section` is refused with the match count and the `section` argument, while unique-title, whole-day and existing date/path/vault refusals stay unchanged; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R3.md`.
 - 2026-12-24 — Review follow-up: listing reads titles only through the shared `section_heading` rule, `section` parsing uses `usize::try_from`, the R2 test covers a day with no `## ` sections, and all four evidence files were re-run and re-recorded on this head (the four-test count jump came from the stage sync in `14d268de`).
+- 2026-12-24 — Northstar measured at 3/3 (`bash scripts/northstar/distinguish-duplicate-meeting-notes.sh` → `3`, exit 0); evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/northstar.md`.
