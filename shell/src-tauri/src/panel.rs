@@ -1483,6 +1483,9 @@ mod tests {
                 *self.writes.lock().expect("writes") += 1;
                 Ok(())
             }
+            fn read_focused_text(&self, _pid: u32) -> Result<Option<String>, AxFailure> {
+                Ok(None)
+            }
             fn read_selection(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
                 Ok(None)
             }

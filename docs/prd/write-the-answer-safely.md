@@ -131,13 +131,14 @@ actions keep their contracts (RFC-0023).
   - Serves: clicking the panel activated Ruoxi, stole focus, cleared secure input and bypassed the password-field refusal.
   - Gate: `cd shell/src-tauri && cargo test --lib panel::tests::panel_click_never_activates_or_steals_focus` → `1 passed`
   - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R2.md
-- [ ] R3 — When an insertion returns success through Accessibility or the clipboard fallback,
+- [x] R3 — When an insertion returns success through Accessibility or the clipboard fallback,
   the shell shall have read the target's focused text before the write and shall read it again
   after the write, and shall return `TextUnchanged` when the text is unchanged or
   `TargetUnreadable` when neither the before nor after text can be read; a refusal shall record
   no insertion in the capture store and shall leave the clipboard restored.
   - Serves: Insert reported success, showed Undo and recorded a write while the target text stayed unchanged.
   - Gate: `cd shell/src-tauri && cargo test --lib insert::tests::insert_refuses_when_target_text_did_not_change` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R3.md
 - [ ] R4 — The PRD shall show the panel's refusal state after clicking Insert beside the
   captured app's untouched target text.
   - Serves: a review of a visible change nobody can see.
@@ -167,3 +168,4 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 - 2026-12-24 — PRD written with RFC-0023 from QA issues #238, #239 and #240.
 - 2026-12-24 — R1 done: the active PTT event tap consumes the configured chord's key-down, key-up and auto-repeat events while preserving the transition path, with `chord_event_consumed` covered by `ptt::tests::chord_keystroke_is_consumed_before_the_target`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R1.md`.
 - 2026-12-24 — R2 done: the panel is hosted by the non-activating `RuoxiPanel` `NSPanel` subclass (no key/main, first mouse accepted), with the policy and a secure-input click refusal covered by `panel::tests::panel_click_never_activates_or_steals_focus`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R2.md`.
+- 2026-12-24 — R3 done: both write paths read the focused target text before and after the write and return `TextUnchanged` or `TargetUnreadable` without recording an insertion, covered by `insert::tests::insert_refuses_when_target_text_did_not_change`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R3.md`.
