@@ -76,7 +76,7 @@ rollback.
 
 ## 3. Requirements
 
-- [ ] R1 — While the capture viewer is open at a zoom above fit and the frame overflows the
+- [x] R1 — While the capture viewer is open at a zoom above fit and the frame overflows the
   stage, a primary-button pointer drag on the stage shall pan the frame in both axes in the
   natural direction: dragging right moves the frame right (`scrollLeft` decreases by the
   horizontal drag distance) and dragging down moves the frame down (`scrollTop` decreases by
@@ -84,24 +84,24 @@ rollback.
   one drag; a drag at fit shall change neither scroll offset nor zoom, and double-click shall
   still reset to fit.
   - Serves: "at 4× a full-screen capture shows only its upper-left corner and dragging leaves it unmoved."
-  - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "drag pans a zoomed capture"` → `1 passed`
-- [ ] R2 — While the capture viewer is open at a zoom above fit, a plain wheel over the stage
+  - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "drag pans a zoomed capture"` → `1 passed` · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R1.md
+- [x] R2 — While the capture viewer is open at a zoom above fit, a plain wheel over the stage
   shall still step the zoom (4× → 2× on a downward notch) and, while the frame still overflows
   after the step, shall leave the stage's `scrollLeft` and `scrollTop` unchanged, preserving the
   shipped `zoom-a-capture` R2 wheel contract while panning is available. A zoom step that still
   overflows anchors the viewport's top-left at the same scroll offsets in the frame; a zoom-out
   step that makes the frame fit clamps both offsets to 0 and re-centers the fitted frame.
   - Serves: "a trackpad scroll over the stage changed 4× to 2× instead of moving the frame" — pan must be added without taking wheel zoom away.
-  - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "wheel still zooms without panning"` → `1 passed`
-- [ ] R3 — The PRD shall show the zoomed capture viewer scrolled to its lower-right region
+  - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "wheel still zooms without panning"` → `1 passed` · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R2.md
+- [x] R3 — The PRD shall show the zoomed capture viewer scrolled to its lower-right region
   after a pointer drag, proving the pan affordance on the real UI.
   - Serves: a review of a visible change nobody can see.
-  - Gate: `test -s docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` → exit 0
-- [ ] R4 — The repository shall carry `scripts/northstar/pan-a-zoomed-capture.sh` that runs
+  - Gate: `test -s docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` → exit 0 · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R3.md
+- [x] R4 — The repository shall carry `scripts/northstar/pan-a-zoomed-capture.sh` that runs
   the two guarantee tests, prints their passing count plus the screenshot check as one
   number, and exits 0 only when the count equals the target.
   - Serves: the northstar number must be reproducible on this Mac after the feature lands.
-  - Gate: `bash scripts/northstar/pan-a-zoomed-capture.sh` → `3`
+  - Gate: `bash scripts/northstar/pan-a-zoomed-capture.sh` → `3` · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R4.md
 
 ### Baseline gate
 
@@ -132,3 +132,15 @@ from the shipping UI once R1 lands.
   unchanged offsets to frames that still overflow with the fit clamp and re-centering,
   reworded the northstar screenshot check to existence/non-empty to match `test -s`,
   and fixed the baseline `pnpm build` wording.
+- 2026-12-24 — R1 landed: the overflowing viewer stage pans on a primary-button pointer drag
+  with grab/grabbing cursors, drag at fit is a no-op, and double-click still resets to fit.
+- 2026-12-24 — R2 landed: added the Playwright test pinning plain wheel zoom 4× → 2× with
+  both scroll offsets unchanged while the frame still overflows, and offsets clamped to 0
+  with the fitted frame re-centered; the wheel listener stays unchanged.
+- 2026-12-24 — R3 landed: added the `zoom-pan` capture group that seeds the stored frame,
+  zooms to 4×, drags the stage to its lower-right corner and commits
+  `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png`; `viewerFrame` now reads
+  `w_px`/`h_px` so the full 2560 × 1080 frame renders instead of being clipped.
+- 2026-12-24 — R4 landed: `scripts/northstar/pan-a-zoomed-capture.sh` runs the two
+  Playwright guarantee tests and checks the committed screenshot, printing `3` and
+  exiting 0 only at the target.
