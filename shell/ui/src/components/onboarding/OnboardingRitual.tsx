@@ -10,7 +10,7 @@ import ReadyStep from "./ReadyStep";
 import StepRail from "./StepRail";
 import WelcomeStep from "./WelcomeStep";
 import { CAPTION, GHOST_BUTTON_SM, PRIMARY_BUTTON, SECONDARY_BUTTON } from "./styles";
-import { CAPTURE_HOTKEY_DEFAULTS, PTT_KEY_LABEL, RITUAL_STEPS } from "./types";
+import { CAPTURE_HOTKEY_DEFAULTS, DISMISS_KEY_LABEL, PTT_KEY_LABEL, RITUAL_STEPS } from "./types";
 import type { PreferenceField, PreferenceValues } from "./PreferencesStep";
 import type { CaptureHotkeys, RitualStep } from "./types";
 
@@ -41,6 +41,7 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState(false);
   const [pttHotkey, setPttHotkey] = useState(PTT_KEY_LABEL);
+  const [dismissHotkey, setDismissHotkey] = useState(DISMISS_KEY_LABEL);
   const [captureHotkeys, setCaptureHotkeys] = useState<CaptureHotkeys>(CAPTURE_HOTKEY_DEFAULTS);
 
   const settingsRef = useRef<SettingsRecord | null>(null);
@@ -92,6 +93,8 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
         });
         const hotkey = typeof record.ptt_hotkey === "string" ? record.ptt_hotkey.trim() : "";
         setPttHotkey(hotkey.length > 0 ? hotkey : PTT_KEY_LABEL);
+        const dismiss = typeof record.dismiss_hotkey === "string" ? record.dismiss_hotkey.trim() : "";
+        setDismissHotkey(dismiss.length > 0 ? dismiss : DISMISS_KEY_LABEL);
         const capture = (
           key: "capture_region_hotkey" | "capture_window_hotkey" | "capture_fullscreen_hotkey",
           fallback: string,
@@ -232,7 +235,12 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
             <ModelsStep offline={preferences.offline} onTurnOffOffline={() => handleToggle("offline", false)} />
           )}
           {step === "ready" && (
-            <ReadyStep pttHotkey={pttHotkey} captureHotkeys={captureHotkeys} offline={preferences.offline} />
+            <ReadyStep
+              pttHotkey={pttHotkey}
+              dismissHotkey={dismissHotkey}
+              captureHotkeys={captureHotkeys}
+              offline={preferences.offline}
+            />
           )}
         </div>
       </div>

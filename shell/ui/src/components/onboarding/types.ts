@@ -132,19 +132,14 @@ export function permissionStepsFor(captureRegionHotkey: string): PermissionStepS
 }
 
 /**
- * The default capture accelerators from
- * `shell/src-tauri/src/hotkeys.rs` · `ALL_ACCELERATORS`, kept for reference
- * and parity with the Settings surface.
- */
-export const REGISTERED_CAPTURE_ACCELERATORS = [
-  { keys: CAPTURE_HOTKEY_DEFAULTS.region, intent: "capture a region" },
-  { keys: CAPTURE_HOTKEY_DEFAULTS.window, intent: "capture a window" },
-  { keys: CAPTURE_HOTKEY_DEFAULTS.fullscreen, intent: "capture the full screen" },
-] as const;
-
-/**
  * Push-to-talk accelerator. Matches the shell default
  * (`shell/src-tauri/src/settings.rs` · `default_ptt_hotkey` = `Alt+Shift+V`),
  * which the Ready step renders mac-style as `⌥ ⇧ V`.
  */
 export const PTT_KEY_LABEL = "Alt+Shift+V";
+
+/**
+ * Dismiss accelerator. Matches the shell default
+ * (`shell/src-tauri/src/settings.rs` · `default_dismiss_hotkey` = `Alt+Shift+D`).
+ */
+export const DISMISS_KEY_LABEL = "Alt+Shift+D";

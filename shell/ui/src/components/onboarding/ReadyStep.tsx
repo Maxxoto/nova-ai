@@ -34,10 +34,12 @@ function ArrowButton({
 
 export default function ReadyStep({
   pttHotkey,
+  dismissHotkey,
   captureHotkeys,
   offline,
 }: {
   pttHotkey: string;
+  dismissHotkey: string;
   captureHotkeys: CaptureHotkeys;
   offline: boolean;
 }) {
@@ -68,7 +70,7 @@ export default function ReadyStep({
           <ShortcutRow label="Capture a region" keys={formatMacHotkey(captureHotkeys.region)} />
           <ShortcutRow label="Capture a window" keys={formatMacHotkey(captureHotkeys.window)} />
           <ShortcutRow label="Capture the full screen" keys={formatMacHotkey(captureHotkeys.fullscreen)} />
-          <ShortcutRow label="Dismiss any panel" keys="Esc" />
+          <ShortcutRow label="Dismiss any panel" keys={formatMacHotkey(dismissHotkey)} />
         </div>
       </div>
 

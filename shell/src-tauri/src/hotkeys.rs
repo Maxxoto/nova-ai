@@ -143,9 +143,9 @@ pub fn register_capture_accelerators(
     refused
 }
 
-/// Modifier tokens. The PTT event tap matches only the key code and does not
-/// enforce modifiers yet, so they are parsed out and ignored during keycode
-/// lookup.
+/// Modifier tokens. Keycode lookup parses them out and ignores them; the PTT
+/// event tap enforces the configured modifier mask separately through
+/// [`ptt_modifiers`].
 const PTT_MODIFIERS: [&str; 10] = [
     "cmd", "command", "ctrl", "control", "alt", "option", "shift", "meta", "super", "fn",
 ];
@@ -318,7 +318,11 @@ pub fn validate_ptt_hotkey_with_settings(
         accel,
         "push-to-talk",
         configured.iter().map(|(_, saved)| saved.as_str()),
-    )
+    )?;
+    if ptt_conflict(accel, &[settings.dismiss_hotkey.as_str()]) {
+        return Err("That key is already the dismiss hotkey.".to_string());
+    }
+    Ok(())
 }
 
 /// Validates a capture slot's candidate chord against blank/unmappable input
@@ -667,12 +671,17 @@ mod tests {
         // Dismiss still refuses the saved push-to-talk chord through shared normalization.
         assert!(validate_dismiss_hotkey_with_settings("Alt+Shift+V", &saved).is_err());
         assert!(validate_dismiss_hotkey_with_settings("option + shift + v", &saved).is_err());
+        // PTT likewise refuses the saved dismiss chord in both directions.
+        assert!(validate_ptt_hotkey_with_settings("Alt+Shift+D", &saved).is_err());
+        assert!(validate_ptt_hotkey_with_settings("option + shift + d", &saved).is_err());
+        assert!(validate_ptt_hotkey_with_settings("Alt+Shift+V", &saved).is_ok());
 
         // Defaults: capture slots refuse each other's chords and saved PTT/dismiss.
         assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+W", &defaults).is_err());
         assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+V", &defaults).is_err());
         assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+D", &defaults).is_err());
         assert!(validate_ptt_hotkey_with_settings("Alt+Shift+F", &defaults).is_err());
+        assert!(validate_ptt_hotkey_with_settings("Alt+Shift+D", &defaults).is_err());
         assert!(validate_dismiss_hotkey_with_settings("Alt+Shift+R", &defaults).is_err());
     }
 

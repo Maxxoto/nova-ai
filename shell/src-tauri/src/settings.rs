@@ -433,27 +433,35 @@ impl Settings {
             }
 
             // Step 2: push-to-talk then dismiss, each resetting to its own
-            // default when blank, unmappable, or equal to an accepted chord.
-            let ptt_other_valid = !dismiss.trim().is_empty()
-                && crate::hotkeys::ptt_keycode(&dismiss).is_some();
-            if ptt.trim().is_empty()
-                || crate::hotkeys::ptt_keycode(&ptt).is_none()
-                || accepted.iter().any(|a| hotkeys_equal(&ptt, a))
-                || (ptt_other_valid && hotkeys_equal(&ptt, &dismiss))
-            {
-                ptt = ptt_default.clone();
+            // default when blank, unmappable, or equal to an accepted chord or
+            // the other slot. Repeat to a fixed point so the slot that reset to
+            // its default cannot leave the two sharing one chord.
+            let pair_before = (ptt.clone(), dismiss.clone());
+            for _ in 0..4 {
+                let pass_before = (ptt.clone(), dismiss.clone());
+                if ptt.trim().is_empty()
+                    || crate::hotkeys::ptt_keycode(&ptt).is_none()
+                    || accepted.iter().any(|a| hotkeys_equal(&ptt, a))
+                    || hotkeys_equal(&ptt, &dismiss)
+                {
+                    ptt = ptt_default.clone();
+                }
+                if dismiss.trim().is_empty()
+                    || crate::hotkeys::ptt_keycode(&dismiss).is_none()
+                    || accepted.iter().any(|a| hotkeys_equal(&dismiss, a))
+                    || hotkeys_equal(&dismiss, &ptt)
+                {
+                    dismiss = dismiss_default.clone();
+                }
+                if (ptt.clone(), dismiss.clone()) == pass_before {
+                    break;
+                }
             }
-            if dismiss.trim().is_empty()
-                || crate::hotkeys::ptt_keycode(&dismiss).is_none()
-                || accepted.iter().any(|a| hotkeys_equal(&dismiss, a))
-                || hotkeys_equal(&dismiss, &ptt)
-            {
-                dismiss = dismiss_default.clone();
-            }
+            let pair_changed = (ptt.clone(), dismiss.clone()) != pair_before;
 
             // Step 3: a capture slot holding the chord PTT or dismiss needed
             // yields its own default so the capture pass can re-walk.
-            let mut moved = false;
+            let mut moved = pair_changed;
             for i in 0..3 {
                 if hotkeys_equal(&capture[i], &ptt) || hotkeys_equal(&capture[i], &dismiss) {
                     capture[i] = defaults[i].to_string();
@@ -1908,6 +1916,24 @@ mod tests {
             for j in (i + 1)..all.len() {
                 assert!(!hotkeys_equal(all[i], all[j]), "{} == {}", all[i], all[j]);
             }
+        }
+
+        // PTT holding the default dismiss chord while dismiss is blank,
+        // unmappable or conflicts with a capture slot: dismiss resets to
+        // Alt+Shift+D, then PTT must move to its own default too so no two
+        // slots share a chord.
+        for bad_dismiss in ["", "F13", "Alt+Shift+R"] {
+            let mut pair_collision = Settings {
+                ptt_hotkey: "Alt+Shift+D".to_string(),
+                dismiss_hotkey: bad_dismiss.to_string(),
+                ..Settings::default()
+            };
+            pair_collision.normalize();
+            assert_eq!(pair_collision.capture_region_hotkey, "Alt+Shift+R");
+            assert_eq!(pair_collision.capture_window_hotkey, "Alt+Shift+W");
+            assert_eq!(pair_collision.capture_fullscreen_hotkey, "Alt+Shift+F");
+            assert_eq!(pair_collision.ptt_hotkey, "Alt+Shift+V", "{bad_dismiss:?}");
+            assert_eq!(pair_collision.dismiss_hotkey, "Alt+Shift+D", "{bad_dismiss:?}");
         }
     }
 

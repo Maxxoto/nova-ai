@@ -475,7 +475,7 @@ fn capture_shortcut_plugin(
             // own so one refused key does not abort the other two.
             let configured =
                 hotkeys::configured_capture_accelerators(&settings::load(app));
-            hotkeys::register_capture_accelerators(&configured, |accel| {
+            let refused = hotkeys::register_capture_accelerators(&configured, |accel| {
                 let shortcut = accel
                     .parse::<Shortcut>()
                     .map_err(|e| format!("invalid shortcut: {e}"))?;
@@ -496,6 +496,14 @@ fn capture_shortcut_plugin(
                     })
                     .map_err(|e| e.to_string())
             });
+            if !refused.is_empty() {
+                let chords: Vec<&str> = refused.iter().map(|(accel, _)| accel.as_str()).collect();
+                eprintln!(
+                    "ruoxi: {} capture hotkey(s) refused: {}",
+                    refused.len(),
+                    chords.join(", ")
+                );
+            }
             Ok(())
         })
         .build()

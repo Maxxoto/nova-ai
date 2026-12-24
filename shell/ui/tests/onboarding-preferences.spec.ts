@@ -56,6 +56,7 @@ test("Onboarding shows the saved capture hotkeys", async ({ page }) => {
       launch_at_login: false,
       read_aloud: false,
       ptt_hotkey: "Alt+Shift+V",
+      dismiss_hotkey: "Ctrl+Alt+D",
       capture_region_hotkey: "Ctrl+Alt+R",
       capture_window_hotkey: "Ctrl+Alt+W",
       capture_fullscreen_hotkey: "Ctrl+Alt+F",
@@ -77,6 +78,7 @@ test("Onboarding shows the saved capture hotkeys", async ({ page }) => {
   await expect(rowFor("Capture a region").locator("kbd")).toHaveText("⌃ ⌥ R");
   await expect(rowFor("Capture a window").locator("kbd")).toHaveText("⌃ ⌥ W");
   await expect(rowFor("Capture the full screen").locator("kbd")).toHaveText("⌃ ⌥ F");
+  await expect(rowFor("Dismiss any panel").locator("kbd")).toHaveText("⌃ ⌥ D");
 
   await page.goto("/?view=onboarding&step=permissions");
   await expect(page.getByText("So ⌃ ⌥ R works while you are inside another app.")).toBeVisible();
