@@ -41,7 +41,7 @@ onboarding shortcuts preview reads the saved values too.
   the Capture row in README opens Settings and finds nothing to rebind, which is a support
   question and a broken promise.
 - **Conflict validation is already lying about the capture table.** `validate_ptt_hotkey`
-  checks against the hard-coded `ALL_ACCELERATORS` (`hotkeys.rs:203-224`). Once capture keys
+  checks against the hard-coded `ALL_ACCELERATORS` (`hotkeys.rs:214-229`). Once capture keys
   can change, refusing a PTT/dismiss key that used to be a default but is no longer saved
   blocks a free chord, while allowing a PTT key equal to a newly saved capture key makes one
   gesture dead.
@@ -93,15 +93,19 @@ onboarding shortcuts preview reads the saved values too.
 
 - `hotkeys.rs:19` is the single source of the capture shortcuts; `accelerator(intent)`
   (`:47`) and intent matching (`:60-78`) read the same `r/w/f` tokens.
-- `lib.rs:465-479` builds the global-shortcut plugin with
+- `lib.rs:465-480` builds the global-shortcut plugin with
   `.with_shortcuts(hotkeys::ALL_ACCELERATORS)` and maps `shortcut.to_string()` through
-  `intent_from_accelerator`. The dismiss shortcut is registered separately in `lib.rs:210-258`
-  from `settings.dismiss_hotkey`, and PTT reads `settings.ptt_hotkey` (`lib.rs:225`).
+  `intent_from_accelerator`. The plugin's setup loops `manager.register(shortcut)?` over the
+  builder's list (`tauri-plugin-global-shortcut-2.3.2/src/lib.rs:397-410`), so the first
+  refused accelerator aborts the plugin and startup. The dismiss shortcut is registered
+  separately through `app.global_shortcut().on_shortcut(...)` in `lib.rs:393-437` from
+  `settings.dismiss_hotkey`, logs a refusal and lets the app continue; PTT reads
+  `settings.ptt_hotkey` (`lib.rs:225`).
 - `Settings` (`settings.rs:250-300`) has `dismiss_hotkey` and `ptt_hotkey` only.
   `Settings::normalize` (`settings.rs:347-433`) falls back to `default_ptt_hotkey()` when
   `ptt_keycode` cannot map the stored value; there is no capture slot to normalize.
-- `hotkeys::validate_ptt_hotkey` (`:214-233`) rejects the constants in `ALL_ACCELERATORS`;
-  `validate_dismiss_hotkey` (`:242-250`) rejects the same constants plus the saved PTT key.
+- `hotkeys::validate_ptt_hotkey` (`:214-229`) rejects the constants in `ALL_ACCELERATORS`;
+  `validate_dismiss_hotkey` (`:242-249`) rejects the same constants plus the saved PTT key.
 - `SettingsWindow.tsx:104-105` mirrors only `ptt_hotkey` and `dismiss_hotkey` in its
   `Settings` type, and `:1819-1837` renders only the two `HotkeyRow`s. `HotkeyRow` already
   implements chord capture, Escape cancel, inline error feedback and saving
@@ -142,11 +146,36 @@ next save. Settings UI gains three existing `HotkeyRow` instances; no new window
 
 ### 4.5 Rollback
 
-Remove the three fields and their three `HotkeyRow`s, restore `lib.rs:469` to
-`hotkeys::ALL_ACCELERATORS`, and drop the new validation command. A user who wants the
+Remove the three fields and their three `HotkeyRow`s, restore the static
+`.with_shortcuts(hotkeys::ALL_ACCELERATORS)` registration at `lib.rs:469` and the fixed
+intent table, and drop the new validation command. A user who wants the
 old behavior can set the three fields to `Alt+Shift+R/W/F`; unknown or blank values already
 normalize back to those defaults, so clearing the keys in `settings.json` is the manual
 rollback.
+
+### 4.6 Load-time collision normalization
+
+`Settings::normalize` runs on every read (`settings.rs:544`), so a hand-edited file cannot
+leave two gestures sharing one chord. It resolves in a fixed order and logs every replaced
+value with `ruoxi: ...`:
+
+1. Walk the capture slots in Region → Window → Fullscreen order. A slot whose value is blank
+   or unmappable takes its own default (`Alt+Shift+R/W/F`); a slot whose value equals an
+   already accepted capture slot takes the first free chord among its own default followed by
+   the other two capture defaults in Region → Window → Fullscreen order. At most two chords
+   are accepted before each slot, so one of the three defaults is always free.
+2. Normalize push-to-talk and dismiss in that order. A value that is blank, unmappable, or
+   equals an accepted capture slot or the other of the two resets to its own default
+   (`Alt+Shift+V` or `Alt+Shift+D`). A hand-edited `ptt_hotkey` of `Alt+Shift+R` therefore
+   resets to `Alt+Shift+V` while the region slot keeps its default.
+3. If an accepted capture slot held the default step 2 needed (for example a hand-edited
+   `capture_region_hotkey` of `Alt+Shift+V`), that capture slot takes its own default and the
+   capture slots are re-walked by step 1's rule. The pass repeats until all five chords are
+   distinct.
+
+A valid non-default chord that collides with no other slot is preserved. The pass always
+terminates: every moved capture slot lands on one of the three capture defaults, while PTT
+and dismiss keep their own distinct defaults.
 
 ## 5. Interfaces and data structures
 
@@ -158,8 +187,13 @@ rollback.
 - `hotkeys::intent_for_configured_accelerator(shortcut: &str, configured: &[(CaptureIntent, String)]) -> Option<CaptureIntent>`
 - `hotkeys::validate_capture_hotkey(intent, accel, settings) -> Result<(), String>`
 - New Tauri command `validate_capture_hotkey { intent, accel } -> Result<(), String>`
-- `lib.rs` registers the configured capture accelerators with `tauri-plugin-global-shortcut`
-  instead of `ALL_ACCELERATORS`
+- `lib.rs` registers each configured capture accelerator independently through
+  `app.global_shortcut().on_shortcut(...)` — the same path dismiss uses at `lib.rs:393-437` —
+  using the three entries from `configured_capture_accelerators(&Settings)` and
+  `intent_for_configured_accelerator`; a refused accelerator logs
+  `ruoxi: capture hotkey ... register failed` and the remaining configured accelerators still
+  register. It does not use the `Builder::with_shortcuts` list, whose setup aborts the whole
+  plugin on the first `manager.register(shortcut)?` failure (`tauri-plugin-global-shortcut-2.3.2/src/lib.rs:397-410`)
 - `SettingsWindow.tsx` `Settings` type gains the three strings; the Voice and answers section
   renders rows named `Capture region`, `Capture window`, `Capture full screen`
 - Onboarding `ReadyStep` takes the saved capture keys (and `PermissionStep` / `PermissionStepSpec`
@@ -169,8 +203,8 @@ rollback.
 
 | Risk | How it shows up | Mitigation |
 | --- | --- | --- |
-| A saved capture key collides with PTT/dismiss or another capture key | One of the global shortcuts silently never fires | `validate_capture_hotkey` refuses before save; `Settings::normalize` falls back colliding slots to their defaults on load |
-| Startup registration fails because macOS or another plugin owns the key | A gesture stops working after restart with no message | Log the refused accelerator with the existing `ruoxi: ... register failed` line; keep the other two shortcuts registered independently if possible |
+| A saved capture key collides with PTT/dismiss or another capture key | One of the global shortcuts silently never fires | `validate_capture_hotkey` refuses before save; `Settings::normalize` resolves load collisions by §4.6, keeping the five loaded chords distinct |
+| Startup registration fails because macOS or another plugin owns the key | A gesture stops working after restart with no message | Each configured capture accelerator registers independently through `app.global_shortcut().on_shortcut(...)` (§5); a refusal logs `ruoxi: capture hotkey ... register failed` and leaves the other two registered |
 | A hand-edited `settings.json` has a blank or unmappable capture key | Capture stops or a panic at startup | Normalize each slot to its default with `ptt_keycode`-style mappability check, matching `normalize_falls_back_for_unmappable_ptt_hotkey` |
 | UI saves a new capture key while PTT validation still checks old constants | A valid PTT key is refused or an invalid one accepted | Both validators read the saved capture fields through `settings::load` |
 | Onboarding still shows the defaults after a rebind | User is told the wrong key during setup | Onboarding reads the three fields from the same `get_settings` payload it already fetches |
@@ -193,8 +227,8 @@ rollback.
 
 | RFC section | Decision | PRD requirement | Gate |
 | --- | --- | --- | --- |
-| §4.2 / §5 | three persisted capture hotkey fields with defaults and normalize | `R1` | `cd shell/src-tauri && cargo test --lib capture_hotkeys_default_round_trip_and_normalize` → `1 passed` |
-| §4.2 | register and dispatch configured capture accelerators at startup | `R2` | `cd shell/src-tauri && cargo test --lib configured_capture_hotkeys_dispatch_their_intents` → `1 passed` |
+| §4.2 / §4.6 / §5 | three persisted capture hotkey fields with defaults, round-trip, and load collision normalize | `R1` | `cd shell/src-tauri && cargo test --lib capture_hotkeys_default_round_trip_and_normalize` → `1 passed` |
+| §4.2 / §5 | register each configured capture accelerator independently from `configured_capture_accelerators(&Settings)` and dispatch it | `R2` | `cd shell/src-tauri && cargo test --lib configured_capture_hotkeys_dispatch_their_intents` → `1 passed` |
 | §4.2 / §6 | cross-gesture conflict validation | `R3` | `cd shell/src-tauri && cargo test --lib capture_hotkey_conflicts_cover_capture_ptt_and_dismiss` → `1 passed` |
 | §5 | three working Settings rows persist and roll back honestly | `R4` | `pnpm --dir shell/ui exec playwright test tests/settings-controls.spec.ts --grep "Capture hotkeys show saved chords and persist or refuse honestly"` → `1 passed` |
 | §4.2 / §5 | onboarding reads saved capture accelerators | `R5` | `pnpm --dir shell/ui exec playwright test tests/onboarding-preferences.spec.ts --grep "Onboarding shows the saved capture hotkeys"` → `1 passed` |
@@ -209,3 +243,4 @@ and lands on `stage` without a new milestone.
 ## 11. Changelog
 
 - 2026-12-24 — RFC written.
+- 2026-12-24 — Review response: reconciled `validate_ptt_hotkey` line references, defined load-time collision normalization (§4.6), and replaced the `with_shortcuts` registration plan with per-shortcut `on_shortcut` registration that logs refusals.

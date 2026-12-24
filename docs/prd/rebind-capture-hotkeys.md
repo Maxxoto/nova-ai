@@ -78,7 +78,7 @@ state.
 
 ## Northstar
 
-- **Metric:** Count of the six guarantees that hold: each capture accelerator has a persisted default with round-trip normalize, the shell registers and dispatches the saved accelerators at startup, conflicts across capture/PTT/dismiss and unmappable keys are refused, Settings exposes three working rows that persist or roll back honestly, onboarding shows the saved capture accelerators, and the committed Settings image shows the three rows
+- **Metric:** Count of the six guarantees that hold: each capture accelerator has a persisted default with round-trip and load collision normalize, the shell registers and dispatches the saved accelerators at startup, conflicts across capture/PTT/dismiss and unmappable keys are refused, Settings exposes three working rows that persist or roll back honestly, onboarding shows the saved capture accelerators, and the committed Settings image shows the three rows
 - **Command:** `bash scripts/northstar/rebind-capture-hotkeys.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 6
 - **Last measured:** not yet measured
@@ -88,11 +88,14 @@ state.
 - [ ] R1 — The shell `Settings` shall store `capture_region_hotkey`,
   `capture_window_hotkey` and `capture_fullscreen_hotkey` with defaults
   `Alt+Shift+R`, `Alt+Shift+W` and `Alt+Shift+F`, round-trip them through
-  `get_settings`/`set_settings`, and normalize a blank or unmappable value back to that
-  slot's default on load.
+  `get_settings`/`set_settings`, and on load normalize a blank or unmappable value back to
+  that slot's default and resolve any collision with another capture slot, push-to-talk or
+  dismiss deterministically (RFC-0024 §4.6) so the five loaded shortcuts are distinct.
   - Serves: capture shortcuts are compile-time constants, so a person cannot move a key that collides with another app.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_hotkeys_default_round_trip_and_normalize` → `1 passed`
-- [ ] R2 — At startup the shell shall register the three saved capture accelerators and
+- [ ] R2 — At startup the shell shall build the capture registration list from
+  `configured_capture_accelerators(&Settings)`, register each configured accelerator
+  independently so one refused key does not stop the other two and logs the refusal, and
   dispatch each configured accelerator to its `CaptureIntent` (region, window, full screen),
   so a rebound key fires its own gesture after restart rather than matching fixed `r/w/f`
   letters.
@@ -146,3 +149,4 @@ rendered and the "Applies on the next start." note visible.
 ## 6. History
 
 - 2026-12-24 — PRD written.
+- 2026-12-24 — Review: R1 now covers load collision normalization and R2 pins startup registration to `configured_capture_accelerators(&Settings)` with per-shortcut failure logging; RFC-0024 §4.1 line ranges reconciled and §4.6 added.
