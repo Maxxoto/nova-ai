@@ -51,14 +51,14 @@ async function openSettingsWithStub(page: Page): Promise<void> {
     const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
     let nextId = 1;
-    (window as unknown as Record<string, unknown>).__STORE_VIEWS_STUB__ = stub;
-    (window as unknown as Record<string, unknown>).__emitTauri = (
+    window.__STORE_VIEWS_STUB__ = stub;
+    window.__emitTauri = (
       event: string,
       payload?: unknown,
     ) => {
       for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
     };
-    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+    window.__TAURI_INTERNALS__ = {
       transformCallback: (cb: (ev: { payload: unknown }) => void) => {
         const id = nextId++;
         callbacks.set(id, cb);
@@ -131,9 +131,7 @@ test("Settings memory re-reads the swept refs when the window regains focus", as
   await expect
     .poll(async () =>
       page.evaluate(() =>
-        (
-          (window as unknown as Record<string, unknown>).__STORE_VIEWS_STUB__ as StoreViewsStub
-        ).calls.some(
+        window.__STORE_VIEWS_STUB__.calls.some(
           (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
         ),
       ),
@@ -142,12 +140,9 @@ test("Settings memory re-reads the swept refs when the window regains focus", as
 
   // Another window clears the store while Settings sits in the background.
   await page.evaluate(() => {
-    const stub = (window as unknown as Record<string, unknown>)
-      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    const stub = window.__STORE_VIEWS_STUB__;
     stub.cleared = true;
-    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
-      "tauri://focus",
-    );
+    window.__emitTauri("tauri://focus");
   });
 
   await expect(memory).toContainText("[deleted-capture]");
@@ -157,12 +152,9 @@ test("Settings memory re-reads the swept refs when the window regains focus", as
   // A second focus refresh proves the Settings listener stays live after the
   // first: restoring the store in another window re-reads the original refs.
   await page.evaluate(() => {
-    const stub = (window as unknown as Record<string, unknown>)
-      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    const stub = window.__STORE_VIEWS_STUB__;
     stub.cleared = false;
-    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
-      "tauri://focus",
-    );
+    window.__emitTauri("tauri://focus");
   });
   await expect(memory).toContainText("cap_del_01");
   await expect(memory).not.toContainText("[deleted-capture]");
@@ -179,9 +171,7 @@ test("Settings memory keeps the newer focus refresh when an older in-flight answ
   await expect
     .poll(async () =>
       page.evaluate(() =>
-        (
-          (window as unknown as Record<string, unknown>).__STORE_VIEWS_STUB__ as StoreViewsStub
-        ).calls.some(
+        window.__STORE_VIEWS_STUB__.calls.some(
           (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
         ),
       ),
@@ -189,30 +179,18 @@ test("Settings memory keeps the newer focus refresh when an older in-flight answ
     .toBe(true);
 
   // The first focus refresh reads the stale label and is held in flight.
-  const beforeHeldCalls = await page.evaluate(
-    () =>
-      (
-        (window as unknown as Record<string, unknown>)
-          .__STORE_VIEWS_STUB__ as StoreViewsStub
-      ).calls.length,
-  );
+  const beforeHeldCalls = await page.evaluate(() => window.__STORE_VIEWS_STUB__.calls.length);
   await page.evaluate(() => {
-    const stub = (window as unknown as Record<string, unknown>)
-      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    const stub = window.__STORE_VIEWS_STUB__;
     stub.snippet = "stale-answer";
     stub.holdMemory = true;
-    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
-      "tauri://focus",
-    );
+    window.__emitTauri("tauri://focus");
   });
   await expect
     .poll(async () =>
       page.evaluate(
         (since) =>
-          (
-            (window as unknown as Record<string, unknown>)
-              .__STORE_VIEWS_STUB__ as StoreViewsStub
-          ).calls
+          window.__STORE_VIEWS_STUB__.calls
             .slice(since)
             .some((call) => call.cmd === "memory_list"),
         beforeHeldCalls,
@@ -222,32 +200,26 @@ test("Settings memory keeps the newer focus refresh when an older in-flight answ
 
   // A newer focus refresh answers fresh-answer before the held one lands.
   await page.evaluate(() => {
-    const stub = (window as unknown as Record<string, unknown>)
-      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    const stub = window.__STORE_VIEWS_STUB__;
     stub.snippet = "fresh-answer";
-    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
-      "tauri://focus",
-    );
+    window.__emitTauri("tauri://focus");
   });
   await expect(memory).toContainText("fresh-answer");
 
   // Release the older answer last; the generation guard keeps fresh-answer.
   await page.evaluate(() => {
-    const stub = (window as unknown as Record<string, unknown>)
-      .__STORE_VIEWS_STUB__ as StoreViewsStub;
+    const stub = window.__STORE_VIEWS_STUB__;
     stub.releaseRefresh();
   });
   await expect
     .poll(async () =>
       page.evaluate(
         () =>
-          (
-            (window as unknown as Record<string, unknown>)
-              .__STORE_VIEWS_STUB__ as StoreViewsStub
-          ).heldCompleted,
+          window.__STORE_VIEWS_STUB__.heldCompleted,
       ),
     )
     .toBe(1);
+  await settleUi(page);
   await expect(memory).toContainText("fresh-answer");
   await expect(memory).not.toContainText("stale-answer");
 });
@@ -271,6 +243,24 @@ type TimelineStub = {
   heldCompleted: number;
   releaseRefresh: () => void;
 };
+
+declare global {
+  interface Window {
+    __STORE_VIEWS_STUB__: StoreViewsStub;
+    __STORE_VIEWS_TIMELINE_STUB__: TimelineStub;
+    __emitTauri: (event: string, payload?: unknown) => void;
+  }
+}
+
+/** Let any pending result delivery and React commit finish before asserting. */
+async function settleUi(page: Page): Promise<void> {
+  await page.evaluate(
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      }),
+  );
+}
 
 async function openTimelineWithStub(page: Page, count: number): Promise<void> {
   await page.addInitScript((initialCount: number) => {
@@ -315,14 +305,14 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
     const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
     let nextId = 1;
-    (window as unknown as Record<string, unknown>).__STORE_VIEWS_TIMELINE_STUB__ = stub;
-    (window as unknown as Record<string, unknown>).__emitTauri = (
+    window.__STORE_VIEWS_TIMELINE_STUB__ = stub;
+    window.__emitTauri = (
       event: string,
       payload?: unknown,
     ) => {
       for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
     };
-    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+    window.__TAURI_INTERNALS__ = {
       transformCallback: (cb: (ev: { payload: unknown }) => void) => {
         const id = nextId++;
         callbacks.set(id, cb);
@@ -389,10 +379,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   await expect
     .poll(async () =>
       page.evaluate(() =>
-        (
-          (window as unknown as Record<string, unknown>)
-            .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-        ).calls.some(
+        window.__STORE_VIEWS_TIMELINE_STUB__.calls.some(
           (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
         ),
       ),
@@ -403,15 +390,11 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   // window is focused again it still shows the snapshot it loaded.
   const beforeFocusCalls = await page.evaluate(
     () =>
-      (
-        (window as unknown as Record<string, unknown>)
-          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-      ).calls.length,
+      window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
   );
   await page.evaluate(
     ({ captureId, tsMs }) => {
-      const stub = (window as unknown as Record<string, unknown>)
-        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      const stub = window.__STORE_VIEWS_TIMELINE_STUB__;
       stub.rows.unshift({
         capture_id: captureId,
         ts_ms: tsMs,
@@ -431,7 +414,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
 
   // Focusing the window re-reads the rows and the store stats together.
   await page.evaluate(() =>
-    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+    window.__emitTauri(
       "tauri://focus",
     ),
   );
@@ -442,10 +425,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
 
   const focusCalls = await page.evaluate(
     (since) =>
-      (
-        (window as unknown as Record<string, unknown>)
-          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-      ).calls.slice(since),
+      window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since),
     beforeFocusCalls,
   );
   expect(
@@ -461,8 +441,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   // re-read in the same pass as the rows instead of keeping the older count.
   await page.evaluate(
     ({ captureId, tsMs }) => {
-      const stub = (window as unknown as Record<string, unknown>)
-        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      const stub = window.__STORE_VIEWS_TIMELINE_STUB__;
       stub.rows.unshift({
         capture_id: captureId,
         ts_ms: tsMs,
@@ -477,22 +456,13 @@ test("Timeline store views: keeps its store count and cards in step on focus and
     },
     { captureId: "cap_28", tsMs: Date.UTC(2026, 11, 24, 12, 2, 0) },
   );
-  const beforeFilterCalls = await page.evaluate(
-    () =>
-      (
-        (window as unknown as Record<string, unknown>)
-          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-      ).calls.length,
-  );
+  const beforeFilterCalls = await page.evaluate(() => window.__STORE_VIEWS_TIMELINE_STUB__.calls.length);
   const filter = page.getByLabel("Filter captures");
   await filter.fill("Capture");
   await expect
     .poll(async () =>
       page.evaluate(() =>
-        (
-          (window as unknown as Record<string, unknown>)
-            .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-        ).calls.some(
+        window.__STORE_VIEWS_TIMELINE_STUB__.calls.some(
           (call) =>
             call.cmd === "timeline_list" &&
             ((call.args?.filter ?? {}) as Record<string, unknown>).text === "Capture",
@@ -503,10 +473,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
   const filterCalls = await page.evaluate(
     (since) =>
-      (
-        (window as unknown as Record<string, unknown>)
-          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-      ).calls.slice(since),
+      window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since),
     beforeFilterCalls,
   );
   expect(filterCalls.some((call) => call.cmd === "capture_store_stats")).toBe(true);
@@ -521,8 +488,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
   // handler bumps the reload key with the functional update form.
   await page.evaluate(
     ({ captureId, tsMs }) => {
-      const stub = (window as unknown as Record<string, unknown>)
-        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      const stub = window.__STORE_VIEWS_TIMELINE_STUB__;
       stub.rows.unshift({
         capture_id: captureId,
         ts_ms: tsMs,
@@ -534,9 +500,7 @@ test("Timeline store views: keeps its store count and cards in step on focus and
         scale: 2,
         bytes: 105_000,
       });
-      ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
-        "tauri://focus",
-      );
+      window.__emitTauri("tauri://focus");
     },
     { captureId: "cap_29", tsMs: Date.UTC(2026, 11, 24, 12, 3, 0) },
   );
@@ -562,10 +526,7 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   await expect
     .poll(async () =>
       page.evaluate(() =>
-        (
-          (window as unknown as Record<string, unknown>)
-            .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-        ).calls.some(
+        window.__STORE_VIEWS_TIMELINE_STUB__.calls.some(
           (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
         ),
       ),
@@ -576,15 +537,11 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   // rows and stats answers are computed now (27) and held until released.
   const beforeHeldCalls = await page.evaluate(
     () =>
-      (
-        (window as unknown as Record<string, unknown>)
-          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-      ).calls.length,
+      window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
   );
   await page.evaluate(
     ({ captureId, tsMs }) => {
-      const stub = (window as unknown as Record<string, unknown>)
-        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      const stub = window.__STORE_VIEWS_TIMELINE_STUB__;
       stub.rows.unshift({
         capture_id: captureId,
         ts_ms: tsMs,
@@ -597,9 +554,7 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
         bytes: 140_000,
       });
       stub.holdCount = 2;
-      ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
-        "tauri://focus",
-      );
+      window.__emitTauri("tauri://focus");
     },
     { captureId: "cap_27", tsMs: Date.UTC(2026, 11, 24, 12, 1, 0) },
   );
@@ -607,10 +562,7 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
     .poll(async () =>
       page.evaluate(
         (since) => {
-          const calls = (
-            (window as unknown as Record<string, unknown>)
-              .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-          ).calls.slice(since);
+          const calls = window.__STORE_VIEWS_TIMELINE_STUB__.calls.slice(since);
           return (
             calls.some((call) => call.cmd === "timeline_list") &&
             calls.some((call) => call.cmd === "capture_store_stats")
@@ -623,8 +575,7 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
 
   await page.evaluate(
     ({ captureId, tsMs }) => {
-      const stub = (window as unknown as Record<string, unknown>)
-        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      const stub = window.__STORE_VIEWS_TIMELINE_STUB__;
       stub.rows.unshift({
         capture_id: captureId,
         ts_ms: tsMs,
@@ -636,9 +587,7 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
         scale: 2,
         bytes: 110_000,
       });
-      ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
-        "tauri://focus",
-      );
+      window.__emitTauri("tauri://focus");
     },
     { captureId: "cap_28", tsMs: Date.UTC(2026, 11, 24, 12, 2, 0) },
   );
@@ -649,21 +598,18 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   // Release the older answers (27 rows and count) last; the generation guard
   // must keep the newer 28-row state instead of letting them overwrite it.
   await page.evaluate(() => {
-    const stub = (window as unknown as Record<string, unknown>)
-      .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+    const stub = window.__STORE_VIEWS_TIMELINE_STUB__;
     stub.releaseRefresh();
   });
   await expect
     .poll(async () =>
       page.evaluate(
         () =>
-          (
-            (window as unknown as Record<string, unknown>)
-              .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
-          ).heldCompleted,
+          window.__STORE_VIEWS_TIMELINE_STUB__.heldCompleted,
       ),
     )
     .toBe(2);
+  await settleUi(page);
   await expect(page.locator('[data-capture-id="cap_28"]')).toBeVisible();
   await expect(page.locator("[data-capture-id]")).toHaveCount(28);
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
