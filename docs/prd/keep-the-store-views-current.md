@@ -97,10 +97,13 @@ needed for these paths.
   - Serves: "a person who clears captures for privacy still reads a deleted capture id in
     Settings."
   - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Settings memory re-reads the swept refs when the window regains focus"` → `1 passed`
-- [ ] R2 — When the Timeline window regains focus after a capture was saved, or its text
-  filter changes, it shall re-read the current rows and the store stats together so the
-  `STORE` card, the `CAPTURES BY SCOPE` caption and the rendered cards agree, and a
-  capture saved while the window was open appears without typing and clearing a filter.
+- [ ] R2 — When the Timeline window regains focus after a capture was saved elsewhere, or
+  its text filter changes, it shall re-read the current rows and the store stats together
+  so the `STORE` card, the `CAPTURES BY SCOPE` caption and the rendered cards agree, and a
+  capture saved elsewhere appears on focus without typing and clearing a filter. This
+  relies on `tauri://focus`: the result panel is non-activating, so a hotkey capture saved
+  while Timeline stays focused fires no focus event and appears only on the next focus
+  regain or filter change (see §5).
   - Serves: "a person who captures something new still reads the old count in Timeline until
     they find a workaround."
   - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step after a capture and filter change"` → `1 passed`
@@ -125,6 +128,9 @@ R3 image is captured from the built UI after the change.
 - A live `captures:changed` shell event that updates an unfocused window in the background —
   focus refresh covers the reproduced paths; a later PRD can add the event if live updates
   are wanted.
+- A capture saved while Timeline stays focused with no filter change — `tauri://focus` does
+  not fire because the result panel is non-activating; the next focus regain or filter change
+  picks it up.
 - Background polling of the store.
 - Changing capture-store commands, trim policy, or the memory sweep semantics.
 - Redesigning the Settings or Timeline layout, copy, or controls.
@@ -133,3 +139,5 @@ R3 image is captured from the built UI after the change.
 ## 6. History
 
 - 2026-12-24 — PRD written.
+- 2026-12-24 — review clarification: scoped R2 to the `tauri://focus` seam and recorded that a
+  capture saved while Timeline stays focused does not fire it.
