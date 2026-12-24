@@ -928,6 +928,43 @@ mod tests {
         );
     }
 
+    /// R8 of `docs/prd/write-the-answer-in-place.md`: the `timeline_list` wire
+    /// carries the stored insertion under the exact keys the UI's `readInsertion`
+    /// expects, so the proven rendering test reflects production and not just
+    /// its own stub.
+    #[test]
+    fn timeline_row_serializes_the_recorded_insertion() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let store = CaptureStore::open(root).expect("store");
+        let outcome = store
+            .insert(&crate::capture_store::NewCapture {
+                scope: Scope::Window,
+                ts_ms: 1_767_000_000_000,
+                display_id: "1".to_string(),
+                app: Some("Google Chrome".to_string()),
+                window_title: Some("Weekly review".to_string()),
+                w_px: 1440,
+                h_px: 900,
+                scale: 2.0,
+                image: marked_frame_png(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: Some(42),
+            })
+            .expect("insert");
+        store
+            .record_insertion(&outcome.record.capture_id, "accessibility")
+            .expect("record insertion");
+
+        let records = store.timeline(&to_filter(None)).expect("timeline");
+        let row = rows_from(&records, root).into_iter().next().expect("one row");
+        let wire = serde_json::to_value(&row).expect("wire json");
+        assert_eq!(wire["inserted"]["target_app"], "Google Chrome");
+        assert_eq!(wire["inserted"]["method"], "accessibility");
+    }
+
     #[test]
     fn the_cache_is_scoped_by_size() {
         let dir = tempfile::tempdir().expect("tempdir");

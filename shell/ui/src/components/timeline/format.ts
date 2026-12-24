@@ -49,8 +49,10 @@ function readNumber(record: Record<string, unknown>, key: string): number | null
 function readInsertion(raw: unknown): InsertionRecord | null {
   if (!isRecord(raw)) return null;
   const method = typeof raw.method === "string" ? raw.method.trim() : "";
-  if (method.length === 0) return null;
   const targetApp = typeof raw.target_app === "string" ? raw.target_app.trim() : "";
+  // Either half alone still names where the write went: keep a target-only
+  // record instead of dropping it because the method is missing.
+  if (method.length === 0 && targetApp.length === 0) return null;
   return { target_app: targetApp.length > 0 ? targetApp : null, method };
 }
 
@@ -58,10 +60,10 @@ function readInsertion(raw: unknown): InsertionRecord | null {
 export function formatInsertion(inserted: InsertionRecord | null | undefined): string | null {
   if (!inserted) return null;
   const method = inserted.method.trim();
-  if (method.length === 0) return null;
+  const app = inserted.target_app?.trim();
+  if (method.length === 0) return app ? `Written to ${app}` : null;
   const label =
     method === "accessibility" ? "Accessibility" : method === "clipboard" ? "Clipboard" : method;
-  const app = inserted.target_app?.trim();
   return app ? `Written to ${app} · ${label}` : `Written · ${label}`;
 }
 

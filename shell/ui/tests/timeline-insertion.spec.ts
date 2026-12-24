@@ -24,6 +24,42 @@ async function openTimeline(page: Page): Promise<void> {
         inserted: { target_app: "Google Chrome", method: "accessibility" },
       },
       {
+        capture_id: "cap-clipboard",
+        ts_ms: anchor - 20_000,
+        scope: "window",
+        app: "Safari",
+        window_title: "Reference",
+        w_px: 1280,
+        h_px: 800,
+        scale: 2,
+        bytes: 95_000,
+        inserted: { target_app: "Safari", method: "clipboard" },
+      },
+      {
+        capture_id: "cap-raw",
+        ts_ms: anchor - 30_000,
+        scope: "window",
+        app: "Terminal",
+        window_title: "Shell",
+        w_px: 1000,
+        h_px: 700,
+        scale: 2,
+        bytes: 92_000,
+        inserted: { target_app: null, method: "script" },
+      },
+      {
+        capture_id: "cap-app-only",
+        ts_ms: anchor - 40_000,
+        scope: "window",
+        app: "Notes",
+        window_title: "Scratch",
+        w_px: 1100,
+        h_px: 750,
+        scale: 2,
+        bytes: 91_000,
+        inserted: { target_app: "Notes", method: "" },
+      },
+      {
         capture_id: "cap-untouched",
         ts_ms: anchor - 60_000,
         scope: "window",
@@ -58,6 +94,23 @@ test("a timeline card and viewer say where an inserted answer went", async ({ pa
   await expect(insertedCard.locator("[data-inserted]")).toHaveText(
     "Written to Google Chrome · Accessibility",
   );
+
+  const clipboardCard = page
+    .locator("article")
+    .filter({ has: page.locator('[data-capture-id="cap-clipboard"]') });
+  await expect(clipboardCard.locator("[data-inserted]")).toHaveText(
+    "Written to Safari · Clipboard",
+  );
+
+  const rawMethodCard = page
+    .locator("article")
+    .filter({ has: page.locator('[data-capture-id="cap-raw"]') });
+  await expect(rawMethodCard.locator("[data-inserted]")).toHaveText("Written · script");
+
+  const appOnlyCard = page
+    .locator("article")
+    .filter({ has: page.locator('[data-capture-id="cap-app-only"]') });
+  await expect(appOnlyCard.locator("[data-inserted]")).toHaveText("Written to Notes");
 
   const untouchedCard = page
     .locator("article")
