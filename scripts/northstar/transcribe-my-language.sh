@@ -30,13 +30,12 @@ fi
 
 n=0
 
-
 for t in \
   models::tests::the_model_row_reports_its_languages \
   settings::tests::stt_language_round_trips_and_rejects_unknown \
   voice::tests::parakeet_refuses_a_language_it_cannot_serve \
   voice::tests::the_setting_reaches_the_whisper_params; do
-  if northstar_rust_test "$t"; then n=$((n + 1)); fi
+  northstar_rust_leg "$t"
 done
 
 if out="$(uv run pytest -q tests/unit/test_meeting_note.py::test_the_note_records_its_language --disable-warnings 2>&1)" &&

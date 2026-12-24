@@ -37,7 +37,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-
 py_test() {
   local t="$1" out
   if out="$(uv run pytest -q "tests/unit/test_sidecar.py::$t" 2>&1)" &&
@@ -83,11 +82,8 @@ else
 fi
 
 # 3. Moving the switch reaches the next ask with no relaunch.
-if northstar_rust_test ask::tests::the_scope_is_read_at_ask_time; then
-  n=$((n + 1))
-else
-  printf 'make-the-answer-length-count northstar leg failed: a moved switch reaches the next ask\n' >&2
-fi
+northstar_rust_leg ask::tests::the_scope_is_read_at_ask_time \
+  "a moved switch reaches the next ask"
 
 # 4. The brain asks normal for the reasons/steps in a short paragraph.
 if py_test test_answer_length_normal_asks_for_a_paragraph; then

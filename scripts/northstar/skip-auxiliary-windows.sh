@@ -32,7 +32,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-
 northstar_rust_leg capture::tests::auxiliary_layer0_windows_are_not_candidates \
   "the picker skips auxiliary layer-0 strips"
 

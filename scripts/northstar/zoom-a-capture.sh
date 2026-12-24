@@ -38,7 +38,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-
 ui_test() {
   local name="$1"
   local out
@@ -51,11 +50,8 @@ ui_test() {
   return 1
 }
 
-if northstar_rust_test timeline::tests::capture_original_serves_the_stored_bytes_and_refuses_escape; then
-  n=$((n + 1))
-else
-  printf 'zoom-a-capture northstar leg failed: stored bytes served and escape refused\n' >&2
-fi
+northstar_rust_leg timeline::tests::capture_original_serves_the_stored_bytes_and_refuses_escape \
+  "stored bytes served and escape refused"
 
 if ui_test "zoom steps and resets"; then
   n=$((n + 1))
