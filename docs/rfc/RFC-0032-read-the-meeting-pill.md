@@ -37,7 +37,7 @@ The panel already formats the same shell value through
 reports `Alt+Shift+D` at `shell/src-tauri/src/hotkeys.rs:23`; only the pill skips the
 formatter. Its window is fixed at `shell/src-tauri/src/meeting_notice.rs:569`
 (`INDICATOR_W: f64 = 320.0`), which the capture harness mirrors at
-`shell/ui/scripts/capture-design-screens.mjs:169` (`PILL_SIZE = { width: 320, height: 52 }`).
+`shell/ui/scripts/capture-design-screens.mjs:175` (`PILL_SIZE = { width: 320, height: 52 }`).
 
 **The decision:** normalize the pill's shortcut through the existing
 `formatMeetingStopKey` helper (so `Alt+Shift+D` and a rebound `Alt+Shift+M` become
@@ -109,7 +109,7 @@ glyph Stop control with the clock and control still fully visible.
   shell value paints no `<kbd>` and leaves the shortcut out of the title and aria-label;
   the panel's `normalizeMeeting` already runs the formatter and falls back to `⌥⇧D`.
 - `shell/src-tauri/src/meeting_notice.rs:569` fixes `INDICATOR_W` at `320.0`;
-  `shell/ui/scripts/capture-design-screens.mjs:169` fixes `PILL_SIZE` at width 320.
+  `shell/ui/scripts/capture-design-screens.mjs:175` fixes `PILL_SIZE` at width 320.
 - `shell/ui/tests/meeting-stop-shortcut.spec.ts` tests the panel banner's formatted
   shortcut, but there is no spec for the pill's shortcut or title geometry.
 
@@ -205,6 +205,7 @@ independent of the open rebind-capture-hotkeys slice and can land without a new 
 ## 11. Changelog
 
 - 2026-12-24 — RFC written from QA issue #244 and the current `MeetingPill` render path.
-- 2026-12-24 — Review feedback: corrected the character counts, documented the panel's
-  existing empty-shortcut fallback and the one-test R1 scope, and named the pill's full
-  painted hit area instead of claiming click-through.
+- 2026-12-24 — Review feedback: corrected the character counts and the capture-script
+  line citation, documented the panel's existing empty-shortcut fallback and the
+  one-test R1 scope, and named the pill's full painted hit area instead of claiming
+  click-through.

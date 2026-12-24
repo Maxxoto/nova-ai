@@ -21,7 +21,7 @@ depends: []
   `shell/ui/src/components/panel/meeting.ts:55-64` (`formatMeetingStopKey` already used by
   the panel banner) · `shell/src-tauri/src/meeting_notice.rs:569` (`INDICATOR_W = 320.0`) ·
   `shell/src-tauri/src/hotkeys.rs:23` (`DISMISS_ACCELERATOR = "Alt+Shift+D"`) ·
-  `shell/ui/scripts/capture-design-screens.mjs:169` (`PILL_SIZE` width 320) · RFC-0032
+  `shell/ui/scripts/capture-design-screens.mjs:175` (`PILL_SIZE` width 320) · RFC-0032
 
 ## 1. Problem
 
@@ -128,6 +128,6 @@ cover (Rust, the UI, packaging) names its own build command above as well.
 ## 6. History
 
 - 2026-12-24 — PRD written from QA issue #244 and the current pill render path.
-- 2026-12-24 — Review feedback: corrected the character counts, clarified that the empty
-  fallback matches the panel banner, and documented the pill's full painted hit area in
-  RFC-0032.
+- 2026-12-24 — Review feedback: corrected the character counts and the capture-script
+  line citation, clarified that the empty fallback matches the panel banner, and
+  documented the pill's full painted hit area in RFC-0032.
