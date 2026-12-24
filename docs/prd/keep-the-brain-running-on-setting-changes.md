@@ -38,11 +38,11 @@ ruoxi: brain sidecar spawned (... pid Some(81947) ...)
 
 The panel showed **Ruoxi is resting — the assistant core is coming back.** while the previous answer was still displayed, and the next ask waited for a fresh sidecar (`shell/src-tauri/src/supervisor.rs:366-374`). Answer length is not read from the spawn environment: it travels with each `session.ask` (PRD `make-the-answer-length-count` §2), so the recycle was pure interruption.
 
-The same trigger covers every other preference save (`settings.rs:744`), the vault picker (`:647`), Pause Captures (`tray.rs:716`) and Offline Mode (`tray.rs:728`). Cost: a person changing theme, layout, read-aloud, default scope, capture policy or a hotkey interrupts an answer in progress, flashes the resting banner, pays Python startup latency on the next ask, and sees a warning that looks like the assistant crashed.
+The same trigger covers every other preference save (`settings.rs:744`), the vault picker (`:647`), Pause Captures (`tray.rs:716`) and Offline Mode (`tray.rs:728`). The pump recycles at its quiet point (`supervisor.rs:366-374`), so an ask already streaming finishes, but the save still kills the warm sidecar right after it. Cost: a person changing theme, layout, read-aloud, default scope, capture policy or a hotkey loses the warm sidecar between asks, flashes the resting banner, pays Python startup latency on the next ask, and sees a warning that looks like the assistant crashed.
 
 ## 2. Solution
 
-Tell the running sidecar apart from the saved profile: a preference the sidecar reads on use is persisted and announced to the UI without recycling the brain, while a change to a value the sidecar only receives in its spawn environment or command still recycles once at the supervisor's quiet point. The existing Settings and tray controls keep working, the panel keeps its answer without the resting banner across ordinary preference saves, and offline mode, model endpoint, vault path and sidecar command changes still take effect on save. RFC-0025 carries the classifier and listener seam.
+Tell the running sidecar apart from the saved profile: a preference the sidecar reads on use is persisted and announced to the UI without recycling the brain, while a change to a value the sidecar only receives in its spawn environment or command still recycles once at the supervisor's quiet point. The existing Settings and tray controls keep working, the panel keeps its answer without the resting banner across ordinary preference saves, and offline mode, vault path and sidecar command changes saved through the announced path still take effect on save; model-config saves (`llm_save_config`) stay on their current path. RFC-0025 carries the classifier and listener seam.
 
 | Rejected | Reason |
 | --- | --- |
@@ -61,10 +61,10 @@ Tell the running sidecar apart from the saved profile: a preference the sidecar 
 
 ## 3. Requirements
 
-- [ ] R1 — When a preference the running sidecar reads on use is saved (including Answer length, Read aloud, theme, panel layout, push-to-talk and dismiss hotkeys, default scope, capture pause, speech settings, store policy, meeting summary, launch-at-login, live context, annotations and watch), the shell shall persist the value and emit `settings:changed` without requesting a brain recycle or spawning a new sidecar.
+- [ ] R1 — When a preference the running sidecar reads on use is saved (including Answer length, Read aloud, theme, panel layout, push-to-talk and dismiss hotkeys, default scope, capture pause, speech settings, store policy, meeting summary, launch-at-login, live context, annotations and watch — whether or not a silent `llm_save_config` write changed spawn-read fields since the last announcement), the shell shall persist the value and emit `settings:changed` without requesting a brain recycle or spawning a new sidecar.
   - Serves: toggling Answer length — and every other per-use preference — recycles the brain and flashes the resting banner.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::per_use_change_keeps_the_brain_running` → `1 passed`
-- [ ] R2 — When a value read at sidecar spawn changes (Offline Mode, LLM base URL, model or vision model, vault path, sidecar command, sidecar arguments or ping interval), the shell shall request exactly one brain recycle, while saving or clearing a Keychain search key keeps its existing recycle path.
+- [ ] R2 — When a value read at sidecar spawn changes through an announced settings save (Offline Mode, LLM base URL, model or vision model, vault path, sidecar command, sidecar arguments or ping interval), the shell shall request exactly one brain recycle, while saving or clearing a Keychain search key keeps its existing recycle path and `llm_save_config` / `llm_clear_api_key` keep their current silent, non-recycling behaviour.
   - Serves: without a recycle, a saved offline flag, model endpoint or vault path would stay stuck in the old sidecar environment until app restart.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::spawn_read_change_recycles_the_brain` → `1 passed`
 - [ ] R3 — The PRD shall show the result panel keeping its displayed answer with no resting banner while Answer length is toggled in Settings.
@@ -84,7 +84,7 @@ The shipping result panel with an answer and the Settings Answer length control 
 ## 5. Out of scope
 
 - Changing the supervisor's restart budget, backoff or quiet-point policy (RFC-0002 §4.7 and RFC-0016).
-- Changing whether model-config saves (`llm_save_config`, `llm_clear_api_key`) recycle the brain; their current behaviour is untouched.
+- Changing whether model-config saves (`llm_save_config`, `llm_clear_api_key`) recycle the brain; they stay silent and non-recycling, and `llm_save_config` refreshes the listener baseline so its spawn-read write cannot misclassify a later per-use save.
 - Changing the payload or name of the `settings:changed` event consumed by the Settings window and panel.
 - Adding or restyling any Settings control, copy, tab or menu item.
 - Altering the sidecar's spawn environment variable names or the sidecar process itself.
@@ -92,3 +92,4 @@ The shipping result panel with an answer and the Settings Answer length control 
 ## 6. History
 
 - 2026-12-24 — PRD written with RFC-0025 from QA issue #257 and the unconditional `settings:changed` recycle.
+- 2026-12-24 — Review answered: recursive emitter grep, quiet-point wording, three spawn-read readers, and `llm_save_config` baseline refresh so its silent spawn-read write cannot stale the classifier.
