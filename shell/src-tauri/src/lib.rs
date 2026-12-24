@@ -123,6 +123,8 @@ pub fn run() {
             memory::memory_restore,
             brain::session_ask,
             brain::research_start,
+            research::show_research,
+            research::hide_research,
             brain::session_abort,
             supervisor::brain_restart,
             models::stt_catalog,
