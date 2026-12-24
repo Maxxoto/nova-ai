@@ -34,12 +34,19 @@ if [ ! -d shell/ui/node_modules ]; then
   fi
 fi
 
+# pnpm blocks dependency postinstall scripts by default, so a fresh install may
+# not carry the Chromium binary Playwright needs. Install it when absent; this
+# is a no-op when the browser is already in the local cache.
+if ! pnpm --dir shell/ui exec playwright install chromium >&2; then
+  printf 'show-the-panel-refusal northstar: playwright chromium install failed\n' >&2
+fi
+
 ui_run() {
-  local grep="$1" label="$2"
+  local pattern="$1" label="$2"
   local out status
-  out="$(cd shell/ui && pnpm exec playwright test tests/panel-error-message.spec.ts --grep "$grep" 2>&1)"
+  out="$(cd shell/ui && pnpm exec playwright test tests/panel-error-message.spec.ts --reporter=list --grep "$pattern" 2>&1)"
   status=$?
-  if [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -q ' 1 passed'; then
+  if [ "$status" -eq 0 ] && printf '%s\n' "$out" | grep -Eq '[^0-9]1 passed'; then
     n=$((n + 1))
   else
     printf '%s northstar leg failed: %s\n%s\n' "$northstar_slug" "$label" "$out" >&2
