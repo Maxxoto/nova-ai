@@ -76,7 +76,7 @@ rollback.
 
 ## 3. Requirements
 
-- [ ] R1 — While the capture viewer is open at a zoom above fit and the frame overflows the
+- [x] R1 — While the capture viewer is open at a zoom above fit and the frame overflows the
   stage, a primary-button pointer drag on the stage shall pan the frame in both axes in the
   natural direction: dragging right moves the frame right (`scrollLeft` decreases by the
   horizontal drag distance) and dragging down moves the frame down (`scrollTop` decreases by
@@ -84,7 +84,7 @@ rollback.
   one drag; a drag at fit shall change neither scroll offset nor zoom, and double-click shall
   still reset to fit.
   - Serves: "at 4× a full-screen capture shows only its upper-left corner and dragging leaves it unmoved."
-  - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "drag pans a zoomed capture"` → `1 passed`
+  - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "drag pans a zoomed capture"` → `1 passed` · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R1.md
 - [ ] R2 — While the capture viewer is open at a zoom above fit, a plain wheel over the stage
   shall still step the zoom (4× → 2× on a downward notch) and, while the frame still overflows
   after the step, shall leave the stage's `scrollLeft` and `scrollTop` unchanged, preserving the
@@ -132,3 +132,5 @@ from the shipping UI once R1 lands.
   unchanged offsets to frames that still overflow with the fit clamp and re-centering,
   reworded the northstar screenshot check to existence/non-empty to match `test -s`,
   and fixed the baseline `pnpm build` wording.
+- 2026-12-24 — R1 landed: the overflowing viewer stage pans on a primary-button pointer drag
+  with grab/grabbing cursors, drag at fit is a no-op, and double-click still resets to fit.
