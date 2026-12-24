@@ -742,7 +742,7 @@ mod tests {
         };
         let input = [
             call("search_captures", json!({"query": "termin"})),
-            call("search_captures", json!({"query": "ZSH"})),
+            call("search_captures", json!({"query": "ZSH B"})),
             call("search_captures", json!({"query": "terminal", "app": "Preview"})),
             call("search_captures", json!({"day": b.day, "app": "Preview"})),
             call("search_captures", json!({})),
@@ -804,11 +804,12 @@ mod tests {
             vec![c.capture_id.clone(), b.capture_id.clone()]
         );
 
-        // Case-insensitive substring over app and window_title.
+        // Case-insensitive substring over capture_id, app and window_title.
         assert_eq!(
             ids(&tool_payload(&responses[0])),
             vec![c.capture_id.clone(), a.capture_id.clone()]
         );
+        // The ZSH B query's space keeps it from matching a random capture id.
         assert_eq!(
             ids(&tool_payload(&responses[1])),
             vec![c.capture_id.clone()]
