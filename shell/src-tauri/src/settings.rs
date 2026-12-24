@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,19 @@ use crate::login_item;
 
 fn default_dismiss_hotkey() -> String {
     crate::hotkeys::DISMISS_ACCELERATOR.to_string()
+}
+
+// Slot order follows `hotkeys::ALL_ACCELERATORS`: Region, Window, Fullscreen.
+fn default_capture_region_hotkey() -> String {
+    crate::hotkeys::ALL_ACCELERATORS[0].to_string()
+}
+
+fn default_capture_window_hotkey() -> String {
+    crate::hotkeys::ALL_ACCELERATORS[1].to_string()
+}
+
+fn default_capture_fullscreen_hotkey() -> String {
+    crate::hotkeys::ALL_ACCELERATORS[2].to_string()
 }
 
 fn default_sidecar_command() -> String {
@@ -256,6 +270,12 @@ pub struct Settings {
     pub offline: bool,
     #[serde(default = "default_true")]
     pub needs_onboarding: bool,
+    #[serde(default = "default_capture_region_hotkey")]
+    pub capture_region_hotkey: String,
+    #[serde(default = "default_capture_window_hotkey")]
+    pub capture_window_hotkey: String,
+    #[serde(default = "default_capture_fullscreen_hotkey")]
+    pub capture_fullscreen_hotkey: String,
     #[serde(default = "default_dismiss_hotkey")]
     pub dismiss_hotkey: String,
     #[serde(default)]
@@ -341,7 +361,166 @@ pub struct Settings {
     pub search_key_set: bool,
 }
 
+static CAPTURE_REGION_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static CAPTURE_WINDOW_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static CAPTURE_FULLSCREEN_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static PTT_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static DISMISS_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+
+/// Equality over the shared accelerator normalization (`ptt_conflict` with one
+/// candidate): symmetric, reflexive, and order/alias-insensitive, so it is a
+/// valid equality for every hotkey slot, not only capture-vs-PTT.
+fn hotkeys_equal(a: &str, b: &str) -> bool {
+    crate::hotkeys::ptt_conflict(a, &[b])
+}
+
+fn log_replaced_hotkey(guard: &OnceLock<()>, field: &str, replaced: &str, replacement: &str) {
+    if guard.set(()).is_ok() {
+        eprintln!("ruoxi: {field} {replaced:?} -> {replacement:?} (unmappable or colliding)");
+    }
+}
+
 impl Settings {
+    /// RFC-0024 §4.6: keep the five global shortcuts mappable and distinct on
+    /// every load. Capture slots normalize first (Region → Window → Fullscreen),
+    /// then push-to-talk and dismiss, and any capture slot holding a key that
+    /// push-to-talk or dismiss needed gives it up and re-walks the capture
+    /// slots until all five chords are distinct.
+    fn normalize_hotkeys(&mut self) {
+        let defaults = crate::hotkeys::ALL_ACCELERATORS;
+        let ptt_default = default_ptt_hotkey();
+        let dismiss_default = default_dismiss_hotkey();
+        let original_region = self.capture_region_hotkey.clone();
+        let original_window = self.capture_window_hotkey.clone();
+        let original_fullscreen = self.capture_fullscreen_hotkey.clone();
+        let original_ptt = self.ptt_hotkey.clone();
+        let original_dismiss = self.dismiss_hotkey.clone();
+
+        let mut capture = [
+            original_region.clone(),
+            original_window.clone(),
+            original_fullscreen.clone(),
+        ];
+        let mut ptt = original_ptt.clone();
+        let mut dismiss = original_dismiss.clone();
+
+        let mut converged = false;
+        for _ in 0..4 {
+            // Step 1: walk capture slots in Region → Window → Fullscreen order.
+            let mut accepted: Vec<String> = Vec::new();
+            for i in 0..3 {
+                let invalid = capture[i].trim().is_empty()
+                    || crate::hotkeys::ptt_keycode(&capture[i]).is_none();
+                if invalid {
+                    capture[i] = defaults[i].to_string();
+                }
+                if accepted.iter().any(|a| hotkeys_equal(&capture[i], a)) {
+                    // Own default first, then the other two defaults in
+                    // Region → Window → Fullscreen order.
+                    let order: [&str; 3] = match i {
+                        0 => [defaults[0], defaults[1], defaults[2]],
+                        1 => [defaults[1], defaults[0], defaults[2]],
+                        _ => [defaults[2], defaults[0], defaults[1]],
+                    };
+                    for candidate in order {
+                        if !accepted.iter().any(|a| hotkeys_equal(candidate, a)) {
+                            capture[i] = candidate.to_string();
+                            break;
+                        }
+                    }
+                }
+                accepted.push(capture[i].clone());
+            }
+
+            // Step 2: push-to-talk then dismiss, each resetting to its own
+            // default when blank, unmappable, or equal to an accepted chord.
+            let ptt_other_valid = !dismiss.trim().is_empty()
+                && crate::hotkeys::ptt_keycode(&dismiss).is_some();
+            if ptt.trim().is_empty()
+                || crate::hotkeys::ptt_keycode(&ptt).is_none()
+                || accepted.iter().any(|a| hotkeys_equal(&ptt, a))
+                || (ptt_other_valid && hotkeys_equal(&ptt, &dismiss))
+            {
+                ptt = ptt_default.clone();
+            }
+            if dismiss.trim().is_empty()
+                || crate::hotkeys::ptt_keycode(&dismiss).is_none()
+                || accepted.iter().any(|a| hotkeys_equal(&dismiss, a))
+                || hotkeys_equal(&dismiss, &ptt)
+            {
+                dismiss = dismiss_default.clone();
+            }
+
+            // Step 3: a capture slot holding the chord PTT or dismiss needed
+            // yields its own default so the capture pass can re-walk.
+            let mut moved = false;
+            for i in 0..3 {
+                if hotkeys_equal(&capture[i], &ptt) || hotkeys_equal(&capture[i], &dismiss) {
+                    capture[i] = defaults[i].to_string();
+                    moved = true;
+                }
+            }
+            if !moved {
+                converged = true;
+                break;
+            }
+        }
+        debug_assert!(
+            converged,
+            "hotkey normalization did not converge in 4 passes"
+        );
+        if !converged {
+            eprintln!("ruoxi: hotkey normalization did not converge in 4 passes");
+        }
+
+        self.capture_region_hotkey = capture[0].clone();
+        self.capture_window_hotkey = capture[1].clone();
+        self.capture_fullscreen_hotkey = capture[2].clone();
+        self.ptt_hotkey = ptt;
+        self.dismiss_hotkey = dismiss;
+
+        if self.capture_region_hotkey != original_region {
+            log_replaced_hotkey(
+                &CAPTURE_REGION_HOTKEY_LOGGED,
+                "capture_region_hotkey",
+                &original_region,
+                &self.capture_region_hotkey,
+            );
+        }
+        if self.capture_window_hotkey != original_window {
+            log_replaced_hotkey(
+                &CAPTURE_WINDOW_HOTKEY_LOGGED,
+                "capture_window_hotkey",
+                &original_window,
+                &self.capture_window_hotkey,
+            );
+        }
+        if self.capture_fullscreen_hotkey != original_fullscreen {
+            log_replaced_hotkey(
+                &CAPTURE_FULLSCREEN_HOTKEY_LOGGED,
+                "capture_fullscreen_hotkey",
+                &original_fullscreen,
+                &self.capture_fullscreen_hotkey,
+            );
+        }
+        if self.ptt_hotkey != original_ptt {
+            log_replaced_hotkey(
+                &PTT_HOTKEY_LOGGED,
+                "ptt_hotkey",
+                &original_ptt,
+                &self.ptt_hotkey,
+            );
+        }
+        if self.dismiss_hotkey != original_dismiss {
+            log_replaced_hotkey(
+                &DISMISS_HOTKEY_LOGGED,
+                "dismiss_hotkey",
+                &original_dismiss,
+                &self.dismiss_hotkey,
+            );
+        }
+    }
+
     /// Resets any unrecognized enum-ish string to its default. Callers may
     /// trust `load` output; `set_settings` round-trips whatever the UI sends.
     pub fn normalize(&mut self) {
@@ -421,9 +600,7 @@ impl Settings {
             crate::stt_language::SttLanguage::from_setting(&self.stt.language)
                 .name()
                 .to_string();
-        if crate::hotkeys::ptt_keycode(&self.ptt_hotkey).is_none() {
-            self.ptt_hotkey = default_ptt_hotkey();
-        }
+        self.normalize_hotkeys();
         if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
             self.quota_gb = default_quota_gb();
         }
@@ -461,6 +638,9 @@ impl Default for Settings {
             pause_captures: false,
             offline: true,
             needs_onboarding: true,
+            capture_region_hotkey: default_capture_region_hotkey(),
+            capture_window_hotkey: default_capture_window_hotkey(),
+            capture_fullscreen_hotkey: default_capture_fullscreen_hotkey(),
             dismiss_hotkey: default_dismiss_hotkey(),
             read_aloud: false,
             answer_length: default_answer_length(),
@@ -1083,6 +1263,9 @@ mod tests {
             pause_captures: true,
             offline: false,
             needs_onboarding: false,
+            capture_region_hotkey: "Cmd+Shift+1".to_string(),
+            capture_window_hotkey: "Cmd+Shift+2".to_string(),
+            capture_fullscreen_hotkey: "Cmd+Shift+3".to_string(),
             dismiss_hotkey: "Alt+Shift+D".to_string(),
             read_aloud: true,
             answer_length: "normal".to_string(),
@@ -1155,6 +1338,9 @@ mod tests {
         assert_eq!(back.panel_custom_x, Some(120.5));
         assert_eq!(back.panel_custom_y, Some(88.0));
         assert_eq!(back.fullscreen_display_id, Some(7));
+        assert_eq!(back.capture_region_hotkey, "Cmd+Shift+1");
+        assert_eq!(back.capture_window_hotkey, "Cmd+Shift+2");
+        assert_eq!(back.capture_fullscreen_hotkey, "Cmd+Shift+3");
         assert_eq!(back.ptt_hotkey, "Cmd+Shift+Space");
         assert_eq!(back.stt.model, "whisper-base-q5");
         assert_eq!(
@@ -1619,6 +1805,130 @@ mod tests {
             fresh.tts.voice = String::new();
             fresh.normalize();
             assert_eq!(fresh.tts.voice, "");
+        }
+    }
+
+    #[test]
+    fn capture_hotkeys_default_round_trip_and_normalize() {
+        // Defaults, including an older profile that carries no capture keys.
+        let fresh = Settings::default();
+        assert_eq!(fresh.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(fresh.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(fresh.capture_fullscreen_hotkey, "Alt+Shift+F");
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(legacy.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(legacy.capture_fullscreen_hotkey, "Alt+Shift+F");
+
+        // Round-trip through `update_path`/`read_path`, the seam that
+        // `set_settings`/`get_settings` delegate to; normalization runs on read,
+        // not on the saved payload.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let saved = Settings {
+            capture_region_hotkey: "Cmd+Shift+1".to_string(),
+            capture_window_hotkey: "Cmd+Shift+2".to_string(),
+            capture_fullscreen_hotkey: "Cmd+Shift+3".to_string(),
+            ptt_hotkey: "Alt+Shift+V".to_string(),
+            dismiss_hotkey: "Alt+Shift+D".to_string(),
+            ..Settings::default()
+        };
+        update_path(&path, |current| *current = saved.clone()).expect("save settings");
+        let back = read_path(&path);
+        assert_eq!(back.capture_region_hotkey, "Cmd+Shift+1");
+        assert_eq!(back.capture_window_hotkey, "Cmd+Shift+2");
+        assert_eq!(back.capture_fullscreen_hotkey, "Cmd+Shift+3");
+        assert_eq!(back.ptt_hotkey, "Alt+Shift+V");
+        assert_eq!(back.dismiss_hotkey, "Alt+Shift+D");
+
+        // Blank and unmappable values fall back to each slot's own default.
+        let mut invalid = Settings {
+            capture_region_hotkey: "   ".to_string(),
+            capture_window_hotkey: "F13".to_string(),
+            capture_fullscreen_hotkey: String::new(),
+            ..Settings::default()
+        };
+        invalid.normalize();
+        assert_eq!(invalid.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(invalid.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(invalid.capture_fullscreen_hotkey, "Alt+Shift+F");
+
+        // Capture-vs-capture collision: the later slot moves to the first
+        // free chord in its own-default-first order.
+        let mut capture_collision = Settings {
+            capture_region_hotkey: "Alt+Shift+W".to_string(),
+            capture_window_hotkey: "Alt+Shift+W".to_string(),
+            ..Settings::default()
+        };
+        capture_collision.normalize();
+        assert_eq!(capture_collision.capture_region_hotkey, "Alt+Shift+W");
+        assert_eq!(capture_collision.capture_window_hotkey, "Alt+Shift+R");
+        assert_eq!(capture_collision.capture_fullscreen_hotkey, "Alt+Shift+F");
+
+        // Capture-vs-PTT: PTT resets to its own default, capture stays.
+        let mut ptt_collision = Settings {
+            ptt_hotkey: "Alt+Shift+R".to_string(),
+            ..Settings::default()
+        };
+        ptt_collision.normalize();
+        assert_eq!(ptt_collision.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(ptt_collision.ptt_hotkey, "Alt+Shift+V");
+
+        // Capture-vs-dismiss: dismiss resets to its own default, capture stays.
+        let mut dismiss_collision = Settings {
+            dismiss_hotkey: "Alt+Shift+W".to_string(),
+            ..Settings::default()
+        };
+        dismiss_collision.normalize();
+        assert_eq!(dismiss_collision.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(dismiss_collision.dismiss_hotkey, "Alt+Shift+D");
+
+        // RFC-0024 §4.6 step 3 re-walk: region holds V, blank PTT normalizes
+        // to V, so region yields to its default Alt+Shift+R and all five are
+        // distinct.
+        let mut step_three = Settings {
+            capture_region_hotkey: "Alt+Shift+V".to_string(),
+            ptt_hotkey: String::new(),
+            ..Settings::default()
+        };
+        step_three.normalize();
+        assert_eq!(step_three.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(step_three.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(step_three.capture_fullscreen_hotkey, "Alt+Shift+F");
+        assert_eq!(step_three.ptt_hotkey, "Alt+Shift+V");
+        assert_eq!(step_three.dismiss_hotkey, "Alt+Shift+D");
+        let all = [
+            &step_three.capture_region_hotkey,
+            &step_three.capture_window_hotkey,
+            &step_three.capture_fullscreen_hotkey,
+            &step_three.ptt_hotkey,
+            &step_three.dismiss_hotkey,
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert!(!hotkeys_equal(all[i], all[j]), "{} == {}", all[i], all[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn five_default_hotkeys_are_pairwise_distinct() {
+        let defaults = [
+            default_capture_region_hotkey(),
+            default_capture_window_hotkey(),
+            default_capture_fullscreen_hotkey(),
+            default_ptt_hotkey(),
+            default_dismiss_hotkey(),
+        ];
+        for i in 0..defaults.len() {
+            for j in (i + 1)..defaults.len() {
+                assert!(
+                    !hotkeys_equal(&defaults[i], &defaults[j]),
+                    "default {} == {}",
+                    defaults[i],
+                    defaults[j]
+                );
+            }
         }
     }
 
