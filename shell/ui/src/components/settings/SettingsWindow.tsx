@@ -103,6 +103,10 @@ type Settings = {
   fullscreen_display_id: number | null;
   ptt_hotkey: string;
   dismiss_hotkey: string;
+  /** RFC-0024 §5 — the three saved capture shortcuts (region → window → full screen). */
+  capture_region_hotkey: string;
+  capture_window_hotkey: string;
+  capture_fullscreen_hotkey: string;
   sidecar_command: string;
   sidecar_args: string[];
   ping_interval_secs: number;
@@ -147,6 +151,9 @@ const DEFAULT_SETTINGS: Settings = {
   fullscreen_display_id: null,
   ptt_hotkey: "F8",
   dismiss_hotkey: "Alt+Shift+D",
+  capture_region_hotkey: "Alt+Shift+R",
+  capture_window_hotkey: "Alt+Shift+W",
+  capture_fullscreen_hotkey: "Alt+Shift+F",
   sidecar_command: "python3",
   sidecar_args: ["-m", "app.interfaces.sidecar"],
   ping_interval_secs: 5,
@@ -527,6 +534,21 @@ function normalizeSettings(raw: unknown): Settings {
       typeof record.dismiss_hotkey === "string" && record.dismiss_hotkey.trim().length > 0
         ? record.dismiss_hotkey
         : DEFAULT_SETTINGS.dismiss_hotkey,
+    capture_region_hotkey:
+      typeof record.capture_region_hotkey === "string" &&
+      record.capture_region_hotkey.trim().length > 0
+        ? record.capture_region_hotkey
+        : DEFAULT_SETTINGS.capture_region_hotkey,
+    capture_window_hotkey:
+      typeof record.capture_window_hotkey === "string" &&
+      record.capture_window_hotkey.trim().length > 0
+        ? record.capture_window_hotkey
+        : DEFAULT_SETTINGS.capture_window_hotkey,
+    capture_fullscreen_hotkey:
+      typeof record.capture_fullscreen_hotkey === "string" &&
+      record.capture_fullscreen_hotkey.trim().length > 0
+        ? record.capture_fullscreen_hotkey
+        : DEFAULT_SETTINGS.capture_fullscreen_hotkey,
     sidecar_command:
       typeof record.sidecar_command === "string" ? record.sidecar_command : DEFAULT_SETTINGS.sidecar_command,
     sidecar_args: isStringArray(record.sidecar_args) ? record.sidecar_args : DEFAULT_SETTINGS.sidecar_args,
@@ -1536,6 +1558,46 @@ export default function SettingsWindow({
     return { ok: true };
   };
 
+  /* Capture rebinds use the same validate-then-persist contract as PTT and
+     dismiss, but each row validates its own capture slot against the saved
+     capture/PTT/dismiss chords through `validate_capture_hotkey`. */
+  const commitCaptureHotkey = async (
+    intent: "region" | "window" | "fullscreen",
+    field:
+      | "capture_region_hotkey"
+      | "capture_window_hotkey"
+      | "capture_fullscreen_hotkey",
+    accel: string,
+  ): Promise<HotkeyCommitResult> => {
+    const validation = invokeTauriAsync("validate_capture_hotkey", { intent, accel });
+    if (!validation) {
+      return {
+        ok: false,
+        tone: "muted",
+        message: "Saving a hotkey needs the desktop app — this preview can't validate or persist it.",
+      };
+    }
+    try {
+      await validation;
+    } catch (error) {
+      return { ok: false, tone: "error", message: hotkeyErrorMessage(error) };
+    }
+    const next = { ...settingsRef.current, [field]: accel } as Settings;
+    const write = invokeTauriAsync("set_settings", { settings: next });
+    if (!write) return { ok: false, tone: "muted", message: "Saving a hotkey needs the desktop app." };
+    try {
+      await write;
+    } catch {
+      return {
+        ok: false,
+        tone: "error",
+        message: "Couldn't save that hotkey — your previous shortcut is unchanged.",
+      };
+    }
+    applyFromShell(next);
+    return { ok: true };
+  };
+
   const handleDeleteAll = () => {
     setConfirmOpen(false);
     setStoreNote(null);
@@ -1823,6 +1885,30 @@ export default function SettingsWindow({
             ariaLabel="Press the key you want to hold to talk. Modifiers optional. Escape cancels."
             value={settings.ptt_hotkey}
             onCommit={commitHotkey}
+          />
+          <HotkeyRow
+            label="Capture region"
+            help="Drag a box around the region to capture."
+            prompt="Press the key that should take a region capture"
+            ariaLabel="Press the key that should take a region capture. Modifiers optional. Escape cancels."
+            value={settings.capture_region_hotkey}
+            onCommit={(accel) => commitCaptureHotkey("region", "capture_region_hotkey", accel)}
+          />
+          <HotkeyRow
+            label="Capture window"
+            help="Captures the frontmost window."
+            prompt="Press the key that should take a window capture"
+            ariaLabel="Press the key that should take a window capture. Modifiers optional. Escape cancels."
+            value={settings.capture_window_hotkey}
+            onCommit={(accel) => commitCaptureHotkey("window", "capture_window_hotkey", accel)}
+          />
+          <HotkeyRow
+            label="Capture full screen"
+            help="Captures the whole screen you are on."
+            prompt="Press the key that should take a full-screen capture"
+            ariaLabel="Press the key that should take a full-screen capture. Modifiers optional. Escape cancels."
+            value={settings.capture_fullscreen_hotkey}
+            onCommit={(accel) => commitCaptureHotkey("fullscreen", "capture_fullscreen_hotkey", accel)}
           />
           <HotkeyRow
             label="Dismiss hotkey"

@@ -112,11 +112,12 @@ state.
   · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R3.md
   - Serves: a clash would leave one gesture dead, and the current PTT/dismiss checks only know the old constants.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_hotkey_conflicts_cover_capture_ptt_and_dismiss` → `1 passed`
-- [ ] R4 — In **Settings → Voice and answers**, the UI shall draw `Capture region`,
+- [x] R4 — In **Settings → Voice and answers**, the UI shall draw `Capture region`,
   `Capture window` and `Capture full screen` hotkey rows from the saved settings; each row's
   Change control shall record a chord, validate it, persist the full settings through
   `set_settings`, show the existing "Applies on the next start." note, and keep the previous
   key on screen with the refusal sentence when validation or saving fails.
+  · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R4.md
   - Serves: the only Settings hotkey rows are PTT and dismiss, while README promises all three capture keys are rebindable.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/settings-controls.spec.ts --grep "Capture hotkeys show saved chords and persist or refuse honestly"` → `1 passed`
 - [ ] R5 — The onboarding Ready step and the Accessibility permission reason shall show the
@@ -166,3 +167,4 @@ rendered and the "Applies on the next start." note visible.
 - 2026-12-24 — Second review: R1's gate enumerates the §4.6 collision cases, R2 covers only the configured-table dispatch its test checks, per-slot independent registration and refusal logging moved to R7 with its own gate, and RFC-0024 §3/§4.1/§4.6/§5 line ranges and the §4.6 termination invariant were corrected.
 - 2026-12-24 — R2 implemented: configured capture table, configured-table intent dispatch, and startup registration/dispatch from the saved accelerators; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R2.md`.
 - 2026-12-24 — R3 implemented: capture-hotkey validator refusing blank/unmappable chords and collisions with other saved capture slots, PTT and dismiss; PTT/dismiss validators now read the saved capture fields; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R3.md`.
+- 2026-12-24 — R4 implemented: Settings → Voice and answers draws Capture region, Capture window and Capture full screen rows from the saved settings, each validating through `validate_capture_hotkey` and persisting/rolling back through `set_settings`; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R4.md`.

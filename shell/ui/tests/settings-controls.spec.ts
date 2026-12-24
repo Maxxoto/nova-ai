@@ -1457,3 +1457,168 @@ test("Meeting context summary persists its toggle and rolls back a refused write
   await page.reload();
   await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "false");
 });
+
+/**
+ * R4 of `docs/prd/rebind-capture-hotkeys.md`: Settings → Voice and answers
+ * draws the three capture hotkey rows from the saved profile; each Change row
+ * validates through `validate_capture_hotkey`, persists the full settings via
+ * `set_settings`, and keeps the previous key with the shell's refusal sentence
+ * when validation or saving fails.
+ */
+test("Capture hotkeys show saved chords and persist or refuse honestly", async ({ page }) => {
+  await page.addInitScript(() => {
+    const stored = window.localStorage.getItem("capture-hotkeys-write");
+    const state: Record<string, unknown> = stored
+      ? (JSON.parse(stored) as Record<string, unknown>)
+      : {
+          offline: true,
+          ptt_hotkey: "F8",
+          dismiss_hotkey: "Alt+Shift+D",
+          capture_region_hotkey: "Alt+Shift+1",
+          capture_window_hotkey: "Alt+Shift+2",
+          capture_fullscreen_hotkey: "Alt+Shift+3",
+          theme: "dawn",
+          panel_open_as: "mini",
+          quota_gb: 5,
+          retention_days: null,
+          stt: { language: "auto" },
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    const savedWrites: Record<string, unknown>[] = [];
+    (window as unknown as Record<string, unknown>).__captureCalls = calls;
+    (window as unknown as Record<string, unknown>).__savedCaptureWrites = savedWrites;
+    (window as unknown as Record<string, unknown>).__failCaptureSave = "";
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "validate_capture_hotkey") {
+          if (args?.accel === "Alt+Shift+D") {
+            throw "Alt+Shift+D is already the dismiss hotkey — choose a different key.";
+          }
+          return null;
+        }
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (
+            (window as unknown as Record<string, unknown>).__failCaptureSave ===
+            String(next.capture_fullscreen_hotkey)
+          ) {
+            throw new Error("settings.json is read-only");
+          }
+          Object.assign(state, next);
+          window.localStorage.setItem("capture-hotkeys-write", JSON.stringify(state));
+          savedWrites.push({ ...next });
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const rowFor = (label: string) =>
+    page.getByText(label, { exact: true }).locator("..").locator("..");
+  const savedRows = [
+    { label: "Capture region", caps: ["⌥", "⇧", "1"] },
+    { label: "Capture window", caps: ["⌥", "⇧", "2"] },
+    { label: "Capture full screen", caps: ["⌥", "⇧", "3"] },
+  ];
+  for (const saved of savedRows) {
+    await expect(rowFor(saved.label).locator("kbd")).toHaveText(saved.caps);
+  }
+  await expect(page.getByText("Applies on the next start.")).toBeVisible();
+
+  // A clean change records the chord, validates the region slot, and saves the
+  // full profile with the other saved shortcuts intact.
+  await rowFor("Capture region").getByRole("button", { name: "Change" }).click();
+  const regionRecorder = page.getByRole("group", {
+    name: "Press the key that should take a region capture. Modifiers optional. Escape cancels.",
+  });
+  await regionRecorder.press("Alt+Shift+4");
+  await regionRecorder.getByRole("button", { name: "Use this" }).click();
+  await expect(regionRecorder).toHaveCount(0);
+  await expect(rowFor("Capture region").locator("kbd")).toHaveText(["⌥", "⇧", "4"]);
+
+  // Validation refusal: the recorder stays open with the sentence and the row
+  // keeps its previous saved key once dismissed.
+  await rowFor("Capture window").getByRole("button", { name: "Change" }).click();
+  const windowRecorder = page.getByRole("group", {
+    name: "Press the key that should take a window capture. Modifiers optional. Escape cancels.",
+  });
+  await windowRecorder.press("Alt+Shift+D");
+  await windowRecorder.getByRole("button", { name: "Use this" }).click();
+  await expect(windowRecorder).toContainText(
+    "Alt+Shift+D is already the dismiss hotkey — choose a different key.",
+  );
+  await windowRecorder.press("Escape");
+  await expect(windowRecorder).toHaveCount(0);
+  await expect(rowFor("Capture window").locator("kbd")).toHaveText(["⌥", "⇧", "2"]);
+
+  // Saving refusal: the shell's rejected write keeps the previous key too.
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__failCaptureSave = "Alt+Shift+5";
+  });
+  await rowFor("Capture full screen").getByRole("button", { name: "Change" }).click();
+  const fullscreenRecorder = page.getByRole("group", {
+    name: "Press the key that should take a full-screen capture. Modifiers optional. Escape cancels.",
+  });
+  await fullscreenRecorder.press("Alt+Shift+5");
+  await fullscreenRecorder.getByRole("button", { name: "Use this" }).click();
+  await expect(fullscreenRecorder).toContainText("Couldn't save that hotkey");
+  await fullscreenRecorder.press("Escape");
+  await expect(fullscreenRecorder).toHaveCount(0);
+  await expect(rowFor("Capture full screen").locator("kbd")).toHaveText(["⌥", "⇧", "3"]);
+
+  const calls = await page.evaluate(
+    () =>
+      (window as unknown as Record<string, unknown>).__captureCalls as {
+        cmd: string;
+        args?: Record<string, unknown>;
+      }[],
+  );
+  expect(calls).toContainEqual({
+    cmd: "validate_capture_hotkey",
+    args: { intent: "region", accel: "Alt+Shift+4" },
+  });
+  expect(calls).toContainEqual({
+    cmd: "validate_capture_hotkey",
+    args: { intent: "window", accel: "Alt+Shift+D" },
+  });
+  expect(calls).toContainEqual({
+    cmd: "validate_capture_hotkey",
+    args: { intent: "fullscreen", accel: "Alt+Shift+5" },
+  });
+  const writes = calls
+    .filter((call) => call.cmd === "set_settings")
+    .map((call) => (call.args?.settings ?? {}) as Record<string, unknown>);
+  const savedWrites = await page.evaluate(
+    () =>
+      (window as unknown as Record<string, unknown>).__savedCaptureWrites as Record<
+        string,
+        unknown
+      >[],
+  );
+  expect(writes).toContainEqual(
+    expect.objectContaining({ capture_fullscreen_hotkey: "Alt+Shift+5" }),
+  );
+  expect(writes.some((write) => write.capture_window_hotkey === "Alt+Shift+D")).toBe(false);
+  const saved = savedWrites.find((write) => write.capture_region_hotkey === "Alt+Shift+4");
+  expect(saved).toBeTruthy();
+  expect(saved?.ptt_hotkey).toBe("F8");
+  expect(saved?.dismiss_hotkey).toBe("Alt+Shift+D");
+  expect(saved?.capture_window_hotkey).toBe("Alt+Shift+2");
+  expect(saved?.capture_fullscreen_hotkey).toBe("Alt+Shift+3");
+  expect(savedWrites.some((write) => write.capture_window_hotkey === "Alt+Shift+D")).toBe(false);
+  expect(savedWrites.some((write) => write.capture_fullscreen_hotkey === "Alt+Shift+5")).toBe(false);
+
+  await page.reload();
+  await expect(rowFor("Capture region").locator("kbd")).toHaveText(["⌥", "⇧", "4"]);
+  await expect(rowFor("Capture window").locator("kbd")).toHaveText(["⌥", "⇧", "2"]);
+  await expect(rowFor("Capture full screen").locator("kbd")).toHaveText(["⌥", "⇧", "3"]);
+});
