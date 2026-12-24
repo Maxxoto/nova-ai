@@ -115,7 +115,7 @@ the buffer stay intact, and pause/off/power doors are unchanged (RFC-0022).
   immediately, and an ask snapshot never attaches frames from an off-listed app
 - **Command:** `bash scripts/northstar/live-context-privacy.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** not yet measured
+- **Last measured:** 3 — 2026-12-24
 
 ## 3. Requirements
 
@@ -168,3 +168,7 @@ Every requirement also satisfies the repository gate:
 - 2026-12-24 — R3 implemented: `ask_snapshot` filters held frames against the buffer's current
   off-list under the same lock while keeping the off, pause, low-power and display-sleep doors;
   gate `live_context::tests::ask_snapshot_drops_off_listed_frames` passed.
+- 2026-12-24 — Northstar measured 3/3: added the missing checked-in command
+  `scripts/northstar/live-context-privacy.sh`, the three guarantees pass, and the Settings
+  controls were audited through the passing Playwright Settings test
+  (`docs/evidence/2026-12-24/live-context-privacy/northstar.md`).
