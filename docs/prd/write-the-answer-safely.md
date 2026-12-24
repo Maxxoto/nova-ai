@@ -116,12 +116,13 @@ actions keep their contracts (RFC-0023).
 
 ## 3. Requirements
 
-- [ ] R1 — While the configured push-to-talk chord is held (including auto-repeat) and
+- [x] R1 — While the configured push-to-talk chord is held (including auto-repeat) and
   released, the shell shall consume the chord's key-down, key-up and repeat events so they are
   never delivered to the focused target application, while still starting and stopping the ask
   exactly as before; all other key events shall pass through unchanged.
   - Serves: the default PTT chord types `◊` into the target and replaces a selection before the ask reads it.
   - Gate: `cd shell/src-tauri && cargo test --lib ptt::tests::chord_keystroke_is_consumed_before_the_target` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R1.md
 - [ ] R2 — When the result panel is shown in mini or panel mode, clicking, dragging, or
   clicking its Insert/Copy control shall not make Ruoxi the frontmost application or move the
   focused element away from the captured app; with secure event input enabled on the focused
@@ -163,3 +164,4 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 ## 6. History
 
 - 2026-12-24 — PRD written with RFC-0023 from QA issues #238, #239 and #240.
+- 2026-12-24 — R1 done: the active PTT event tap consumes the configured chord's key-down, key-up and auto-repeat events while preserving the transition path, with `chord_event_consumed` covered by `ptt::tests::chord_keystroke_is_consumed_before_the_target`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R1.md`.

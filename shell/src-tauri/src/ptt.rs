@@ -1,6 +1,6 @@
-//! Push-to-talk raw-event route (W2, macOS). S1 spike validated global
-//! key-down + key-up delivery via a listen-only session event tap
-//! (RFC-0002 §4.3; findings in plans/m0-spike-plan.md).
+//! Push-to-talk raw-event route (W2, macOS). The session event tap is active
+//! so the configured chord can be consumed before the focused app sees it
+//! (RFC-0002 §4.3; RFC-0023 §4.2).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -53,6 +53,30 @@ pub fn transition(
     Some(down)
 }
 
+/// Whether a key event belongs to the configured push-to-talk chord and must
+/// be consumed before the focused app receives it. True for the target key's
+/// press when its modifiers are held, its auto-repeat while a hold is active,
+/// and its release after a hold started (even if the modifiers went first).
+pub fn chord_event_consumed(
+    keycode: i64,
+    down: bool,
+    autorepeat: bool,
+    pressed: bool,
+    target: i64,
+    mods_held: bool,
+) -> bool {
+    if keycode != target {
+        return false;
+    }
+    if autorepeat {
+        return pressed;
+    }
+    if down {
+        return mods_held;
+    }
+    pressed
+}
+
 fn translate_mods(expected: u32) -> core_graphics::event::CGEventFlags {
     use crate::hotkeys::{MOD_ALT, MOD_CMD, MOD_CTRL, MOD_FN, MOD_SHIFT};
     use core_graphics::event::CGEventFlags as F;
@@ -95,7 +119,7 @@ pub fn spawn_listener(
         let tap = CGEventTap::new(
             CGEventTapLocation::Session,
             CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
+            CGEventTapOptions::Default,
             vec![CGEventType::KeyDown, CGEventType::KeyUp],
             move |_proxy, ty, event| {
                 // Same boundary rule as the esc tap: a panic must not unwind
@@ -115,7 +139,11 @@ pub fn spawn_listener(
                         cb_pressed.store(next, Ordering::Relaxed);
                         let _ = tx.send(next);
                     }
-                    CallbackResult::Keep
+                    if chord_event_consumed(keycode, down, autorepeat, prev, target, mods_held) {
+                        CallbackResult::Drop
+                    } else {
+                        CallbackResult::Keep
+                    }
                 }));
                 match outcome {
                     Ok(result) => result,
@@ -167,6 +195,22 @@ mod tests {
     fn other_keys_are_ignored() {
         assert_eq!(transition(false, 99, true, false, TARGET, true), None);
         assert_eq!(transition(true, 99, false, false, TARGET, true), None);
+    }
+
+    #[test]
+    fn chord_keystroke_is_consumed_before_the_target() {
+        let v = 9;
+        // Press with modifiers held is consumed and still starts the ask.
+        assert!(chord_event_consumed(v, true, false, false, v, true));
+        // Auto-repeat during a hold is consumed but leaves the state alone.
+        assert!(chord_event_consumed(v, true, true, true, v, true));
+        // Release is consumed even after the modifiers were let go first.
+        assert!(chord_event_consumed(v, false, false, true, v, false));
+        // Plain typing, unrelated chords and unmodified presses pass through.
+        assert!(!chord_event_consumed(v, true, false, false, v, false));
+        assert!(!chord_event_consumed(8, true, false, false, v, true));
+        assert!(!chord_event_consumed(v, false, false, false, v, true));
+        assert!(!chord_event_consumed(v, true, true, false, v, true));
     }
 
     #[test]
