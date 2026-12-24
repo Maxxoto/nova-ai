@@ -97,11 +97,12 @@ state.
     alone.
   - Serves: capture shortcuts are compile-time constants, so a person cannot move a key that collides with another app.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_hotkeys_default_round_trip_and_normalize` → `1 passed`
-- [ ] R2 — At startup the shell shall derive the three capture accelerators from
+- [x] R2 — At startup the shell shall derive the three capture accelerators from
   `configured_capture_accelerators(&Settings)` and map each configured accelerator back to
   its `CaptureIntent` (region, window, full screen) through
   `intent_for_configured_accelerator`, so a rebound key fires its own gesture after restart
   rather than matching fixed `r/w/f` letters.
+  · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R2.md
   - Serves: a saved shortcut must be the one the shell registers and the gesture it fires must follow its slot.
   - Gate: `cd shell/src-tauri && cargo test --lib configured_capture_hotkeys_dispatch_their_intents` → `1 passed`
 - [ ] R3 — When a capture accelerator is validated, the shell shall refuse a blank or
@@ -162,3 +163,4 @@ rendered and the "Applies on the next start." note visible.
 - 2026-12-24 — PRD written.
 - 2026-12-24 — Review: R1 now covers load collision normalization and R2 pins startup registration to `configured_capture_accelerators(&Settings)` with per-shortcut failure logging; RFC-0024 §4.1 line ranges reconciled and §4.6 added.
 - 2026-12-24 — Second review: R1's gate enumerates the §4.6 collision cases, R2 covers only the configured-table dispatch its test checks, per-slot independent registration and refusal logging moved to R7 with its own gate, and RFC-0024 §3/§4.1/§4.6/§5 line ranges and the §4.6 termination invariant were corrected.
+- 2026-12-24 — R2 implemented: configured capture table, configured-table intent dispatch, and startup registration/dispatch from the saved accelerators; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R2.md`.

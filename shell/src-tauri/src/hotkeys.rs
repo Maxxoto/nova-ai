@@ -81,6 +81,41 @@ pub fn intent_from_accelerator(shortcut: &str) -> Option<CaptureIntent> {
     }
 }
 
+/// The three capture accelerators saved in settings, in slot order
+/// Region → Window → Fullscreen, paired with the intent each fires.
+pub fn configured_capture_accelerators(
+    settings: &crate::settings::Settings,
+) -> [(CaptureIntent, String); 3] {
+    [
+        (
+            CaptureIntent::Region,
+            settings.capture_region_hotkey.clone(),
+        ),
+        (
+            CaptureIntent::Window,
+            settings.capture_window_hotkey.clone(),
+        ),
+        (
+            CaptureIntent::Fullscreen,
+            settings.capture_fullscreen_hotkey.clone(),
+        ),
+    ]
+}
+
+/// Maps a shortcut delivered by the global-shortcut plugin back to the capture
+/// slot configured for it under the shared accelerator normalization, so a
+/// rebound chord fires its own gesture instead of matching r/w/f letters.
+pub fn intent_for_configured_accelerator(
+    shortcut: &str,
+    configured: &[(CaptureIntent, String)],
+) -> Option<CaptureIntent> {
+    let tokens = accelerator_tokens(shortcut);
+    configured
+        .iter()
+        .find(|(_, accel)| accelerator_tokens(accel) == tokens)
+        .map(|(intent, _)| *intent)
+}
+
 /// Modifier tokens. The PTT event tap matches only the key code and does not
 /// enforce modifiers yet, so they are parsed out and ignored during keycode
 /// lookup.
@@ -255,6 +290,59 @@ fn normalize_token(accel: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configured_capture_hotkeys_dispatch_their_intents() {
+        let defaults = crate::settings::Settings::default();
+        let configured_defaults = configured_capture_accelerators(&defaults);
+        assert_eq!(
+            configured_defaults,
+            [
+                (CaptureIntent::Region, "Alt+Shift+R".to_string()),
+                (CaptureIntent::Window, "Alt+Shift+W".to_string()),
+                (CaptureIntent::Fullscreen, "Alt+Shift+F".to_string()),
+            ]
+        );
+        for (intent, accel) in &configured_defaults {
+            assert_eq!(
+                intent_for_configured_accelerator(accel, &configured_defaults),
+                Some(*intent),
+                "{accel}"
+            );
+        }
+
+        let rebound = crate::settings::Settings {
+            capture_region_hotkey: "Ctrl+Shift+1".to_string(),
+            capture_window_hotkey: "Ctrl+Shift+2".to_string(),
+            capture_fullscreen_hotkey: "Ctrl+Shift+3".to_string(),
+            ..crate::settings::Settings::default()
+        };
+        let configured = configured_capture_accelerators(&rebound);
+        assert_eq!(
+            configured,
+            [
+                (CaptureIntent::Region, "Ctrl+Shift+1".to_string()),
+                (CaptureIntent::Window, "Ctrl+Shift+2".to_string()),
+                (CaptureIntent::Fullscreen, "Ctrl+Shift+3".to_string()),
+            ]
+        );
+        for (intent, accel) in &configured {
+            assert_eq!(
+                intent_for_configured_accelerator(accel, &configured),
+                Some(*intent),
+                "{accel}"
+            );
+        }
+        assert_eq!(
+            intent_for_configured_accelerator("ctrl + shift + 2", &configured),
+            Some(CaptureIntent::Window)
+        );
+        assert_eq!(
+            intent_for_configured_accelerator("Alt+Shift+R", &configured),
+            None,
+            "the old default must not fire a slot that was rebound"
+        );
+    }
 
     #[test]
     fn accelerators_round_trip() {
