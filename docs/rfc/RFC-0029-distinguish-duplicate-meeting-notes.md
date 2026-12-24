@@ -83,8 +83,11 @@ unique-title reads, path containment and read-only behaviour are unchanged.
 
 - `list_meeting_notes` loops over `text.lines()`, treats any line starting with
   `## ` as a section and pushes `{date, title, path}` with no position
-  (`shell/src-tauri/src/mcp.rs:247-260`). Every duplicate heading therefore
-  produces an identical object.
+  (`shell/src-tauri/src/mcp.rs:247-263`). Blank `## ` headings are already skipped
+  (`if !title.is_empty()`), and `limit` comes from `arg_limit(args, 20, 100)`: the
+  default is 20 with a maximum of 100, and the loop stops once that many listed
+  sections are collected, walking days sorted newest-date first. Every duplicate
+  heading therefore produces an identical object.
 - `get_meeting_note` validates `date`, resolves the vault path through
   `meeting_note::daily_note` and, when a `title` is supplied, calls
   `extract_section(&markdown, &title)` (`shell/src-tauri/src/mcp.rs:266-289`).
@@ -103,7 +106,10 @@ unique-title reads, path containment and read-only behaviour are unchanged.
 ### 4.2 The decision
 
 Each `## <title>` section in a daily note has a stable address within that
-read: its 1-based position among all `## ` headings in the day's file.
+read: its 1-based position among the day's non-empty `## ` headings in the
+file. Blank `## ` headings (a `## ` line whose trimmed title is empty) are
+skipped, not counted and not listed, by the same shared helper in both listing
+and reading.
 
 | Option | Cost | Why rejected |
 | --- | --- | --- |
@@ -126,7 +132,9 @@ bash scripts/northstar/distinguish-duplicate-meeting-notes.sh
 ```
 
 The northstar script prints `3` and exits 0 only when all three tests pass; the
-target is `3`.
+target is `3`. The R1 gate test fixture includes a blank `## ` heading and
+asserts that listing skips it and that reading counts positions by the same
+non-empty heading rule.
 
 ### 4.4 Packaging
 
@@ -144,11 +152,13 @@ written, so rollback is a code revert and a rebuild of the shell binary.
 
 - `list_meeting_notes` response entries become
   `{date, title, path, section}` where `section` is the 1-based position of that
-  `## <title>` heading among all `## ` headings in the day's note, in document
-  order after newest-date ordering. The `limit` still bounds the number of listed
-  sections.
+  `## <title>` heading among the day's non-empty `## ` headings in document
+  order, after newest-date ordering; blank `## ` headings are skipped in both
+  listing and reading by one shared helper. The `limit` still bounds the number
+  of listed sections (default 20, maximum 100, as today), not the number of days.
 - `get_meeting_note` accepts an optional `section` argument: when present it must
-  be a positive integer selecting the 1-based `## ` heading in that day's note.
+  be a positive integer selecting the 1-based non-empty `## ` heading in that
+  day's note.
   The response keeps `{date, title, path, markdown}` where `title` is the selected
   heading's trimmed text and `markdown` is that section including its heading.
 - When both `section` and `title` are supplied they must agree; a mismatch, a
@@ -169,7 +179,7 @@ written, so rollback is a code revert and a rebuild of the shell binary.
 | The note changes between list and read | `section` points to a different heading or past the end | Out-of-range is a tool error naming the day and section; callers re-list before reading, and no stale identifier is persisted |
 | A caller depends on the old silent first-match for duplicate titles | An old client receives a tool error instead of the first empty section | The error names the count and the `section` argument; a unique title and a whole-day read still work unchanged, and the old response was the wrong meeting |
 | Heading order differs between list and get | Listing returns sections in a different order than the day file | Both read the same `## ` line rule in file order; one helper collects the day's sections for both paths |
-| An empty heading produces a position mismatch | Blank `## ` headings are skipped in listing but counted in reading | Count positions using the same skip-empty-heading rule in both list and get, and cover the blank-heading case in the test |
+| An empty heading produces a position mismatch | Blank `## ` headings are skipped by one shared helper in both list and get | Count positions using the same skip-empty-heading rule in both paths; the R1 gate test `mcp::tests::duplicate_titled_sections_are_listed_with_positions` includes a blank `## ` heading and asserts listing skips it and reading counts by the same rule |
 | Path or date validation regresses | Traversal or symlink escapes the vault | Keep the existing `is_day`, `daily_note` containment and error tests in the meeting-tools suite green |
 
 ## 7. Open questions
@@ -205,3 +215,4 @@ the other four tools.
 ## 11. Changelog
 
 - 2026-12-24 — RFC written.
+- 2026-12-24 — Review follow-up: one non-empty-heading counting rule for list and get (blank `## ` headings skipped), current `limit` semantics recorded in §4.1/§5, and the blank-heading assertion named in the R1 test.

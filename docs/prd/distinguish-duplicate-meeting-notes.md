@@ -61,7 +61,9 @@ Give every listed `## <title>` section a unique 1-based position within its day'
 note, and let `get_meeting_note` read one section by that position. A title lookup
 that matches several headings must refuse with an error naming the count and the
 `section` argument instead of silently returning the first section; a unique title
-and a whole-day read stay unchanged. RFC-0029 records the mechanism, the rejected
+and a whole-day read stay unchanged. A section is a `## ` heading with a non-empty
+trimmed title, counted in document order, and both listing and reading skip blank
+`## ` headings by the same rule. RFC-0029 records the mechanism, the rejected
 alternatives and the rollback.
 
 | Rejected | Reason |
@@ -80,10 +82,10 @@ alternatives and the rollback.
 
 ## 3. Requirements
 
-- [ ] R1 — When `list_meeting_notes` lists a daily note containing two or more sections with the same title, each entry shall carry a distinct 1-based `section` position in document order among that day's `## ` headings, while keeping `date`, `title` and `path` and still applying the requested limit by section count.
+- [ ] R1 — When `list_meeting_notes` lists any daily note, each entry shall carry a distinct 1-based `section` position in document order among that day's non-empty `## ` headings (blank `## ` headings skipped), while keeping `date`, `title` and `path` and still applying the requested limit to the number of listed sections as today. The gate test includes a duplicate title and a blank `## ` heading and asserts both are handled by the same counting rule as reading.
   - Serves: "three identical entries leave the caller no key to choose among the duplicate `## Meeting` sections."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_listed_with_positions` → `1 passed`
-- [ ] R2 — When `get_meeting_note` is given a `date` and a `section` from the listing, it shall return exactly that section's heading and body (including for duplicate titles); when `title` is also supplied it must agree with that heading, and a missing/out-of-range/non-integer section or a mismatch shall be a tool error.
+- [ ] R2 — When `get_meeting_note` is given a `date` and a `section` from the listing, it shall return exactly that section's heading and body (including for duplicate titles); positions count the same non-empty `## ` headings in document order as R1; when `title` is also supplied it must agree with that heading, and a non-positive/non-integer/out-of-range `section` or a mismatch shall be a tool error.
   - Serves: "no `title` value can reach the second or third `## Meeting` section, so the transcript is unreachable."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_readable_by_position` → `1 passed`
 - [ ] R3 — When `get_meeting_note` is given a duplicated `title` without `section`, it shall return a tool error naming the number of matching sections and the `section` argument, never silently returning the first section; a unique title, a whole-day read and all existing date/path/vault refusals shall behave as before.
@@ -110,3 +112,4 @@ R4 adds a bash script with its own gate.
 ## 5. History
 
 - 2026-12-24 — PRD written from QA issue #288's duplicate-title evidence and the current MCP reader.
+- 2026-12-24 — Review follow-up: one counting rule for blank `## ` headings (skipped by both list and get), `section` applies to every listed entry, R2 limits errors to non-positive/non-integer/out-of-range/mismatch, and the limit semantics are cited from the current reader.
