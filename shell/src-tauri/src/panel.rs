@@ -254,16 +254,17 @@ fn open_mode_pref(app: &AppHandle) -> String {
 }
 
 /// The window policy the result panel needs (RFC-0023 §4.2, §5): a genuine
-/// non-activating `NSPanel` subclass that never becomes key or main and
-/// accepts the first click without activating Ruoxi. Kept as data so a test
-/// can prove the contract without opening a window.
+/// non-activating `NSPanel` subclass that never becomes key or main. First-click
+/// acceptance is a view-level mechanism: AppKit asks the content view under the
+/// click, and tao's `NSView` already answers `acceptsFirstMouse:` YES, so the
+/// window class does not override it. Kept as data so a test can prove the
+/// contract without opening a window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PanelStylePolicy {
     pub nonactivating: bool,
     pub becomes_key_only_if_needed: bool,
     pub can_become_key_window: bool,
     pub can_become_main_window: bool,
-    pub accepts_first_mouse: bool,
     pub hides_on_deactivate: bool,
 }
 
@@ -273,7 +274,6 @@ pub fn panel_style_policy() -> PanelStylePolicy {
         becomes_key_only_if_needed: true,
         can_become_key_window: false,
         can_become_main_window: false,
-        accepts_first_mouse: true,
         hides_on_deactivate: false,
     }
 }
@@ -300,11 +300,6 @@ mod ruoxi_panel {
             #[unsafe(method(canBecomeMainWindow))]
             fn can_become_main_window(&self) -> bool {
                 false
-            }
-
-            #[unsafe(method(acceptsFirstMouse:))]
-            fn accepts_first_mouse(&self, _event: *mut objc2::runtime::AnyObject) -> bool {
-                true
             }
         }
     );
@@ -358,7 +353,15 @@ pub fn apply_macos_panel_style(app: &AppHandle) {
         // A plain NSWindow ignores the NSPanel-only non-activating style bit
         // and activates the app on click (QA #238). Swap the window's class
         // before its first show for the minimal NSPanel subclass whose
-        // overrides refuse key/main and accept the first mouse.
+        // overrides refuse key/main. Tao 0.35 created this window as its
+        // `TaoWindow` NSWindow subclass (one `focusable` ivar, overrides
+        // `canBecomeKeyWindow`/`canBecomeMainWindow`/`sendEvent:`): the two
+        // `canBecome` overrides are intentionally replaced here, `sendEvent:`
+        // only implements `movableByWindowBackground` (which this panel leaves
+        // off; it has its own drag watcher), and `focusable` is only read by
+        // the replaced overrides and written by tao's `set_focusable`, which
+        // the shell never calls. A tao version adding another window override
+        // would need that behavior carried over here.
         let panel_class = ruoxi_panel::class();
         let _: &objc2::runtime::AnyClass =
             objc2::runtime::AnyObject::set_class(&*ns_win, panel_class);
@@ -1439,10 +1442,6 @@ mod tests {
             "the panel can never become the key or main window"
         );
         assert!(
-            policy.accepts_first_mouse,
-            "the first click on a panel control is delivered, not swallowed"
-        );
-        assert!(
             !policy.hides_on_deactivate,
             "the panel stays visible when the app is not active"
         );
@@ -1455,7 +1454,6 @@ mod tests {
             for sel in [
                 objc2::sel!(canBecomeKeyWindow),
                 objc2::sel!(canBecomeMainWindow),
-                objc2::sel!(acceptsFirstMouse:),
             ] {
                 let child = cls.instance_method(sel).expect("RuoxiPanel overrides it");
                 let parent = superclass.instance_method(sel);

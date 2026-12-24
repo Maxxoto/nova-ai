@@ -253,11 +253,11 @@ impl InsertRefusal {
                 "A password field has the keyboard in the app that was captured (pid {pid}), so Ruoxi did not write there. Click into a normal text field and press ⌘⏎ again."
             ),
             Self::TextUnchanged { pid, method, .. } => format!(
-                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change. Nothing was recorded — copy the answer and paste it yourself.",
+                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change. Nothing was recorded — check the field and paste the answer only if it has not appeared.",
                 method.as_str()
             ),
             Self::TargetUnreadable { pid, method, .. } => format!(
-                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}) because its text field could not be read. Nothing was recorded — copy the answer and paste it yourself.",
+                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}) because its text field could not be read. Nothing was recorded — check the field and paste the answer only if it has not appeared.",
                 method.as_str()
             ),
             Self::NothingToUndo { .. } => {
@@ -326,24 +326,30 @@ pub struct Selection {
 
 /// The focused element's text before and after a write: the value `AXValue`
 /// exposes plus the selected range, so an equal-range no-op is still caught.
+/// `read_failed` keeps an AX error distinct from a field that merely exposes
+/// no value: an unreadable snapshot is never a confirmed change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TargetTextSnapshot {
     pub value: Option<String>,
     pub selection: Option<Selection>,
+    pub read_failed: bool,
 }
 
 impl TargetTextSnapshot {
-    /// A snapshot with neither value nor selection is a target whose text
-    /// could not be read at all.
+    /// A snapshot with neither value nor selection — or one whose AX read
+    /// failed — is a target whose text could not be read.
     pub fn is_readable(&self) -> bool {
-        self.value.is_some() || self.selection.is_some()
+        !self.read_failed && (self.value.is_some() || self.selection.is_some())
     }
 }
 
 fn read_target_snapshot<W: AxWriter + ?Sized>(writer: &W, pid: u32) -> TargetTextSnapshot {
+    let value = writer.read_focused_text(pid);
+    let selection = writer.read_target_range(pid);
     TargetTextSnapshot {
-        value: writer.read_focused_text(pid).ok().flatten(),
-        selection: writer.read_target_range(pid).ok().flatten(),
+        value: value.as_ref().ok().cloned().flatten(),
+        selection: selection.as_ref().ok().cloned().flatten(),
+        read_failed: value.is_err() || selection.is_err(),
     }
 }
 
@@ -510,7 +516,7 @@ fn confirm_target_text(
     method: InsertMethod,
 ) -> Result<(), InsertRefusal> {
     let after = writer.await_target_snapshot(target.pid, before);
-    if !before.is_readable() && !after.is_readable() {
+    if !before.is_readable() || !after.is_readable() {
         return Err(InsertRefusal::TargetUnreadable {
             capture_id: target.capture_id.clone(),
             pid: target.pid,
@@ -550,21 +556,23 @@ fn write_via_clipboard(
         return Err(refuse(detail));
     }
     let pasted = clipboard.paste(target.pid);
-    if let Err(detail) = clipboard.restore(previous) {
-        eprintln!("ruoxi: could not restore the clipboard after an insertion: {detail}");
-    }
-
-    match pasted {
-        Ok(()) => {
-            confirm_target_text(writer, target, before, InsertMethod::Clipboard)?;
-            Ok(Insertion {
+    // Keep the answer on the pasteboard until the target is confirmed to have
+    // consumed it, so a slow paste cannot be swapped for the user's earlier
+    // clipboard and then read back as a change.
+    let result = match pasted {
+        Ok(()) => confirm_target_text(writer, target, before, InsertMethod::Clipboard).map(|()| {
+            Insertion {
                 capture_id: target.capture_id.clone(),
                 target_pid: target.pid,
                 method: InsertMethod::Clipboard,
-            })
-        }
+            }
+        }),
         Err(detail) => Err(refuse(detail)),
+    };
+    if let Err(detail) = clipboard.restore(previous) {
+        eprintln!("ruoxi: could not restore the clipboard after an insertion: {detail}");
     }
+    result
 }
 
 /// The rewrite (R4): the answer goes over exactly the range the ask read.
@@ -1018,7 +1026,7 @@ mod platform {
         AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, FocusAnchor, FocusState,
         SecureInput, Selection,
     };
-    use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+    use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::event::{CGEvent, CGEventFlags};
@@ -1082,6 +1090,15 @@ mod platform {
     const AX_FRONTMOST: &str = "AXFrontmost";
     /// `kAXValueCFRangeType` — the type `AXSelectedTextRange` is wrapped in.
     const AX_VALUE_CF_RANGE: u32 = 4;
+
+    /// The string an AX attribute returned, or `None` when it is not a
+    /// `CFString`. `AXValue` is often a `CFNumber` on controls that are not
+    /// text fields (a checkbox or slider); casting that to `CFStringRef` would
+    /// be CoreFoundation type confusion. Consumes the create-rule reference.
+    pub(super) fn ax_value_string(value: CFTypeRef) -> Option<String> {
+        let owned = unsafe { CFType::wrap_under_create_rule(value) };
+        owned.downcast::<CFString>().map(|text| text.to_string())
+    }
 
     /// `CFRange`, the payload of an `AXValue` of type `kAXValueCFRangeType`.
     #[repr(C)]
@@ -1307,9 +1324,9 @@ mod platform {
                     "AXValue read failed with AX error {status}"
                 )));
             }
-            let text =
-                unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string();
-            Ok(Some(text))
+            // A checkbox or slider exposes an AXValue that is not a string;
+            // a wrong type reads as "no text" rather than type-confusing CF.
+            Ok(ax_value_string(value))
         }
 
         fn await_target_snapshot(
@@ -1358,7 +1375,9 @@ mod platform {
                     "AXSelectedText read failed with AX error {status}"
                 )));
             }
-            let text = unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string();
+            let Some(text) = ax_value_string(value) else {
+                return Ok(None);
+            };
 
             // The range is what makes the write exact: the text alone would let
             // the write land at a caret that moved while the answer ran, and it
@@ -1637,7 +1656,7 @@ mod tests {
         focused_text: Mutex<Option<String>>,
         leave_text_unchanged: Mutex<bool>,
         /// Scripted `read_focused_text` answers consumed before `focused_text`.
-        text_readings: Mutex<VecDeque<Option<String>>>,
+        text_readings: Mutex<VecDeque<Result<Option<String>, AxFailure>>>,
     }
 
     impl Default for RecordingAxWriter {
@@ -1682,8 +1701,13 @@ mod tests {
         fn script_text_reads(&self, readings: Vec<Option<&str>>) {
             *self.text_readings.lock().expect("text_readings") = readings
                 .into_iter()
-                .map(|reading| reading.map(str::to_string))
+                .map(|reading| Ok(reading.map(str::to_string)))
                 .collect();
+        }
+
+        fn script_text_read_error_after(&self, before: &str, failure: AxFailure) {
+            *self.text_readings.lock().expect("text_readings") =
+                vec![Ok(Some(before.to_string())), Err(failure)].into();
         }
 
         fn writes(&self) -> Vec<(u32, String)> {
@@ -1722,7 +1746,7 @@ mod tests {
 
         fn read_focused_text(&self, _pid: u32) -> Result<Option<String>, AxFailure> {
             if let Some(reading) = self.text_readings.lock().expect("text_readings").pop_front() {
-                return Ok(reading);
+                return reading;
             }
             Ok(self.focused_text.lock().expect("focused_text").clone())
         }
@@ -2117,9 +2141,61 @@ mod tests {
         assert_eq!(unreadable_wire["method"], "clipboard");
         assert!(
             unreadable.message.to_lowercase().contains("confirm")
-                && unreadable.message.to_lowercase().contains("paste it yourself"),
+                && unreadable.message
+                    .to_lowercase()
+                    .contains("paste the answer only if it has not appeared"),
             "the panel explains how to recover from the unreadable target: {}",
             unreadable.message
+        );
+    }
+
+    #[test]
+    fn insert_refuses_when_the_after_read_fails() {
+        const CAPTURED: u32 = 4321;
+        let target = InsertTarget::from_capture(&capture("cap-1", Some(CAPTURED)))
+            .expect("a window capture carries the pid it was taken from");
+        let writer = RecordingAxWriter::default();
+        writer.script_text_read_error_after(
+            "BEFORE",
+            AxFailure::Unavailable("transient AX read failure".to_string()),
+        );
+        let clip = FakeClipboard::with_text("earlier");
+
+        match write_answer(&writer, &clip, &target, "the answer") {
+            Err(InsertRefusal::TargetUnreadable {
+                capture_id,
+                pid,
+                method,
+            }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(method, InsertMethod::Accessibility);
+            }
+            other => panic!("an unreadable after-read must refuse, got {other:?}"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_non_string_ax_value_is_not_cast_to_cfstring() {
+        use core_foundation::base::{CFRetain, TCFType};
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::CFString;
+
+        // A checkbox/slider AXValue is a CFNumber; reading it must return None
+        // instead of type-confusing it as a CFString.
+        let number = CFNumber::from(42i32);
+        let raw = number.as_CFTypeRef();
+        unsafe { CFRetain(raw) };
+        assert_eq!(super::platform::ax_value_string(raw), None);
+
+        // A real string still comes back.
+        let text = CFString::new("hello");
+        let raw = text.as_CFTypeRef();
+        unsafe { CFRetain(raw) };
+        assert_eq!(
+            super::platform::ax_value_string(raw).as_deref(),
+            Some("hello")
         );
     }
 

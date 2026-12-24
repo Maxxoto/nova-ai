@@ -1085,8 +1085,27 @@ async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
 
 /** The shell's own sentence for a refused `TextUnchanged` write
  *  (`InsertRefusal::message` in `shell/src-tauri/src/insert.rs`). */
+const SAFE_INSERT_REFUSAL_TAIL =
+  "Nothing was recorded — check the field and paste the answer only if it has not appeared.";
 const SAFE_INSERT_REFUSAL =
-  "Ruoxi could not confirm the accessibility write into the app that was captured (pid 44098): its text did not change. Nothing was recorded — copy the answer and paste it yourself.";
+  `Ruoxi could not confirm the accessibility write into the app that was captured (pid 44098): its text did not change. ${SAFE_INSERT_REFUSAL_TAIL}`;
+
+/** Fail the capture if the hard-coded fixture sentence drifts from the
+ *  shell's own refusal template. */
+function assertRefusalMatchesShell() {
+  const source = readFileSync(
+    new URL("../../src-tauri/src/insert.rs", import.meta.url),
+    "utf8",
+  );
+  for (const phrase of [
+    "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change.",
+    SAFE_INSERT_REFUSAL_TAIL,
+  ]) {
+    if (!source.includes(phrase)) {
+      throw new Error(`capture: insert.rs refusal wording drifted from '${phrase}'`);
+    }
+  }
+}
 
 /** The result panel after clicking Insert when the shell refuses the write as
  *  `TextUnchanged` (`docs/prd/write-the-answer-safely.md`, R4). A browser has
@@ -1095,6 +1114,7 @@ const SAFE_INSERT_REFUSAL =
  *  the shipping `ResultPanel` asks for its write affordance and clicks Insert,
  *  and `insert_answer` rejects with the shell's refusal sentence. */
 async function openSafeInsert(browser, { baseUrl, colorScheme }) {
+  assertRefusalMatchesShell();
   const page = await browser.newPage({
     viewport: PANEL_SIZE,
     deviceScaleFactor: 2,

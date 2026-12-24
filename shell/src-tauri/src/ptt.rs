@@ -156,14 +156,20 @@ pub fn spawn_listener(
         );
         let tap = match tap {
             Ok(t) => t,
-            Err(_) => {
+            Err(()) => {
+                // An active tap needs full Accessibility trust, not Input
+                // Monitoring; without it push-to-talk is dead, so say why.
+                eprintln!(
+                    "ruoxi: ptt event tap creation failed — grant Accessibility to the launching app"
+                );
                 let _ = ready_tx.send(Err(PttError::TapCreateFailed));
                 return;
             }
         };
         let source = match tap.mach_port().create_runloop_source(0) {
             Ok(s) => s,
-            Err(_) => {
+            Err(()) => {
+                eprintln!("ruoxi: ptt event tap run-loop source creation failed");
                 let _ = ready_tx.send(Err(PttError::TapCreateFailed));
                 return;
             }
