@@ -12,7 +12,7 @@ depends: []
 # Start a research job from the app
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Complete — R1–R4 landed (tray entry, start path, question window, capture)
 - **Refs:** QA issue #255 · `shell/src-tauri/src/lib.rs:124` (`brain::research_start`
   registered) · `shell/src-tauri/src/brain.rs:116-121` (the command, with no window or
   panel step) · `shell/src-tauri/src/tray.rs:568-676` (the menu, no research row) ·
@@ -89,28 +89,28 @@ decorated window, like Settings and Timeline.
 
 ## 3. Requirements
 
-- [ ] R1 — When the app is running, the tray menu shall offer one `Research…` item that
+- [x] R1 — When the app is running, the tray menu shall offer one `Research…` item that
   opens a decorated, focusable research question window for `?view=research`, focusing the
   already-open window instead of creating a second one.
   - Serves: "no panel, tray, hotkey or Settings control starts a research job".
-  - Gate: `cd shell/src-tauri && cargo test --lib the_tray_offers_a_research_entry_point` → `1 passed`
-- [ ] R2 — When `research_start` receives a question, the shell shall trim it, refuse a
+  - Gate: `cd shell/src-tauri && cargo test --lib the_tray_offers_a_research_entry_point` → `1 passed` · evidence: docs/evidence/2026-12-24/start-a-research-job/R1.md
+- [x] R2 — When `research_start` receives a question, the shell shall trim it, refuse a
   whitespace-only question and a question submitted while a research job is already
   streaming without sending anything, and on an accepted question send `research.start`
   with the trimmed text, hide the research question window, and show the result panel; on
   a refusal (`brain offline`, empty, or a job already running) it shall leave the question
   window open and show the refusal instead of hiding it.
   - Serves: the existing command has no path from the app to a visible running job.
-  - Gate: `cd shell/src-tauri && cargo test --lib starting_research_hides_the_question_window_and_shows_the_panel` → `1 passed`
-- [ ] R3 — In the research question window, typing a question and submitting it (button
+  - Gate: `cd shell/src-tauri && cargo test --lib starting_research_hides_the_question_window_and_shows_the_panel` → `1 passed` · evidence: docs/evidence/2026-12-24/start-a-research-job/R2.md
+- [x] R3 — In the research question window, typing a question and submitting it (button
   or Enter) shall focus the field on open, call `research_start` with the trimmed question,
   refuse a blank question in place without invoking the shell, close the window on Esc or
   Cancel without starting a job and clear the draft, and — when `research_start` rejects —
   keep the typed question and show the shell's refusal sentence verbatim.
   - Serves: the typed trigger must be honest about blank input and shell refusals, not
     silently do nothing or discard what the person typed.
-  - Gate: `pnpm --dir shell/ui exec playwright test tests/research-window.spec.ts` → `2 passed`
-- [ ] R4 — The PRD shall show the research question window with a typed question.
+  - Gate: `pnpm --dir shell/ui exec playwright test tests/research-window.spec.ts` → `3 passed` · evidence: docs/evidence/2026-12-24/start-a-research-job/R3.md
+- [x] R4 — The PRD shall show the research question window with a typed question.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/start-a-research-job/ui-research-question.png` → exit 0
 
@@ -142,3 +142,8 @@ dawn and night themes, captured with
 
 - 2026-12-24 — PRD written from QA issue #255, the `research_start` caller grep and the
   research-assistant R6 scope note; RFC-0026 written alongside it.
+- 2026-12-24 — R1 landed: the tray installs one `Research…` row from `research::menu_entry()` that opens or focuses the decorated `?view=research` question window.
+- 2026-12-24 — R2 landed: `research::apply_start` refuses a running job first, trims and validates the question, sends `research.start`, then hides the question window and shows the result panel only on success; `show_research`/`hide_research` are registered.
+- 2026-12-24 — R3 landed: `?view=research` renders `ResearchWindow` with a focused `Question` field; submit and Enter call `research_start` with the trimmed question, blank input is refused in place, rejected starts keep the draft and show the shell sentence verbatim, and Esc/Cancel call `hide_research` without starting a job.
+  - 2026-12-24 — R4 landed: the `research-question` capture group renders the shipping `ResearchWindow` with a typed question in the dawn and night themes into `docs/evidence/2026-12-24/start-a-research-job/ui-research-question.png`, embedded under `## 4. Visual`.
+- 2026-12-24 — Review feedback: the implementation self-checks ignore the test module, the research slot is claimed at acceptance before the pump starts, a minimized window is unminimized before focus, the question field re-focuses on `tauri://focus`, Esc reuses `close`, the unused `show_research` command is removed, and the status line reflects R1–R4.

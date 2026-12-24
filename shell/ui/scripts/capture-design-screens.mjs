@@ -91,6 +91,11 @@
  *             shell owns the job, so the group supplies what it would report
  *             through the panel's dev-QA query parameters; the view, the step
  *             caption and the brief are the shipping `ResultPanel`.
+ *   research-question → ui-research-question.png — the research question
+ *             window at `?view=research` with a typed question, in the dawn and
+ *             the night theme (`docs/prd/start-a-research-job.md`, R4). The
+ *             window is the shipping `ResearchWindow`; the group types into
+ *             the same labelled field a person types in.
  *   pause   → ui-captures-paused.png — the panel with its `captures paused`
  *             chip and the skipped-context line of an ask sent without a
  *             capture, beside the one-line refusal note
@@ -137,6 +142,9 @@ import { chromium } from "@playwright/test";
 
 const PANEL_SIZE = { width: 480, height: 640 };
 const SETTINGS_SIZE = { width: 980, height: 900 };
+/* The research question window is `inner_size(560.0, 240.0)` in
+   `shell/src-tauri/src/research.rs`; the shot's viewport is that window. */
+const RESEARCH_SIZE = { width: 560, height: 240 };
 const BACKGROUND = "#e8e2d6";
 const PAD = 28;
 const GAP = 22;
@@ -1391,6 +1399,42 @@ const GROUPS = {
     return [
       { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
     ];
+  },
+
+  /** The research question window (R4 of `docs/prd/start-a-research-job.md`,
+   *  RFC-0026 §4.2): the shipping `ResearchWindow` at `?view=research` with a
+   *  typed question, in the dawn and the night theme. The browser has no shell
+   *  to type into, so the group fills the same labelled field a person types
+   *  in; nothing is mocked. */
+  async "research-question"(browser, baseUrl) {
+    const question = "What changed in the latest release?";
+    const tile = async (colorScheme) => {
+      const page = await browser.newPage({
+        viewport: RESEARCH_SIZE,
+        deviceScaleFactor: 2,
+        colorScheme,
+        reducedMotion: "reduce",
+      });
+      try {
+        const response = await page.goto(url(baseUrl, { view: "research" }), {
+          waitUntil: "networkidle",
+        });
+        if (!response || !response.ok()) {
+          throw new Error(
+            `capture: ${page.url()} answered ${response ? response.status() : "nothing"}`,
+          );
+        }
+        const field = page.getByLabel("Question");
+        await field.waitFor({ state: "visible", timeout: 15_000 });
+        await field.fill(question);
+        await page.waitForTimeout(300);
+        return await page.locator("main").first().screenshot();
+      } finally {
+        await page.close();
+      }
+    };
+    const [dawn, night] = await Promise.all([tile("light"), tile("dark")]);
+    return [{ name: "ui-research-question.png", png: compose({ top: [dawn, night] }) }];
   },
 
   /** The paused state as it ships (R7 of `docs/prd/honour-the-pause-switch.md`):

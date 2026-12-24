@@ -111,13 +111,15 @@ pub fn session_ask(
 /// Starts a research job: the sidecar plans, searches and reads pages, and the
 /// supervisor streams the plan, every step and the brief into the panel
 /// (`docs/prd/research-assistant.md` R6). The question is the user's; the step
-/// budget is the job's own.
+/// budget is the job's own. On acceptance the question window hides and the
+/// result panel shows so the stream is visible (`start-a-research-job` R2).
 #[tauri::command]
-pub fn research_start(brain: tauri::State<BrainLink>, question: String) -> Result<(), String> {
-    if question.trim().is_empty() {
-        return Err("a research job needs a question".to_string());
-    }
-    brain.send("research.start", json!({ "question": question }))
+pub fn research_start(
+    app: tauri::AppHandle,
+    brain: tauri::State<BrainLink>,
+    question: String,
+) -> Result<(), String> {
+    crate::research::apply_start(&app, &brain, &question)
 }
 
 #[tauri::command]

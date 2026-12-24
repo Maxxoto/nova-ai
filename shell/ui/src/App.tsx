@@ -18,6 +18,7 @@ import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import { PAUSED_WORDS } from "./components/panel/paused";
 import ResultPanel from "./components/panel/ResultPanel";
+import ResearchWindow from "./components/research/ResearchWindow";
 import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
 import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
@@ -342,6 +343,7 @@ export default function App() {
   const overlayView = params.get("view") === "overlay";
   const settingsView = params.get("view") === "settings";
   const timelineView = params.get("view") === "timeline";
+  const researchView = params.get("view") === "research";
   /* The meeting prompt's window loads ?view=meeting-prompt; its title and rule
      come from the shell, and from the query only so the design gallery can
      render the card without a meeting on screen. */
@@ -445,7 +447,7 @@ export default function App() {
 
   useEffect(() => {
     const root = document.documentElement;
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !promptView && !indicatorView && !noteView) {
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !researchView && !promptView && !indicatorView && !noteView) {
       root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
       return;
     }
@@ -457,12 +459,12 @@ export default function App() {
     return () => {
       root.classList.remove("panel-view", "overlay-view", "meeting-prompt-view", "meeting-indicator-view", "capture-note-view");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, promptView, indicatorView, noteView]);
+  }, [panelView, onboardingView, overlayView, settingsView, researchView, promptView, indicatorView, noteView]);
 
   /* Single source of truth for the root `.dark` class. Product views follow
      the persisted `theme`; the dev board (`/`) stays on dawn, as before. */
   useEffect(() => {
-    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !promptView && !indicatorView) {
+    if (!panelView && !onboardingView && !overlayView && !settingsView && !timelineView && !researchView && !promptView && !indicatorView) {
       document.documentElement.classList.remove("dark");
       return;
     }
@@ -506,7 +508,7 @@ export default function App() {
       if (detachMq) detachMq();
       root.classList.remove("dark");
     };
-  }, [panelView, onboardingView, overlayView, settingsView, timelineView, promptView, indicatorView, isTauri]);
+  }, [panelView, onboardingView, overlayView, settingsView, timelineView, researchView, promptView, indicatorView, isTauri]);
 
   /* R4 of `bring-the-brain-back`: both the typed ask's rejected promise and
      the voice/PTT ask's `panel:error` refusal end the turn in the link's
@@ -964,6 +966,14 @@ export default function App() {
     return (
       <div className="min-h-screen bg-background">
         <TimelineView demo={timelineDemo} reducedMotion={reducedMotion} />
+      </div>
+    );
+  }
+
+  if (researchView) {
+    return (
+      <div className="min-h-screen bg-background">
+        <ResearchWindow />
       </div>
     );
   }
