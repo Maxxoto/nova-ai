@@ -108,12 +108,19 @@
  *             browser has no shell behind the window, so the group seeds
  *             `get_settings` through the same invoke boundary; the vault row,
  *             the switch and its help line are the shipping `SettingsWindow`.
+ *   safe-insert → ui-safe-insert.png — the result panel after clicking Insert
+ *             when the write is refused with `TextUnchanged`, beside a real
+ *             screenshot of the captured app's untouched target text
+ *             (`docs/prd/write-the-answer-safely.md`, R4). The browser has no
+ *             shell, so the group drives the shipping `ResultPanel` through the
+ *             same event/invoke boundary the e2e harness uses and takes the
+ *             target window shot through `--target-shot <png>`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
  * at a fixed instant so the capture does not race the wall clock.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { Resvg } from "@resvg/resvg-js";
@@ -139,15 +146,18 @@ const PROMPT_TITLE = "Meet with Andi";
 const PROMPT_RULE = "Google Meet";
 
 function parseArgs(argv) {
-  const args = { only: null, out: null, baseUrl: "http://localhost:5173" };
+  const args = { only: null, out: null, baseUrl: "http://localhost:5173", targetShot: null };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const next = argv[i + 1];
     if (flag === "--only") args.only = next;
     else if (flag === "--out") args.out = next;
     else if (flag === "--base-url") args.baseUrl = next;
+    else if (flag === "--target-shot") args.targetShot = next;
     else if (flag === "--help" || flag === "-h") {
-      process.stdout.write("usage: capture-design-screens.mjs --only <group> --out <dir> [--base-url <url>]\n");
+      process.stdout.write(
+        "usage: capture-design-screens.mjs --only <group> --out <dir> [--base-url <url>] [--target-shot <png>]\n",
+      );
       process.exit(0);
     } else {
       process.stderr.write(`capture: unknown argument '${flag}'\n`);
@@ -1073,6 +1083,112 @@ async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
   }
 }
 
+/** The shell's own sentence for a refused `TextUnchanged` write
+ *  (`InsertRefusal::message` in `shell/src-tauri/src/insert.rs`). */
+const SAFE_INSERT_REFUSAL =
+  "Ruoxi could not confirm the accessibility write into the app that was captured (pid 44098): its text did not change. Nothing was recorded — copy the answer and paste it yourself.";
+
+/** The result panel after clicking Insert when the shell refuses the write as
+ *  `TextUnchanged` (`docs/prd/write-the-answer-safely.md`, R4). A browser has
+ *  no shell, so the group stands in at the same invoke/event boundary the e2e
+ *  harness stubs: the shipping `App` listens for `panel:capture`/`panel:complete`,
+ *  the shipping `ResultPanel` asks for its write affordance and clicks Insert,
+ *  and `insert_answer` rejects with the shell's refusal sentence. */
+async function openSafeInsert(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: PANEL_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    (refusal) => {
+      const scope = window;
+      const callbacks = new Map();
+      const listeners = new Map();
+      let nextCallback = 1;
+      scope.__LISTENERS__ = listeners;
+      scope.__EMIT__ = (event, payload) => {
+        for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+      };
+      scope.__TAURI_INTERNALS__ = {
+        transformCallback: (cb) => {
+          const id = nextCallback;
+          nextCallback += 1;
+          callbacks.set(id, cb);
+          return id;
+        },
+        invoke: async (cmd, args) => {
+          if (cmd === "plugin:event|listen") {
+            const event = String(args?.event ?? "");
+            const handler = Number(args?.handler ?? 0);
+            listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+            return handler;
+          }
+          if (cmd === "plugin:event|unlisten") return null;
+          if (cmd === "get_settings") {
+            return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
+          }
+          if (cmd === "meeting_indicator") return null;
+          if (cmd === "panel_write_affordance") {
+            return {
+              primary: "insert",
+              label: "Insert",
+              trust: "Accessibility ready",
+              missing_permission: null,
+            };
+          }
+          if (cmd === "insert_answer") {
+            throw { reason: "text_unchanged", message: refusal };
+          }
+          return null;
+        },
+      };
+    },
+    SAFE_INSERT_REFUSAL,
+  );
+  const response = await page.goto(url(baseUrl, { view: "panel" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  await page.waitForFunction(() => {
+    const listeners = window.__LISTENERS__;
+    return listeners instanceof Map && (listeners.get("panel:complete") ?? []).length > 0;
+  });
+  await page.evaluate(() => {
+    const emit = window.__EMIT__;
+    emit("panel:capture", {
+      id: "cap_20251224085500",
+      time: "08:55",
+      scope: "window",
+      width: 800,
+      height: 600,
+      at_ms: 1766547300000,
+    });
+    emit("panel:complete", {
+      answer:
+        "Here's what the capture shows: the text field still reads NOPASTE-BEFORE. Ruoxi's rewrite was refused, so the line you were editing is untouched.",
+    });
+  });
+  const surface = page.locator(".panel-surface").first();
+  await surface.waitFor({ state: "visible", timeout: 15_000 });
+  const insert = surface.getByRole("button", { name: "Insert" });
+  await insert.waitFor({ state: "visible", timeout: 15_000 });
+  await insert.click();
+  const notice = surface.locator(".panel-write-notice");
+  await notice.waitFor({ state: "visible", timeout: 15_000 });
+  const words = (await notice.textContent()) ?? "";
+  if (!words.includes("could not confirm the accessibility write")) {
+    throw new Error(`capture: refusal notice did not render (got '${words}')`);
+  }
+  await page.waitForTimeout(400);
+  try {
+    return await surface.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -1413,6 +1529,29 @@ const GROUPS = {
     return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
   },
 
+  /** The result panel after clicking Insert when the shell refuses the write
+   *  as `TextUnchanged`, beside a real screenshot of the captured app's
+   *  untouched target text (`docs/prd/write-the-answer-safely.md`, R4). The
+   *  browser has no shell, so `openSafeInsert` drives the shipping panel
+   *  through the Tauri event/invoke boundary; `--target-shot` is the real
+   *  window capture of the captured app left unchanged. */
+  async "safe-insert"(browser, baseUrl, args) {
+    if (!args.targetShot) {
+      process.stderr.write(
+        "capture: --only safe-insert needs --target-shot <png> (the captured app's untouched window)\n",
+      );
+      process.exit(2);
+    }
+    const targetShot = readFileSync(resolve(args.targetShot));
+    const [dawn, night] = await Promise.all([
+      openSafeInsert(browser, { baseUrl, colorScheme: "light" }),
+      openSafeInsert(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [
+      { name: "ui-safe-insert.png", png: composeRows([[targetShot, dawn], [night]]) },
+    ];
+  },
+
   /** The result panel's context row for both values of the Default capture
    *  scope switch (`docs/prd/honour-the-default-scope.md`, R6): the active
    *  window, then the whole screen. `?scope=` is the panel's dev-QA seeding —
@@ -1558,7 +1697,7 @@ async function main() {
 
   const browser = await chromium.launch();
   try {
-    const files = await group(browser, args.baseUrl);
+    const files = await group(browser, args.baseUrl, args);
     for (const file of files) {
       const path = resolve(out, file.name);
       writeFileSync(path, file.png);

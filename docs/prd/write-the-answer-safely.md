@@ -139,10 +139,11 @@ actions keep their contracts (RFC-0023).
   - Serves: Insert reported success, showed Undo and recorded a write while the target text stayed unchanged.
   - Gate: `cd shell/src-tauri && cargo test --lib insert::tests::insert_refuses_when_target_text_did_not_change` → `1 passed`
   - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R3.md
-- [ ] R4 — The PRD shall show the panel's refusal state after clicking Insert beside the
+- [x] R4 — The PRD shall show the panel's refusal state after clicking Insert beside the
   captured app's untouched target text.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/write-the-answer-safely/ui-safe-insert.png` → exit 0
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R4.md
 
 ### Baseline gate
 
@@ -169,3 +170,4 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 - 2026-12-24 — R1 done: the active PTT event tap consumes the configured chord's key-down, key-up and auto-repeat events while preserving the transition path, with `chord_event_consumed` covered by `ptt::tests::chord_keystroke_is_consumed_before_the_target`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R1.md`.
 - 2026-12-24 — R2 done: the panel is hosted by the non-activating `RuoxiPanel` `NSPanel` subclass (no key/main, first mouse accepted), with the policy and a secure-input click refusal covered by `panel::tests::panel_click_never_activates_or_steals_focus`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R2.md`.
 - 2026-12-24 — R3 done: both write paths read the focused target text before and after the write and return `TextUnchanged` or `TargetUnreadable` without recording an insertion, covered by `insert::tests::insert_refuses_when_target_text_did_not_change`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R3.md`.
+- 2026-12-24 — R4 done: the `safe-insert` capture group drives the shipping panel through the click on Insert against the shell's `TextUnchanged` refusal and composes the refusal beside a real screenshot of TextEdit's untouched target text, captured to `docs/evidence/2026-12-24/write-the-answer-safely/ui-safe-insert.png`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R4.md`.
