@@ -69,7 +69,7 @@ rollback.
 
 ## Northstar
 
-- **Metric:** Count of the three shipped guarantees that hold: a pointer drag pans an overflowing zoomed capture in both axes to its far corner, plain wheel still zooms without changing scroll offsets, and the committed screenshot shows the zoomed viewer panned to the lower-right region
+- **Metric:** Count of the three shipped guarantees that hold: a pointer drag pans an overflowing zoomed capture in both axes to its far corner, plain wheel still zooms without moving scroll offsets while the frame overflows, and the committed screenshot `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` exists and is non-empty
 - **Command:** `bash scripts/northstar/pan-a-zoomed-capture.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
 - **Last measured:** not yet measured
@@ -77,16 +77,20 @@ rollback.
 ## 3. Requirements
 
 - [ ] R1 — While the capture viewer is open at a zoom above fit and the frame overflows the
-  stage, a primary-button pointer drag on the stage shall pan the frame in both axes by
-  moving `scrollLeft` and `scrollTop` by the drag distance, so the lower-right corner of a
-  zoomed capture is reachable in one drag; a drag at fit shall change neither scroll offset
-  nor zoom, and double-click shall still reset to fit.
+  stage, a primary-button pointer drag on the stage shall pan the frame in both axes in the
+  natural direction: dragging right moves the frame right (`scrollLeft` decreases by the
+  horizontal drag distance) and dragging down moves the frame down (`scrollTop` decreases by
+  the vertical drag distance), so the lower-right corner of a zoomed capture is reachable in
+  one drag; a drag at fit shall change neither scroll offset nor zoom, and double-click shall
+  still reset to fit.
   - Serves: "at 4× a full-screen capture shows only its upper-left corner and dragging leaves it unmoved."
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "drag pans a zoomed capture"` → `1 passed`
 - [ ] R2 — While the capture viewer is open at a zoom above fit, a plain wheel over the stage
-  shall still step the zoom (4× → 2× on a downward notch) and shall leave the stage's
-  `scrollLeft` and `scrollTop` unchanged, preserving the shipped `zoom-a-capture` R2 wheel
-  contract while panning is available.
+  shall still step the zoom (4× → 2× on a downward notch) and, while the frame still overflows
+  after the step, shall leave the stage's `scrollLeft` and `scrollTop` unchanged, preserving the
+  shipped `zoom-a-capture` R2 wheel contract while panning is available. A zoom step that still
+  overflows anchors the viewport's top-left at the same scroll offsets in the frame; a zoom-out
+  step that makes the frame fit clamps both offsets to 0 and re-centers the fitted frame.
   - Serves: "a trackpad scroll over the stage changed 4× to 2× instead of moving the frame" — pan must be added without taking wheel zoom away.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "wheel still zooms without panning"` → `1 passed`
 - [ ] R3 — The PRD shall show the zoomed capture viewer scrolled to its lower-right region
@@ -103,7 +107,7 @@ rollback.
 
 Every requirement also satisfies the repository gate:
 `bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS`. Because this is a
-`surface: ui` PRD, every requirement also runs `cd shell/ui && pnpm build` as above.
+`surface: ui` PRD, every requirement also runs `cd shell/ui && pnpm build` alongside that gate.
 
 ## 4. Visual
 
@@ -124,3 +128,7 @@ from the shipping UI once R1 lands.
 
 - 2026-12-24 — PRD written from QA issue #256's 4× drag and wheel reproduction and the
   current viewer's wheel-only stage handling.
+- 2026-12-24 — Review follow-up: clarified the natural drag direction, scoped R2's
+  unchanged offsets to frames that still overflow with the fit clamp and re-centering,
+  reworded the northstar screenshot check to existence/non-empty to match `test -s`,
+  and fixed the baseline `pnpm build` wording.

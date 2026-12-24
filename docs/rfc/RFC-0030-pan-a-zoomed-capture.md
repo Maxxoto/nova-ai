@@ -65,7 +65,8 @@ the drag does not alter zoom, reset it, or fire when the frame already fits.
    the stage in either axis, updating `scrollLeft` and `scrollTop` by the drag
    delta, with a grab/grabbing cursor and no text selection or native image drag.
 2. Preserve the existing wheel/pinch zoom: a plain wheel over the stage still
-   steps the zoom and does not move the scroll offsets.
+   steps the zoom and, while the frame still overflows, does not move the scroll
+   offsets; a zoom-out that makes the frame fit clamps them to 0 and re-centers it.
 3. Playwright coverage for both behaviours, plus one committed capture showing
    the zoomed viewer panned to its lower-right region and a northstar script that
    counts the three shipped guarantees.
@@ -89,14 +90,18 @@ the drag does not alter zoom, reset it, or fire when the frame already fits.
 
 ### 4.1 What the system does today
 
+Line references re-checked against `origin/stage` at `802ed753`:
+
 - The viewer keeps `zoom` in component state and sizes the `<img>` from the fit
-  box (`CaptureViewer.tsx:22-49`, `:72`, `:258`). The stage is a
-  `overflow-auto` div (`:345`) and the image is `draggable={false}` with a
-  double-click handler that resets to fit (`:352-364`).
+  box (`CaptureViewer.tsx:22-49` constants and `fitWithin`, `:72` zoom state,
+  `:257-259` sized frame). The stage is a `overflow-auto` div (`:345`) and the
+  image is `draggable={false}` with a double-click handler that resets to fit
+  (`:352-364`).
 - A native `wheel` listener on the stage (`CaptureViewer.tsx:183-197`) calls
   `preventDefault()` for every non-zero `deltaY`, accumulates the delta, and
-  calls `setZoom(stepZoom(...))` once the gesture passes `WHEEL_STEP_PX` (50).
-  It never reads or writes `scrollLeft` / `scrollTop`.
+  calls `setZoom(stepZoom(...))` at `:193` once the gesture passes
+  `WHEEL_STEP_PX` (`50`, declared at `:29`). It never reads or writes
+  `scrollLeft` / `scrollTop`.
 - No element in `CaptureViewer.tsx` handles `pointerdown`, `pointermove`,
   `pointerup` or `mouse` dragging; `grep -nE "onPointerDown|onMouseDown|scrollLeft|scrollTop"`
   finds nothing.
@@ -110,9 +115,10 @@ the drag does not alter zoom, reset it, or fire when the frame already fits.
 ### 4.2 The decision
 
 When the stage overflows (`scrollWidth > clientWidth || scrollHeight >
-clientHeight`), a primary-button pointer drag on the stage scrolls it by the
-pointer delta, accumulator-free; otherwise the pointer does nothing. Wheel
-behaviour is untouched.
+clientHeight`), a primary-button pointer drag on the stage scrolls it in the
+natural drag direction (`scrollLeft -= dx`, `scrollTop -= dy`), accumulator-free;
+otherwise the pointer does nothing. Wheel behaviour is untouched except that a
+zoom-out step to fit clamps the offsets to 0 and re-centers the frame.
 
 | Option | Cost | Why rejected |
 | --- | --- | --- |
@@ -130,7 +136,9 @@ On this Mac, with the production UI build, the northstar command
 wheel still zooms without changing scroll offsets) and checks that the committed
 image `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` exists. It
 prints the passing count as one number and exits 0 only at the target `3`. Run
-it three times before and after the change; the count must move from `0` to `3`.
+it three times with the fix unapplied (inside the implementation PR, after R4's
+script and tests exist) and three times after the change; the count must move
+from `0` to `3`.
 
 ### 4.4 Packaging
 
@@ -178,6 +186,11 @@ to zoom by `zoom-a-capture` R2.
 | Existing Playwright suite | repo code | `shell/ui/tests/zoom.spec.ts` | Runs against the production UI build with the existing Tauri stub |
 | `zoom-a-capture` R2 | PRD | shipped | Wheel/pinch zoom must keep passing |
 
+The PRD's `depends:` frontmatter lists feature branches that must be carried
+before work starts, so it stays `[]`: `zoom-a-capture` is already merged into
+`stage`, and its R2 is recorded here as a shipped contract, not a branch to
+carry.
+
 ## 9. Acceptance mapping
 
 | RFC section | Decision | PRD requirement | Gate |
@@ -198,3 +211,7 @@ surface only.
 
 - 2026-12-24 — RFC written from QA issue #256's 4× drag and wheel evidence and
   the current `CaptureViewer.tsx` wheel handler.
+- 2026-12-24 — Review follow-up: scoped the wheel offset guarantee to frames that
+  still overflow, defined the zoom-out-to-fit clamp and re-centering, pinned the
+  natural drag direction, stated the unapplied-fix baseline run, and recorded
+  the re-checked `origin/stage` line references.
