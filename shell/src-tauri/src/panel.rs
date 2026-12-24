@@ -253,6 +253,63 @@ fn open_mode_pref(app: &AppHandle) -> String {
     }
 }
 
+/// The window policy the result panel needs (RFC-0023 §4.2, §5): a genuine
+/// non-activating `NSPanel` subclass that never becomes key or main. First-click
+/// acceptance is a view-level mechanism: AppKit asks the content view under the
+/// click, and tao's `NSView` already answers `acceptsFirstMouse:` YES, so the
+/// window class does not override it. Kept as data so a test can prove the
+/// contract without opening a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PanelStylePolicy {
+    pub nonactivating: bool,
+    pub becomes_key_only_if_needed: bool,
+    pub can_become_key_window: bool,
+    pub can_become_main_window: bool,
+    pub hides_on_deactivate: bool,
+}
+
+pub fn panel_style_policy() -> PanelStylePolicy {
+    PanelStylePolicy {
+        nonactivating: true,
+        becomes_key_only_if_needed: true,
+        can_become_key_window: false,
+        can_become_main_window: false,
+        hides_on_deactivate: false,
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod ruoxi_panel {
+    use objc2::define_class;
+    use objc2::runtime::NSObjectProtocol;
+    use objc2_app_kit::NSPanel;
+
+    define_class!(
+        #[unsafe(super(NSPanel))]
+        #[name = "RuoxiPanel"]
+        struct RuoxiPanel;
+
+        unsafe impl NSObjectProtocol for RuoxiPanel {}
+
+        impl RuoxiPanel {
+            #[unsafe(method(canBecomeKeyWindow))]
+            fn can_become_key_window(&self) -> bool {
+                false
+            }
+
+            #[unsafe(method(canBecomeMainWindow))]
+            fn can_become_main_window(&self) -> bool {
+                false
+            }
+        }
+    );
+
+    pub fn class() -> &'static objc2::runtime::AnyClass {
+        use objc2::ClassType;
+        RuoxiPanel::class()
+    }
+}
+
 const NS_STYLE_NONACTIVATING: usize = 1 << 7;
 const NS_COLL_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
 const NS_COLL_IGNORES_CYCLE: usize = 1 << 6;
@@ -291,16 +348,41 @@ pub fn apply_macos_panel_style(app: &AppHandle) {
         return;
     };
     let ns_win = raw as *mut objc2::runtime::AnyObject;
+    let policy = panel_style_policy();
     unsafe {
+        // A plain NSWindow ignores the NSPanel-only non-activating style bit
+        // and activates the app on click (QA #238). Swap the window's class
+        // before its first show for the minimal NSPanel subclass whose
+        // overrides refuse key/main. Tao 0.35 created this window as its
+        // `TaoWindow` NSWindow subclass (one `focusable` ivar, overrides
+        // `canBecomeKeyWindow`/`canBecomeMainWindow`/`sendEvent:`): the two
+        // `canBecome` overrides are intentionally replaced here, `sendEvent:`
+        // only implements `movableByWindowBackground` (which this panel leaves
+        // off; it has its own drag watcher), and `focusable` is only read by
+        // the replaced overrides and written by tao's `set_focusable`, which
+        // the shell never calls. A tao version adding another window override
+        // would need that behavior carried over here.
+        let panel_class = ruoxi_panel::class();
+        let _: &objc2::runtime::AnyClass =
+            objc2::runtime::AnyObject::set_class(&*ns_win, panel_class);
         let mask: usize = objc2::msg_send![&*ns_win, styleMask];
-        let (): () = objc2::msg_send![&*ns_win, setStyleMask: mask | NS_STYLE_NONACTIVATING];
+        let new_mask = if policy.nonactivating {
+            mask | NS_STYLE_NONACTIVATING
+        } else {
+            mask
+        };
+        let (): () = objc2::msg_send![&*ns_win, setStyleMask: new_mask];
         let (): () = objc2::msg_send![
             &*ns_win,
             setCollectionBehavior: NS_COLL_CAN_JOIN_ALL_SPACES
                 | NS_COLL_IGNORES_CYCLE
                 | NS_COLL_FULLSCREEN_AUXILIARY
         ];
-        let (): () = objc2::msg_send![&*ns_win, setHidesOnDeactivate: false];
+        let (): () = objc2::msg_send![
+            &*ns_win,
+            setBecomesKeyOnlyIfNeeded: policy.becomes_key_only_if_needed
+        ];
+        let (): () = objc2::msg_send![&*ns_win, setHidesOnDeactivate: policy.hides_on_deactivate];
         let (): () = objc2::msg_send![&*ns_win, setLevel: NS_POPUP_MENU_WINDOW_LEVEL];
     }
 }
@@ -1335,6 +1417,187 @@ mod tests {
             live_context_row("   ", 40),
             None,
             "no window means no live row, never a blank claim"
+        );
+    }
+
+    #[test]
+    fn panel_click_never_activates_or_steals_focus() {
+        use crate::ask::CurrentCapture;
+        use crate::insert::{
+            insert_text_with, AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, FocusAnchor,
+            FocusState, InsertRefusal, SecureInput, Selection,
+        };
+        use std::sync::Mutex;
+
+        // 1. The window policy: a true non-activating panel that refuses key
+        // and main and accepts the first click without activating Ruoxi.
+        let policy = panel_style_policy();
+        assert!(policy.nonactivating, "the panel style mask is non-activating");
+        assert!(
+            policy.becomes_key_only_if_needed,
+            "the panel only takes the keyboard when a control needs it"
+        );
+        assert!(
+            !policy.can_become_key_window && !policy.can_become_main_window,
+            "the panel can never become the key or main window"
+        );
+        assert!(
+            !policy.hides_on_deactivate,
+            "the panel stays visible when the app is not active"
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            let cls = ruoxi_panel::class();
+            let superclass =
+                objc2::runtime::AnyClass::get(c"NSPanel").expect("AppKit exposes NSPanel");
+            for sel in [
+                objc2::sel!(canBecomeKeyWindow),
+                objc2::sel!(canBecomeMainWindow),
+            ] {
+                let child = cls.instance_method(sel).expect("RuoxiPanel overrides it");
+                let parent = superclass.instance_method(sel);
+                assert!(
+                    parent.map_or(true, |p| !std::ptr::fn_addr_eq(
+                        p.implementation(),
+                        child.implementation()
+                    )),
+                    "RuoxiPanel must override {sel}, not inherit AppKit's activation policy"
+                );
+            }
+        }
+
+        // 2. The click path with secure event input on: because the panel
+        // never activates the focus stays in the captured app and its secure
+        // field keeps the keyboard, so the write returns SecureInput and
+        // touches neither the target nor the clipboard nor the focus.
+        const CAPTURED: u32 = 9001;
+
+        struct NoWriter {
+            writes: Mutex<usize>,
+        }
+        impl AxWriter for NoWriter {
+            fn write_focused_text(&self, _pid: u32, _text: &str) -> Result<(), AxFailure> {
+                *self.writes.lock().expect("writes") += 1;
+                Ok(())
+            }
+            fn read_focused_text(&self, _pid: u32) -> Result<Option<String>, AxFailure> {
+                Ok(None)
+            }
+            fn read_selection(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
+                Ok(None)
+            }
+            fn select_range(&self, _pid: u32, _l: i64, _n: i64) -> Result<(), AxFailure> {
+                Ok(())
+            }
+            fn read_target_range(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
+                Ok(None)
+            }
+        }
+
+        struct NoClipboard {
+            pastes: Mutex<usize>,
+        }
+        impl ClipboardPaste for NoClipboard {
+            fn snapshot(&self) -> ClipboardSnapshot {
+                ClipboardSnapshot::default()
+            }
+            fn put(&self, _text: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn paste(&self, _pid: u32) -> Result<(), String> {
+                *self.pastes.lock().expect("pastes") += 1;
+                Ok(())
+            }
+            fn restore(&self, _previous: ClipboardSnapshot) -> Result<(), String> {
+                Ok(())
+            }
+        }
+
+        struct SecureOn;
+        impl SecureInput for SecureOn {
+            fn is_enabled(&self) -> bool {
+                true
+            }
+        }
+
+        struct HeldFocus {
+            state: Mutex<Option<FocusState>>,
+            restores: Mutex<usize>,
+        }
+        impl FocusAnchor for HeldFocus {
+            fn focus_state(&self) -> Option<FocusState> {
+                *self.state.lock().expect("state")
+            }
+            fn restore_focus(&self, _state: &FocusState) -> Result<(), String> {
+                *self.restores.lock().expect("restores") += 1;
+                Ok(())
+            }
+        }
+
+        let capture = CurrentCapture {
+            id: "cap-1".to_string(),
+            scope: "window".to_string(),
+            width: 1440,
+            height: 900,
+            origin_x: 0.0,
+            origin_y: 0.0,
+            scale: 2.0,
+            display_id: "1".to_string(),
+            target_pid: Some(CAPTURED),
+            selection: None,
+            held_by_user: false,
+        };
+        let writer = NoWriter {
+            writes: Mutex::new(0),
+        };
+        let clipboard = NoClipboard {
+            pastes: Mutex::new(0),
+        };
+        let focus = HeldFocus {
+            state: Mutex::new(Some(FocusState {
+                app: CAPTURED,
+                focus_owner: CAPTURED,
+            })),
+            restores: Mutex::new(0),
+        };
+
+        match insert_text_with(
+            &writer,
+            &clipboard,
+            &SecureOn,
+            &focus,
+            Some(capture),
+            "the answer",
+        ) {
+            Err(InsertRefusal::SecureInput { capture_id, pid }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+            }
+            other => panic!("expected the SecureInput refusal, got {other:?}"),
+        }
+        assert_eq!(
+            *writer.writes.lock().expect("writes"),
+            0,
+            "a click on the panel writes nothing into a password field"
+        );
+        assert_eq!(
+            *clipboard.pastes.lock().expect("pastes"),
+            0,
+            "the clipboard fallback is never borrowed"
+        );
+        assert_eq!(
+            *focus.restores.lock().expect("restores"),
+            0,
+            "the focus never moved, so nothing needed putting back"
+        );
+        assert_eq!(
+            *focus.state.lock().expect("state"),
+            Some(FocusState {
+                app: CAPTURED,
+                focus_owner: CAPTURED,
+            }),
+            "the captured app stays frontmost with its field focused"
         );
     }
 }
