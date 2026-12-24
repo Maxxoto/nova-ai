@@ -7,8 +7,9 @@
 # the error banner, an absent or blank payload falls back to the generic
 # sentence, a new ask or terminal event clears a stale message while abort and
 # link refusals stay out of the error banner, and the committed panel evidence
-# image exists and is non-empty. Exits 0 only at the target (4); diagnostics
-# stay on stderr.
+# image exists and is non-empty. Exits 0 only at the target (4); exit 1 is a
+# real below-target count; exit 2 is an infrastructure failure whose echoed 0
+# must never be recorded as a measurement. Diagnostics stay on stderr.
 set -uo pipefail
 
 northstar_slug="show-the-panel-refusal"
@@ -35,6 +36,8 @@ infra_fail() {
 }
 
 if [ ! -d shell/ui/node_modules ]; then
+  # Run pnpm inside a subshell after cd, the same convention ui_run uses, so
+  # the working directory is unambiguous for pnpm and the binaries it spawns.
   if ! (cd shell/ui && pnpm install --offline --frozen-lockfile) >&2; then
     printf 'show-the-panel-refusal northstar: offline pnpm install failed, retrying with registry\n' >&2
     (cd shell/ui && pnpm install --frozen-lockfile) >&2 ||
@@ -46,7 +49,7 @@ fi
 # not carry the Chromium binary Playwright needs. Install it when absent; this
 # is a no-op when the browser is already in the local cache.
 if ! (cd shell/ui && pnpm exec playwright install chromium) >&2; then
-  infra_fail "playwright chromium install failed"
+  infra_fail "pnpm exec playwright install chromium failed"
 fi
 
 ui_run() {
