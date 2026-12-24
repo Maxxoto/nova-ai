@@ -2,7 +2,7 @@
 //! so the configured chord can be consumed before the focused app sees it
 //! (RFC-0002 §4.3; RFC-0023 §4.2).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -18,6 +18,7 @@ use core_graphics::event::{
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn CGEventTapEnable(tap: *mut std::os::raw::c_void, enable: bool);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -77,6 +78,17 @@ pub fn chord_event_consumed(
     pressed
 }
 
+/// macOS disables an active tap when the callback is slow (`TapDisabledByTimeout`)
+/// or the user disables event taps (`TapDisabledByUserInput`). The callback
+/// still receives the notice, so it must re-enable the tap; otherwise the
+/// configured chord silently falls through to the focused app (QA #239).
+fn is_tap_disabled_event(ty: CGEventType) -> bool {
+    matches!(
+        ty,
+        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+    )
+}
+
 fn translate_mods(expected: u32) -> core_graphics::event::CGEventFlags {
     use crate::hotkeys::{MOD_ALT, MOD_CMD, MOD_CTRL, MOD_FN, MOD_SHIFT};
     use core_graphics::event::CGEventFlags as F;
@@ -114,14 +126,29 @@ pub fn spawn_listener(
     let handle = std::thread::spawn(move || {
         let pressed = Arc::new(AtomicBool::new(false));
         let cb_pressed = Arc::clone(&pressed);
+        let tap_port: Arc<AtomicPtr<std::os::raw::c_void>> =
+            Arc::new(AtomicPtr::new(std::ptr::null_mut()));
+        let cb_tap = Arc::clone(&tap_port);
         let expected_mods = translate_mods(mods);
         let require_mods = mods != 0;
         let tap = CGEventTap::new(
             CGEventTapLocation::Session,
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::Default,
+            // KeyDown/KeyUp only: a mask bit for the TapDisabled* sentinels
+            // shifts 1u64 by 0xFFFFFFFE/0xFFFFFFFF, which panics on overflow
+            // in debug builds. macOS delivers those events to the callback
+            // regardless of the mask, so the re-arm below still fires.
             vec![CGEventType::KeyDown, CGEventType::KeyUp],
             move |_proxy, ty, event| {
+                if is_tap_disabled_event(ty) {
+                    eprintln!("ruoxi: ptt tap {ty:?} — re-enabling");
+                    let port = cb_tap.load(Ordering::Relaxed);
+                    if !port.is_null() {
+                        unsafe { CGEventTapEnable(port, true) };
+                    }
+                    return CallbackResult::Keep;
+                }
                 // Same boundary rule as the esc tap: a panic must not unwind
                 // through the C trampoline (it aborts the app).
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -179,6 +206,10 @@ pub fn spawn_listener(
         let mode = CFString::new("kCFRunLoopDefaultMode");
         let rl = CFRunLoop::get_current();
         rl.add_source(&source, mode.as_concrete_TypeRef());
+        tap_port.store(
+            tap.mach_port().as_concrete_TypeRef() as *mut std::os::raw::c_void,
+            Ordering::Relaxed,
+        );
         tap.enable();
         let _ = ready_tx.send(Ok(()));
         CFRunLoop::run_current();
@@ -217,6 +248,14 @@ mod tests {
         assert!(!chord_event_consumed(8, true, false, false, v, true));
         assert!(!chord_event_consumed(v, false, false, false, v, true));
         assert!(!chord_event_consumed(v, true, true, false, v, true));
+    }
+
+    #[test]
+    fn disabled_tap_events_are_recognised() {
+        assert!(is_tap_disabled_event(CGEventType::TapDisabledByTimeout));
+        assert!(is_tap_disabled_event(CGEventType::TapDisabledByUserInput));
+        assert!(!is_tap_disabled_event(CGEventType::KeyDown));
+        assert!(!is_tap_disabled_event(CGEventType::KeyUp));
     }
 
     #[test]

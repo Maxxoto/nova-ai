@@ -134,7 +134,7 @@ actions keep their contracts (RFC-0023).
 - [x] R3 — When an insertion returns success through Accessibility or the clipboard fallback,
   the shell shall have read the target's focused text before the write and shall read it again
   after the write, and shall return `TextUnchanged` when the text is unchanged or
-  `TargetUnreadable` when neither the before nor after text can be read; a refusal shall record
+  `TargetUnreadable` when either the before or after text cannot be read; a refusal shall record
   no insertion in the capture store and shall leave the clipboard restored.
   - Serves: Insert reported success, showed Undo and recorded a write while the target text stayed unchanged.
   - Gate: `cd shell/src-tauri && cargo test --lib insert::tests::insert_refuses_when_target_text_did_not_change` → `1 passed`
@@ -172,3 +172,4 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 - 2026-12-24 — R3 done: both write paths read the focused target text before and after the write and return `TextUnchanged` or `TargetUnreadable` without recording an insertion, covered by `insert::tests::insert_refuses_when_target_text_did_not_change`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R3.md`.
 - 2026-12-24 — R4 done: the `safe-insert` capture group drives the shipping panel through the click on Insert against the shell's `TextUnchanged` refusal and composes the refusal beside a real screenshot of TextEdit's untouched target text, captured to `docs/evidence/2026-12-24/write-the-answer-safely/ui-safe-insert.png`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R4.md`.
 - 2026-12-24 — Northstar measured at 4 of 4: the PTT chord consumption, panel non-activation, verified write refusal and committed refusal image guarantees all hold; the measurement command is `scripts/northstar/write-the-answer-safely.sh`, evidence in `docs/evidence/2026-12-24/write-the-answer-safely/northstar.md`.
+- 2026-12-24 — Review follow-up: the active PTT tap re-arms itself on `TapDisabledByTimeout`/`TapDisabledByUserInput` (covered by `ptt::tests::disabled_tap_events_are_recognised`) so a slow callback cannot silently restore the chord leak, and R3's wording now matches the fail-closed refusal when either the before or after read is unreadable.
