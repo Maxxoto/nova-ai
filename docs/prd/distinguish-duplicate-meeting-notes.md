@@ -1,0 +1,112 @@
+---
+feature: distinguish-duplicate-meeting-notes
+branch: feat/distinguish-duplicate-meeting-notes
+base: stage
+rfc: docs/rfc/RFC-0029-distinguish-duplicate-meeting-notes.md
+surface: shell
+visual: false
+order: 280
+depends: []
+---
+
+# Distinguish meeting notes that share a title
+
+- **Owner:** Maxxoto
+- **Status:** Proposed — awaiting review
+- **Refs:** QA issue #288 (`get_meeting_note returns only the first duplicate "## Meeting" section`) ·
+  `shell/src-tauri/src/mcp.rs:247-260` (`list_meeting_notes` entries carry no position) ·
+  `shell/src-tauri/src/mcp.rs:266-289`, `:346-369` (`get_meeting_note` / `extract_section`
+  stop at the first matching heading) · `shell/src-tauri/src/meeting_note.rs:34-37`
+  (`DEFAULT_TITLE = "Meeting"`) · RFC-0029
+
+## 1. Problem
+
+A day's vault note can contain several `## Meeting` sections, one per unnamed meeting,
+because the writer appends a new section under `DEFAULT_TITLE` every time
+(`shell/src-tauri/src/meeting_note.rs:34-37`). The local-context MCP reader cannot
+tell those sections apart or read the later ones:
+
+- `list_meeting_notes` walks each `## ` line and returns only `{date, title, path}`
+  (`shell/src-tauri/src/mcp.rs:247-260`), so duplicate headings produce identical
+  entries.
+- `get_meeting_note` selects a titled section with `extract_section`, which sets
+  `in_section` on the first matching heading and stops at the next `## ` heading
+  (`shell/src-tauri/src/mcp.rs:275-279`, `:346-369`). A title can only reach the first
+  section.
+- QA issue #288 reproduced it against a real vault note, `2026-12-23.md`, which has
+  three `## Meeting` sections; the first is empty and the third holds the full
+  transcript. Its MCP session returned three identical entries:
+
+```json
+{"date":"2026-12-23","title":"Meeting","path":".../2026-12-23.md"}
+{"date":"2026-12-23","title":"Meeting","path":".../2026-12-23.md"}
+{"date":"2026-12-23","title":"Meeting","path":".../2026-12-23.md"}
+```
+
+and the titled read returned only the empty heading:
+
+```json
+{"date":"2026-12-23","title":"Meeting","path":"...","markdown":"## Meeting"}
+```
+
+Only the whole-day read (`get_meeting_note({date:"2026-12-23"})`) exposed the later
+two sections; no `title` value could select them. **Cost:** an external coding agent
+asking for the day's meeting note receives an empty heading and cannot reach the
+transcript and action items that follow, so the meeting's notes are effectively lost
+to the workflow they were saved for.
+
+## 2. Solution
+
+Give every listed `## <title>` section a unique 1-based position within its day's
+note, and let `get_meeting_note` read one section by that position. A title lookup
+that matches several headings must refuse with an error naming the count and the
+`section` argument instead of silently returning the first section; a unique title
+and a whole-day read stay unchanged. RFC-0029 records the mechanism, the rejected
+alternatives and the rollback.
+
+| Rejected | Reason |
+| --- | --- |
+| Change only the writer to produce unique default titles | Existing vault notes already contain duplicate headings, so the reported failure remains |
+| Concatenate every matching section on a duplicate title | The caller still cannot tell which heading owns which body, and an empty first heading still leads the answer |
+| Add a separate section-reading tool | Duplicates the existing meeting-note surface; `get_meeting_note` already owns titled-section reads |
+| Select by line number | Line numbers shift with every append; position among the day's headings matches the order the list exposes |
+
+## Northstar
+
+- **Metric:** Count of the three shipped guarantees that hold: duplicate-titled sections are listed with distinct 1-based positions, reading a listed section by position returns its own heading and body, and a duplicate title-only read returns an error while unique-title and whole-day reads stay unchanged
+- **Command:** `bash scripts/northstar/distinguish-duplicate-meeting-notes.sh` → one number on stdout, exit 0 only when the count equals the target
+- **Target:** 3
+- **Last measured:** not yet measured
+
+## 3. Requirements
+
+- [ ] R1 — When `list_meeting_notes` lists a daily note containing two or more sections with the same title, each entry shall carry a distinct 1-based `section` position in document order among that day's `## ` headings, while keeping `date`, `title` and `path` and still applying the requested limit by section count.
+  - Serves: "three identical entries leave the caller no key to choose among the duplicate `## Meeting` sections."
+  - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_listed_with_positions` → `1 passed`
+- [ ] R2 — When `get_meeting_note` is given a `date` and a `section` from the listing, it shall return exactly that section's heading and body (including for duplicate titles); when `title` is also supplied it must agree with that heading, and a missing/out-of-range/non-integer section or a mismatch shall be a tool error.
+  - Serves: "no `title` value can reach the second or third `## Meeting` section, so the transcript is unreachable."
+  - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_readable_by_position` → `1 passed`
+- [ ] R3 — When `get_meeting_note` is given a duplicated `title` without `section`, it shall return a tool error naming the number of matching sections and the `section` argument, never silently returning the first section; a unique title, a whole-day read and all existing date/path/vault refusals shall behave as before.
+  - Serves: "the duplicate-title read succeeds with the empty first heading and hides that the title was ambiguous."
+  - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_title_read_refuses_ambiguity` → `1 passed`
+- [ ] R4 — The repository shall carry `scripts/northstar/distinguish-duplicate-meeting-notes.sh` that runs the three guarantee tests, prints their passing count as one number, and exits 0 only when the count equals the target.
+  - Serves: the feature's northstar number must be reproducible on this Mac after the change lands.
+  - Gate: `bash scripts/northstar/distinguish-duplicate-meeting-notes.sh` → `3`
+
+### Baseline gate
+
+Every requirement also satisfies the repository gate:
+`bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS` (the same commands are in
+`AGENTS.md` §4). R1–R3 touch the Rust shell and name their own `cargo test --lib` gates above;
+R4 adds a bash script with its own gate.
+
+## 4. Out of scope
+
+- Changing the writer's default title, the daily note format or existing vault files.
+- Adding a new MCP tool, a Settings control or any desktop UI change.
+- Returning duplicate sections concatenated, or parsing Markdown beyond the existing `## ` heading rule.
+- Write, delete or archive tools for meeting notes.
+
+## 5. History
+
+- 2026-12-24 — PRD written from QA issue #288's duplicate-title evidence and the current MCP reader.
