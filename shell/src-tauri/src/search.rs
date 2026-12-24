@@ -293,6 +293,7 @@ mod tests {
     /// helper existed, so the old tree failed to compile this test.
     #[test]
     fn saving_or_clearing_a_search_key_recycles_the_brain() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
         let store = MemoryStore::default();
         let before = crate::supervisor::brain_epoch();
         let set = commit_key(&store, "  BSA-live ", |recorded| {

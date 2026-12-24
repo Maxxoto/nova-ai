@@ -631,6 +631,21 @@ fn is_panel_anchor(anchor: &str) -> bool {
     )
 }
 
+/// True only when a field the sidecar reads at spawn differs between two
+/// profiles (RFC-0025 §4.1, §5): offline mode, the LLM endpoint/models, the
+/// vault path, the sidecar command/arguments and the ping interval. Every
+/// other preference is read per use and needs no respawn.
+pub fn brain_recycle_needed(before: &Settings, after: &Settings) -> bool {
+    before.offline != after.offline
+        || before.llm.base_url != after.llm.base_url
+        || before.llm.model != after.llm.model
+        || before.llm.vision_model != after.llm.vision_model
+        || before.vault_path != after.vault_path
+        || before.sidecar_command != after.sidecar_command
+        || before.sidecar_args != after.sidecar_args
+        || before.ping_interval_secs != after.ping_interval_secs
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -1133,6 +1148,230 @@ pub fn resize_onboarding(app: tauri::AppHandle, height: f64, content_height: Opt
 mod tests {
     use super::*;
     use crate::stt_language::SttLanguage;
+
+    /// R1 (RFC-0025 §4.2): saving a preference the running sidecar reads on
+    /// use saves and announces without requesting a brain recycle, even after
+    /// a silent `llm_save_config` wrote a spawn-read field.
+    #[test]
+    fn per_use_change_keeps_the_brain_running() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let base = Settings::default();
+        let baseline = std::sync::Mutex::new(base.clone());
+
+        let before = crate::supervisor::brain_epoch();
+        let mut next = base.clone();
+        next.answer_length = "normal".to_string();
+        next.theme = "dark".to_string();
+        next.read_aloud = !base.read_aloud;
+        next.panel_placement = "custom".to_string();
+        next.panel_open_as = "full".to_string();
+        next.ptt_hotkey = "Alt+Shift+B".to_string();
+        next.dismiss_hotkey = "Alt+Shift+X".to_string();
+        next.default_scope = "fullscreen".to_string();
+        next.pause_captures = !base.pause_captures;
+        next.stt.language = "en".to_string();
+        next.tts.rate = 1.25;
+        next.retention_days = Some(7);
+        next.quota_gb = 2.0;
+        next.meeting_context_summary = !base.meeting_context_summary;
+        next.launch_at_login = !base.launch_at_login;
+        next.live_context.enabled = true;
+        next.annotation.width = "l".to_string();
+        next.watch.interval_ms = 1000;
+        assert!(
+            !crate::supervisor::note_settings_change(&baseline, &next),
+            "a per-use preference save must not request a brain recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before,
+            "a per-use preference save must leave the brain epoch untouched"
+        );
+
+        // `llm_save_config` writes spawn-read fields silently; refreshing the
+        // baseline keeps the following per-use announcement from recycling.
+        let mut saved = next.clone();
+        saved.llm.model = "gpt-4.1-mini".to_string();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        let mut after_silent = saved.clone();
+        after_silent.answer_length = "short".to_string();
+        assert!(
+            !crate::supervisor::note_settings_change(&baseline, &after_silent),
+            "a per-use save after a silent model-config write must not recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before,
+            "the silent model-config write must not stale the baseline"
+        );
+    }
+
+    /// R2 (RFC-0025 §4.1, §4.2): every spawn-read field change through an
+    /// announced settings save requests exactly one brain recycle, while the
+    /// silent LLM writers refresh the baseline without recycling and the
+    /// explicit keychain restart path is untouched.
+    #[test]
+    fn spawn_read_change_recycles_the_brain() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let base = Settings::default();
+        let changes: Vec<(&str, Box<dyn Fn(&mut Settings)>)> = vec![
+            ("offline", Box::new(|s| s.offline = !s.offline)),
+            (
+                "llm.base_url",
+                Box::new(|s| s.llm.base_url = "https://example.test/v1".to_string()),
+            ),
+            (
+                "llm.model",
+                Box::new(|s| s.llm.model = "gpt-4.1-mini".to_string()),
+            ),
+            (
+                "llm.vision_model",
+                Box::new(|s| s.llm.vision_model = "gpt-4.1".to_string()),
+            ),
+            (
+                "vault_path",
+                Box::new(|s| s.vault_path = Some(std::path::PathBuf::from("/tmp/vault"))),
+            ),
+            (
+                "sidecar_command",
+                Box::new(|s| s.sidecar_command = "python3.12".to_string()),
+            ),
+            (
+                "sidecar_args",
+                Box::new(|s| s.sidecar_args.push("--debug".to_string())),
+            ),
+            (
+                "ping_interval_secs",
+                Box::new(|s| s.ping_interval_secs += 1),
+            ),
+        ];
+
+        for (name, change) in changes {
+            let baseline = std::sync::Mutex::new(base.clone());
+            let mut next = base.clone();
+            change(&mut next);
+            let before = crate::supervisor::brain_epoch();
+            assert!(
+                crate::supervisor::note_settings_change(&baseline, &next),
+                "changing {name} must request a brain recycle"
+            );
+            assert_eq!(
+                crate::supervisor::brain_epoch(),
+                before + 1,
+                "changing {name} must request exactly one brain recycle"
+            );
+            assert!(
+                !crate::supervisor::note_settings_change(&baseline, &next),
+                "re-announcing the same {name} must not recycle"
+            );
+            assert_eq!(
+                crate::supervisor::brain_epoch(),
+                before + 1,
+                "re-announcing the same {name} must not bump the epoch"
+            );
+        }
+
+        // Several spawn-read edits in one save still request one recycle.
+        let baseline = std::sync::Mutex::new(base.clone());
+        let mut combined = base.clone();
+        combined.offline = !base.offline;
+        combined.llm.model = "gpt-4.1-mini".to_string();
+        combined.vault_path = Some(std::path::PathBuf::from("/tmp/vault"));
+        let before = crate::supervisor::brain_epoch();
+        assert!(crate::supervisor::note_settings_change(&baseline, &combined));
+        assert_eq!(crate::supervisor::brain_epoch(), before + 1);
+
+        // `llm_save_config` writes spawn-read fields silently and refreshes
+        // the baseline; it must never recycle, and the next per-use save must
+        // not recycle either.
+        let baseline = std::sync::Mutex::new(base.clone());
+        let mut saved = base.clone();
+        crate::llm::apply_llm_config(
+            &mut saved,
+            " https://api.example.test/v1 ",
+            " gpt-4.1-mini ",
+            " gpt-4.1 ",
+            true,
+        );
+        let before_save = crate::supervisor::brain_epoch();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before_save,
+            "llm_save_config must stay silent and non-recycling"
+        );
+        assert_eq!(saved.llm.base_url, "https://api.example.test/v1");
+        assert_eq!(saved.llm.model, "gpt-4.1-mini");
+        assert_eq!(saved.llm.vision_model, "gpt-4.1");
+        let mut after_silent = saved.clone();
+        after_silent.answer_length = "normal".to_string();
+        assert!(!crate::supervisor::note_settings_change(&baseline, &after_silent));
+        assert_eq!(crate::supervisor::brain_epoch(), before_save);
+
+        // `llm_clear_api_key` is silent too.
+        crate::llm::apply_llm_key_cleared(&mut saved);
+        let before_clear = crate::supervisor::brain_epoch();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        assert!(!saved.llm.api_key_set);
+        assert_eq!(crate::supervisor::brain_epoch(), before_clear);
+
+        // The explicit keychain path still calls `request_brain_restart`
+        // directly; `search::tests::saving_or_clearing_a_search_key_recycles_the_brain`
+        // proves that round trip.
+    }
+
+    /// Drives the persisted profile through the serialized `settings:changed`
+    /// payload the listener consumes (PR #302 finding 4), so the real save path
+    /// and the emitted serde shape — not hand-built values — decide the recycle.
+    #[test]
+    fn listener_parses_the_emitted_profile_and_recycles_conservatively() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let baseline = std::sync::Mutex::new(read_path(&path));
+        let before = crate::supervisor::brain_epoch();
+
+        let per_use = update_path(&path, |settings| {
+            settings.answer_length = "normal".to_string();
+            settings.clone()
+        })
+        .expect("save per-use preference");
+        let payload = serde_json::to_string(&per_use).expect("serialize emitted payload");
+        let parsed: Settings = serde_json::from_str(&payload).expect("parse emitted payload");
+        assert_eq!(parsed, per_use, "the emitter's payload must round-trip every field");
+        assert!(
+            !crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a real per-use save payload must not recycle"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before);
+
+        let spawn_read = update_path(&path, |settings| {
+            settings.answer_length = "normal".to_string();
+            settings.llm.base_url = "https://api.example.test/v1".to_string();
+            settings.llm.model = "gpt-4.1-mini".to_string();
+            settings.llm.vision_model = "gpt-4.1".to_string();
+            settings.vault_path = Some(std::path::PathBuf::from("/tmp/vault"));
+            settings.sidecar_command = "python3.12".to_string();
+            settings.sidecar_args.push("--debug".to_string());
+            settings.ping_interval_secs += 1;
+            settings.clone()
+        })
+        .expect("save spawn-read preferences");
+        let payload = serde_json::to_string(&spawn_read).expect("serialize emitted payload");
+        let parsed: Settings = serde_json::from_str(&payload).expect("parse emitted payload");
+        assert_eq!(parsed, spawn_read, "every spawn-read field must survive the payload");
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a real spawn-read save payload must recycle"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before + 1);
+
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, "{not json"),
+            "an unreadable payload must recycle conservatively"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before + 2);
+    }
 
     #[test]
     fn partial_json_fills_defaults() {
