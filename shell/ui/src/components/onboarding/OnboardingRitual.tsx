@@ -10,9 +10,9 @@ import ReadyStep from "./ReadyStep";
 import StepRail from "./StepRail";
 import WelcomeStep from "./WelcomeStep";
 import { CAPTION, GHOST_BUTTON_SM, PRIMARY_BUTTON, SECONDARY_BUTTON } from "./styles";
-import { PTT_KEY_LABEL, RITUAL_STEPS } from "./types";
+import { CAPTURE_HOTKEY_DEFAULTS, PTT_KEY_LABEL, RITUAL_STEPS } from "./types";
 import type { PreferenceField, PreferenceValues } from "./PreferencesStep";
-import type { RitualStep } from "./types";
+import type { CaptureHotkeys, RitualStep } from "./types";
 
 type SettingsRecord = Record<string, unknown>;
 
@@ -41,6 +41,7 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
   const [preferenceError, setPreferenceError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState(false);
   const [pttHotkey, setPttHotkey] = useState(PTT_KEY_LABEL);
+  const [captureHotkeys, setCaptureHotkeys] = useState<CaptureHotkeys>(CAPTURE_HOTKEY_DEFAULTS);
 
   const settingsRef = useRef<SettingsRecord | null>(null);
   const preferenceWrites = useRef<Record<PreferenceField, number>>({
@@ -91,6 +92,18 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
         });
         const hotkey = typeof record.ptt_hotkey === "string" ? record.ptt_hotkey.trim() : "";
         setPttHotkey(hotkey.length > 0 ? hotkey : PTT_KEY_LABEL);
+        const capture = (
+          key: "capture_region_hotkey" | "capture_window_hotkey" | "capture_fullscreen_hotkey",
+          fallback: string,
+        ) => {
+          const saved = typeof record[key] === "string" ? (record[key] as string).trim() : "";
+          return saved.length > 0 ? saved : fallback;
+        };
+        setCaptureHotkeys({
+          region: capture("capture_region_hotkey", CAPTURE_HOTKEY_DEFAULTS.region),
+          window: capture("capture_window_hotkey", CAPTURE_HOTKEY_DEFAULTS.window),
+          fullscreen: capture("capture_fullscreen_hotkey", CAPTURE_HOTKEY_DEFAULTS.fullscreen),
+        });
       },
       () => undefined,
     );
@@ -198,6 +211,7 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
             <PermissionStep
               status={status}
               pendingKind={pendingKind}
+              captureRegionHotkey={captureHotkeys.region}
               onRequest={(kind) => {
                 void handleRequest(kind);
               }}
@@ -217,7 +231,9 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
           {step === "models" && (
             <ModelsStep offline={preferences.offline} onTurnOffOffline={() => handleToggle("offline", false)} />
           )}
-          {step === "ready" && <ReadyStep pttHotkey={pttHotkey} offline={preferences.offline} />}
+          {step === "ready" && (
+            <ReadyStep pttHotkey={pttHotkey} captureHotkeys={captureHotkeys} offline={preferences.offline} />
+          )}
         </div>
       </div>
 

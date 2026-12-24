@@ -1,7 +1,7 @@
 import type { ReactElement } from "react";
 import type { PermissionKind, PermissionsStatus } from "../../permissions";
 import { AccessibilityGlyph, MicGlyph, ScreenGlyph } from "./Glyphs";
-import { PERMISSION_STEPS } from "./types";
+import { permissionStepsFor } from "./types";
 import type { PermissionStepSpec } from "./types";
 import { BODY, CAPTION, EYEBROW, SECONDARY_BUTTON_SM, STEP_HEADING, STRONG, TAG, TAG_OK, TECH } from "./styles";
 
@@ -122,10 +122,18 @@ export interface PermissionStepProps {
   status: PermissionsStatus;
   pendingKind: PermissionKind | null;
   onRequest: (kind: PermissionKind) => void;
+  /** RFC-0024 R5 — the saved region chord named by the Accessibility reason. */
+  captureRegionHotkey: string;
 }
 
-export default function PermissionStep({ status, pendingKind, onRequest }: PermissionStepProps) {
-  const grantedCount = PERMISSION_STEPS.filter((spec) => isGranted(spec.kind, status)).length;
+export default function PermissionStep({
+  status,
+  pendingKind,
+  onRequest,
+  captureRegionHotkey,
+}: PermissionStepProps) {
+  const steps = permissionStepsFor(captureRegionHotkey);
+  const grantedCount = steps.filter((spec) => isGranted(spec.kind, status)).length;
   const micUnreadable = status.microphone === "unknown";
   const counter = `${grantedCount} of 3 granted.${
     micUnreadable
@@ -142,7 +150,7 @@ export default function PermissionStep({ status, pendingKind, onRequest }: Permi
       <p className={`${BODY} mt-2 max-w-[50ch]`}>Each one is followed by the reason it exists.</p>
 
       <div className="mt-5 flex flex-col gap-2.5">
-        {PERMISSION_STEPS.map((spec) => (
+        {steps.map((spec) => (
           <PermissionCard
             key={spec.kind}
             spec={spec}

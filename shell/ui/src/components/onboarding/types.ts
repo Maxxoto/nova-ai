@@ -50,11 +50,44 @@ export interface PermissionStepSpec {
   dialog: string;
 }
 
+export interface CaptureHotkeys {
+  region: string;
+  window: string;
+  fullscreen: string;
+}
+
+/** Shipped defaults matching `shell/src-tauri/src/hotkeys.rs` · `ALL_ACCELERATORS`. */
+export const CAPTURE_HOTKEY_DEFAULTS: CaptureHotkeys = {
+  region: "Alt+Shift+R",
+  window: "Alt+Shift+W",
+  fullscreen: "Alt+Shift+F",
+};
+
+const MODIFIER_GLYPHS: Record<string, string> = {
+  alt: "⌥",
+  option: "⌥",
+  shift: "⇧",
+  ctrl: "⌃",
+  control: "⌃",
+  cmd: "⌘",
+  command: "⌘",
+  meta: "⌘",
+  super: "⌘",
+};
+
+/** `"Alt+Shift+V"` → `"⌥ ⇧ V"`; unknown tokens pass through (`"F8"` → `"F8"`). */
+export function formatMacHotkey(accel: string): string {
+  const parts = accel
+    .split("+")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  return parts.map((part) => MODIFIER_GLYPHS[part.toLowerCase()] ?? part).join(" ");
+}
+
 /**
- * Permission copy verbatim from the new design, with one honesty fix: the
- * design's Accessibility why-line names the mock ⌥⇧R, and that one IS real —
- * the region accelerator is Alt+Shift+R (shell/src-tauri/src/hotkeys.rs ·
- * ALL_ACCELERATORS), which macOS renders as ⌥ ⇧ R.
+ * Permission copy from the design, rendered against the saved region
+ * accelerator through `permissionStepsFor` so the Accessibility why-line names
+ * the key the shell actually registers rather than the default.
  *
  * The quoted app name is `Ruoxi` — the macOS bundle name
  * (shell/src-tauri/tauri.conf.json · productName), so the preview shows
@@ -85,14 +118,28 @@ export const PERMISSION_STEPS: PermissionStepSpec[] = [
 ];
 
 /**
- * The accelerators this build actually registers
- * (shell/src-tauri/src/hotkeys.rs · ALL_ACCELERATORS). Kept for reference and
- * parity with the Settings surface.
+ * RFC-0024 R5 — the Accessibility why-line names the saved region chord from
+ * `get_settings`, so a rebound region shortcut is what setup tells the user to
+ * press (and a defaults-only build still says `⌥ ⇧ R`).
+ */
+export function permissionStepsFor(captureRegionHotkey: string): PermissionStepSpec[] {
+  const regionKeys = formatMacHotkey(captureRegionHotkey);
+  return PERMISSION_STEPS.map((spec) =>
+    spec.kind === "accessibility"
+      ? { ...spec, why: `So ${regionKeys} works while you are inside another app.` }
+      : spec,
+  );
+}
+
+/**
+ * The default capture accelerators from
+ * `shell/src-tauri/src/hotkeys.rs` · `ALL_ACCELERATORS`, kept for reference
+ * and parity with the Settings surface.
  */
 export const REGISTERED_CAPTURE_ACCELERATORS = [
-  { keys: "Alt+Shift+R", intent: "capture a region" },
-  { keys: "Alt+Shift+W", intent: "capture a window" },
-  { keys: "Alt+Shift+F", intent: "capture the full screen" },
+  { keys: CAPTURE_HOTKEY_DEFAULTS.region, intent: "capture a region" },
+  { keys: CAPTURE_HOTKEY_DEFAULTS.window, intent: "capture a window" },
+  { keys: CAPTURE_HOTKEY_DEFAULTS.fullscreen, intent: "capture the full screen" },
 ] as const;
 
 /**

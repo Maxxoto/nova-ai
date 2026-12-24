@@ -2,32 +2,9 @@ import { useState } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import { PAUSED_WORDS } from "../panel/paused";
 import { BODY, CAPTION, EYEBROW, GHOST_BUTTON, KBD, SECONDARY_BUTTON, STEP_HEADING } from "./styles";
-import { REGISTERED_CAPTURE_ACCELERATORS } from "./types";
+import { formatMacHotkey } from "./types";
+import type { CaptureHotkeys } from "./types";
 import type { ReactNode } from "react";
-
-const MODIFIER_GLYPHS: Record<string, string> = {
-  alt: "⌥",
-  option: "⌥",
-  shift: "⇧",
-  ctrl: "⌃",
-  control: "⌃",
-  cmd: "⌘",
-  command: "⌘",
-  meta: "⌘",
-  super: "⌘",
-};
-
-/** `"Alt+Shift+V"` → `"⌥ ⇧ V"`; unknown tokens pass through (`"F8"` → `"F8"`). */
-function formatMacHotkey(accel: string): string {
-  const parts = accel
-    .split("+")
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  return parts.map((part) => MODIFIER_GLYPHS[part.toLowerCase()] ?? part).join(" ");
-}
-
-const REGION_ACCELERATOR = REGISTERED_CAPTURE_ACCELERATORS[0];
-const REGION_LABEL = REGION_ACCELERATOR.intent.charAt(0).toUpperCase() + REGION_ACCELERATOR.intent.slice(1);
 
 function ShortcutRow({ label, keys }: { label: string; keys: string }) {
   return (
@@ -55,7 +32,15 @@ function ArrowButton({
   );
 }
 
-export default function ReadyStep({ pttHotkey, offline }: { pttHotkey: string; offline: boolean }) {
+export default function ReadyStep({
+  pttHotkey,
+  captureHotkeys,
+  offline,
+}: {
+  pttHotkey: string;
+  captureHotkeys: CaptureHotkeys;
+  offline: boolean;
+}) {
   const pttKeys = formatMacHotkey(pttHotkey);
   const readyLine = offline ? "Ruoxi is in your menu bar." : "Cloud answers are allowed on request.";
   const [openError, setOpenError] = useState<string | null>(null);
@@ -80,7 +65,9 @@ export default function ReadyStep({ pttHotkey, offline }: { pttHotkey: string; o
       <div className="mt-[18px] rounded-lg border border-border bg-muted p-4">
         <div className="flex flex-col gap-2.5 [&>*+*]:mt-3">
           <ShortcutRow label="Ask by voice" keys={pttKeys} />
-          <ShortcutRow label={REGION_LABEL} keys={formatMacHotkey(REGION_ACCELERATOR.keys)} />
+          <ShortcutRow label="Capture a region" keys={formatMacHotkey(captureHotkeys.region)} />
+          <ShortcutRow label="Capture a window" keys={formatMacHotkey(captureHotkeys.window)} />
+          <ShortcutRow label="Capture the full screen" keys={formatMacHotkey(captureHotkeys.fullscreen)} />
           <ShortcutRow label="Dismiss any panel" keys="Esc" />
         </div>
       </div>

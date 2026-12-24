@@ -120,9 +120,10 @@ state.
   · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R4.md
   - Serves: the only Settings hotkey rows are PTT and dismiss, while README promises all three capture keys are rebindable.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/settings-controls.spec.ts --grep "Capture hotkeys show saved chords and persist or refuse honestly"` → `1 passed`
-- [ ] R5 — The onboarding Ready step and the Accessibility permission reason shall show the
+- [x] R5 — The onboarding Ready step and the Accessibility permission reason shall show the
   saved capture accelerators from `get_settings` instead of the static `Alt+Shift+R/W/F`
   list, so a rebound region key is what setup tells the user to press.
+  · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R5.md
   - Serves: onboarding would keep naming the default keys after a rebind.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/onboarding-preferences.spec.ts --grep "Onboarding shows the saved capture hotkeys"` → `1 passed`
 - [ ] R6 — The PRD shall show **Settings → Voice and answers** with the three capture
@@ -168,3 +169,4 @@ rendered and the "Applies on the next start." note visible.
 - 2026-12-24 — R2 implemented: configured capture table, configured-table intent dispatch, and startup registration/dispatch from the saved accelerators; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R2.md`.
 - 2026-12-24 — R3 implemented: capture-hotkey validator refusing blank/unmappable chords and collisions with other saved capture slots, PTT and dismiss; PTT/dismiss validators now read the saved capture fields; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R3.md`.
 - 2026-12-24 — R4 implemented: Settings → Voice and answers draws Capture region, Capture window and Capture full screen rows from the saved settings, each validating through `validate_capture_hotkey` and persisting/rolling back through `set_settings`; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R4.md`.
+- 2026-12-24 — R5 implemented: onboarding reads the saved region, window and full-screen capture accelerators from `get_settings`, shows all three on the Ready step and names the saved region chord in the Accessibility why-line; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R5.md`.
