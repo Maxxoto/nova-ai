@@ -19,6 +19,9 @@
  *   notice  → ui-meeting-notice.png — the meeting prompt and the running
  *             indicator, each in the dawn theme and in the night theme
  *             (`docs/prd/notice-a-meeting.md`, R7).
+ *   meeting-pill → ui-meeting-pill.png — the running meeting pill with a real
+ *             Meet title, elapsed clock and glyph Stop control, in the dawn
+ *             and night themes (`docs/prd/read-the-meeting-pill.md`, R3).
  *   timeline → ui-timeline.png — the timeline past its first page: the count
  *             line before and after the older rows are read, beside a day
  *             older than the newest thousand (`docs/prd/reach-the-older-captures.md`,
@@ -172,7 +175,7 @@ const MEETING_AT_MS = MEETING_STARTED_MS + (14 * 60 + 5) * 1000;
    shot's viewport is the window the shell would raise, not a wider one that would
    leave the card stretched. */
 const PROMPT_SIZE = { width: 340, height: 148 };
-const PILL_SIZE = { width: 320, height: 52 };
+const PILL_SIZE = { width: 420, height: 52 };
 const PROMPT_TITLE = "Meet with Andi";
 const PROMPT_RULE = "Google Meet";
 
@@ -1695,6 +1698,36 @@ const GROUPS = {
     return [
       { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
     ];
+  },
+
+  /** The running meeting pill as it ships (R3 of `docs/prd/read-the-meeting-pill.md`):
+   *  a real 29-character Google Meet title, elapsed clock and the glyph Stop
+   *  control at the shell's indicator window width, in the dawn and night
+   *  themes. The shortcut query carries the shell's accelerator so the shipping
+   *  `MeetingPill` formats it to `⌥⇧D`; the query only supplies what the window
+   *  would read. */
+  async "meeting-pill"(browser, baseUrl) {
+    const query = {
+      view: "meeting-indicator",
+      title: "Meet - r3b-new - Google Chrome",
+      shortcut: "Alt+Shift+D",
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    };
+
+    const pill = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query,
+        selector: ".meeting-indicator-shell",
+        colorScheme,
+        size: PILL_SIZE,
+        transparent: true,
+      });
+
+    const [dawn, night] = await Promise.all([pill("light"), pill("dark")]);
+
+    return [{ name: "ui-meeting-pill.png", png: composeRows([[dawn], [night]]) }];
   },
 
   /** The paused state as it ships (R7 of `docs/prd/honour-the-pause-switch.md`):
