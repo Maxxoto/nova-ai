@@ -13,6 +13,7 @@ fn default_dismiss_hotkey() -> String {
     crate::hotkeys::DISMISS_ACCELERATOR.to_string()
 }
 
+// Slot order follows `hotkeys::ALL_ACCELERATORS`: Region, Window, Fullscreen.
 fn default_capture_region_hotkey() -> String {
     crate::hotkeys::ALL_ACCELERATORS[0].to_string()
 }
@@ -366,6 +367,9 @@ static CAPTURE_FULLSCREEN_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
 static PTT_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
 static DISMISS_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
 
+/// Equality over the shared accelerator normalization (`ptt_conflict` with one
+/// candidate): symmetric, reflexive, and order/alias-insensitive, so it is a
+/// valid equality for every hotkey slot, not only capture-vs-PTT.
 fn hotkeys_equal(a: &str, b: &str) -> bool {
     crate::hotkeys::ptt_conflict(a, &[b])
 }
@@ -400,6 +404,7 @@ impl Settings {
         let mut ptt = original_ptt.clone();
         let mut dismiss = original_dismiss.clone();
 
+        let mut converged = false;
         for _ in 0..4 {
             // Step 1: walk capture slots in Region → Window → Fullscreen order.
             let mut accepted: Vec<String> = Vec::new();
@@ -456,8 +461,16 @@ impl Settings {
                 }
             }
             if !moved {
+                converged = true;
                 break;
             }
+        }
+        debug_assert!(
+            converged,
+            "hotkey normalization did not converge in 4 passes"
+        );
+        if !converged {
+            eprintln!("ruoxi: hotkey normalization did not converge in 4 passes");
         }
 
         self.capture_region_hotkey = capture[0].clone();
@@ -1807,8 +1820,9 @@ mod tests {
         assert_eq!(legacy.capture_window_hotkey, "Alt+Shift+W");
         assert_eq!(legacy.capture_fullscreen_hotkey, "Alt+Shift+F");
 
-        // Round-trip through the settings write/read seam (set_settings /
-        // get_settings), with distinct valid capture chords preserved.
+        // Round-trip through `update_path`/`read_path`, the seam that
+        // `set_settings`/`get_settings` delegate to; normalization runs on read,
+        // not on the saved payload.
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.json");
         let saved = Settings {
@@ -1893,6 +1907,27 @@ mod tests {
         for i in 0..all.len() {
             for j in (i + 1)..all.len() {
                 assert!(!hotkeys_equal(all[i], all[j]), "{} == {}", all[i], all[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn five_default_hotkeys_are_pairwise_distinct() {
+        let defaults = [
+            default_capture_region_hotkey(),
+            default_capture_window_hotkey(),
+            default_capture_fullscreen_hotkey(),
+            default_ptt_hotkey(),
+            default_dismiss_hotkey(),
+        ];
+        for i in 0..defaults.len() {
+            for j in (i + 1)..defaults.len() {
+                assert!(
+                    !hotkeys_equal(&defaults[i], &defaults[j]),
+                    "default {} == {}",
+                    defaults[i],
+                    defaults[j]
+                );
             }
         }
     }
