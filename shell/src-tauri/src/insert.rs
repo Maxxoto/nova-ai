@@ -204,8 +204,8 @@ pub enum InsertRefusal {
         pid: u32,
         method: InsertMethod,
     },
-    /// Neither before nor after the write could the focused text be read, so
-    /// the insertion cannot be confirmed and is not recorded.
+    /// Either before or after the write the focused text could not be read,
+    /// so the insertion cannot be confirmed and is not recorded.
     TargetUnreadable {
         capture_id: String,
         pid: u32,
