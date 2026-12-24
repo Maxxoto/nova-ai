@@ -13,6 +13,7 @@ import {
   formatClock,
   formatDayLabel,
   formatDimensions,
+  formatInsertion,
   formatScope,
   groupByDay,
   localDayKey,
@@ -157,6 +158,7 @@ function CaptureCard({
 }) {
   const title = row.window_title?.trim() || row.app?.trim() || "Untitled capture";
   const scopeLine = `${formatScope(row.scope)}${row.app ? ` · ${row.app}` : ""}`;
+  const insertion = formatInsertion(row.inserted);
   return (
     <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-primary">
       <button
@@ -204,6 +206,15 @@ function CaptureCard({
             <span className="truncate">{scopeLine}</span>
             <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
           </span>
+          {insertion ? (
+            <span
+              data-inserted="true"
+              title="Where the inserted answer went"
+              className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground"
+            >
+              {insertion}
+            </span>
+          ) : null}
         </div>
       </button>
     </article>

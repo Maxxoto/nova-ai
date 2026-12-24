@@ -5,6 +5,11 @@
  * behind `?view=timeline&demo=1`.
  */
 
+export type InsertionRecord = {
+  target_app: string | null;
+  method: string;
+};
+
 export type CaptureRow = {
   capture_id: string;
   ts_ms: number;
@@ -15,6 +20,8 @@ export type CaptureRow = {
   h_px: number;
   scale: number;
   bytes: number;
+  /** Where an answer written from this capture went (R8); absent until a write lands. */
+  inserted?: InsertionRecord | null;
   /** Short excerpt of recognized screen text around the match (`text` query only). */
   text_match?: string | null;
 };
@@ -39,6 +46,27 @@ function readNumber(record: Record<string, unknown>, key: string): number | null
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
+function readInsertion(raw: unknown): InsertionRecord | null {
+  if (!isRecord(raw)) return null;
+  const method = typeof raw.method === "string" ? raw.method.trim() : "";
+  const targetApp = typeof raw.target_app === "string" ? raw.target_app.trim() : "";
+  // Either half alone still names where the write went: keep a target-only
+  // record instead of dropping it because the method is missing.
+  if (method.length === 0 && targetApp.length === 0) return null;
+  return { target_app: targetApp.length > 0 ? targetApp : null, method };
+}
+
+/** The recorded insertion target and path in words a reader can act on. */
+export function formatInsertion(inserted: InsertionRecord | null | undefined): string | null {
+  if (!inserted) return null;
+  const method = inserted.method.trim();
+  const app = inserted.target_app?.trim();
+  if (method.length === 0) return app ? `Written to ${app}` : null;
+  const label =
+    method === "accessibility" ? "Accessibility" : method === "clipboard" ? "Clipboard" : method;
+  return app ? `Written to ${app} · ${label}` : `Written · ${label}`;
+}
+
 /**
  * Normalizes one `timeline_list` row. Accepts `ts_ms` (the stated contract) and
  * falls back to the store's `ts` field so the view survives either shape; rows
@@ -60,6 +88,7 @@ export function normalizeCaptureRow(raw: unknown): CaptureRow | null {
     h_px: readNumber(raw, "h_px") ?? 0,
     scale: readNumber(raw, "scale") ?? 0,
     bytes: readNumber(raw, "bytes") ?? 0,
+    inserted: readInsertion(raw.inserted),
     text_match:
       typeof raw.text_match === "string" && raw.text_match.length > 0 ? raw.text_match : null,
   };
