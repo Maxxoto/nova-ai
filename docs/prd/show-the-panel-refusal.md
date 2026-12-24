@@ -94,7 +94,7 @@ abort and link-refusal early branches exactly as they are (RFC-0031).
 - **Metric:** Count of the four guarantees that hold: a non-empty `panel:error` message is painted verbatim in the error banner, an absent or blank payload falls back to the generic sentence, a new ask or terminal event clears a stale message while abort and link refusals stay out of the error banner, and the shipped panel evidence image exists
 - **Command:** `bash scripts/northstar/show-the-panel-refusal.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 4
-- **Last measured:** not yet measured
+- **Last measured:** 4 — 2026-12-24
 
 ## 3. Requirements
 
@@ -165,3 +165,4 @@ detail line below and the Retry control beside it.
   transition (new ask, terminal event, abort, link refusal, Retry); gate `1 passed`;
   evidence at `docs/evidence/2026-12-24/show-the-panel-refusal/R3.md`.
 - 2026-12-24 — R2 gated: missing, empty and whitespace-only `panel:error` payloads fall back to the generic sentence; added the R2 Playwright spec and evidence.
+- 2026-12-24 — northstar: the PRD named `scripts/northstar/show-the-panel-refusal.sh` but the script was never checked in. Added it to run the three `panel-error-message.spec.ts` gates plus the PRD-linked panel image check; it measured `4` against the target of `4`, and the audit of the error-banner path found Retry wired to `session_ask` / `brain_restart` with no dead control. Evidence: `docs/evidence/2026-12-24/show-the-panel-refusal/northstar.md`.
