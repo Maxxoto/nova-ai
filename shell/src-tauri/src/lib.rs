@@ -34,7 +34,6 @@ mod system_audio;
 pub mod models;
 pub mod overlay;
 pub mod reflect;
-pub mod research;
 pub mod search;
 pub mod panel;
 pub mod permissions;
@@ -123,7 +122,6 @@ pub fn run() {
             memory::memory_restore,
             brain::session_ask,
             brain::research_start,
-            research::hide_research,
             brain::session_abort,
             supervisor::brain_restart,
             models::stt_catalog,
