@@ -1452,9 +1452,104 @@ test("a rejected picker write after a confirmed pick rolls back to the confirmed
   await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
 
+  // The mock resolves set_settings within a microtask, so display 2 is
+  // confirmed before the next click starts its write.
   await useButtons.nth(0).click();
 
   await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
   await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
   await expect(page.getByRole("alert").filter({ hasText: "settings.json is read-only" })).toHaveCount(1);
+});
+
+/**
+ * R2 of `docs/prd/offer-the-meeting-summary-switch.md`: toggling the
+ * `Meeting context summary` switch sends the full settings through
+ * `set_settings`, re-reads the shell's saved state after the write succeeds,
+ * and restores the shell-confirmed value with the shell's refusal sentence
+ * when the write is rejected.
+ */
+test("Meeting context summary persists its toggle and rolls back a refused write", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("meeting-summary-write");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          panel_open_as: "mini",
+          quota_gb: 5,
+          retention_days: null,
+          stt: { language: "auto" },
+          meeting_context_summary: true,
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__summaryCalls = calls;
+    (window as unknown as Record<string, unknown>).__refuseSummaryWrite = false;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          if ((window as unknown as Record<string, unknown>).__refuseSummaryWrite) {
+            throw new Error("settings.json is read-only");
+          }
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("meeting-summary-write", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const label = "Meeting context summary";
+  const toggle = page.getByRole("switch", { name: label });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  // A rejected write restores the shell-confirmed "on" and explains why.
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__refuseSummaryWrite = true;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't change Meeting context summary" })).toContainText(
+    "settings.json is read-only",
+  );
+
+  // A successful write sends the full settings and re-reads the saved state.
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__refuseSummaryWrite = false;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn't change Meeting context summary" }),
+  ).toHaveCount(0);
+
+  const calls = await page.evaluate(
+    () =>
+      (window as unknown as Record<string, unknown>).__summaryCalls as {
+        cmd: string;
+        args?: { settings?: Record<string, unknown> };
+      }[],
+  );
+  const writeIndex = calls.map((call) => call.cmd).lastIndexOf("set_settings");
+  expect(writeIndex).toBeGreaterThan(-1);
+  const written = calls[writeIndex].args?.settings ?? {};
+  expect(written.meeting_context_summary).toBe(false);
+  expect(written.theme).toBe("dawn");
+  expect(written.panel_open_as).toBe("mini");
+  expect(written.quota_gb).toBe(5);
+  expect(written.stt).toEqual({ language: "auto" });
+  expect(calls.slice(writeIndex + 1).some((call) => call.cmd === "get_settings")).toBe(true);
+
+  await page.reload();
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "false");
 });

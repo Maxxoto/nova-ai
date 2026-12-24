@@ -1,9 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import type { CSSProperties } from "react";
+import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import ConfirmDelete from "./ConfirmDelete";
 import { DANGER_BUTTON, GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
-import { formatBytes, formatClock, formatDayLabel, formatDimensions, formatScope, stepWithin } from "./format";
+import {
+  formatBytes,
+  formatClock,
+  formatDayLabel,
+  formatDimensions,
+  formatInsertion,
+  formatScope,
+  stepWithin,
+} from "./format";
 import type { CaptureRow } from "./format";
 
 /**
@@ -65,6 +73,9 @@ export default function CaptureViewer({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const wheelRef = useRef(0);
+  const dragRef = useRef<{ pointerId: number; x: number; y: number; left: number; top: number } | null>(null);
+  const [panning, setPanning] = useState(false);
+  const [canPan, setCanPan] = useState(false);
   const [source, setSource] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
@@ -210,6 +221,51 @@ export default function CaptureViewer({
 
   const fit = useMemo(() => (natural ? fitWithin(natural, stage) : null), [natural, stage]);
 
+  /* The grab cursor only appears when there is somewhere to pan to. */
+  useEffect(() => {
+    const node = stageRef.current;
+    if (!node) return;
+    setCanPan(node.scrollWidth > node.clientWidth || node.scrollHeight > node.clientHeight);
+  }, [zoom, source, natural, stage]);
+
+  /* A primary-button drag pans the overflowing stage by the pointer delta:
+     dragging right/down moves the frame right/down, so scroll offsets shrink. */
+  const onStagePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const node = stageRef.current;
+    if (!node) return;
+    if (node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight) return;
+    dragRef.current = {
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      left: node.scrollLeft,
+      top: node.scrollTop,
+    };
+    node.setPointerCapture(event.pointerId);
+    setPanning(true);
+  };
+
+  const onStagePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const node = stageRef.current;
+    if (!node) return;
+    event.preventDefault();
+    node.scrollLeft = drag.left - (event.clientX - drag.x);
+    node.scrollTop = drag.top - (event.clientY - drag.y);
+  };
+
+  const endStagePan = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragRef.current = null;
+    setPanning(false);
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+  };
+
   const zoomBy = (direction: 1 | -1) => setZoom((current) => stepZoom(current, direction));
   const resetZoom = () => setZoom(ZOOM_MIN);
 
@@ -246,12 +302,14 @@ export default function CaptureViewer({
 
   /* Every field the row carries, printed beside the pixels: the viewer exists to
      check what was captured, and a frame with no provenance is hard to trust. */
+  const insertion = formatInsertion(row.inserted);
   const metadata = [
     row.app?.trim() || "Unknown app",
     formatScope(row.scope),
     `${formatDayLabel(row.ts_ms)} ${formatClock(row.ts_ms)}`,
     formatDimensions(row),
     formatBytes(row.bytes),
+    ...(insertion ? [insertion] : []),
   ].join(" · ");
 
   const sized: CSSProperties | undefined = fit
@@ -342,7 +400,19 @@ export default function CaptureViewer({
           </p>
         ) : null}
 
-        <div ref={stageRef} data-zoom-stage="true" className="min-h-0 flex-1 overflow-auto bg-muted">
+        <div
+          ref={stageRef}
+          data-zoom-stage="true"
+          onPointerDown={onStagePointerDown}
+          onPointerMove={onStagePointerMove}
+          onPointerUp={endStagePan}
+          onPointerCancel={endStagePan}
+          onDoubleClick={resetZoom}
+          onDragStart={(event) => event.preventDefault()}
+          className={`min-h-0 flex-1 overflow-auto bg-muted ${
+            canPan ? (panning ? "cursor-grabbing select-none" : "cursor-grab select-none") : ""
+          }`}
+        >
           <div className="grid min-h-full min-w-full place-items-center p-4">
             {failure ? (
               <p className="max-w-[48ch] text-center font-ui text-[13px] leading-[1.45] text-muted-foreground">

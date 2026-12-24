@@ -61,6 +61,13 @@ focused" serves both.
 | Cloud video/vision streaming | A live game session at 1–2 fps is still a livestream of the user's screen to a third party; offline mode must be able to hold. |
 | A separate overlay app / second process | The shell already owns the overlay window, its level and its screen-space maths; a second process would duplicate all three and fight for the same permissions. |
 
+## Northstar
+
+- **Metric:** Count of the feature's seven shipped guarantees that hold: the watcher captures only on the frame budget and records its drops, it idles while the nominated window loses focus and resumes when frontmost, an ask answers from the buffered frames with no screen capture or crop, the sidecar carries those inline frames oldest-first within the vision budget, the HUD/voice answer mode round-trips through `Settings`, only `http(s)` guide links open from one keystroke, and the tray marks a watch, stops it, drops the buffer and writes no capture row — the blocked R7 HUD screenshot is not counted
+- **Command:** `bash scripts/northstar/coach-the-game.sh` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and runs it with `--exact`, requiring `1 passed; 0 failed` in its run output; the pytest leg requires its exact node id to run and report a line starting `1 passed`; a failed leg is named on stderr with its output, and a `--list` failure is named once)
+- **Target:** 7
+- **Last measured:** 7 — 2026-12-24
+
 ## 3. Requirements
 
 - [x] R1 — While a window is nominated for watching, the shell shall capture it at
@@ -156,3 +163,4 @@ R4 lands.
   `shell/src-tauri/src/tray.rs`). Evidence:
   `docs/evidence/2026-12-15/coach-the-game/R6.md`.
 - 2026-12-15 — R7 marked blocked on the unanswered owner decisions from 2026-12-10: R4 shipped the answer-mode choice and R5 the guide-link opener, but nothing in `shell/ui/` paints the HUD (no `hud`/`HUD` in `shell/ui/src`, `shell/ui/scripts` or `shell/ui/index.html`), and the only desktop is the owner's live session. A run may not invent the painter requirement or commit the owner's desktop, so R7 waits; R1–R6 are done and gated. Ask in `NEEDS-INPUT.md`.
+- 2026-12-24 — northstar: the seven shipped guarantees hold and the northstar command reports `7` against a target of `7` (R7 excluded while blocked). Evidence: `docs/evidence/2026-12-24/coach-the-game/northstar.md`.

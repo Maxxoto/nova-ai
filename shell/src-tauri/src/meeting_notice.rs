@@ -566,7 +566,7 @@ pub const INDICATOR_LABEL: &str = "meeting-indicator";
 pub const STOP_ACTION: &str = "Stop";
 
 /// The pill's size: one line of title, clock and the stop control.
-pub const INDICATOR_W: f64 = 320.0;
+pub const INDICATOR_W: f64 = 420.0;
 pub const INDICATOR_H: f64 = 52.0;
 
 /// The pill's window rules: above full-screen apps, never the keyboard, and one
@@ -892,6 +892,7 @@ mod tests {
             focused: true,
             w: 1280,
             h: 800,
+            layer: 0,
         }
     }
 

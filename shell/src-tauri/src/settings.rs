@@ -3,6 +3,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use serde::{Deserialize, Serialize};
 
@@ -10,6 +11,19 @@ use crate::login_item;
 
 fn default_dismiss_hotkey() -> String {
     crate::hotkeys::DISMISS_ACCELERATOR.to_string()
+}
+
+// Slot order follows `hotkeys::ALL_ACCELERATORS`: Region, Window, Fullscreen.
+fn default_capture_region_hotkey() -> String {
+    crate::hotkeys::ALL_ACCELERATORS[0].to_string()
+}
+
+fn default_capture_window_hotkey() -> String {
+    crate::hotkeys::ALL_ACCELERATORS[1].to_string()
+}
+
+fn default_capture_fullscreen_hotkey() -> String {
+    crate::hotkeys::ALL_ACCELERATORS[2].to_string()
 }
 
 fn default_sidecar_command() -> String {
@@ -256,6 +270,12 @@ pub struct Settings {
     pub offline: bool,
     #[serde(default = "default_true")]
     pub needs_onboarding: bool,
+    #[serde(default = "default_capture_region_hotkey")]
+    pub capture_region_hotkey: String,
+    #[serde(default = "default_capture_window_hotkey")]
+    pub capture_window_hotkey: String,
+    #[serde(default = "default_capture_fullscreen_hotkey")]
+    pub capture_fullscreen_hotkey: String,
     #[serde(default = "default_dismiss_hotkey")]
     pub dismiss_hotkey: String,
     #[serde(default)]
@@ -341,7 +361,166 @@ pub struct Settings {
     pub search_key_set: bool,
 }
 
+static CAPTURE_REGION_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static CAPTURE_WINDOW_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static CAPTURE_FULLSCREEN_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static PTT_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+static DISMISS_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
+
+/// Equality over the shared accelerator normalization (`ptt_conflict` with one
+/// candidate): symmetric, reflexive, and order/alias-insensitive, so it is a
+/// valid equality for every hotkey slot, not only capture-vs-PTT.
+fn hotkeys_equal(a: &str, b: &str) -> bool {
+    crate::hotkeys::ptt_conflict(a, &[b])
+}
+
+fn log_replaced_hotkey(guard: &OnceLock<()>, field: &str, replaced: &str, replacement: &str) {
+    if guard.set(()).is_ok() {
+        eprintln!("ruoxi: {field} {replaced:?} -> {replacement:?} (unmappable or colliding)");
+    }
+}
+
 impl Settings {
+    /// RFC-0024 §4.6: keep the five global shortcuts mappable and distinct on
+    /// every load. Capture slots normalize first (Region → Window → Fullscreen),
+    /// then push-to-talk and dismiss, and any capture slot holding a key that
+    /// push-to-talk or dismiss needed gives it up and re-walks the capture
+    /// slots until all five chords are distinct.
+    fn normalize_hotkeys(&mut self) {
+        let defaults = crate::hotkeys::ALL_ACCELERATORS;
+        let ptt_default = default_ptt_hotkey();
+        let dismiss_default = default_dismiss_hotkey();
+        let original_region = self.capture_region_hotkey.clone();
+        let original_window = self.capture_window_hotkey.clone();
+        let original_fullscreen = self.capture_fullscreen_hotkey.clone();
+        let original_ptt = self.ptt_hotkey.clone();
+        let original_dismiss = self.dismiss_hotkey.clone();
+
+        let mut capture = [
+            original_region.clone(),
+            original_window.clone(),
+            original_fullscreen.clone(),
+        ];
+        let mut ptt = original_ptt.clone();
+        let mut dismiss = original_dismiss.clone();
+
+        let mut converged = false;
+        for _ in 0..4 {
+            // Step 1: walk capture slots in Region → Window → Fullscreen order.
+            let mut accepted: Vec<String> = Vec::new();
+            for i in 0..3 {
+                let invalid = capture[i].trim().is_empty()
+                    || crate::hotkeys::ptt_keycode(&capture[i]).is_none();
+                if invalid {
+                    capture[i] = defaults[i].to_string();
+                }
+                if accepted.iter().any(|a| hotkeys_equal(&capture[i], a)) {
+                    // Own default first, then the other two defaults in
+                    // Region → Window → Fullscreen order.
+                    let order: [&str; 3] = match i {
+                        0 => [defaults[0], defaults[1], defaults[2]],
+                        1 => [defaults[1], defaults[0], defaults[2]],
+                        _ => [defaults[2], defaults[0], defaults[1]],
+                    };
+                    for candidate in order {
+                        if !accepted.iter().any(|a| hotkeys_equal(candidate, a)) {
+                            capture[i] = candidate.to_string();
+                            break;
+                        }
+                    }
+                }
+                accepted.push(capture[i].clone());
+            }
+
+            // Step 2: push-to-talk then dismiss, each resetting to its own
+            // default when blank, unmappable, or equal to an accepted chord.
+            let ptt_other_valid = !dismiss.trim().is_empty()
+                && crate::hotkeys::ptt_keycode(&dismiss).is_some();
+            if ptt.trim().is_empty()
+                || crate::hotkeys::ptt_keycode(&ptt).is_none()
+                || accepted.iter().any(|a| hotkeys_equal(&ptt, a))
+                || (ptt_other_valid && hotkeys_equal(&ptt, &dismiss))
+            {
+                ptt = ptt_default.clone();
+            }
+            if dismiss.trim().is_empty()
+                || crate::hotkeys::ptt_keycode(&dismiss).is_none()
+                || accepted.iter().any(|a| hotkeys_equal(&dismiss, a))
+                || hotkeys_equal(&dismiss, &ptt)
+            {
+                dismiss = dismiss_default.clone();
+            }
+
+            // Step 3: a capture slot holding the chord PTT or dismiss needed
+            // yields its own default so the capture pass can re-walk.
+            let mut moved = false;
+            for i in 0..3 {
+                if hotkeys_equal(&capture[i], &ptt) || hotkeys_equal(&capture[i], &dismiss) {
+                    capture[i] = defaults[i].to_string();
+                    moved = true;
+                }
+            }
+            if !moved {
+                converged = true;
+                break;
+            }
+        }
+        debug_assert!(
+            converged,
+            "hotkey normalization did not converge in 4 passes"
+        );
+        if !converged {
+            eprintln!("ruoxi: hotkey normalization did not converge in 4 passes");
+        }
+
+        self.capture_region_hotkey = capture[0].clone();
+        self.capture_window_hotkey = capture[1].clone();
+        self.capture_fullscreen_hotkey = capture[2].clone();
+        self.ptt_hotkey = ptt;
+        self.dismiss_hotkey = dismiss;
+
+        if self.capture_region_hotkey != original_region {
+            log_replaced_hotkey(
+                &CAPTURE_REGION_HOTKEY_LOGGED,
+                "capture_region_hotkey",
+                &original_region,
+                &self.capture_region_hotkey,
+            );
+        }
+        if self.capture_window_hotkey != original_window {
+            log_replaced_hotkey(
+                &CAPTURE_WINDOW_HOTKEY_LOGGED,
+                "capture_window_hotkey",
+                &original_window,
+                &self.capture_window_hotkey,
+            );
+        }
+        if self.capture_fullscreen_hotkey != original_fullscreen {
+            log_replaced_hotkey(
+                &CAPTURE_FULLSCREEN_HOTKEY_LOGGED,
+                "capture_fullscreen_hotkey",
+                &original_fullscreen,
+                &self.capture_fullscreen_hotkey,
+            );
+        }
+        if self.ptt_hotkey != original_ptt {
+            log_replaced_hotkey(
+                &PTT_HOTKEY_LOGGED,
+                "ptt_hotkey",
+                &original_ptt,
+                &self.ptt_hotkey,
+            );
+        }
+        if self.dismiss_hotkey != original_dismiss {
+            log_replaced_hotkey(
+                &DISMISS_HOTKEY_LOGGED,
+                "dismiss_hotkey",
+                &original_dismiss,
+                &self.dismiss_hotkey,
+            );
+        }
+    }
+
     /// Resets any unrecognized enum-ish string to its default. Callers may
     /// trust `load` output; `set_settings` round-trips whatever the UI sends.
     pub fn normalize(&mut self) {
@@ -421,9 +600,7 @@ impl Settings {
             crate::stt_language::SttLanguage::from_setting(&self.stt.language)
                 .name()
                 .to_string();
-        if crate::hotkeys::ptt_keycode(&self.ptt_hotkey).is_none() {
-            self.ptt_hotkey = default_ptt_hotkey();
-        }
+        self.normalize_hotkeys();
         if !self.quota_gb.is_finite() || self.quota_gb <= 0.0 {
             self.quota_gb = default_quota_gb();
         }
@@ -454,6 +631,25 @@ fn is_panel_anchor(anchor: &str) -> bool {
     )
 }
 
+/// True only when a field the sidecar reads at spawn differs between two
+/// profiles (RFC-0025 §4.1, §5): offline mode, the LLM endpoint/models, the
+/// vault path, the sidecar command/arguments and the ping interval. Every
+/// other preference is read per use and needs no respawn.
+///
+/// Keep this list in sync with the spawn environment in
+/// `llm::env_from_parts` and the sidecar command setup in
+/// `supervisor.rs`; a new spawn-read field belongs in both places.
+pub fn brain_recycle_needed(before: &Settings, after: &Settings) -> bool {
+    before.offline != after.offline
+        || before.llm.base_url != after.llm.base_url
+        || before.llm.model != after.llm.model
+        || before.llm.vision_model != after.llm.vision_model
+        || before.vault_path != after.vault_path
+        || before.sidecar_command != after.sidecar_command
+        || before.sidecar_args != after.sidecar_args
+        || before.ping_interval_secs != after.ping_interval_secs
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -461,6 +657,9 @@ impl Default for Settings {
             pause_captures: false,
             offline: true,
             needs_onboarding: true,
+            capture_region_hotkey: default_capture_region_hotkey(),
+            capture_window_hotkey: default_capture_window_hotkey(),
+            capture_fullscreen_hotkey: default_capture_fullscreen_hotkey(),
             dismiss_hotkey: default_dismiss_hotkey(),
             read_aloud: false,
             answer_length: default_answer_length(),
@@ -529,15 +728,26 @@ pub fn load(app: &tauri::AppHandle) -> Settings {
     }
 }
 
+/// Reads the profile without creating anything, preserving the cause when the
+/// file exists but cannot be read or parsed. `NotFound` is `Ok(None)` so a
+/// caller that only reads settings defaults to no vault; any other error is
+/// returned rather than misreported as an unconfigured profile (RFC-0020 §5).
+pub fn read_path_checked(path: &Path) -> Result<Option<Settings>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read settings {}: {e}", path.display())),
+    };
+    let mut settings: Settings = serde_json::from_str(&text)
+        .map_err(|e| format!("settings {} is invalid JSON: {e}", path.display()))?;
+    settings.normalize();
+    Ok(Some(settings))
+}
+
 /// The profile as the file holds it, normalized — the read half of the seam a
 /// test drives, so the write rule below is proved without a live app handle.
 fn read_path(path: &Path) -> Settings {
-    let mut settings = match fs::read_to_string(path) {
-        Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
-        Err(_) => Settings::default(),
-    };
-    settings.normalize();
-    settings
+    read_path_checked(path).ok().flatten().unwrap_or_default()
 }
 
 /// One write lock for the whole profile (PR #120 review, finding 3).
@@ -680,16 +890,26 @@ fn apply_settings(
     Ok(previous)
 }
 
-/// Finishes a settings save: an apply error reaches the saver unchanged, while
-/// a failed profile write rolls back the login item that the apply installed so
-/// the plist and settings.json do not disagree until the next launch.
+/// Finishes a settings save: on success the saved profile is folded into the
+/// live-context buffer before the command returns, so an off-list or window
+/// change purges held frames now rather than waiting for the next pump tick.
+/// An apply error reaches the saver unchanged, while a failed profile write
+/// rolls back the login item that the apply installed so the plist and
+/// settings.json do not disagree until the next launch.
 fn finish_settings_save(
     result: Result<Result<Settings, String>, String>,
     applied_from: Option<bool>,
+    settings: &Settings,
     rollback_login_item: impl FnOnce(bool) -> Result<(), String>,
 ) -> Result<Settings, String> {
     match result {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            // Fold the saved profile into the live-context buffer before the
+            // command returns, so an off-list or window change purges held
+            // frames now rather than waiting for the next pump tick (R2, R3).
+            crate::live_context::sync_settings(settings);
+            outcome
+        }
         Err(error) => {
             if let Some(previous) = applied_from {
                 if let Err(rollback) = rollback_login_item(previous) {
@@ -726,7 +946,7 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
         }
         outcome
     });
-    let previous = finish_settings_save(result, applied_from, |enabled| {
+    let previous = finish_settings_save(result, applied_from, &settings, |enabled| {
         login_item::sync(enabled).map(|_| ())
     })?;
     use tauri::Emitter;
@@ -943,6 +1163,260 @@ mod tests {
     use super::*;
     use crate::stt_language::SttLanguage;
 
+    /// R1 (RFC-0025 §4.2): saving a preference the running sidecar reads on
+    /// use saves and announces without requesting a brain recycle, even after
+    /// a silent `llm_save_config` wrote a spawn-read field.
+    #[test]
+    fn per_use_change_keeps_the_brain_running() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let base = Settings::default();
+        let baseline = std::sync::Mutex::new(base.clone());
+
+        let before = crate::supervisor::brain_epoch();
+        let mut next = base.clone();
+        next.answer_length = "normal".to_string();
+        next.theme = "dark".to_string();
+        next.read_aloud = !base.read_aloud;
+        next.panel_placement = "custom".to_string();
+        next.panel_open_as = "full".to_string();
+        next.ptt_hotkey = "Alt+Shift+B".to_string();
+        next.dismiss_hotkey = "Alt+Shift+X".to_string();
+        next.default_scope = "fullscreen".to_string();
+        next.pause_captures = !base.pause_captures;
+        next.stt.language = "en".to_string();
+        next.tts.rate = 1.25;
+        next.retention_days = Some(7);
+        next.quota_gb = 2.0;
+        next.meeting_context_summary = !base.meeting_context_summary;
+        next.launch_at_login = !base.launch_at_login;
+        next.live_context.enabled = true;
+        next.annotation.width = "l".to_string();
+        next.watch.interval_ms = 1000;
+        assert!(
+            !crate::supervisor::note_settings_change(&baseline, &next),
+            "a per-use preference save must not request a brain recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before,
+            "a per-use preference save must leave the brain epoch untouched"
+        );
+
+        // `llm_save_config` writes spawn-read fields silently; refreshing the
+        // baseline keeps the following per-use announcement from recycling.
+        let mut saved = next.clone();
+        saved.llm.model = "gpt-4.1-mini".to_string();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        let mut after_silent = saved.clone();
+        after_silent.answer_length = "short".to_string();
+        assert!(
+            !crate::supervisor::note_settings_change(&baseline, &after_silent),
+            "a per-use save after a silent model-config write must not recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before,
+            "the silent model-config write must not stale the baseline"
+        );
+    }
+
+    /// R2 (RFC-0025 §4.1, §4.2): every spawn-read field change through an
+    /// announced settings save requests exactly one brain recycle, while the
+    /// silent LLM writers refresh the baseline without recycling and the
+    /// explicit keychain restart path is untouched.
+    #[test]
+    fn spawn_read_change_recycles_the_brain() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let base = Settings::default();
+        let changes: Vec<(&str, Box<dyn Fn(&mut Settings)>)> = vec![
+            ("offline", Box::new(|s| s.offline = !s.offline)),
+            (
+                "llm.base_url",
+                Box::new(|s| s.llm.base_url = "https://example.test/v1".to_string()),
+            ),
+            (
+                "llm.model",
+                Box::new(|s| s.llm.model = "gpt-4.1-mini".to_string()),
+            ),
+            (
+                "llm.vision_model",
+                Box::new(|s| s.llm.vision_model = "gpt-4.1".to_string()),
+            ),
+            (
+                "vault_path",
+                Box::new(|s| s.vault_path = Some(std::path::PathBuf::from("/tmp/vault"))),
+            ),
+            (
+                "sidecar_command",
+                Box::new(|s| s.sidecar_command = "python3.12".to_string()),
+            ),
+            (
+                "sidecar_args",
+                Box::new(|s| s.sidecar_args.push("--debug".to_string())),
+            ),
+            (
+                "ping_interval_secs",
+                Box::new(|s| s.ping_interval_secs += 1),
+            ),
+        ];
+
+        for (name, change) in changes {
+            let baseline = std::sync::Mutex::new(base.clone());
+            let mut next = base.clone();
+            change(&mut next);
+            let before = crate::supervisor::brain_epoch();
+            assert!(
+                crate::supervisor::note_settings_change(&baseline, &next),
+                "changing {name} must request a brain recycle"
+            );
+            assert_eq!(
+                crate::supervisor::brain_epoch(),
+                before + 1,
+                "changing {name} must request exactly one brain recycle"
+            );
+            assert!(
+                !crate::supervisor::note_settings_change(&baseline, &next),
+                "re-announcing the same {name} must not recycle"
+            );
+            assert_eq!(
+                crate::supervisor::brain_epoch(),
+                before + 1,
+                "re-announcing the same {name} must not bump the epoch"
+            );
+        }
+
+        // Several spawn-read edits in one save still request one recycle.
+        let baseline = std::sync::Mutex::new(base.clone());
+        let mut combined = base.clone();
+        combined.offline = !base.offline;
+        combined.llm.model = "gpt-4.1-mini".to_string();
+        combined.vault_path = Some(std::path::PathBuf::from("/tmp/vault"));
+        let before = crate::supervisor::brain_epoch();
+        assert!(crate::supervisor::note_settings_change(&baseline, &combined));
+        assert_eq!(crate::supervisor::brain_epoch(), before + 1);
+
+        // `llm_save_config` writes spawn-read fields silently and refreshes
+        // the baseline; it must never recycle, and the next per-use save must
+        // not recycle either.
+        let baseline = std::sync::Mutex::new(base.clone());
+        let mut saved = base.clone();
+        crate::llm::apply_llm_config(
+            &mut saved,
+            " https://api.example.test/v1 ",
+            " gpt-4.1-mini ",
+            " gpt-4.1 ",
+            true,
+        );
+        let before_save = crate::supervisor::brain_epoch();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before_save,
+            "llm_save_config must stay silent and non-recycling"
+        );
+        assert_eq!(saved.llm.base_url, "https://api.example.test/v1");
+        assert_eq!(saved.llm.model, "gpt-4.1-mini");
+        assert_eq!(saved.llm.vision_model, "gpt-4.1");
+        let mut after_silent = saved.clone();
+        after_silent.answer_length = "normal".to_string();
+        assert!(!crate::supervisor::note_settings_change(&baseline, &after_silent));
+        assert_eq!(crate::supervisor::brain_epoch(), before_save);
+
+        // `llm_clear_api_key` is silent too.
+        crate::llm::apply_llm_key_cleared(&mut saved);
+        let before_clear = crate::supervisor::brain_epoch();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        assert!(!saved.llm.api_key_set);
+        assert_eq!(crate::supervisor::brain_epoch(), before_clear);
+
+        // The explicit keychain path still calls `request_brain_restart`
+        // directly; `search::tests::saving_or_clearing_a_search_key_recycles_the_brain`
+        // proves that round trip.
+    }
+
+    /// Drives the persisted profile through the serialized `settings:changed`
+    /// payload the listener consumes (PR #302 finding 4), so the real save path
+    /// and the emitted serde shape — not hand-built values — decide the recycle.
+    #[test]
+    fn listener_parses_the_emitted_profile_and_recycles_conservatively() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let baseline = std::sync::Mutex::new(read_path(&path));
+        let before = crate::supervisor::brain_epoch();
+
+        let per_use = update_path(&path, |settings| {
+            settings.answer_length = "normal".to_string();
+            settings.clone()
+        })
+        .expect("save per-use preference");
+        let payload = serde_json::to_string(&per_use).expect("serialize emitted payload");
+        let parsed: Settings = serde_json::from_str(&payload).expect("parse emitted payload");
+        assert_eq!(parsed, per_use, "the emitter's payload must round-trip every field");
+        assert!(
+            !crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a real per-use save payload must not recycle"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before);
+
+        let spawn_read = update_path(&path, |settings| {
+            settings.answer_length = "normal".to_string();
+            settings.llm.base_url = "https://api.example.test/v1".to_string();
+            settings.llm.model = "gpt-4.1-mini".to_string();
+            settings.llm.vision_model = "gpt-4.1".to_string();
+            settings.vault_path = Some(std::path::PathBuf::from("/tmp/vault"));
+            settings.sidecar_command = "python3.12".to_string();
+            settings.sidecar_args.push("--debug".to_string());
+            settings.ping_interval_secs += 1;
+            settings.clone()
+        })
+        .expect("save spawn-read preferences");
+        let payload = serde_json::to_string(&spawn_read).expect("serialize emitted payload");
+        let parsed: Settings = serde_json::from_str(&payload).expect("parse emitted payload");
+        assert_eq!(parsed, spawn_read, "every spawn-read field must survive the payload");
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a real spawn-read save payload must recycle"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before + 1);
+
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, "{not json"),
+            "an unreadable payload must recycle conservatively"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before + 2);
+    }
+
+    /// Northstar measurement fixture (PRD `keep-the-brain-running-on-setting-changes`):
+    /// flip Answer length Short → Normal → Short through the real save and
+    /// serialized `settings:changed` listener path, and print the number of
+    /// brain recycles the shipping code requested. The northstar command
+    /// reads this count and compares it with the target 0.
+    #[test]
+    fn northstar_answer_length_toggle_does_not_recycle() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let baseline = std::sync::Mutex::new(read_path(&path));
+        let mut recycles = 0u64;
+        for answer_length in ["normal", "short"] {
+            let saved = update_path(&path, |settings| {
+                settings.answer_length = answer_length.to_string();
+                settings.clone()
+            })
+            .expect("save answer length");
+            let payload = serde_json::to_string(&saved).expect("serialize emitted payload");
+            let before = crate::supervisor::brain_epoch();
+            crate::supervisor::handle_settings_changed(&baseline, &payload);
+            recycles += crate::supervisor::brain_epoch() - before;
+        }
+        println!("NORTHSTAR_RECYCLES={recycles}");
+        assert_eq!(
+            recycles, 0,
+            "toggling Answer length must not recycle the brain"
+        );
+    }
+
     #[test]
     fn partial_json_fills_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
@@ -1072,6 +1546,9 @@ mod tests {
             pause_captures: true,
             offline: false,
             needs_onboarding: false,
+            capture_region_hotkey: "Cmd+Shift+1".to_string(),
+            capture_window_hotkey: "Cmd+Shift+2".to_string(),
+            capture_fullscreen_hotkey: "Cmd+Shift+3".to_string(),
             dismiss_hotkey: "Alt+Shift+D".to_string(),
             read_aloud: true,
             answer_length: "normal".to_string(),
@@ -1144,6 +1621,9 @@ mod tests {
         assert_eq!(back.panel_custom_x, Some(120.5));
         assert_eq!(back.panel_custom_y, Some(88.0));
         assert_eq!(back.fullscreen_display_id, Some(7));
+        assert_eq!(back.capture_region_hotkey, "Cmd+Shift+1");
+        assert_eq!(back.capture_window_hotkey, "Cmd+Shift+2");
+        assert_eq!(back.capture_fullscreen_hotkey, "Cmd+Shift+3");
         assert_eq!(back.ptt_hotkey, "Cmd+Shift+Space");
         assert_eq!(back.stt.model, "whisper-base-q5");
         assert_eq!(
@@ -1612,6 +2092,130 @@ mod tests {
     }
 
     #[test]
+    fn capture_hotkeys_default_round_trip_and_normalize() {
+        // Defaults, including an older profile that carries no capture keys.
+        let fresh = Settings::default();
+        assert_eq!(fresh.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(fresh.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(fresh.capture_fullscreen_hotkey, "Alt+Shift+F");
+        let legacy: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(legacy.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(legacy.capture_fullscreen_hotkey, "Alt+Shift+F");
+
+        // Round-trip through `update_path`/`read_path`, the seam that
+        // `set_settings`/`get_settings` delegate to; normalization runs on read,
+        // not on the saved payload.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let saved = Settings {
+            capture_region_hotkey: "Cmd+Shift+1".to_string(),
+            capture_window_hotkey: "Cmd+Shift+2".to_string(),
+            capture_fullscreen_hotkey: "Cmd+Shift+3".to_string(),
+            ptt_hotkey: "Alt+Shift+V".to_string(),
+            dismiss_hotkey: "Alt+Shift+D".to_string(),
+            ..Settings::default()
+        };
+        update_path(&path, |current| *current = saved.clone()).expect("save settings");
+        let back = read_path(&path);
+        assert_eq!(back.capture_region_hotkey, "Cmd+Shift+1");
+        assert_eq!(back.capture_window_hotkey, "Cmd+Shift+2");
+        assert_eq!(back.capture_fullscreen_hotkey, "Cmd+Shift+3");
+        assert_eq!(back.ptt_hotkey, "Alt+Shift+V");
+        assert_eq!(back.dismiss_hotkey, "Alt+Shift+D");
+
+        // Blank and unmappable values fall back to each slot's own default.
+        let mut invalid = Settings {
+            capture_region_hotkey: "   ".to_string(),
+            capture_window_hotkey: "F13".to_string(),
+            capture_fullscreen_hotkey: String::new(),
+            ..Settings::default()
+        };
+        invalid.normalize();
+        assert_eq!(invalid.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(invalid.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(invalid.capture_fullscreen_hotkey, "Alt+Shift+F");
+
+        // Capture-vs-capture collision: the later slot moves to the first
+        // free chord in its own-default-first order.
+        let mut capture_collision = Settings {
+            capture_region_hotkey: "Alt+Shift+W".to_string(),
+            capture_window_hotkey: "Alt+Shift+W".to_string(),
+            ..Settings::default()
+        };
+        capture_collision.normalize();
+        assert_eq!(capture_collision.capture_region_hotkey, "Alt+Shift+W");
+        assert_eq!(capture_collision.capture_window_hotkey, "Alt+Shift+R");
+        assert_eq!(capture_collision.capture_fullscreen_hotkey, "Alt+Shift+F");
+
+        // Capture-vs-PTT: PTT resets to its own default, capture stays.
+        let mut ptt_collision = Settings {
+            ptt_hotkey: "Alt+Shift+R".to_string(),
+            ..Settings::default()
+        };
+        ptt_collision.normalize();
+        assert_eq!(ptt_collision.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(ptt_collision.ptt_hotkey, "Alt+Shift+V");
+
+        // Capture-vs-dismiss: dismiss resets to its own default, capture stays.
+        let mut dismiss_collision = Settings {
+            dismiss_hotkey: "Alt+Shift+W".to_string(),
+            ..Settings::default()
+        };
+        dismiss_collision.normalize();
+        assert_eq!(dismiss_collision.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(dismiss_collision.dismiss_hotkey, "Alt+Shift+D");
+
+        // RFC-0024 §4.6 step 3 re-walk: region holds V, blank PTT normalizes
+        // to V, so region yields to its default Alt+Shift+R and all five are
+        // distinct.
+        let mut step_three = Settings {
+            capture_region_hotkey: "Alt+Shift+V".to_string(),
+            ptt_hotkey: String::new(),
+            ..Settings::default()
+        };
+        step_three.normalize();
+        assert_eq!(step_three.capture_region_hotkey, "Alt+Shift+R");
+        assert_eq!(step_three.capture_window_hotkey, "Alt+Shift+W");
+        assert_eq!(step_three.capture_fullscreen_hotkey, "Alt+Shift+F");
+        assert_eq!(step_three.ptt_hotkey, "Alt+Shift+V");
+        assert_eq!(step_three.dismiss_hotkey, "Alt+Shift+D");
+        let all = [
+            &step_three.capture_region_hotkey,
+            &step_three.capture_window_hotkey,
+            &step_three.capture_fullscreen_hotkey,
+            &step_three.ptt_hotkey,
+            &step_three.dismiss_hotkey,
+        ];
+        for i in 0..all.len() {
+            for j in (i + 1)..all.len() {
+                assert!(!hotkeys_equal(all[i], all[j]), "{} == {}", all[i], all[j]);
+            }
+        }
+    }
+
+    #[test]
+    fn five_default_hotkeys_are_pairwise_distinct() {
+        let defaults = [
+            default_capture_region_hotkey(),
+            default_capture_window_hotkey(),
+            default_capture_fullscreen_hotkey(),
+            default_ptt_hotkey(),
+            default_dismiss_hotkey(),
+        ];
+        for i in 0..defaults.len() {
+            for j in (i + 1)..defaults.len() {
+                assert!(
+                    !hotkeys_equal(&defaults[i], &defaults[j]),
+                    "default {} == {}",
+                    defaults[i],
+                    defaults[j]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn normalize_falls_back_for_unmappable_ptt_hotkey() {
         let mut unmappable = Settings {
             ptt_hotkey: "F13".to_string(),
@@ -1698,6 +2302,7 @@ mod tests {
         let error = finish_settings_save(
             Err("write settings: disk full".to_string()),
             Some(false),
+            &Settings::default(),
             |previous| {
                 rollbacks.push(previous);
                 Ok(())
@@ -2047,5 +2652,55 @@ mod tests {
                 "{module} does not encode the profile itself"
             );
         }
+    }
+
+    /// PR #317 review finding 3: a successful save folds the profile into the
+    /// shared live-context buffer through `sync_settings` before returning, so
+    /// an off-list added in Settings purges held frames immediately instead of
+    /// waiting for the next pump tick.
+    #[test]
+    fn finish_settings_save_syncs_live_context_on_success() {
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::live_context::clear_shared();
+        let mut watching = Settings::default();
+        watching.live_context.enabled = true;
+        crate::live_context::sync_settings(&watching);
+        let window = crate::live_context::LiveWindow {
+            pid: 1,
+            app: "1Password".to_string(),
+            title: "Vault".to_string(),
+        };
+        let frame = crate::live_context::LiveFrame {
+            png: vec![0x89, b'P', b'N', b'G'],
+            w_px: 1,
+            h_px: 1,
+            at_ms: 0,
+        };
+        crate::live_context::admit_shared(&window, frame).expect("held before the off-list");
+        assert!(matches!(
+            crate::live_context::shared_mark(),
+            crate::live_context::LiveMark::Watch { .. }
+        ));
+
+        let mut saved = watching.clone();
+        saved.live_context.off_list = vec!["1password".to_string()];
+        let outcome = finish_settings_save(
+            Ok(Ok(watching.clone())),
+            None,
+            &saved,
+            |_| panic!("a successful save has nothing to roll back"),
+        )
+        .expect("a successful save returns the previous profile");
+        assert_eq!(outcome, watching);
+        assert_eq!(
+            crate::live_context::shared_mark(),
+            crate::live_context::LiveMark::Waiting,
+            "the saved off-list purges the shared buffer before the save returns"
+        );
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&Settings::default());
     }
 }

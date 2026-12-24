@@ -3,7 +3,7 @@
 //! (RFC-0003 §4.1–4.2). Geometry is captured at physical pixels; the store
 //! keeps logical dimensions plus scale factor.
 
-use crate::capture_store::{NewCapture, Scope, Selection};
+use crate::capture_store::{CaptureStore, InsertOutcome, NewCapture, Scope, Selection};
 
 #[derive(Debug)]
 pub enum CaptureError {
@@ -45,60 +45,67 @@ impl From<std::io::Error> for CaptureError {
     }
 }
 
-/// What the app says when the capture switch refuses a gesture (RFC-0017 §3):
-/// one spelling, so the tray, the note and the tests cannot drift into three
-/// different sentences for the same state.
-pub const PAUSED_WORDS: &str = "captures are paused";
+/// The gate is a leaf submodule so its private field is visible only inside it:
+/// `mod mac` and `mod tests` in this file cannot mint an [`Admitted`] token,
+/// and `admit` is the only producer anywhere in the crate (RFC-0017 §4.2).
+mod gate {
+    /// What the app says when the capture switch refuses a gesture (RFC-0017 §3):
+    /// one spelling, so the tray, the note and the tests cannot drift into three
+    /// different sentences for the same state.
+    pub const PAUSED_WORDS: &str = "captures are paused";
 
-/// The one gate between a gesture and a bitmap (RFC-0017 §4.2).
-///
-/// The token is zero-sized with a private field, so [`admit`] is the only place
-/// it is built and a capture route cannot be written without asking the switch.
-/// It is created at the gesture that needs it and never stored: a token held
-/// across a flip would be a capture taken under a state the person has left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Admitted(());
+    /// The one gate between a gesture and a bitmap (RFC-0017 §4.2).
+    ///
+    /// The token is zero-sized with a private field, so [`admit`] is the only place
+    /// it is built and a capture route cannot be written without asking the switch.
+    /// It is created at the gesture that needs it and never stored: a token held
+    /// across a flip would be a capture taken under a state the person has left.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Admitted(());
 
-/// Why a gesture was refused. There is one reason today, and it is the switch.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CaptureRefusal {
-    Paused,
-}
+    /// Why a gesture was refused. There is one reason today, and it is the switch.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum CaptureRefusal {
+        Paused,
+    }
 
-impl CaptureRefusal {
-    /// The words the person reads, identical wherever the refusal is shown.
-    pub fn words(self) -> &'static str {
-        match self {
-            CaptureRefusal::Paused => PAUSED_WORDS,
+    impl CaptureRefusal {
+        /// The words the person reads, identical wherever the refusal is shown.
+        pub fn words(self) -> &'static str {
+            match self {
+                CaptureRefusal::Paused => PAUSED_WORDS,
+            }
+        }
+    }
+
+    impl std::fmt::Display for CaptureRefusal {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(self.words())
+        }
+    }
+
+    impl std::error::Error for CaptureRefusal {}
+
+    /// Reads the switch now, at the gesture, never at app start: a snapshot taken
+    /// once would keep capturing after the person paused, which is the defect this
+    /// gate removes.
+    #[must_use = "a refused gesture must not fall through to a capture"]
+    pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRefusal> {
+        if settings.pause_captures {
+            Err(CaptureRefusal::Paused)
+        } else {
+            Ok(Admitted(()))
         }
     }
 }
 
-impl std::fmt::Display for CaptureRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.words())
-    }
-}
-
-impl std::error::Error for CaptureRefusal {}
+pub use gate::{admit, Admitted, CaptureRefusal, PAUSED_WORDS};
 
 impl From<CaptureRefusal> for CaptureError {
     fn from(refusal: CaptureRefusal) -> Self {
         match refusal {
             CaptureRefusal::Paused => CaptureError::Paused,
         }
-    }
-}
-
-/// Reads the switch now, at the gesture, never at app start: a snapshot taken
-/// once would keep capturing after the person paused, which is the defect this
-/// gate removes.
-#[must_use = "a refused gesture must not fall through to a capture"]
-pub fn admit(settings: &crate::settings::Settings) -> Result<Admitted, CaptureRefusal> {
-    if settings.pause_captures {
-        Err(CaptureRefusal::Paused)
-    } else {
-        Ok(Admitted(()))
     }
 }
 
@@ -137,21 +144,47 @@ pub struct WindowMeta {
     pub focused: bool,
     pub w: u32,
     pub h: u32,
+    /// macOS window layer (`kCGWindowLayer`): 0 is a normal application
+    /// window; higher layers are menu-bar extras, panels and OS overlays.
+    /// Only the macOS window list reads this; non-macOS builds have no window
+    /// list to offer.
+    pub layer: i32,
 }
 
 fn is_system_app(app: &str) -> bool {
     matches!(
         app,
-        "" | "Window Server" | "Dock" | "SystemUIServer" | "ControlCenter" | "WindowManager"
+        "" | "Window Server"
+            | "WindowServer"
+            | "Dock"
+            | "SystemUIServer"
+            | "ControlCenter"
+            | "Control Center"
+            | "Notification Center"
+            | "WindowManager"
     )
 }
 
+/// Minimum height in logical points of an eligible layer-0 candidate. A
+/// 32-point auxiliary title strip is not a content window; 64 points accepts
+/// every normal content window while skipping the strip QA issue #296 saw.
+/// `xcap::Window::height()` reads `kCGWindowBounds` in Quartz global display
+/// points, so this is a point threshold, not a backing-pixel one.
+const MIN_APP_WINDOW_HEIGHT: u32 = 64;
+
 /// Index of the frontmost capturable window: the focused one when it is not
 /// ours, else the first candidate in z-order. Minimized, zero-size, system,
-/// and own-process windows are never eligible.
+/// non-normal-layer, untitled, sub-64-point and own-process windows are never
+/// eligible.
 pub fn frontmost_candidate(windows: &[WindowMeta], own_pid: u32) -> Option<usize> {
     let eligible = |w: &WindowMeta| {
-        !w.minimized && w.w > 0 && w.h > 0 && w.pid != own_pid && !is_system_app(&w.app)
+        !w.minimized
+            && w.w > 0
+            && w.h >= MIN_APP_WINDOW_HEIGHT
+            && !w.title.trim().is_empty()
+            && w.pid != own_pid
+            && w.layer == 0
+            && !is_system_app(&w.app)
     };
     windows
         .iter()
@@ -195,6 +228,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The one save seam used by every live capture path (RFC-0021): extracts
+/// on-device screen text from the frame and stores it with the capture. An
+/// extraction that finds nothing or fails stores no text and never fails the
+/// capture.
+pub fn store_captured(
+    store: &CaptureStore,
+    captured: Captured,
+) -> crate::capture_store::Result<InsertOutcome> {
+    let text = crate::capture_text::extract_text(&captured.png);
+    let new = to_new_capture(captured);
+    store.insert_with_text(&new, text.as_deref())
+}
+
 pub fn to_new_capture(cap: Captured) -> NewCapture {
     NewCapture {
         scope: cap.scope,
@@ -220,12 +266,71 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
 mod mac {
     use super::{Admitted, Captured, CaptureError, WindowMeta};
     use crate::capture_store::Scope;
+    use std::collections::HashMap;
     use xcap::{Monitor, Window};
+
+    /// macOS window layer by `kCGWindowNumber`, read once per window list so
+    /// the picker never calls the window server per window. A layer we could
+    /// not read is left absent and treated as ineligible, never as layer 0.
+    fn window_layers() -> HashMap<u32, i32> {
+        use core_foundation::array::CFArray;
+        use core_foundation::base::{CFType, TCFType};
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::CFString;
+        use core_graphics::window::{
+            CGWindowListCopyWindowInfo, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
+            kCGWindowListOptionOnScreenOnly,
+        };
+
+        let mut layers = HashMap::new();
+        // The on-screen-only scope matches what the picker can actually see:
+        // an xcap window this snapshot misses (another Space, or one that
+        // appeared between the two calls) has no layer entry and stays at -1,
+        // which fails closed as ineligible rather than trusting a stale layer.
+        let array_ref = unsafe {
+            CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID,
+            )
+        };
+        if array_ref.is_null() {
+            return layers;
+        }
+        // Typed from the start: every element is a window-info dictionary, so
+        // no per-item raw cast or unsafe wrap is needed.
+        let array: CFArray<CFDictionary<CFString, CFType>> =
+            unsafe { TCFType::wrap_under_create_rule(array_ref) };
+        let id_key = CFString::new("kCGWindowNumber");
+        let layer_key = CFString::new("kCGWindowLayer");
+        for dict in array.iter() {
+            let id = dict
+                .find(&id_key)
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_i32());
+            let layer = dict
+                .find(&layer_key)
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_i32());
+            if let (Some(id), Some(layer)) = (id, layer) {
+                if id >= 0 {
+                    layers.insert(id as u32, layer);
+                }
+            }
+        }
+        layers
+    }
 
     /// One `xcap` window as the rules and the picker read it. A field the
     /// window server would not answer keeps the safe default: an unnamed window
-    /// is not a meeting and is not a capture target.
-    fn meta_of(window: &Window) -> WindowMeta {
+    /// is not a meeting and is not a capture target, and a window whose layer
+    /// could not be read is not a normal application window.
+    fn meta_of(window: &Window, layers: &HashMap<u32, i32>) -> WindowMeta {
+        let layer = window
+            .id()
+            .ok()
+            .and_then(|id| layers.get(&id).copied())
+            .unwrap_or(-1);
         WindowMeta {
             pid: window.pid().unwrap_or(0),
             app: window.app_name().unwrap_or_default(),
@@ -234,6 +339,7 @@ mod mac {
             focused: window.is_focused().unwrap_or(false),
             w: window.width().unwrap_or(0),
             h: window.height().unwrap_or(0),
+            layer,
         }
     }
 
@@ -308,7 +414,11 @@ mod mac {
 
     pub fn capture_window(_admitted: &Admitted, own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
-        let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
+        let layers = window_layers();
+        let metas: Vec<WindowMeta> = windows
+            .iter()
+            .map(|window| meta_of(window, &layers))
+            .collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
         let window = &windows[idx];
         let image = window.capture_image()?;
@@ -382,7 +492,11 @@ mod mac {
     /// does, so a refusal is reported once by the caller, not every tick.
     pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
         let windows = Window::all()?;
-        Ok(windows.iter().map(meta_of).collect())
+        let layers = window_layers();
+        Ok(windows
+            .iter()
+            .map(|window| meta_of(window, &layers))
+            .collect())
     }
 }
 
@@ -430,6 +544,7 @@ mod tests {
             focused,
             w,
             h,
+            layer: 0,
         }
     }
 
@@ -494,6 +609,99 @@ mod tests {
     }
 
     #[test]
+    fn overlay_windows_are_not_candidate_windows() {
+        let normal = |pid, app: &str, focused| WindowMeta {
+            layer: 0,
+            ..meta(pid, app, false, focused, 800, 600)
+        };
+        let overlay = |pid, app: &str, layer: i32, focused| WindowMeta {
+            layer,
+            ..meta(pid, app, false, focused, 1920, 1080)
+        };
+
+        // A Control Center menu-bar overlay sits above the focused TextEdit
+        // window in z-order but is not a normal application window.
+        let windows = vec![
+            overlay(10, "Control Center", 25, true),
+            overlay(11, "Notification Center", 25, false),
+            overlay(12, "Wallpaper", 1, false),
+            normal(20, "TextEdit", true),
+            overlay(13, "Dock", 20, false),
+        ];
+        assert_eq!(frontmost_candidate(&windows, 1), Some(3));
+
+        // With only OS chrome and overlays on screen there is no candidate at
+        // all, so the tray stays Waiting instead of naming OS chrome.
+        let overlays_only = vec![
+            overlay(30, "Control Center", 25, true),
+            overlay(31, "Notification Center", 25, false),
+            overlay(32, "Window Server", 0, true),
+            overlay(33, "ControlCenter", 25, true),
+            overlay(34, "Safari", 3, true),
+            // `meta_of` leaves the layer at -1 when the window server did
+            // not answer; an unread layer is never a normal window.
+            overlay(35, "Unknown", -1, true),
+        ];
+        assert_eq!(frontmost_candidate(&overlays_only, 1), None);
+    }
+
+    #[test]
+    fn auxiliary_layer0_windows_are_not_candidates() {
+        let window = |pid, title: &str, focused, h| WindowMeta {
+            pid,
+            app: "Orca".to_string(),
+            title: title.to_string(),
+            minimized: false,
+            focused,
+            w: 1512,
+            h,
+            layer: 0,
+        };
+
+        // QA #296: the app's untitled 1512x32 layer-0 strip sits ahead of its
+        // titled 1512x949 content window in z-order and must never win.
+        let windows = vec![
+            window(40, "", false, 32),
+            window(41, "Document", false, 949),
+        ];
+        assert_eq!(
+            frontmost_candidate(&windows, 1),
+            Some(1),
+            "an untitled layer-0 auxiliary strip is skipped for the content window"
+        );
+
+        // A list of only auxiliary windows — untitled, blank-titled or shorter
+        // than 64 points — yields no candidate rather than a blank strip.
+        let auxiliary_only = vec![
+            window(40, "", false, 32),
+            window(42, "Thin strip", true, 32),
+            window(43, "   ", false, 800),
+            window(44, "Short window", false, 63),
+        ];
+        assert_eq!(frontmost_candidate(&auxiliary_only, 1), None);
+
+        // 64 logical points is the inclusive boundary for a titled window.
+        let boundary = vec![window(45, "Panel", false, 64)];
+        assert_eq!(frontmost_candidate(&boundary, 1), Some(0));
+    }
+
+    #[test]
+    fn off_space_window_with_unread_layer_is_not_a_candidate() {
+        // window_layers() snapshots on-screen windows only, so a window on a
+        // hidden Space (or racing the snapshot) reads layer -1 and fails
+        // closed: it cannot win even when the window server calls it focused.
+        let off_space = WindowMeta {
+            layer: -1,
+            ..meta(50, "Notes", false, true, 900, 700)
+        };
+        let on_screen = WindowMeta {
+            layer: 0,
+            ..meta(51, "Safari", false, false, 800, 600)
+        };
+        assert_eq!(frontmost_candidate(&[off_space, on_screen], 1), Some(1));
+    }
+
+    #[test]
     fn empty_list_has_no_candidate() {
         assert_eq!(frontmost_candidate(&[], 1), None);
     }
@@ -521,6 +729,32 @@ mod tests {
         };
         assert_eq!(admit(&paused), Err(CaptureRefusal::Paused));
         assert_eq!(CaptureRefusal::Paused.words(), PAUSED_WORDS);
+    }
+
+    /// The private field is only private to its own module, so the gate is a
+    /// leaf submodule: nothing in `capture.rs` outside `mod gate` may mint
+    /// `Admitted`, or `mod mac` and `mod tests` could bypass the switch.
+    #[test]
+    fn admitted_is_only_built_inside_the_gate_leaf() {
+        let source = include_str!("capture.rs");
+        let production = &source[..source.find("#[cfg(test)]").unwrap_or(source.len())];
+        let open = production
+            .find("mod gate {")
+            .expect("the gate must be its own leaf submodule");
+        let close = production[open..]
+            .find("\n}\n")
+            .map(|i| open + i + 3)
+            .expect("the gate module must close at column zero");
+        let gate = &production[open..close];
+        let outside = format!("{}{}", &production[..open], &production[close..]);
+        assert!(
+            gate.contains("pub struct Admitted(());") && gate.contains("Ok(Admitted(()))"),
+            "the token and its one producer live in the gate leaf"
+        );
+        assert!(
+            !outside.contains("Admitted(()"),
+            "no code outside the gate leaf may mint Admitted"
+        );
     }
 
     struct Function<'a> {

@@ -1,8 +1,8 @@
-//! Push-to-talk raw-event route (W2, macOS). S1 spike validated global
-//! key-down + key-up delivery via a listen-only session event tap
-//! (RFC-0002 §4.3; findings in plans/m0-spike-plan.md).
+//! Push-to-talk raw-event route (W2, macOS). The session event tap is active
+//! so the configured chord can be consumed before the focused app sees it
+//! (RFC-0002 §4.3; RFC-0023 §4.2).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -18,6 +18,7 @@ use core_graphics::event::{
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
     fn AXIsProcessTrusted() -> bool;
+    fn CGEventTapEnable(tap: *mut std::os::raw::c_void, enable: bool);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -51,6 +52,41 @@ pub fn transition(
         return None;
     }
     Some(down)
+}
+
+/// Whether a key event belongs to the configured push-to-talk chord and must
+/// be consumed before the focused app receives it. True for the target key's
+/// press when its modifiers are held, its auto-repeat while a hold is active,
+/// and its release after a hold started (even if the modifiers went first).
+pub fn chord_event_consumed(
+    keycode: i64,
+    down: bool,
+    autorepeat: bool,
+    pressed: bool,
+    target: i64,
+    mods_held: bool,
+) -> bool {
+    if keycode != target {
+        return false;
+    }
+    if autorepeat {
+        return pressed;
+    }
+    if down {
+        return mods_held;
+    }
+    pressed
+}
+
+/// macOS disables an active tap when the callback is slow (`TapDisabledByTimeout`)
+/// or the user disables event taps (`TapDisabledByUserInput`). The callback
+/// still receives the notice, so it must re-enable the tap; otherwise the
+/// configured chord silently falls through to the focused app (QA #239).
+fn is_tap_disabled_event(ty: CGEventType) -> bool {
+    matches!(
+        ty,
+        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+    )
 }
 
 fn translate_mods(expected: u32) -> core_graphics::event::CGEventFlags {
@@ -90,14 +126,29 @@ pub fn spawn_listener(
     let handle = std::thread::spawn(move || {
         let pressed = Arc::new(AtomicBool::new(false));
         let cb_pressed = Arc::clone(&pressed);
+        let tap_port: Arc<AtomicPtr<std::os::raw::c_void>> =
+            Arc::new(AtomicPtr::new(std::ptr::null_mut()));
+        let cb_tap = Arc::clone(&tap_port);
         let expected_mods = translate_mods(mods);
         let require_mods = mods != 0;
         let tap = CGEventTap::new(
             CGEventTapLocation::Session,
             CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
+            CGEventTapOptions::Default,
+            // KeyDown/KeyUp only: a mask bit for the TapDisabled* sentinels
+            // shifts 1u64 by 0xFFFFFFFE/0xFFFFFFFF, which panics on overflow
+            // in debug builds. macOS delivers those events to the callback
+            // regardless of the mask, so the re-arm below still fires.
             vec![CGEventType::KeyDown, CGEventType::KeyUp],
             move |_proxy, ty, event| {
+                if is_tap_disabled_event(ty) {
+                    eprintln!("ruoxi: ptt tap {ty:?} — re-enabling");
+                    let port = cb_tap.load(Ordering::Relaxed);
+                    if !port.is_null() {
+                        unsafe { CGEventTapEnable(port, true) };
+                    }
+                    return CallbackResult::Keep;
+                }
                 // Same boundary rule as the esc tap: a panic must not unwind
                 // through the C trampoline (it aborts the app).
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -115,7 +166,11 @@ pub fn spawn_listener(
                         cb_pressed.store(next, Ordering::Relaxed);
                         let _ = tx.send(next);
                     }
-                    CallbackResult::Keep
+                    if chord_event_consumed(keycode, down, autorepeat, prev, target, mods_held) {
+                        CallbackResult::Drop
+                    } else {
+                        CallbackResult::Keep
+                    }
                 }));
                 match outcome {
                     Ok(result) => result,
@@ -128,14 +183,20 @@ pub fn spawn_listener(
         );
         let tap = match tap {
             Ok(t) => t,
-            Err(_) => {
+            Err(()) => {
+                // An active tap needs full Accessibility trust, not Input
+                // Monitoring; without it push-to-talk is dead, so say why.
+                eprintln!(
+                    "ruoxi: ptt event tap creation failed — grant Accessibility to the launching app"
+                );
                 let _ = ready_tx.send(Err(PttError::TapCreateFailed));
                 return;
             }
         };
         let source = match tap.mach_port().create_runloop_source(0) {
             Ok(s) => s,
-            Err(_) => {
+            Err(()) => {
+                eprintln!("ruoxi: ptt event tap run-loop source creation failed");
                 let _ = ready_tx.send(Err(PttError::TapCreateFailed));
                 return;
             }
@@ -145,6 +206,10 @@ pub fn spawn_listener(
         let mode = CFString::new("kCFRunLoopDefaultMode");
         let rl = CFRunLoop::get_current();
         rl.add_source(&source, mode.as_concrete_TypeRef());
+        tap_port.store(
+            tap.mach_port().as_concrete_TypeRef() as *mut std::os::raw::c_void,
+            Ordering::Relaxed,
+        );
         tap.enable();
         let _ = ready_tx.send(Ok(()));
         CFRunLoop::run_current();
@@ -167,6 +232,30 @@ mod tests {
     fn other_keys_are_ignored() {
         assert_eq!(transition(false, 99, true, false, TARGET, true), None);
         assert_eq!(transition(true, 99, false, false, TARGET, true), None);
+    }
+
+    #[test]
+    fn chord_keystroke_is_consumed_before_the_target() {
+        let v = 9;
+        // Press with modifiers held is consumed and still starts the ask.
+        assert!(chord_event_consumed(v, true, false, false, v, true));
+        // Auto-repeat during a hold is consumed but leaves the state alone.
+        assert!(chord_event_consumed(v, true, true, true, v, true));
+        // Release is consumed even after the modifiers were let go first.
+        assert!(chord_event_consumed(v, false, false, true, v, false));
+        // Plain typing, unrelated chords and unmodified presses pass through.
+        assert!(!chord_event_consumed(v, true, false, false, v, false));
+        assert!(!chord_event_consumed(8, true, false, false, v, true));
+        assert!(!chord_event_consumed(v, false, false, false, v, true));
+        assert!(!chord_event_consumed(v, true, true, false, v, true));
+    }
+
+    #[test]
+    fn disabled_tap_events_are_recognised() {
+        assert!(is_tap_disabled_event(CGEventType::TapDisabledByTimeout));
+        assert!(is_tap_disabled_event(CGEventType::TapDisabledByUserInput));
+        assert!(!is_tap_disabled_event(CGEventType::KeyDown));
+        assert!(!is_tap_disabled_event(CGEventType::KeyUp));
     }
 
     #[test]

@@ -767,6 +767,7 @@ mod tests {
             focused: true,
             w: 1920,
             h: 1080,
+            layer: 0,
         };
         let capture = |_target: &WatchTarget| {
             taken.set(taken.get() + 1);

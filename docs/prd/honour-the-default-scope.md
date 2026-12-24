@@ -373,3 +373,9 @@ that adds the image, with a `### History` line naming the date.
   captures) still using the swallowed optimistic write: a rejected `set_settings` left another
   display pressed with no message. It now rolls back to the shell-confirmed display and shows
   the reason in an alert, with a new test in `shell/ui/tests/settings-controls.spec.ts`.
+- 2026-12-24 — R5 refinement (QA bug #258): a refused retake left the previous capture's context
+  row and citation chip on the unscoped answer because the shell dropped its stale capture
+  silently. `ask::panel_capture_cleared` now gates `panel:capture_cleared`, which the panel
+  listens for and clears its shown capture (a capture the person held is left alone). Pinned by
+  `ask::tests::a_refused_retake_clears_the_panel_capture` and
+  `shell/ui/tests/refused-capture-clears-context.spec.ts`.

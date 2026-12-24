@@ -1138,12 +1138,14 @@ export default function SettingsWindow({
   const persistedScope = useRef<CaptureScope>(settings.default_scope);
   const persistedLaunch = useRef(settings.launch_at_login);
   const persistedDisplay = useRef<number | null>(settings.fullscreen_display_id);
+  const persistedMeetingSummary = useRef(settings.meeting_context_summary);
   /** Apply a profile the shell returned, so a later refused write restores the
    *  policy the shell actually holds. */
   const applyFromShell = (next: Settings) => {
     persistedScope.current = next.default_scope;
     persistedLaunch.current = next.launch_at_login;
     persistedDisplay.current = next.fullscreen_display_id;
+    persistedMeetingSummary.current = next.meeting_context_summary;
     savedPolicyRef.current = {
       quota_gb: next.quota_gb,
       retention_days: next.retention_days,
@@ -1162,12 +1164,14 @@ export default function SettingsWindow({
   const [startupNote, setStartupNote] = useState<string | null>(null);
   const [scopeNote, setScopeNote] = useState<string | null>(null);
   const [displayNote, setDisplayNote] = useState<string | null>(null);
+  const [meetingSummaryNote, setMeetingSummaryNote] = useState<string | null>(null);
   /* Monotonic per-click tokens: a late rejection may only roll back when no
      later write has been issued, even if that later write chose the same
      value again. */
   const scopeWriteSeq = useRef(0);
   const launchWriteSeq = useRef(0);
   const displayWriteSeq = useRef(0);
+  const meetingSummaryWriteSeq = useRef(0);
   /* Bumped after a successful clear so the mounted Memory section re-reads the
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
@@ -1271,17 +1275,18 @@ export default function SettingsWindow({
   }, []);
 
   /* The store changes while this window sits in the background — a capture's
-     insert trims it, or the tray forgets a day — so the size line re-reads the
-     store when the shell reports the window focused (`tauri://focus` follows
-     the OS window, including a title-bar click that never hands the webview
-     DOM focus) instead of showing the count from when the window opened. The
-     permission rows re-read with it for the same reason. */
+     insert trims it, the tray forgets a day, or another window clears it — so
+     the size line, the Memory list and the permission rows re-read the store
+     when the shell reports the window focused (`tauri://focus` follows the OS
+     window, including a title-bar click that never hands the webview DOM
+     focus) instead of showing the snapshot from when the window opened. */
   useEffect(() => {
     let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
       const unsubscribe = await listenTauri("tauri://focus", () => {
         if (!cancelled) {
+          setMemoryKey((key) => key + 1);
           refreshStats();
           refreshPermissions();
         }
@@ -1408,6 +1413,38 @@ export default function SettingsWindow({
       if (launchWriteSeq.current !== seq) return;
       apply({ ...settingsRef.current, launch_at_login: persistedLaunch.current });
       setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
+    }
+  };
+
+  /* The meeting context summary switch persists through `set_settings`, then
+     re-reads the shell's saved profile so the switch shows what survived the
+     write. A rejected write restores the shell-confirmed value and shows the
+     shell's refusal sentence rather than claiming the change was saved. */
+  const commitMeetingContextSummary = async (next: boolean) => {
+    if (next === settingsRef.current.meeting_context_summary) return;
+    const seq = ++meetingSummaryWriteSeq.current;
+    const nextSettings = { ...settingsRef.current, meeting_context_summary: next };
+    apply(nextSettings);
+    setMeetingSummaryNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+    } catch (error) {
+      if (meetingSummaryWriteSeq.current !== seq) return;
+      apply({ ...settingsRef.current, meeting_context_summary: persistedMeetingSummary.current });
+      setMeetingSummaryNote(`Couldn't change Meeting context summary — ${settingsErrorMessage(error)}`);
+      return;
+    }
+    persistedMeetingSummary.current = next;
+    const reload = invokeTauriAsync("get_settings");
+    if (!reload) return;
+    try {
+      const raw = await reload;
+      if (meetingSummaryWriteSeq.current !== seq) return;
+      applyFromShell(normalizeSettings(raw));
+    } catch {
+      /* The write was accepted; keep the confirmed value if the re-read fails. */
     }
   };
 
@@ -1961,10 +1998,15 @@ export default function SettingsWindow({
             <Toggle
               label="Meeting context summary"
               on={settings.meeting_context_summary}
-              onChange={(next) => setField({ meeting_context_summary: next })}
+              onChange={(next) => void commitMeetingContextSummary(next)}
             />
           }
         />
+        {meetingSummaryNote ? (
+          <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+            {meetingSummaryNote}
+          </p>
+        ) : null}
       </Section>
 
       <Section id="displays" title="Displays">

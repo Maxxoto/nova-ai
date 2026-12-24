@@ -31,6 +31,9 @@ pub struct TimelineQuery {
     pub day: Option<String>,
     pub app: Option<String>,
     pub scope: Option<String>,
+    /// Case-insensitive substring over metadata and recognized screen text
+    /// (RFC-0021); absent/blank means no text filter.
+    pub text: Option<String>,
     pub limit: Option<u32>,
     /// Rows to skip before this page starts. Absent means the first page, so a
     /// caller that never pages keeps the rows it always got; the window asks
@@ -57,6 +60,11 @@ pub struct TimelineRow {
     /// and the path that carried the text. Absent until a ⌘⏎ lands, which is
     /// how a row can say where its answer went without inventing one.
     pub inserted: Option<InsertionRecord>,
+    /// A short excerpt of the recognized screen text around the `text` match
+    /// (RFC-0021), present only when the query matched `ocr_text`; metadata-only
+    /// matches and queries without `text` leave it absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_match: Option<String>,
 }
 
 fn scope_from_wire(raw: &str) -> Option<Scope> {
@@ -80,6 +88,10 @@ pub fn to_filter(query: Option<TimelineQuery>) -> TimelineFilter {
         day: non_empty(query.day),
         app: non_empty(query.app),
         scope: query.scope.as_deref().and_then(scope_from_wire),
+        text: query
+            .text
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty()),
         limit: query
             .limit
             .map(|n| u64::from(n.max(1)))
@@ -88,12 +100,100 @@ pub fn to_filter(query: Option<TimelineQuery>) -> TimelineFilter {
     }
 }
 
+/// Longest excerpt `text_match` returns, counting its ellipses (RFC-0021 §5).
+const TEXT_MATCH_MAX_CHARS: usize = 120;
+
+/// Returns a ≤120-character excerpt of `text` around the first case-insensitive
+/// occurrence of `needle`, with `…` marking each truncated side; `None` when
+/// `needle` is blank or absent. Pure so the snippet contract is unit-testable.
+pub fn match_snippet(text: &str, needle: &str) -> Option<String> {
+    let needle_lower = needle.trim().to_lowercase();
+    if needle_lower.is_empty() {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut found: Option<(usize, usize)> = None;
+    'outer: for start in 0..chars.len() {
+        let mut lowered = String::new();
+        for (offset, &ch) in chars[start..].iter().enumerate() {
+            lowered.extend(ch.to_lowercase());
+            if lowered.len() > needle_lower.len() {
+                continue 'outer;
+            }
+            if lowered == needle_lower {
+                found = Some((start, start + offset + 1));
+                break 'outer;
+            }
+        }
+    }
+    let (match_start, match_end) = found?;
+    if chars.len() <= TEXT_MATCH_MAX_CHARS {
+        return Some(chars.into_iter().collect());
+    }
+
+    let match_len = (match_end - match_start).min(TEXT_MATCH_MAX_CHARS);
+    let lead = usize::from(match_start > 0);
+    let trail = usize::from(match_end < chars.len());
+    let content_budget = TEXT_MATCH_MAX_CHARS.saturating_sub(lead + trail).max(1);
+    let mut start;
+    let mut end;
+    if match_len >= content_budget {
+        start = match_start;
+        end = (start + content_budget).min(chars.len());
+    } else {
+        let context = content_budget - match_len;
+        start = match_start.saturating_sub(context / 2);
+        end = (start + content_budget).min(chars.len());
+        if end == chars.len() && start > 0 {
+            start = end.saturating_sub(content_budget);
+        }
+    }
+    // A side that lands on the text edge needs no ellipsis; give that char back
+    // to the content so the excerpt still uses the full budget.
+    let freed = (lead - usize::from(start > 0)) + (trail - usize::from(end < chars.len()));
+    if freed > 0 {
+        if start == 0 {
+            end = (end + freed).min(chars.len());
+        } else if end == chars.len() {
+            start = start.saturating_sub(freed);
+        }
+    }
+    let mut out = String::new();
+    if start > 0 {
+        out.push('…');
+    }
+    out.extend(&chars[start..end]);
+    if end < chars.len() {
+        out.push('…');
+    }
+    Some(out)
+}
+
 /// Maps a store record to a row; `bytes` is the image file size, or 0 when the
 /// file is missing (e.g. deleted out from under the index).
 pub fn row_from_record(record: &CaptureRecord, root: &Path) -> TimelineRow {
+    row_from_record_for_text(record, root, None)
+}
+
+/// Maps a store record to a row for a query whose trimmed `text` filter (if
+/// any) determines whether `text_match` carries the screen-text excerpt.
+pub fn row_from_record_for_text(
+    record: &CaptureRecord,
+    root: &Path,
+    text: Option<&str>,
+) -> TimelineRow {
     let bytes = fs::metadata(root.join(&record.path))
         .map(|meta| meta.len())
         .unwrap_or(0);
+    let text_match = text
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|needle| {
+            record
+                .ocr_text
+                .as_deref()
+                .and_then(|ocr| match_snippet(ocr, needle))
+        });
     TimelineRow {
         capture_id: record.capture_id.clone(),
         ts_ms: record.ts,
@@ -106,15 +206,26 @@ pub fn row_from_record(record: &CaptureRecord, root: &Path) -> TimelineRow {
         bytes,
         pinned: record.is_pinned(),
         inserted: record.insertion.clone(),
+        text_match,
     }
 }
 
 /// Maps + sorts newest first (the store already orders `ts DESC`; sorting here
 /// keeps the contract local to the mapping).
 pub fn rows_from(records: &[CaptureRecord], root: &Path) -> Vec<TimelineRow> {
+    rows_from_for_text(records, root, None)
+}
+
+/// Like `rows_from`, with the active `text` filter so matching rows carry the
+/// screen-text excerpt.
+pub fn rows_from_for_text(
+    records: &[CaptureRecord],
+    root: &Path,
+    text: Option<&str>,
+) -> Vec<TimelineRow> {
     let mut rows: Vec<TimelineRow> = records
         .iter()
-        .map(|record| row_from_record(record, root))
+        .map(|record| row_from_record_for_text(record, root, text))
         .collect();
     rows.sort_by(|a, b| b.ts_ms.cmp(&a.ts_ms));
     rows
@@ -265,10 +376,12 @@ pub fn timeline_list(
 ) -> Result<Vec<TimelineRow>, String> {
     let root = data_dir(&app)?;
     let store = CaptureStore::open(&root).map_err(|e| e.to_string())?;
+    let filter = to_filter(filter);
+    let text = filter.text.clone();
     let records = store
-        .timeline(&to_filter(filter))
+        .timeline(&filter)
         .map_err(|e| e.to_string())?;
-    Ok(rows_from(&records, &root))
+    Ok(rows_from_for_text(&records, &root, text.as_deref()))
 }
 
 /// Directory under the data root that holds rendered thumbnails.
@@ -494,6 +607,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         }
     }
 
@@ -814,6 +928,43 @@ mod tests {
         );
     }
 
+    /// R8 of `docs/prd/write-the-answer-in-place.md`: the `timeline_list` wire
+    /// carries the stored insertion under the exact keys the UI's `readInsertion`
+    /// expects, so the proven rendering test reflects production and not just
+    /// its own stub.
+    #[test]
+    fn timeline_row_serializes_the_recorded_insertion() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        let store = CaptureStore::open(root).expect("store");
+        let outcome = store
+            .insert(&crate::capture_store::NewCapture {
+                scope: Scope::Window,
+                ts_ms: 1_767_000_000_000,
+                display_id: "1".to_string(),
+                app: Some("Google Chrome".to_string()),
+                window_title: Some("Weekly review".to_string()),
+                w_px: 1440,
+                h_px: 900,
+                scale: 2.0,
+                image: marked_frame_png(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: Some(42),
+            })
+            .expect("insert");
+        store
+            .record_insertion(&outcome.record.capture_id, "accessibility")
+            .expect("record insertion");
+
+        let records = store.timeline(&to_filter(None)).expect("timeline");
+        let row = rows_from(&records, root).into_iter().next().expect("one row");
+        let wire = serde_json::to_value(&row).expect("wire json");
+        assert_eq!(wire["inserted"]["target_app"], "Google Chrome");
+        assert_eq!(wire["inserted"]["method"], "accessibility");
+    }
+
     #[test]
     fn the_cache_is_scoped_by_size() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -824,5 +975,50 @@ mod tests {
         assert_eq!(crate::capture::png_dimensions(&small), Some((10, 8)));
         assert_eq!(crate::capture::png_dimensions(&large), Some((20, 15)));
         assert_ne!(small, large);
+    }
+
+    #[test]
+    fn text_filter_is_trimmed_and_dropped_when_blank() {
+        let filter = to_filter(Some(TimelineQuery {
+            text: Some("  verification  ".to_string()),
+            ..Default::default()
+        }));
+        assert_eq!(filter.text.as_deref(), Some("verification"));
+
+        let blank = to_filter(Some(TimelineQuery {
+            text: Some("   ".to_string()),
+            ..Default::default()
+        }));
+        assert_eq!(blank.text, None);
+        assert_eq!(to_filter(None).text, None);
+    }
+
+    #[test]
+    fn match_snippet_returns_a_bounded_excerpt_around_the_first_match() {
+        assert_eq!(match_snippet("Error: verification failed", "VERIF"), Some("Error: verification failed".to_string()));
+        assert_eq!(match_snippet("no match here", "invoice"), None);
+        assert_eq!(match_snippet("anything", "  "), None);
+
+        let long = format!("{}verification{}", "a".repeat(200), "b".repeat(200));
+        let snippet = match_snippet(&long, "verification").expect("snippet");
+        assert!(snippet.chars().count() <= 120, "snippet is capped at 120 chars");
+        assert!(snippet.starts_with('…') && snippet.ends_with('…'));
+        assert!(snippet.to_lowercase().contains("verification"));
+
+        let tail = match_snippet(&format!("{} invoice", "x".repeat(200)), "invoice")
+            .expect("tail snippet");
+        assert!(tail.chars().count() <= 120);
+        assert!(tail.ends_with(" invoice"), "the match at the tail is kept whole");
+
+        let record = {
+            let mut r = record("cap_ocr", 10, "a.png");
+            r.ocr_text = Some("ERROR: verification token expired".to_string());
+            r
+        };
+        let dir = tempfile::tempdir().expect("tempdir");
+        let row = row_from_record_for_text(&record, dir.path(), Some("verification"));
+        assert_eq!(row.text_match.as_deref(), Some("ERROR: verification token expired"));
+        let metadata_only = row_from_record_for_text(&record, dir.path(), Some("cap_ocr"));
+        assert_eq!(metadata_only.text_match, None, "metadata-only matches carry no excerpt");
     }
 }

@@ -19,6 +19,9 @@
  *   notice  → ui-meeting-notice.png — the meeting prompt and the running
  *             indicator, each in the dawn theme and in the night theme
  *             (`docs/prd/notice-a-meeting.md`, R7).
+ *   meeting-pill → ui-meeting-pill.png — the running meeting pill with a real
+ *             Meet title, elapsed clock and glyph Stop control, in the dawn
+ *             and night themes (`docs/prd/read-the-meeting-pill.md`, R3).
  *   timeline → ui-timeline.png — the timeline past its first page: the count
  *             line before and after the older rows are read, beside a day
  *             older than the newest thousand (`docs/prd/reach-the-older-captures.md`,
@@ -26,6 +29,24 @@
  *             group seeds one through the same `__TAURI_INTERNALS__.invoke`
  *             boundary the e2e harness stubs; the view and its paging are the
  *             shipping ones.
+ *   capture-text → ui-capture-text.png — the timeline after typing a query
+ *             that matches one capture by metadata and one older capture only
+ *             by its recognized screen text, with the excerpt visible on the
+ *             card, in the dawn and night themes
+ *             (`docs/prd/find-a-capture-by-its-text.md`, R5). The browser has
+ *             no Rust store, so the group seeds one through the same
+ *             `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs; the
+ *             timeline, the search box and the excerpt are the shipping
+ *             components.
+ *   store-views → ui-store-views.png — the timeline after a capture arrives
+ *             while the window is open and the window regains focus: the
+ *             `STORE` card, the `CAPTURES BY SCOPE` caption and the rendered
+ *             cards all count the same store, in the dawn and night themes
+ *             (`docs/prd/keep-the-store-views-current.md`, R3). The browser has
+ *             no Rust store or shell focus event, so the group seeds the store
+ *             and emits `tauri://focus` through the same invoke/event boundary
+ *             the e2e harness stubs; the timeline and its cards are the
+ *             shipping components.
  *   language → ui-language-row.png — the Settings speech-to-text row: the
  *             language a transcript is taken in, the English-only mark on
  *             Parakeet before it is picked, and the refusal when the pinned
@@ -40,6 +61,15 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   brain-running → ui-panel.png — the result panel keeping its answer with no
+ *             resting banner beside Settings → Voice and answers with Answer
+ *             length on `Normal`, in the dawn and night themes
+ *             (`docs/prd/keep-the-brain-running-on-setting-changes.md`, R3).
+ *             The browser has no shell listener to toggle, so the panel's
+ *             dev-QA `?state=complete` query seeds the running link and the
+ *             group seeds the saved `answer_length` through the same invoke
+ *             boundary; the panel, its answer and the switch are the shipping
+ *             components.
  *   live-context → ui-live-context.png — the panel answering from the live
  *             buffer: its context row naming the window and the seconds used
  *             (`Terminal — last 40 s`) in place of the capture chip, in the
@@ -58,6 +88,13 @@
  *             has no capture store, so the group seeds one row and its stored
  *             frame through the same invoke boundary the viewer's test stubs;
  *             the viewer and its zoom are the shipping `CaptureViewer`.
+ *   zoom-pan → ui-zoom-pan.png — the capture viewer at 4× after a
+ *             primary-button pointer drag pans an overflowing stored frame to
+ *             its lower-right region (`docs/prd/pan-a-zoomed-capture.md`, R3).
+ *             The browser has no capture store, so the group seeds one row and
+ *             its stored frame through the same invoke boundary the viewer's
+ *             test stubs; the viewer, its drag-pan and its scroll offsets are
+ *             the shipping `CaptureViewer`.
  *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
  *             `Keep captures` window both off their defaults, so the two
  *             controls are legible beside the store's size and the `Delete
@@ -93,12 +130,31 @@
  *             browser has no shell behind the window, so the group seeds
  *             `get_settings` through the same invoke boundary; the section and
  *             its words are the shipping `SettingsWindow`.
+ *   meeting-summary → ui-meeting-summary.png — Settings → Meetings with the
+ *             `Meeting context summary` switch on and off in the dawn and night
+ *             themes (`docs/prd/offer-the-meeting-summary-switch.md`, R3). The
+ *             browser has no shell behind the window, so the group seeds
+ *             `get_settings` through the same invoke boundary; the vault row,
+ *             the switch and its help line are the shipping `SettingsWindow`.
+ *   safe-insert → ui-safe-insert.png — the result panel after clicking Insert
+ *             when the write is refused with `TextUnchanged`, beside a real
+ *             screenshot of the captured app's untouched target text
+ *             (`docs/prd/write-the-answer-safely.md`, R4). The browser has no
+ *             shell, so the group drives the shipping `ResultPanel` through the
+ *             same event/invoke boundary the e2e harness uses and takes the
+ *             target window shot through `--target-shot <png>`.
+ *   panel-error → ui-panel-error.png — the panel error banner carrying the
+ *             shell's own corrupt-model refusal sentence, with the capture-safe
+ *             detail line and Retry (`docs/prd/show-the-panel-refusal.md`, R4).
+ *             The browser has no shell, so the group drives the shipping
+ *             `App`/`ResultPanel` through the same event/invoke boundary the
+ *             e2e harness uses and emits `panel:capture` then `panel:error`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
  * at a fixed instant so the capture does not race the wall clock.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { Resvg } from "@resvg/resvg-js";
@@ -119,20 +175,23 @@ const MEETING_AT_MS = MEETING_STARTED_MS + (14 * 60 + 5) * 1000;
    shot's viewport is the window the shell would raise, not a wider one that would
    leave the card stretched. */
 const PROMPT_SIZE = { width: 340, height: 148 };
-const PILL_SIZE = { width: 320, height: 52 };
+const PILL_SIZE = { width: 420, height: 52 };
 const PROMPT_TITLE = "Meet with Andi";
 const PROMPT_RULE = "Google Meet";
 
 function parseArgs(argv) {
-  const args = { only: null, out: null, baseUrl: "http://localhost:5173" };
+  const args = { only: null, out: null, baseUrl: "http://localhost:5173", targetShot: null };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const next = argv[i + 1];
     if (flag === "--only") args.only = next;
     else if (flag === "--out") args.out = next;
     else if (flag === "--base-url") args.baseUrl = next;
+    else if (flag === "--target-shot") args.targetShot = next;
     else if (flag === "--help" || flag === "-h") {
-      process.stdout.write("usage: capture-design-screens.mjs --only <group> --out <dir> [--base-url <url>]\n");
+      process.stdout.write(
+        "usage: capture-design-screens.mjs --only <group> --out <dir> [--base-url <url>] [--target-shot <png>]\n",
+      );
       process.exit(0);
     } else {
       process.stderr.write(`capture: unknown argument '${flag}'\n`);
@@ -269,23 +328,53 @@ function timelineStore(count) {
   }));
 }
 
-/** The timeline window at 2x, answering `timeline_list` from a seeded store. */
-async function openTimeline(browser, { baseUrl, rows }) {
+/** The timeline window at 2x, answering `timeline_list` from a seeded store.
+ *  A row's `ocr_text` is test-only seed data: a `text` filter matches it like
+ *  the Rust store does and returns `text_match` for a screen-text hit. */
+async function openTimeline(browser, { baseUrl, rows, colorScheme = "light", size = TIMELINE_SIZE }) {
   const page = await browser.newPage({
-    viewport: TIMELINE_SIZE,
+    viewport: size,
     deviceScaleFactor: 2,
-    colorScheme: "light",
+    colorScheme,
     reducedMotion: "reduce",
   });
   await page.addInitScript(
     ({ rows }) => {
+      const answer = (filter) => {
+        const text = typeof filter.text === "string" ? filter.text.trim().toLowerCase() : "";
+        const matching = text
+          ? rows.filter((row) =>
+              [row.capture_id, row.app, row.window_title, row.ocr_text ?? ""].some((value) =>
+                (value ?? "").toLowerCase().includes(text),
+              ),
+            )
+          : rows;
+        const offset = typeof filter.offset === "number" ? filter.offset : 0;
+        const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
+        return matching.slice(offset, offset + limit).map((row) => {
+          const ocr = row.ocr_text;
+          const text_match =
+            text && ocr && ocr.toLowerCase().includes(text) ? ocr : undefined;
+          const base = {
+            capture_id: row.capture_id,
+            ts_ms: row.ts_ms,
+            scope: row.scope,
+            app: row.app,
+            window_title: row.window_title,
+            w_px: row.w_px,
+            h_px: row.h_px,
+            scale: row.scale,
+            bytes: row.bytes,
+            ...(row.inserted ? { inserted: row.inserted } : {}),
+          };
+          return text_match ? { ...base, text_match } : base;
+        });
+      };
       window.__TAURI_INTERNALS__ = {
         invoke: async (cmd, args) => {
           if (cmd === "timeline_list") {
             const filter = (args && args.filter) || {};
-            const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
-            const offset = typeof filter.offset === "number" ? filter.offset : 0;
-            return rows.slice(offset, offset + limit);
+            return answer(filter);
           }
           if (cmd === "capture_store_stats") {
             return {
@@ -305,6 +394,210 @@ async function openTimeline(browser, { baseUrl, rows }) {
     throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
   }
   return page;
+}
+
+/** The rows the timeline-search capture seeds: one capture that matches the
+ *  query in its window title, one older capture that matches only in its
+ *  recognized screen text, and one unrelated row that the search drops. */
+const CAPTURE_TEXT_ROWS = [
+  {
+    capture_id: "cap-verify-checklist",
+    ts_ms: new Date(2026, 11, 9, 14, 2, 0).getTime(),
+    scope: "window",
+    app: "Notes",
+    window_title: "Verification checklist",
+    w_px: 1280,
+    h_px: 820,
+    scale: 2,
+    bytes: 284_620,
+    ocr_text: "Review the checklist before release",
+  },
+  {
+    capture_id: "cap-build-log",
+    ts_ms: new Date(2026, 11, 8, 11, 40, 0).getTime(),
+    scope: "window",
+    app: "Terminal",
+    window_title: "Build log",
+    w_px: 1200,
+    h_px: 800,
+    scale: 2,
+    bytes: 188_410,
+    ocr_text: "ERROR: verification token expired while refreshing session",
+  },
+  {
+    capture_id: "cap-invoice",
+    ts_ms: new Date(2026, 11, 7, 9, 15, 0).getTime(),
+    scope: "region",
+    app: "Preview",
+    window_title: "Invoice 2041",
+    w_px: 920,
+    h_px: 540,
+    scale: 2,
+    bytes: 104_400,
+    ocr_text: "Total due 42.00 USD",
+  },
+];
+
+/** One timeline at `colorScheme` with `verification` typed into the search box. */
+async function captureTimelineText(browser, { baseUrl, colorScheme }) {
+  const page = await openTimeline(browser, {
+    baseUrl,
+    rows: CAPTURE_TEXT_ROWS,
+    colorScheme,
+    size: { width: TIMELINE_SIZE.width, height: 1080 },
+  });
+  try {
+    await page.getByText("Verification checklist", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page.getByLabel("Filter captures").fill("verification");
+    const ocrCard = page.locator('[data-capture-id="cap-build-log"]');
+    await ocrCard.waitFor({ state: "visible", timeout: 15_000 });
+    await page.locator('[data-text-match]').waitFor({ state: "visible", timeout: 15_000 });
+    await page.locator('[data-capture-id="cap-verify-checklist"]').waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(400);
+    return await page.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/** The timeline after a capture arrives while the window is open and the
+ *  window regains focus (`docs/prd/keep-the-store-views-current.md`, R3).
+ *  The browser has no Rust store or shell focus event, so the store and the
+ *  `tauri://focus` event come through the same invoke/event boundary the e2e
+ *  harness stubs; the timeline, its stats cards and its capture cards are the
+ *  shipping components. */
+async function captureStoreViews(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: { width: TIMELINE_SIZE.width, height: 1080 },
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    const anchor = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const rows = Array.from({ length: 5 }, (_, index) => ({
+      capture_id: `cap_${String(index + 1).padStart(2, "0")}`,
+      ts_ms: anchor - index * 60_000,
+      scope: index % 2 === 0 ? "window" : "region",
+      app: index % 2 === 0 ? "Safari" : "Notes",
+      window_title: `Capture ${index + 1}`,
+      w_px: 800,
+      h_px: 600,
+      scale: 2,
+      bytes: 120_000,
+    }));
+    const stub = { rows, focusListening: false };
+    const callbacks = new Map();
+    const listeners = new Map();
+    let nextId = 1;
+    window.__STORE_VIEWS_CAPTURE_STUB__ = stub;
+    window.__emitTauri = (event, payload) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (cb) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd, args) => {
+        if (cmd === "plugin:event|listen") {
+          const event = String((args && args.event) || "");
+          const list = listeners.get(event) ?? [];
+          list.push(Number(args && args.handler));
+          listeners.set(event, list);
+          if (event === "tauri://focus") stub.focusListening = true;
+          return nextId++;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "timeline_list") {
+          const filter = (args && args.filter) || {};
+          const text = typeof filter.text === "string" ? filter.text.trim().toLowerCase() : "";
+          const matching = text
+            ? rows.filter((row) =>
+                [row.capture_id, row.app, row.window_title].some((value) =>
+                  value.toLowerCase().includes(text),
+                ),
+              )
+            : rows;
+          const offset = typeof filter.offset === "number" ? filter.offset : 0;
+          const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
+          return matching.slice(offset, offset + limit).map((row) => ({ ...row }));
+        }
+        if (cmd === "capture_store_stats") {
+          return {
+            count: rows.length,
+            bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+            oldest_ms: rows.length > 0 ? rows[rows.length - 1].ts_ms : null,
+          };
+        }
+        if (cmd === "capture_thumbnail") return null;
+        return null;
+      },
+    };
+  });
+  try {
+    const response = await page.goto(url(baseUrl, { view: "timeline" }), {
+      waitUntil: "networkidle",
+    });
+    if (!response || !response.ok()) {
+      throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+    }
+    await page.getByText("Capture 1", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page.waitForFunction(
+      () => window.__STORE_VIEWS_CAPTURE_STUB__?.focusListening === true,
+      undefined,
+      { timeout: 15_000 },
+    );
+
+    /* A capture saved elsewhere lands in the store while Timeline is open;
+       focusing the window re-reads rows and stats in one pass. */
+    await page.evaluate(() => {
+      const stub = window.__STORE_VIEWS_CAPTURE_STUB__;
+      stub.rows.unshift({
+        capture_id: "cap_06",
+        ts_ms: Date.UTC(2026, 11, 24, 12, 1, 0),
+        scope: "window",
+        app: "Terminal",
+        window_title: "New capture",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 140_000,
+      });
+      window.__emitTauri("tauri://focus");
+    });
+
+    await page.locator('[data-capture-id="cap_06"]').waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    const storeCard = page.locator("section", {
+      has: page.getByRole("heading", { name: "Store" }),
+    });
+    await storeCard.getByText("6", { exact: true }).waitFor({
+      state: "visible",
+      timeout: 15_000,
+    });
+    await page
+      .getByText("Counts cover every one of your 6 captures.")
+      .waitFor({ state: "visible", timeout: 15_000 });
+    await page.mouse.move(1, 1);
+    await page.waitForTimeout(400);
+    return await page.screenshot();
+  } finally {
+    await page.close();
+  }
 }
 
 /* ── the speech-to-text language row ──
@@ -474,7 +767,7 @@ const VIEWER_SELECTION = { x: 943, y: 108, w: 1034, h: 672 };
 /** The stored frame: the whole display with one region marked, so the viewer
  *  shows the mark that is in the pixels instead of drawing a second rectangle. */
 function viewerFrame() {
-  const { w, h } = VIEWER_ROW;
+  const { w_px: w, h_px: h } = VIEWER_ROW;
   const mark = VIEWER_SELECTION;
   /* Rows of a document, drawn as text lines: a 2560 × 1080 screen is mostly
      prose, and the lines are what a reader zooms in to check. */
@@ -775,6 +1068,73 @@ async function openAnnotations(browser, { baseUrl, colorScheme }) {
   }
 }
 
+/**
+ * Settings → Meetings with the saved `meeting_context_summary` value, beside
+ * the Obsidian vault row it writes notes through (`docs/prd/offer-the-meeting-summary-switch.md`, R3).
+ * The browser has no shell, so the group seeds `get_settings` (vault path,
+ * switch value and the matching theme); the row, the switch and its copy are
+ * the shipping `SettingsWindow`.
+ */
+async function openMeetingSummary(browser, { baseUrl, enabled, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ enabled, theme }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              theme,
+              vault_path: "/Users/maxxoto/Documents/Obsidian/Notes",
+              meeting_context_summary: enabled,
+              quota_gb: 5,
+              retention_days: null,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { enabled, theme: colorScheme === "dark" ? "night" : "dawn" },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#notes");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  const toggle = page.getByRole("switch", { name: "Meeting context summary" });
+  await toggle.waitFor({ state: "visible", timeout: 15_000 });
+  const expected = enabled ? "true" : "false";
+  const actual = await toggle.getAttribute("aria-checked");
+  if (actual !== expected) {
+    throw new Error(`capture: Meeting context summary expected aria-checked=${expected}, got ${actual}`);
+  }
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 /** Settings → Models with the voice catalogue the app now offers
  *  (`docs/prd/kokoro-one-voice.md`, R7): the *Text to speech* row whose picker
  *  holds the ten voices under `Female English · 5` / `Male English · 5` with a
@@ -891,6 +1251,217 @@ async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
   }
 }
 
+/** The shell's own sentence for a refused `TextUnchanged` write
+ *  (`InsertRefusal::message` in `shell/src-tauri/src/insert.rs`). */
+const SAFE_INSERT_REFUSAL_TAIL =
+  "Nothing was recorded — copy the answer and paste it yourself.";
+const SAFE_INSERT_REFUSAL =
+  `Ruoxi could not confirm the accessibility write into the app that was captured (pid 44098): its text did not change. ${SAFE_INSERT_REFUSAL_TAIL}`;
+
+/** Fail the capture if the hard-coded fixture sentence drifts from the
+ *  shell's own refusal template. */
+function assertRefusalMatchesShell() {
+  const source = readFileSync(
+    new URL("../../src-tauri/src/insert.rs", import.meta.url),
+    "utf8",
+  );
+  for (const phrase of [
+    "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change.",
+    SAFE_INSERT_REFUSAL_TAIL,
+  ]) {
+    if (!source.includes(phrase)) {
+      throw new Error(`capture: insert.rs refusal wording drifted from '${phrase}'`);
+    }
+  }
+}
+
+/** The result panel after clicking Insert when the shell refuses the write as
+ *  `TextUnchanged` (`docs/prd/write-the-answer-safely.md`, R4). A browser has
+ *  no shell, so the group stands in at the same invoke/event boundary the e2e
+ *  harness stubs: the shipping `App` listens for `panel:capture`/`panel:complete`,
+ *  the shipping `ResultPanel` asks for its write affordance and clicks Insert,
+ *  and `insert_answer` rejects with the shell's refusal sentence. */
+async function openSafeInsert(browser, { baseUrl, colorScheme }) {
+  assertRefusalMatchesShell();
+  const page = await browser.newPage({
+    viewport: PANEL_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    (refusal) => {
+      const scope = window;
+      const callbacks = new Map();
+      const listeners = new Map();
+      let nextCallback = 1;
+      scope.__LISTENERS__ = listeners;
+      scope.__EMIT__ = (event, payload) => {
+        for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+      };
+      scope.__TAURI_INTERNALS__ = {
+        transformCallback: (cb) => {
+          const id = nextCallback;
+          nextCallback += 1;
+          callbacks.set(id, cb);
+          return id;
+        },
+        invoke: async (cmd, args) => {
+          if (cmd === "plugin:event|listen") {
+            const event = String(args?.event ?? "");
+            const handler = Number(args?.handler ?? 0);
+            listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+            return handler;
+          }
+          if (cmd === "plugin:event|unlisten") return null;
+          if (cmd === "get_settings") {
+            return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
+          }
+          if (cmd === "meeting_indicator") return null;
+          if (cmd === "panel_write_affordance") {
+            return {
+              primary: "insert",
+              label: "Insert",
+              trust: "Accessibility ready",
+              missing_permission: null,
+            };
+          }
+          if (cmd === "insert_answer") {
+            throw { reason: "text_unchanged", message: refusal };
+          }
+          return null;
+        },
+      };
+    },
+    SAFE_INSERT_REFUSAL,
+  );
+  const response = await page.goto(url(baseUrl, { view: "panel" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  await page.waitForFunction(() => {
+    const listeners = window.__LISTENERS__;
+    return listeners instanceof Map && (listeners.get("panel:complete") ?? []).length > 0;
+  });
+  await page.evaluate(() => {
+    const emit = window.__EMIT__;
+    emit("panel:capture", {
+      id: "cap_20251224085500",
+      time: "08:55",
+      scope: "window",
+      width: 800,
+      height: 600,
+      at_ms: 1766547300000,
+    });
+    emit("panel:complete", {
+      answer:
+        "Here's what the capture shows: the text field still reads NOPASTE-BEFORE. Ruoxi's rewrite was refused, so the line you were editing is untouched.",
+    });
+  });
+  const surface = page.locator(".panel-surface").first();
+  await surface.waitFor({ state: "visible", timeout: 15_000 });
+  const insert = surface.getByRole("button", { name: "Insert" });
+  await insert.waitFor({ state: "visible", timeout: 15_000 });
+  await insert.click();
+  const notice = surface.locator(".panel-write-notice");
+  await notice.waitFor({ state: "visible", timeout: 15_000 });
+  const words = (await notice.textContent()) ?? "";
+  if (!words.includes("could not confirm the accessibility write")) {
+    throw new Error(`capture: refusal notice did not render (got '${words}')`);
+  }
+  await page.waitForTimeout(400);
+  try {
+    return await surface.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/** The panel error banner showing the shell's own refusal sentence
+ *  (`docs/prd/show-the-panel-refusal.md`, R4). The browser has no shell, so the
+ *  shipping `App` is driven through the same event/invoke boundary the e2e
+ *  harness stubs: `panel:capture` sets the capture line and `panel:error`
+ *  carries the refusal `voice.rs`/`ask.rs` emit for a corrupt or missing model. */
+const PANEL_REFUSAL_SENTENCE = "no voice model downloaded — Settings → Models";
+
+async function openPanelError(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: PANEL_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    const callbacks = new Map();
+    const listeners = new Map();
+    let nextCallback = 1;
+    window.__LISTENERS__ = listeners;
+    window.__EMIT__ = (event, payload) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+    };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (cb) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd, args) => {
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+          return handler;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "get_settings") {
+          return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
+        }
+        return null;
+      },
+    };
+  });
+  const response = await page.goto(url(baseUrl, { view: "panel" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  await page.waitForFunction(() => {
+    const listeners = window.__LISTENERS__;
+    return (
+      listeners instanceof Map &&
+      (listeners.get("panel:capture") ?? []).length > 0 &&
+      (listeners.get("panel:error") ?? []).length > 0
+    );
+  });
+  await page.evaluate((sentence) => {
+    window.__EMIT__("panel:capture", {
+      id: "cap-refuse",
+      time: "09:41",
+      scope: "window",
+      width: 1440,
+      height: 900,
+    });
+    window.__EMIT__("panel:error", { message: sentence });
+  }, PANEL_REFUSAL_SENTENCE);
+  const surface = page.locator(".panel-surface").first();
+  await surface.waitFor({ state: "visible", timeout: 15_000 });
+  const banner = surface.locator(".panel-error-banner");
+  await banner.waitFor({ state: "visible", timeout: 15_000 });
+  const headline = (await banner.locator('[role="status"] span.flex-1').textContent()) ?? "";
+  if (headline !== PANEL_REFUSAL_SENTENCE) {
+    throw new Error(`capture: refusal sentence did not paint verbatim (got '${headline}')`);
+  }
+  if (!(await banner.getByRole("button", { name: "Retry" }).isVisible())) {
+    throw new Error("capture: error banner has no Retry control");
+  }
+  await page.waitForTimeout(400);
+  try {
+    return await surface.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -962,6 +1533,81 @@ const GROUPS = {
       { name: "ui-meeting-system-audio.png", png: compose({ top: [both] }) },
       { name: "ui-meeting-microphone-only.png", png: compose({ top: [microphoneOnly] }) },
     ];
+  },
+
+  /** The timeline after typing `verification`: one metadata match and one
+   *  older capture matched only by its recognized screen text, with the
+   *  excerpt under the title, in both themes
+   *  (`docs/prd/find-a-capture-by-its-text.md`, R5). */
+  async "capture-text"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      captureTimelineText(browser, { baseUrl, colorScheme: "light" }),
+      captureTimelineText(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [{ name: "ui-capture-text.png", png: composeRows([[dawn], [night]]) }];
+  },
+
+  /** The timeline after a capture arrives while the window is open and the
+   *  window regains focus (`docs/prd/keep-the-store-views-current.md`, R3):
+   *  the STORE card, scope caption and cards agree on the new store, in the
+   *  dawn and night themes. */
+  async "store-views"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      captureStoreViews(browser, { baseUrl, colorScheme: "light" }),
+      captureStoreViews(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [{ name: "ui-store-views.png", png: composeRows([[dawn], [night]]) }];
+  },
+
+  /** The timeline card for a capture whose answer was inserted, in the dawn
+   *  and night themes: the one card carries the recorded target and path from
+   *  `inserted`, and the untouched capture beside it carries no such line
+   *  (`docs/prd/write-the-answer-in-place.md`, R8 refinement). The browser has
+   *  no Rust store, so the rows come through the same invoke boundary the e2e
+   *  harness stubs; the timeline and its card are the shipping components. */
+  async "timeline-insertion"(browser, baseUrl) {
+    const rows = [
+      {
+        capture_id: "cap-inserted-answer",
+        ts_ms: new Date(2026, 11, 24, 12, 0, 0).getTime(),
+        scope: "window",
+        app: "Google Chrome",
+        window_title: "Weekly review",
+        w_px: 1440,
+        h_px: 900,
+        scale: 2,
+        bytes: 284_620,
+        inserted: { target_app: "Google Chrome", method: "accessibility" },
+      },
+      {
+        capture_id: "cap-untouched-note",
+        ts_ms: new Date(2026, 11, 24, 11, 40, 0).getTime(),
+        scope: "window",
+        app: "Notes",
+        window_title: "Meeting notes",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 188_410,
+      },
+    ];
+    const capture = async (colorScheme) => {
+      const page = await openTimeline(browser, { baseUrl, rows, colorScheme });
+      try {
+        await page.locator("[data-inserted]").waitFor({ state: "visible", timeout: 15_000 });
+        await page.getByText("Weekly review", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 15_000,
+        });
+        await page.mouse.move(1, 1);
+        await page.waitForTimeout(400);
+        return await page.screenshot();
+      } finally {
+        await page.close();
+      }
+    };
+    const [dawn, night] = await Promise.all([capture("light"), capture("dark")]);
+    return [{ name: "ui-timeline-insertion.png", png: composeRows([[dawn], [night]]) }];
   },
 
   /** The timeline holding captures older than its first page
@@ -1052,6 +1698,36 @@ const GROUPS = {
     return [
       { name: "ui-meeting-notice.png", png: composeRows([[promptDawn, pillDawn], [promptNight, pillNight]]) },
     ];
+  },
+
+  /** The running meeting pill as it ships (R3 of `docs/prd/read-the-meeting-pill.md`):
+   *  a real 29-character Google Meet title, elapsed clock and the glyph Stop
+   *  control at the shell's indicator window width, in the dawn and night
+   *  themes. The shortcut query carries the shell's accelerator so the shipping
+   *  `MeetingPill` formats it to `⌥⇧D`; the query only supplies what the window
+   *  would read. */
+  async "meeting-pill"(browser, baseUrl) {
+    const query = {
+      view: "meeting-indicator",
+      title: "Meet - r3b-new - Google Chrome",
+      shortcut: "Alt+Shift+D",
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    };
+
+    const pill = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query,
+        selector: ".meeting-indicator-shell",
+        colorScheme,
+        size: PILL_SIZE,
+        transparent: true,
+      });
+
+    const [dawn, night] = await Promise.all([pill("light"), pill("dark")]);
+
+    return [{ name: "ui-meeting-pill.png", png: composeRows([[dawn], [night]]) }];
   },
 
   /** The paused state as it ships (R7 of `docs/prd/honour-the-pause-switch.md`):
@@ -1198,6 +1874,43 @@ const GROUPS = {
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
   },
 
+  /** The result panel keeping its answer with no resting banner beside the
+   *  Answer length control set to `Normal` (`docs/prd/keep-the-brain-running-on-setting-changes.md`,
+   *  R3), in the dawn and night themes. The browser has no shell listener to
+   *  toggle, so the panel's dev-QA `?state=complete` query holds the running
+   *  link and the Settings section comes from `openVoice`; the
+   *  panel, its answer and the switch are the shipping components. */
+  async "brain-running"(browser, baseUrl) {
+    const [panelDawn, panelNight, voiceDawn, voiceNight] = await Promise.all([
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete" },
+        selector: ".panel-surface",
+        colorScheme: "light",
+        size: PANEL_SIZE,
+      }),
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete" },
+        selector: ".panel-surface",
+        colorScheme: "dark",
+        size: PANEL_SIZE,
+      }),
+      openVoice(browser, { baseUrl, answerLength: "normal", colorScheme: "light" }),
+      openVoice(browser, { baseUrl, answerLength: "normal", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-panel.png",
+        png: composeRows([
+          [panelDawn, voiceDawn],
+          [panelNight, voiceNight],
+        ]),
+      },
+    ];
+  },
+
   /** The result panel answering from live context (`docs/prd/live-companion.md`,
    *  R7): the context row says which window and how many seconds the answer
    *  used — `Terminal — last 40 s` — instead of the capture row and chip, in
@@ -1217,6 +1930,39 @@ const GROUPS = {
     const [dawn, night] = await Promise.all([panel("light"), panel("dark")]);
 
     return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
+  },
+
+  /** The panel error banner carrying the shell's corrupt-model refusal sentence,
+   *  with the capture-safe detail line and Retry
+   *  (`docs/prd/show-the-panel-refusal.md`, R4). The browser has no shell, so
+   *  `openPanelError` drives the shipping panel through the Tauri event/invoke
+   *  boundary. */
+  async "panel-error"(browser, baseUrl) {
+    const png = await openPanelError(browser, { baseUrl, colorScheme: "light" });
+    return [{ name: "ui-panel-error.png", png }];
+  },
+
+  /** The result panel after clicking Insert when the shell refuses the write
+   *  as `TextUnchanged`, beside a real screenshot of the captured app's
+   *  untouched target text (`docs/prd/write-the-answer-safely.md`, R4). The
+   *  browser has no shell, so `openSafeInsert` drives the shipping panel
+   *  through the Tauri event/invoke boundary; `--target-shot` is the real
+   *  window capture of the captured app left unchanged. */
+  async "safe-insert"(browser, baseUrl, args) {
+    if (!args.targetShot) {
+      process.stderr.write(
+        "capture: --only safe-insert needs --target-shot <png> (the captured app's untouched window)\n",
+      );
+      process.exit(2);
+    }
+    const targetShot = readFileSync(resolve(args.targetShot));
+    const [dawn, night] = await Promise.all([
+      openSafeInsert(browser, { baseUrl, colorScheme: "light" }),
+      openSafeInsert(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [
+      { name: "ui-safe-insert.png", png: composeRows([[targetShot, dawn], [night]]) },
+    ];
   },
 
   /** The result panel's context row for both values of the Default capture
@@ -1285,6 +2031,26 @@ const GROUPS = {
     return [{ name: "ui-annotations-row.png", png: compose({ top: [section] }) }];
   },
 
+  /** Settings → Meetings with the `Meeting context summary` switch on and off
+   *  in both themes (`docs/prd/offer-the-meeting-summary-switch.md`, R3). */
+  async "meeting-summary"(browser, baseUrl) {
+    const [dawnOn, dawnOff, nightOn, nightOff] = await Promise.all([
+      openMeetingSummary(browser, { baseUrl, enabled: true, colorScheme: "light" }),
+      openMeetingSummary(browser, { baseUrl, enabled: false, colorScheme: "light" }),
+      openMeetingSummary(browser, { baseUrl, enabled: true, colorScheme: "dark" }),
+      openMeetingSummary(browser, { baseUrl, enabled: false, colorScheme: "dark" }),
+    ]);
+    return [
+      {
+        name: "ui-meeting-summary.png",
+        png: composeRows([
+          [dawnOn, dawnOff],
+          [nightOn, nightOff],
+        ]),
+      },
+    ];
+  },
+
   /** The viewer open on a region capture, fitted to the window and then at 4×
    *  (`docs/prd/zoom-a-capture.md`, R6). The frame is seeded through the invoke
    *  boundary because a browser has no capture store; the viewer, its fit and
@@ -1312,6 +2078,62 @@ const GROUPS = {
       const zoomed = await dialog.screenshot();
 
       return [{ name: "ui-viewer.png", png: compose({ top: [fitted], bottom: zoomed }) }];
+    } finally {
+      await page.close();
+    }
+  },
+  /** The viewer at 4× panned by a primary-button drag to the lower-right of
+   *  the overflowing stored frame (`docs/prd/pan-a-zoomed-capture.md`, R3).
+   *  The frame is seeded through the invoke boundary because a browser has no
+   *  capture store; the viewer, its drag-pan and its scroll offsets are the
+   *  shipping `CaptureViewer`. */
+  async "zoom-pan"(browser, baseUrl) {
+    const page = await openViewer(browser, { baseUrl, row: VIEWER_ROW, frame: viewerFrame() });
+    try {
+      const card = page.locator(`[data-capture-id="${VIEWER_ROW.capture_id}"]`).first();
+      await card.waitFor({ state: "visible", timeout: 15_000 });
+      await card.click();
+
+      const dialog = page.getByRole("dialog", { name: VIEWER_ROW.window_title });
+      await dialog.waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[aria-label="Zoom 1 of 8"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.waitForTimeout(400);
+
+      /* Fit (1×) → 2× → 4×, the scale the PRD's image names. */
+      const modifier = process.platform === "darwin" ? "Meta" : "Control";
+      await page.keyboard.press(`${modifier}+=`);
+      await page.keyboard.press(`${modifier}+=`);
+      await page.locator('[aria-label="Zoom 4 of 8"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+
+      /* The 4× frame overflows the stage in both axes: drag from the
+         lower-right toward the upper-left, the gesture QA #256 reported,
+         until the frame scrolls to its lower-right corner. */
+      const stage = dialog.locator("[data-zoom-stage]");
+      const box = await stage.boundingBox();
+      if (!box) throw new Error("capture: the viewer stage has no box to drag");
+      let panned = { left: 0, top: 0, maxLeft: 1, maxTop: 1 };
+      for (let drag = 0; drag < 12; drag += 1) {
+        await page.mouse.move(box.x + box.width - 30, box.y + box.height - 30);
+        await page.mouse.down({ button: "left" });
+        await page.mouse.move(box.x + 2, box.y + 2, { steps: 8 });
+        await page.mouse.up({ button: "left" });
+        const next = await stage.evaluate((node) => ({
+          left: node.scrollLeft,
+          top: node.scrollTop,
+          maxLeft: node.scrollWidth - node.clientWidth,
+          maxTop: node.scrollHeight - node.clientHeight,
+        }));
+        const moved = next.left > panned.left || next.top > panned.top;
+        panned = next;
+        if ((panned.left >= panned.maxLeft && panned.top >= panned.maxTop) || !moved) break;
+      }
+      if (panned.maxLeft <= 0 || panned.maxTop <= 0 || panned.left < panned.maxLeft || panned.top < panned.maxTop) {
+        throw new Error(`capture: the viewer did not pan to its lower-right (${JSON.stringify(panned)})`);
+      }
+      await page.waitForTimeout(150);
+      const pannedShot = await dialog.screenshot();
+      return [{ name: "ui-zoom-pan.png", png: compose({ top: [pannedShot] }) }];
     } finally {
       await page.close();
     }
@@ -1344,7 +2166,7 @@ async function main() {
 
   const browser = await chromium.launch();
   try {
-    const files = await group(browser, args.baseUrl);
+    const files = await group(browser, args.baseUrl, args);
     for (const file of files) {
       const path = resolve(out, file.name);
       writeFileSync(path, file.png);

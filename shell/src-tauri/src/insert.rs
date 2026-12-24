@@ -197,6 +197,20 @@ pub enum InsertRefusal {
     /// selection is not read out of it — a credential field is the one target
     /// this feature must never touch.
     SecureInput { capture_id: String, pid: u32 },
+    /// The write call reported success but the target's focused text read back
+    /// unchanged, so the insertion cannot be confirmed and is not recorded.
+    TextUnchanged {
+        capture_id: String,
+        pid: u32,
+        method: InsertMethod,
+    },
+    /// Either before or after the write the focused text could not be read,
+    /// so the insertion cannot be confirmed and is not recorded.
+    TargetUnreadable {
+        capture_id: String,
+        pid: u32,
+        method: InsertMethod,
+    },
     /// ⌘Z has nothing it can put back: no insertion since the panel opened, or
     /// the insertion it remembers belongs to another capture.
     NothingToUndo { capture_id: String },
@@ -237,6 +251,14 @@ impl InsertRefusal {
             ),
             Self::SecureInput { pid, .. } => format!(
                 "A password field has the keyboard in the app that was captured (pid {pid}), so Ruoxi did not write there. Click into a normal text field and press ⌘⏎ again."
+            ),
+            Self::TextUnchanged { pid, method, .. } => format!(
+                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change. Nothing was recorded — copy the answer and paste it yourself.",
+                method.as_str()
+            ),
+            Self::TargetUnreadable { pid, method, .. } => format!(
+                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}) because its text field could not be read. Nothing was recorded — check the field, and copy and paste the answer only if it has not appeared.",
+                method.as_str()
             ),
             Self::NothingToUndo { .. } => {
                 "There is nothing to undo — Ruoxi has not written into that app since it answered."
@@ -302,12 +324,44 @@ pub struct Selection {
     pub length: i64,
 }
 
+/// The focused element's text before and after a write: the value `AXValue`
+/// exposes plus the selected range, so an equal-range no-op is still caught.
+/// `read_failed` keeps an AX error distinct from a field that merely exposes
+/// no value: an unreadable snapshot is never a confirmed change.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TargetTextSnapshot {
+    pub value: Option<String>,
+    pub selection: Option<Selection>,
+    pub read_failed: bool,
+}
+
+impl TargetTextSnapshot {
+    /// A snapshot with neither value nor selection — or one whose AX read
+    /// failed — is a target whose text could not be read.
+    pub fn is_readable(&self) -> bool {
+        !self.read_failed && (self.value.is_some() || self.selection.is_some())
+    }
+}
+
+fn read_target_snapshot<W: AxWriter + ?Sized>(writer: &W, pid: u32) -> TargetTextSnapshot {
+    let value = writer.read_focused_text(pid);
+    let selection = writer.read_target_range(pid);
+    TargetTextSnapshot {
+        value: value.as_ref().ok().cloned().flatten(),
+        selection: selection.as_ref().ok().cloned().flatten(),
+        read_failed: value.is_err() || selection.is_err(),
+    }
+}
+
 /// The one platform call an insertion needs. Kept behind a trait so the
 /// addressing rule is testable without a second application on screen.
 pub trait AxWriter {
     /// Write `text` into the focused text element of `pid`, at the caret or over
     /// the selection. Addresses `pid` only — never "the frontmost app".
     fn write_focused_text(&self, pid: u32, text: &str) -> Result<(), AxFailure>;
+    /// The focused element's full text value (`AXValue`) in `pid`; `Ok(None)`
+    /// when the element exposes no readable text.
+    fn read_focused_text(&self, pid: u32) -> Result<Option<String>, AxFailure>;
     /// What is selected in the focused text element of `pid`; `Ok(None)` when
     /// nothing is (a caret, or an element that exposes no selection).
     fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure>;
@@ -319,6 +373,11 @@ pub trait AxWriter {
     /// insertion. `<None>` when the element exposes no range at all, which is
     /// also when ⌘Z has no address to undo from.
     fn read_target_range(&self, pid: u32) -> Result<Option<Selection>, AxFailure>;
+    /// Re-read the target after a write, waiting briefly for a platform paste
+    /// to be handled. Tests read once with no wait; the macOS writer polls.
+    fn await_target_snapshot(&self, pid: u32, _before: &TargetTextSnapshot) -> TargetTextSnapshot {
+        read_target_snapshot(self, pid)
+    }
 }
 
 /// What the pasteboard held before an insertion borrowed it: every item, as the
@@ -404,7 +463,10 @@ pub trait FocusAnchor {
 
 /// Write `answer` into `target`: Accessibility first, the clipboard when the
 /// app will not take a programmatic write, and a refusal when neither lands.
-/// The target is passed in, never looked up.
+/// The target is passed in, never looked up. Every successful write path must
+/// read the target's focused text before the write and again after it, and
+/// refuses unless the reading changed — an unverifiable write is a refusal, not
+/// a silently recorded success.
 pub fn write_answer(
     writer: &dyn AxWriter,
     clipboard: &dyn ClipboardPaste,
@@ -416,22 +478,26 @@ pub fn write_answer(
             capture_id: target.capture_id.clone(),
         });
     }
+    let before = read_target_snapshot(writer, target.pid);
     let refuse = |detail: String| InsertRefusal::AccessibilityUnavailable {
         capture_id: target.capture_id.clone(),
         pid: target.pid,
         detail,
     };
     match writer.write_focused_text(target.pid, answer) {
-        Ok(()) => Ok(Insertion {
-            capture_id: target.capture_id.clone(),
-            target_pid: target.pid,
-            method: InsertMethod::Accessibility,
-        }),
+        Ok(()) => {
+            confirm_target_text(writer, target, &before, InsertMethod::Accessibility)?;
+            Ok(Insertion {
+                capture_id: target.capture_id.clone(),
+                target_pid: target.pid,
+                method: InsertMethod::Accessibility,
+            })
+        }
         // The element exists and simply will not take the write, or there is no
         // focused element to address at all — a browser's web area, an Electron
         // composer. That is what a paste is for.
         Err(AxFailure::NotWritable(_)) | Err(AxFailure::NoFocusedElement) => {
-            write_via_clipboard(clipboard, target, answer)
+            write_via_clipboard(writer, clipboard, target, answer, &before)
         }
         // Accessibility itself refused: not trusted, or the app vanished.
         // Posting ⌘V needs the same trust, so borrowing the clipboard would buy
@@ -440,13 +506,45 @@ pub fn write_answer(
     }
 }
 
+/// R3: a write is only an insertion when the target's focused text changed.
+/// An unreadable target and an unchanged target are different refusals, and
+/// neither is recorded by the caller.
+fn confirm_target_text(
+    writer: &dyn AxWriter,
+    target: &InsertTarget,
+    before: &TargetTextSnapshot,
+    method: InsertMethod,
+) -> Result<(), InsertRefusal> {
+    let after = writer.await_target_snapshot(target.pid, before);
+    if !before.is_readable() || !after.is_readable() {
+        return Err(InsertRefusal::TargetUnreadable {
+            capture_id: target.capture_id.clone(),
+            pid: target.pid,
+            method,
+        });
+    }
+    if &after == before {
+        return Err(InsertRefusal::TextUnchanged {
+            capture_id: target.capture_id.clone(),
+            pid: target.pid,
+            method,
+        });
+    }
+    Ok(())
+}
+
 /// The fallback: remember the pasteboard, put the answer there, paste it into
-/// the captured pid, then give the pasteboard back. The restore happens whether
-/// or not the paste worked — the clipboard is the user's either way.
+/// the captured pid, and give the pasteboard back once the outcome is known.
+/// The restore happens whether or not the paste worked — the clipboard is the
+/// user's either way. The target is re-read before the restore so a slow
+/// target cannot swap the answer for the user's earlier clipboard mid-paste;
+/// a paste that changed nothing is refused as unconfirmed rather than recorded.
 fn write_via_clipboard(
+    writer: &dyn AxWriter,
     clipboard: &dyn ClipboardPaste,
     target: &InsertTarget,
     answer: &str,
+    before: &TargetTextSnapshot,
 ) -> Result<Insertion, InsertRefusal> {
     let previous = clipboard.snapshot();
     let refuse = |detail: String| InsertRefusal::ClipboardRefused {
@@ -459,18 +557,23 @@ fn write_via_clipboard(
         return Err(refuse(detail));
     }
     let pasted = clipboard.paste(target.pid);
+    // Keep the answer on the pasteboard until the target is confirmed to have
+    // consumed it, so a slow paste cannot be swapped for the user's earlier
+    // clipboard and then read back as a change.
+    let result = match pasted {
+        Ok(()) => confirm_target_text(writer, target, before, InsertMethod::Clipboard).map(|()| {
+            Insertion {
+                capture_id: target.capture_id.clone(),
+                target_pid: target.pid,
+                method: InsertMethod::Clipboard,
+            }
+        }),
+        Err(detail) => Err(refuse(detail)),
+    };
     if let Err(detail) = clipboard.restore(previous) {
         eprintln!("ruoxi: could not restore the clipboard after an insertion: {detail}");
     }
-
-    match pasted {
-        Ok(()) => Ok(Insertion {
-            capture_id: target.capture_id.clone(),
-            target_pid: target.pid,
-            method: InsertMethod::Clipboard,
-        }),
-        Err(detail) => Err(refuse(detail)),
-    }
+    result
 }
 
 /// The rewrite (R4): the answer goes over exactly the range the ask read.
@@ -659,20 +762,35 @@ pub fn insert_answer(
     app: tauri::AppHandle,
     text: String,
 ) -> Result<Insertion, InsertFailure> {
-    let insertion = insert_text_with(
+    insert_answer_with_record(
         &platform::Writer,
         &platform::Clipboard,
         &platform::SecureKeyboard,
         &platform::Focus,
         crate::ask::current_capture(),
         &text,
+        |insertion| record_insertion(&app, insertion),
     )
-    .map_err(InsertFailure::from)?;
-    // R8: the write leaves a record on the capture it was written for. A cache
-    // that cannot take it must not turn a write that happened into a refusal —
-    // the text is in the user's editor either way — so the failure is reported
-    // and the insertion stands.
-    record_insertion(&app, &insertion);
+    .map_err(InsertFailure::from)
+}
+
+/// R3/R8: the write runs first and its record is written only after it was
+/// confirmed. A refusal leaves the capture store untouched.
+#[allow(clippy::too_many_arguments)]
+fn insert_answer_with_record<F>(
+    writer: &dyn AxWriter,
+    clipboard: &dyn ClipboardPaste,
+    secure: &dyn SecureInput,
+    focus: &dyn FocusAnchor,
+    capture: Option<CurrentCapture>,
+    text: &str,
+    record: F,
+) -> Result<Insertion, InsertRefusal>
+where
+    F: FnOnce(&Insertion),
+{
+    let insertion = insert_text_with(writer, clipboard, secure, focus, capture, text)?;
+    record(&insertion);
     Ok(insertion)
 }
 
@@ -714,7 +832,7 @@ fn record_insertion(app: &tauri::AppHandle, insertion: &Insertion) {
 /// The whole ⌘⏎ path, with the platform passed in so this shape is testable:
 /// secure input first, then the target the capture recorded, then the rewrite or
 /// the insertion.
-fn insert_text_with(
+pub(crate) fn insert_text_with(
     writer: &dyn AxWriter,
     clipboard: &dyn ClipboardPaste,
     secure: &dyn SecureInput,
@@ -909,7 +1027,7 @@ mod platform {
         AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, FocusAnchor, FocusState,
         SecureInput, Selection,
     };
-    use core_foundation::base::{CFRelease, CFTypeRef, TCFType};
+    use core_foundation::base::{CFRelease, CFType, CFTypeRef, TCFType};
     use core_foundation::boolean::CFBoolean;
     use core_foundation::string::{CFString, CFStringRef};
     use core_graphics::event::{CGEvent, CGEventFlags};
@@ -964,6 +1082,7 @@ mod platform {
     /// element's whole `AXValue`, would overwrite text the user did not select.
     const AX_SELECTED_TEXT: &str = "AXSelectedText";
     const AX_SELECTED_TEXT_RANGE: &str = "AXSelectedTextRange";
+    const AX_VALUE: &str = "AXValue";
     const AX_FOCUSED_UI_ELEMENT: &str = "AXFocusedUIElement";
     /// The frontmost application, read from the system-wide element — the one
     /// attribute that reports whose menu bar is up without asking our own window.
@@ -972,6 +1091,15 @@ mod platform {
     const AX_FRONTMOST: &str = "AXFrontmost";
     /// `kAXValueCFRangeType` — the type `AXSelectedTextRange` is wrapped in.
     const AX_VALUE_CF_RANGE: u32 = 4;
+
+    /// The string an AX attribute returned, or `None` when it is not a
+    /// `CFString`. `AXValue` is often a `CFNumber` on controls that are not
+    /// text fields (a checkbox or slider); casting that to `CFStringRef` would
+    /// be CoreFoundation type confusion. Consumes the create-rule reference.
+    pub(super) fn ax_value_string(value: CFTypeRef) -> Option<String> {
+        let owned = unsafe { CFType::wrap_under_create_rule(value) };
+        owned.downcast::<CFString>().map(|text| text.to_string())
+    }
 
     /// `CFRange`, the payload of an `AXValue` of type `kAXValueCFRangeType`.
     #[repr(C)]
@@ -1182,6 +1310,41 @@ mod platform {
             }
         }
 
+        fn read_focused_text(&self, pid: u32) -> Result<Option<String>, AxFailure> {
+            let focused = focused_element(pid)?;
+            let name = CFString::new(AX_VALUE);
+            let mut value: CFTypeRef = std::ptr::null();
+            let status = unsafe {
+                AXUIElementCopyAttributeValue(focused.0, name.as_concrete_TypeRef(), &mut value)
+            };
+            if status == AX_ERROR_ATTRIBUTE_UNSUPPORTED {
+                return Ok(None);
+            }
+            if status != AX_ERROR_SUCCESS || value.is_null() {
+                return Err(AxFailure::Unavailable(format!(
+                    "AXValue read failed with AX error {status}"
+                )));
+            }
+            // A checkbox or slider exposes an AXValue that is not a string;
+            // a wrong type reads as "no text" rather than type-confusing CF.
+            Ok(ax_value_string(value))
+        }
+
+        fn await_target_snapshot(
+            &self,
+            pid: u32,
+            before: &super::TargetTextSnapshot,
+        ) -> super::TargetTextSnapshot {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(500);
+            loop {
+                let snapshot = super::read_target_snapshot(self, pid);
+                if snapshot != *before || std::time::Instant::now() >= deadline {
+                    return snapshot;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+
         fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
             match self.read_target_range(pid)? {
                 // A caret is not a selection to rewrite (R4): the answer is
@@ -1213,7 +1376,9 @@ mod platform {
                     "AXSelectedText read failed with AX error {status}"
                 )));
             }
-            let text = unsafe { CFString::wrap_under_create_rule(value as CFStringRef) }.to_string();
+            let Some(text) = ax_value_string(value) else {
+                return Ok(None);
+            };
 
             // The range is what makes the write exact: the text alone would let
             // the write land at a caret that moved while the answer ran, and it
@@ -1408,6 +1573,10 @@ mod platform {
             ))
         }
 
+        fn read_focused_text(&self, _pid: u32) -> Result<Option<String>, AxFailure> {
+            Ok(None)
+        }
+
         fn read_selection(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
             Ok(None)
         }
@@ -1447,6 +1616,7 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
     use std::sync::Mutex;
 
     use crate::ask::CurrentCapture;
@@ -1469,7 +1639,6 @@ mod tests {
 
     /// A stand-in for the platform: records every write it is asked for, and
     /// fails the way a real app does when it is asked to take text it will not.
-    #[derive(Default)]
     struct RecordingAxWriter {
         writes: Mutex<Vec<(u32, String)>>,
         /// Every `select_range` call, as (pid, location, length).
@@ -1483,6 +1652,29 @@ mod tests {
         select_failure: Mutex<Option<AxFailure>>,
         /// What the focused element has selected, when it has anything.
         selection: Mutex<Option<Selection>>,
+        /// The focused element's full text, when it exposes one. A write
+        /// appends the answer unless `leave_text_unchanged` simulates a no-op.
+        focused_text: Mutex<Option<String>>,
+        leave_text_unchanged: Mutex<bool>,
+        /// Scripted `read_focused_text` answers consumed before `focused_text`.
+        text_readings: Mutex<VecDeque<Result<Option<String>, AxFailure>>>,
+    }
+
+    impl Default for RecordingAxWriter {
+        fn default() -> Self {
+            Self {
+                writes: Mutex::new(Vec::new()),
+                selections: Mutex::new(Vec::new()),
+                reads: Mutex::new(Vec::new()),
+                target_reads: Mutex::new(Vec::new()),
+                failure: Mutex::new(None),
+                select_failure: Mutex::new(None),
+                selection: Mutex::new(None),
+                focused_text: Mutex::new(Some(String::new())),
+                leave_text_unchanged: Mutex::new(false),
+                text_readings: Mutex::new(VecDeque::new()),
+            }
+        }
     }
 
     impl RecordingAxWriter {
@@ -1503,6 +1695,27 @@ mod tests {
             *writer.select_failure.lock().expect("select_failure") =
                 Some(AxFailure::NoFocusedElement);
             writer
+        }
+
+        /// Make the next reads of the focused text answer from the script
+        /// instead of the stored text: before/after a write, no sleeping.
+        fn script_text_reads(&self, readings: Vec<Option<&str>>) {
+            *self.text_readings.lock().expect("text_readings") = readings
+                .into_iter()
+                .map(|reading| Ok(reading.map(str::to_string)))
+                .collect();
+        }
+
+        fn script_text_read_error_after(&self, before: &str, failure: AxFailure) {
+            *self.text_readings.lock().expect("text_readings") =
+                vec![Ok(Some(before.to_string())), Err(failure)].into();
+        }
+
+        /// The before-read fails while the after-read is readable: the mirror
+        /// of `script_text_read_error_after` that keeps the `&&` -> `||` fix pinned.
+        fn script_text_read_error_before(&self, failure: AxFailure, after: &str) {
+            *self.text_readings.lock().expect("text_readings") =
+                vec![Err(failure), Ok(Some(after.to_string()))].into();
         }
 
         fn writes(&self) -> Vec<(u32, String)> {
@@ -1531,7 +1744,19 @@ mod tests {
                 .lock()
                 .expect("writes")
                 .push((pid, text.to_string()));
+            if !*self.leave_text_unchanged.lock().expect("leave_text_unchanged") {
+                let mut text_slot = self.focused_text.lock().expect("focused_text");
+                let current = text_slot.clone().unwrap_or_default();
+                *text_slot = Some(format!("{current}{text}"));
+            }
             Ok(())
+        }
+
+        fn read_focused_text(&self, _pid: u32) -> Result<Option<String>, AxFailure> {
+            if let Some(reading) = self.text_readings.lock().expect("text_readings").pop_front() {
+                return reading;
+            }
+            Ok(self.focused_text.lock().expect("focused_text").clone())
         }
 
         fn read_selection(&self, pid: u32) -> Result<Option<Selection>, AxFailure> {
@@ -1704,6 +1929,7 @@ mod tests {
             AxFailure::NoFocusedElement,
         ] {
             let writer = RecordingAxWriter::failing(failure);
+            writer.script_text_reads(vec![Some("before"), Some("before the answer")]);
             let clip = FakeClipboard::with_text(EARLIER);
 
             let insertion = write_answer(&writer, &clip, &target, "the answer")
@@ -1770,6 +1996,250 @@ mod tests {
             clip.text(),
             EARLIER,
             "a refused paste still gives the clipboard back"
+        );
+    }
+
+    #[test]
+    fn insert_refuses_when_target_text_did_not_change() {
+        const CAPTURED: u32 = 4321;
+        const EARLIER: &str = "something the user copied earlier";
+        let target = InsertTarget::from_capture(&capture("cap-1", Some(CAPTURED)))
+            .expect("a window capture carries the pid it was taken from");
+
+        // 1. Accessibility reports success but the focused text reads back
+        // unchanged: the write is refused and never recorded as an insertion.
+        let writer = RecordingAxWriter::default();
+        *writer.leave_text_unchanged.lock().expect("leave") = true;
+        *writer.focused_text.lock().expect("text") = Some("NOPASTE-BEFORE".to_string());
+        let clip = FakeClipboard::with_text(EARLIER);
+        match write_answer(&writer, &clip, &target, "the answer") {
+            Err(InsertRefusal::TextUnchanged {
+                capture_id,
+                pid,
+                method,
+            }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(method, InsertMethod::Accessibility);
+            }
+            other => panic!("expected an unchanged-text refusal, got {other:?}"),
+        }
+        assert_eq!(writer.writes(), vec![(CAPTURED, "the answer".to_string())]);
+        assert!(
+            clip.pastes().is_empty(),
+            "Accessibility reported success, so the clipboard was not borrowed"
+        );
+        assert_eq!(clip.text(), EARLIER);
+
+        // 2. The clipboard fallback pastes but the target text stays the same:
+        // the refusal names the clipboard path and the clipboard is restored.
+        let writer = RecordingAxWriter::failing(AxFailure::NotWritable(
+            "AXSelectedText is not settable on the focused element".to_string(),
+        ));
+        writer.script_text_reads(vec![Some("NOPASTE-BEFORE"), Some("NOPASTE-BEFORE")]);
+        let clip = FakeClipboard::with_text(EARLIER);
+        match write_answer(&writer, &clip, &target, "the answer") {
+            Err(InsertRefusal::TextUnchanged {
+                capture_id,
+                pid,
+                method,
+            }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(method, InsertMethod::Clipboard);
+            }
+            other => panic!("expected an unchanged-text clipboard refusal, got {other:?}"),
+        }
+        assert_eq!(clip.pastes(), vec![CAPTURED], "the paste was attempted");
+        assert_eq!(
+            clip.text(),
+            EARLIER,
+            "a refused insertion still gives the clipboard back"
+        );
+
+        // 3. A target whose text cannot be read before or after the write
+        // refuses as TargetUnreadable and records no insertion in the store.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = crate::capture_store::CaptureStore::open(dir.path()).expect("open");
+        let stored = store
+            .insert(&crate::capture_store::NewCapture {
+                scope: crate::capture_store::Scope::Window,
+                ts_ms: 1_758_211_353_000,
+                display_id: "1".to_string(),
+                app: Some("Terminal".to_string()),
+                window_title: Some("zsh".to_string()),
+                w_px: 40,
+                h_px: 30,
+                scale: 2.0,
+                image: b"untouched target".to_vec(),
+                ext: "png".to_string(),
+                auto: false,
+                selection: None,
+                target_pid: Some(CAPTURED),
+            })
+            .expect("insert")
+            .record;
+        assert_eq!(stored.insertion, None);
+        let writer = RecordingAxWriter::default();
+        *writer.leave_text_unchanged.lock().expect("leave") = true;
+        *writer.focused_text.lock().expect("text") = None;
+        let clip = FakeClipboard::with_text(EARLIER);
+        let secure = FakeSecureInput::disabled();
+        let focus = FakeFocus::holding(FocusState {
+            app: CAPTURED,
+            focus_owner: CAPTURED,
+        });
+        match insert_answer_with_record(
+            &writer,
+            &clip,
+            &secure,
+            &focus,
+            Some(self::capture(&stored.capture_id, Some(CAPTURED))),
+            "the answer",
+            |insertion| {
+                record_insertion_at(dir.path(), insertion).expect("recording succeeds");
+            },
+        ) {
+            Err(InsertRefusal::TargetUnreadable {
+                capture_id,
+                pid,
+                method,
+            }) => {
+                assert_eq!(capture_id, stored.capture_id);
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(method, InsertMethod::Accessibility);
+            }
+            other => panic!("expected an unreadable-target refusal, got {other:?}"),
+        }
+        assert_eq!(
+            store
+                .lookup(&stored.capture_id)
+                .expect("lookup")
+                .expect("record")
+                .insertion,
+            None,
+            "a refusal records no insertion"
+        );
+
+        // 4. Both refusals name their reason on the wire and speak a sentence
+        // the panel can show beside the untouched target.
+        let unchanged = InsertFailure::from(InsertRefusal::TextUnchanged {
+            capture_id: "cap-1".to_string(),
+            pid: CAPTURED,
+            method: InsertMethod::Accessibility,
+        });
+        let unchanged_wire =
+            serde_json::to_value(&unchanged).expect("a refusal must serialise for the panel");
+        assert_eq!(unchanged_wire["reason"], "text_unchanged");
+        assert_eq!(unchanged_wire["method"], "accessibility");
+        assert!(
+            unchanged.message.to_lowercase().contains("confirm"),
+            "the panel says the write could not be confirmed: {}",
+            unchanged.message
+        );
+
+        assert!(
+            unchanged.message
+                .contains("copy the answer and paste it yourself"),
+            "the panel tells the user to copy the restored answer: {}",
+            unchanged.message
+        );
+
+        let unreadable = InsertFailure::from(InsertRefusal::TargetUnreadable {
+            capture_id: "cap-1".to_string(),
+            pid: CAPTURED,
+            method: InsertMethod::Clipboard,
+        });
+        let unreadable_wire =
+            serde_json::to_value(&unreadable).expect("a refusal must serialise for the panel");
+        assert_eq!(unreadable_wire["reason"], "target_unreadable");
+        assert_eq!(unreadable_wire["method"], "clipboard");
+        assert!(
+            unreadable.message.to_lowercase().contains("confirm")
+                && unreadable.message
+                    .to_lowercase()
+                    .contains("paste the answer only if it has not appeared"),
+            "the panel explains how to recover from the unreadable target: {}",
+            unreadable.message
+        );
+    }
+
+    #[test]
+    fn insert_refuses_when_the_before_read_fails() {
+        const CAPTURED: u32 = 4321;
+        let target = InsertTarget::from_capture(&capture("cap-1", Some(CAPTURED)))
+            .expect("a window capture carries the pid it was taken from");
+        let writer = RecordingAxWriter::default();
+        writer.script_text_read_error_before(
+            AxFailure::Unavailable("transient AX read failure".to_string()),
+            "AFTER",
+        );
+        let clip = FakeClipboard::with_text("earlier");
+
+        match write_answer(&writer, &clip, &target, "the answer") {
+            Err(InsertRefusal::TargetUnreadable {
+                capture_id,
+                pid,
+                method,
+            }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(method, InsertMethod::Accessibility);
+            }
+            other => panic!(
+                "an unreadable before-read must refuse even when the after-read is readable, got {other:?}"
+            ),
+        }
+        assert_eq!(clip.text(), "earlier", "the clipboard is still restored");
+    }
+
+    #[test]
+    fn insert_refuses_when_the_after_read_fails() {
+        const CAPTURED: u32 = 4321;
+        let target = InsertTarget::from_capture(&capture("cap-1", Some(CAPTURED)))
+            .expect("a window capture carries the pid it was taken from");
+        let writer = RecordingAxWriter::default();
+        writer.script_text_read_error_after(
+            "BEFORE",
+            AxFailure::Unavailable("transient AX read failure".to_string()),
+        );
+        let clip = FakeClipboard::with_text("earlier");
+
+        match write_answer(&writer, &clip, &target, "the answer") {
+            Err(InsertRefusal::TargetUnreadable {
+                capture_id,
+                pid,
+                method,
+            }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(method, InsertMethod::Accessibility);
+            }
+            other => panic!("an unreadable after-read must refuse, got {other:?}"),
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_non_string_ax_value_is_not_cast_to_cfstring() {
+        use core_foundation::base::{CFRetain, TCFType};
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::CFString;
+
+        // A checkbox/slider AXValue is a CFNumber; reading it must return None
+        // instead of type-confusing it as a CFString.
+        let number = CFNumber::from(42i32);
+        let raw = number.as_CFTypeRef();
+        unsafe { CFRetain(raw) };
+        assert_eq!(super::platform::ax_value_string(raw), None);
+
+        // A real string still comes back.
+        let text = CFString::new("hello");
+        let raw = text.as_CFTypeRef();
+        unsafe { CFRetain(raw) };
+        assert_eq!(
+            super::platform::ax_value_string(raw).as_deref(),
+            Some("hello")
         );
     }
 
@@ -2014,8 +2484,8 @@ mod tests {
         assert_eq!(writer.writes(), vec![(CAPTURED, "the answer".to_string())]);
         assert_eq!(
             writer.target_reads(),
-            vec![CAPTURED],
-            "the span a write lands on is read before it, from the captured pid"
+            vec![CAPTURED, CAPTURED, CAPTURED],
+            "the span a write lands on and the target snapshot before and after all read the captured pid"
         );
 
         // The undo is its own write: the panel selects the recorded span again
