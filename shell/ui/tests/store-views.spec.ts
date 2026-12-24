@@ -123,3 +123,237 @@ test("Settings memory re-reads the swept refs when the window regains focus", as
   await expect(memory).not.toContainText("cap_del_01");
   await expect(privacy).toContainText("No captures yet.");
 });
+
+type TimelineRow = {
+  capture_id: string;
+  ts_ms: number;
+  scope: string;
+  app: string;
+  window_title: string;
+  w_px: number;
+  h_px: number;
+  scale: number;
+  bytes: number;
+};
+
+type TimelineStub = {
+  calls: Call[];
+  rows: TimelineRow[];
+};
+
+async function openTimelineWithStub(page: Page, count: number): Promise<void> {
+  await page.addInitScript((initialCount: number) => {
+    const anchor = Date.UTC(2026, 11, 24, 12, 0, 0);
+    const rows = Array.from({ length: initialCount }, (_, index) => ({
+      capture_id: `cap_${String(index + 1).padStart(2, "0")}`,
+      ts_ms: anchor - index * 60_000,
+      scope: index % 2 === 0 ? "window" : "region",
+      app: index % 2 === 0 ? "Safari" : "Notes",
+      window_title: `Capture ${index + 1}`,
+      w_px: 800,
+      h_px: 600,
+      scale: 2,
+      bytes: 120_000,
+    }));
+    const stub = { calls: [] as Call[], rows };
+    const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
+    const listeners = new Map<string, number[]>();
+    let nextId = 1;
+    (window as unknown as Record<string, unknown>).__STORE_VIEWS_TIMELINE_STUB__ = stub;
+    (window as unknown as Record<string, unknown>).__emitTauri = (
+      event: string,
+      payload?: unknown,
+    ) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ payload });
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      transformCallback: (cb: (ev: { payload: unknown }) => void) => {
+        const id = nextId++;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        stub.calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const list = listeners.get(event) ?? [];
+          list.push(Number(args?.handler ?? 0));
+          listeners.set(event, list);
+          return nextId++;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "timeline_list") {
+          const filter = ((args?.filter ?? {}) as Record<string, unknown>) ?? {};
+          const text = typeof filter.text === "string" ? filter.text.trim().toLowerCase() : "";
+          const matching = text
+            ? rows.filter((row) =>
+                [row.capture_id, row.app, row.window_title].some((value) =>
+                  value.toLowerCase().includes(text),
+                ),
+              )
+            : rows;
+          const offset = typeof filter.offset === "number" ? filter.offset : 0;
+          const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
+          return matching.slice(offset, offset + limit).map((row) => ({ ...row }));
+        }
+        if (cmd === "capture_store_stats") {
+          return {
+            count: rows.length,
+            bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
+            oldest_ms: rows[rows.length - 1]?.ts_ms ?? null,
+          };
+        }
+        if (cmd === "capture_thumbnail") return null;
+        return null;
+      },
+    };
+  }, count);
+  await page.goto("/?view=timeline");
+}
+
+test("Timeline keeps its store count and cards in step on focus and filter change", async ({
+  page,
+}) => {
+  await openTimelineWithStub(page, 26);
+  const storeCard = page.locator("section", {
+    has: page.getByRole("heading", { name: "Store" }),
+  });
+  const scopeCard = page.locator("section", {
+    has: page.getByRole("heading", { name: "Captures by scope" }),
+  });
+
+  await expect(page.locator("[data-capture-id]")).toHaveCount(26);
+  await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
+  await expect(scopeCard).toContainText("Counts cover every one of your 26 captures.");
+
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (
+          (window as unknown as Record<string, unknown>)
+            .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+        ).calls.some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // A capture saved elsewhere arrives while Timeline stays open. Until the
+  // window is focused again it still shows the snapshot it loaded.
+  const beforeFocusCalls = await page.evaluate(
+    () =>
+      (
+        (window as unknown as Record<string, unknown>)
+          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+      ).calls.length,
+  );
+  await page.evaluate(
+    ({ captureId, tsMs }) => {
+      const stub = (window as unknown as Record<string, unknown>)
+        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      stub.rows.unshift({
+        capture_id: captureId,
+        ts_ms: tsMs,
+        scope: "window",
+        app: "Terminal",
+        window_title: "New capture",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 140_000,
+      });
+    },
+    { captureId: "cap_27", tsMs: Date.UTC(2026, 11, 24, 12, 1, 0) },
+  );
+  await expect(page.locator('[data-capture-id="cap_27"]')).toHaveCount(0);
+  await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
+
+  // Focusing the window re-reads the rows and the store stats together.
+  await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+      "tauri://focus",
+    ),
+  );
+  await expect(page.locator('[data-capture-id="cap_27"]')).toBeVisible();
+  await expect(page.locator("[data-capture-id]")).toHaveCount(27);
+  await expect(storeCard.getByText("27", { exact: true })).toBeVisible();
+  await expect(scopeCard).toContainText("Counts cover every one of your 27 captures.");
+
+  const focusCalls = await page.evaluate(
+    (since) =>
+      (
+        (window as unknown as Record<string, unknown>)
+          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+      ).calls.slice(since),
+    beforeFocusCalls,
+  );
+  expect(
+    focusCalls.some(
+      (call) =>
+        call.cmd === "timeline_list" &&
+        ((call.args?.filter ?? {}) as Record<string, unknown>).text === undefined,
+    ),
+  ).toBe(true);
+  expect(focusCalls.some((call) => call.cmd === "capture_store_stats")).toBe(true);
+
+  // A second capture arrives, then the text filter changes: the stats must be
+  // re-read in the same pass as the rows instead of keeping the older count.
+  await page.evaluate(
+    ({ captureId, tsMs }) => {
+      const stub = (window as unknown as Record<string, unknown>)
+        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      stub.rows.unshift({
+        capture_id: captureId,
+        ts_ms: tsMs,
+        scope: "region",
+        app: "Notes",
+        window_title: "Capture 28",
+        w_px: 900,
+        h_px: 700,
+        scale: 2,
+        bytes: 110_000,
+      });
+    },
+    { captureId: "cap_28", tsMs: Date.UTC(2026, 11, 24, 12, 2, 0) },
+  );
+  const beforeFilterCalls = await page.evaluate(
+    () =>
+      (
+        (window as unknown as Record<string, unknown>)
+          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+      ).calls.length,
+  );
+  const filter = page.getByLabel("Filter captures");
+  await filter.fill("Capture");
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (
+          (window as unknown as Record<string, unknown>)
+            .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+        ).calls.some(
+          (call) =>
+            call.cmd === "timeline_list" &&
+            ((call.args?.filter ?? {}) as Record<string, unknown>).text === "Capture",
+        ),
+      ),
+    )
+    .toBe(true);
+  await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
+  const filterCalls = await page.evaluate(
+    (since) =>
+      (
+        (window as unknown as Record<string, unknown>)
+          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+      ).calls.slice(since),
+    beforeFilterCalls,
+  );
+  expect(filterCalls.some((call) => call.cmd === "capture_store_stats")).toBe(true);
+
+  await filter.fill("");
+  await expect(page.locator('[data-capture-id="cap_28"]')).toBeVisible();
+  await expect(page.locator("[data-capture-id]")).toHaveCount(28);
+  await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
+  await expect(scopeCard).toContainText("Counts cover every one of your 28 captures.");
+});

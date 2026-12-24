@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invokeTauriAsync } from "../../tauri";
+import { invokeTauriAsync, listenTauri } from "../../tauri";
 import {
   CLEAR_FAILED_NOTICE,
   CLEAR_FALLBACK_NOTICE,
@@ -285,6 +285,17 @@ export default function TimelineView({
     const run = () => {
       const filter: Record<string, unknown> = { limit: LOAD_LIMIT };
       if (queryText) filter.text = queryText;
+      /* Rows and store stats are one refresh pass: both requests carry the
+         same generation, so a stale stats answer cannot overwrite a newer one
+         and a filter change does not drop its own rows page. */
+      const statsPending = invokeTauriAsync("capture_store_stats");
+      statsPending?.then(
+        (raw) => {
+          if (!active || generation !== generationRef.current) return;
+          setStats(normalizeCaptureStats(raw));
+        },
+        () => undefined,
+      );
       const list = invokeTauriAsync("timeline_list", { filter });
       if (!list) {
         if (active && generation === generationRef.current) setMode("fallback");
@@ -318,19 +329,27 @@ export default function TimelineView({
     };
   }, [demo, isTauri, reloadKey, queryText]);
 
+  /* The store changes while this window sits in the background — a capture
+     saved to the store adds a card and moves the count — so the rows and stats
+     re-read when the shell reports the window focused (`tauri://focus` follows
+     the OS window, including a title-bar click that never hands the webview
+     DOM focus) instead of keeping the snapshot from when it opened. */
   useEffect(() => {
     if (demo || !isTauri) return;
-    let active = true;
-    invokeTauriAsync("capture_store_stats")?.then(
-      (raw) => {
-        if (active) setStats(normalizeCaptureStats(raw));
-      },
-      () => undefined,
-    );
+    let cancelled = false;
+    let off: (() => void) | null = null;
+    void (async () => {
+      const unsubscribe = await listenTauri("tauri://focus", () => {
+        if (!cancelled) requestReload();
+      });
+      if (cancelled) unsubscribe();
+      else off = unsubscribe;
+    })();
     return () => {
-      active = false;
+      cancelled = true;
+      off?.();
     };
-  }, [demo, isTauri, reloadKey]);
+  }, [demo, isTauri]);
 
   const filtered = useMemo(() => {
     if (!trimmed) return rows;

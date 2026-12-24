@@ -97,7 +97,7 @@ needed for these paths.
   - Serves: "a person who clears captures for privacy still reads a deleted capture id in
     Settings."
   - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Settings memory re-reads the swept refs when the window regains focus"` → `1 passed`
-- [ ] R2 — When the Timeline window regains focus after a capture was saved elsewhere, or
+- [x] R2 — When the Timeline window regains focus after a capture was saved elsewhere, or
   its text filter changes, it shall re-read the current rows and the store stats together
   so the `STORE` card, the `CAPTURES BY SCOPE` caption and the rendered cards agree, and a
   capture saved elsewhere appears on focus without typing and clearing a filter. This
@@ -110,6 +110,7 @@ needed for these paths.
   - Serves: "a person who captures something new still reads the old count in Timeline until
     they find a workaround."
   - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step on focus and filter change"` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/keep-the-store-views-current/R2.md
 - [ ] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
   agreeing after a capture arrives while the window is open.
   - Serves: a review of a visual change nobody can see.
@@ -153,3 +154,6 @@ R3 image is captured from the built UI after the change.
   gate to name both halves, with the spec emitting `tauri://focus` through `__emitTauri`.
 - 2026-12-24 — R1 implemented: Settings focus bumps `memoryKey` so Memory re-reads, with a per-refresh
   generation guard in `MemorySection`; evidence `docs/evidence/2026-12-24/keep-the-store-views-current/R1.md`.
+- 2026-12-24 — R2 implemented: Timeline subscribes to `tauri://focus` and re-reads rows and store stats
+  in one generation-guarded pass, with stats refreshed on filter changes; evidence
+  `docs/evidence/2026-12-24/keep-the-store-views-current/R2.md`.
