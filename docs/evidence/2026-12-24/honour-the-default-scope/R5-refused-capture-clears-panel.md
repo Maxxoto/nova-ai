@@ -4,7 +4,7 @@
 - **Surface:** shell + ui
 - **Issue:** QA bug #258 (`bug(honour-the-default-scope): refused capture keeps previous capture context in panel`)
 - **Date:** 2026-12-24
-- **Commit under test:** working tree on `fix/refused-capture-clears-panel-context`
+- **Commit under test:** `25093635d0195f32189570ae94079546f195061f` (PR #280, already merged on `stage`)
 
 ## Change
 
