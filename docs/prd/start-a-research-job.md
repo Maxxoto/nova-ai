@@ -12,7 +12,7 @@ depends: []
 # Start a research job from the app
 
 - **Owner:** Maxxoto
-- **Status:** In progress — R1–R2 landed (tray entry and start path)
+- **Status:** In progress — R1–R3 landed (tray entry, start path, question window)
 - **Refs:** QA issue #255 · `shell/src-tauri/src/lib.rs:124` (`brain::research_start`
   registered) · `shell/src-tauri/src/brain.rs:116-121` (the command, with no window or
   panel step) · `shell/src-tauri/src/tray.rs:568-676` (the menu, no research row) ·
@@ -102,14 +102,14 @@ decorated window, like Settings and Timeline.
   window open and show the refusal instead of hiding it.
   - Serves: the existing command has no path from the app to a visible running job.
   - Gate: `cd shell/src-tauri && cargo test --lib starting_research_hides_the_question_window_and_shows_the_panel` → `1 passed` · evidence: docs/evidence/2026-12-24/start-a-research-job/R2.md
-- [ ] R3 — In the research question window, typing a question and submitting it (button
+- [x] R3 — In the research question window, typing a question and submitting it (button
   or Enter) shall focus the field on open, call `research_start` with the trimmed question,
   refuse a blank question in place without invoking the shell, close the window on Esc or
   Cancel without starting a job and clear the draft, and — when `research_start` rejects —
   keep the typed question and show the shell's refusal sentence verbatim.
   - Serves: the typed trigger must be honest about blank input and shell refusals, not
     silently do nothing or discard what the person typed.
-  - Gate: `pnpm --dir shell/ui exec playwright test tests/research-window.spec.ts` → `2 passed`
+  - Gate: `pnpm --dir shell/ui exec playwright test tests/research-window.spec.ts` → `2 passed` · evidence: docs/evidence/2026-12-24/start-a-research-job/R3.md
 - [ ] R4 — The PRD shall show the research question window with a typed question.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/start-a-research-job/ui-research-question.png` → exit 0
@@ -144,3 +144,4 @@ dawn and night themes, captured with
   research-assistant R6 scope note; RFC-0026 written alongside it.
 - 2026-12-24 — R1 landed: the tray installs one `Research…` row from `research::menu_entry()` that opens or focuses the decorated `?view=research` question window.
 - 2026-12-24 — R2 landed: `research::apply_start` refuses a running job first, trims and validates the question, sends `research.start`, then hides the question window and shows the result panel only on success; `show_research`/`hide_research` are registered.
+- 2026-12-24 — R3 landed: `?view=research` renders `ResearchWindow` with a focused `Question` field; submit and Enter call `research_start` with the trimmed question, blank input is refused in place, rejected starts keep the draft and show the shell sentence verbatim, and Esc/Cancel call `hide_research` without starting a job.
