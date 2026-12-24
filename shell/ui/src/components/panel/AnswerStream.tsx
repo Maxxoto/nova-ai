@@ -107,6 +107,7 @@ function CiteChip({ capture }: { capture: { id: string; time: string } }) {
 export default function AnswerStream({
   state,
   answer,
+  errorMessage,
   transcript,
   capture,
   captureSkipped,
@@ -122,6 +123,7 @@ export default function AnswerStream({
 }: {
   state: PanelState;
   answer?: string;
+  errorMessage?: string | null;
   transcript?: string;
   capture?: CaptureInfo;
   captureSkipped?: string | null;
@@ -142,7 +144,15 @@ export default function AnswerStream({
   const cancel = onPttCancel ?? (() => undefined);
 
   if (state === "error") {
-    return <PanelBanner kind="error" capture={capture} offline={net === "offline"} onAction={onRetry} />;
+    return (
+      <PanelBanner
+        kind="error"
+        capture={capture}
+        offline={net === "offline"}
+        message={errorMessage}
+        onAction={onRetry}
+      />
+    );
   }
   /* The design's `degraded` chip is the spent budget — the state `?state=`
      paints in the gallery. The live link's phase arrives as `resting` below.
