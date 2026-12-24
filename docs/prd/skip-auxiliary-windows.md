@@ -95,13 +95,14 @@ method is added. RFC-0028 records the rule and the alternatives.
   - Serves: "the tray names the auxiliary app as watched and the ask sends its blank frames."
   - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::pump_skips_auxiliary_window_for_real_content_window` → `1 passed`
   - Evidence: [docs/evidence/2026-12-24/skip-auxiliary-windows/R2.md](../evidence/2026-12-24/skip-auxiliary-windows/R2.md)
-- [ ] R3 — The PRD shall show the running app's tray and panel naming the real content window
+- [x] R3 — The PRD shall show the running app's tray and panel naming the real content window
   instead of the untitled layer-0 strip while live context is on, tied to the QA #296
   reproduction by a manifest beside the screenshot with `## Reproduction steps` and
   `## Window-server list` sections recording the reproduction steps and the window-server list
   showing the untitled layer-0 strip next to the chosen titled content window.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png && grep -q '^## Reproduction steps$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md && grep -q '^## Window-server list$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md` → exit 0
+  - Evidence: [docs/evidence/2026-12-24/skip-auxiliary-windows/R3.md](../evidence/2026-12-24/skip-auxiliary-windows/R3.md)
 - [ ] R4 — The repository shall carry `scripts/northstar/skip-auxiliary-windows.sh` that prints
   the count of the three guarantees and exits 0 only at the target, checking both cargo tests,
   the committed screenshot and its repro manifest.
@@ -145,3 +146,8 @@ image-and-manifest gate; R4 adds a bash script with its own gate.
 - 2026-12-24 — R2 implemented: `pump_skips_auxiliary_window_for_real_content_window`
   proves the live-context pump holds the titled content window when an auxiliary strip is
   listed beside it and returns `NoWindow` without capturing when only the strip is listed.
+- 2026-12-24 — R3 evidenced: the running debug build named Yab's titled Gmail content window
+  in the tray (`Live Context: Yab — last 55 s`) and panel (`Yab — "Inbox (12) - ..." —
+  last 18 s`) while the untitled 1512×68 layer-0 auxiliary strip was on the window server;
+  the committed screenshot and repro manifest sit beside each other, and the sidecar attached
+  five 3024×1898 content frames, never the 3024×136 strip.
