@@ -67,9 +67,9 @@ Tell the running sidecar apart from the saved profile: a preference the sidecar 
 - [x] R2 — When a value read at sidecar spawn changes through an announced settings save (Offline Mode, LLM base URL, model or vision model, vault path, sidecar command, sidecar arguments or ping interval), the shell shall request exactly one brain recycle, while saving or clearing a Keychain search key keeps its existing recycle path and `llm_save_config` / `llm_clear_api_key` keep their current silent, non-recycling behaviour.
   - Serves: without a recycle, a saved offline flag, model endpoint or vault path would stay stuck in the old sidecar environment until app restart.
   - Gate: `cd shell/src-tauri && cargo test --lib settings::tests::spawn_read_change_recycles_the_brain` → `1 passed` · evidence: docs/evidence/2026-12-24/keep-the-brain-running-on-setting-changes/R2.md
-- [ ] R3 — The PRD shall show the result panel keeping its displayed answer with no resting banner while Answer length is toggled in Settings.
+- [x] R3 — The PRD shall show the result panel keeping its displayed answer with no resting banner while Answer length is toggled in Settings.
   - Serves: a review of a visible change nobody can see.
-  - Gate: `test -s docs/evidence/2026-12-24/keep-the-brain-running-on-setting-changes/ui-panel.png` → exit 0
+  - Gate: `test -s docs/evidence/2026-12-24/keep-the-brain-running-on-setting-changes/ui-panel.png` → exit 0 · evidence: docs/evidence/2026-12-24/keep-the-brain-running-on-setting-changes/R3.md
 
 ### Baseline gate
 
@@ -95,3 +95,4 @@ The shipping result panel with an answer and the Settings Answer length control 
 - 2026-12-24 — Review answered: recursive emitter grep, quiet-point wording, three spawn-read readers, and `llm_save_config` baseline refresh so its silent spawn-read write cannot stale the classifier.
 - 2026-12-24 — R1 landed: `settings::brain_recycle_needed`, the listener baseline helper and `llm_save_config`/`llm_clear_api_key` silent baseline refresh; per-use saves leave the brain epoch untouched.
 - 2026-12-24 — R2 landed: every spawn-read field requests exactly one recycle on change (repeated announcements do not), and the silent LLM config/key helpers stay non-recycling while the explicit keychain path remains.
+- 2026-12-24 — R3 landed: the `brain-running` capture group renders the shipping panel keeping its answer with no resting banner beside Settings → Voice and answers on Answer length Normal in both themes, and the PRD embeds the image.

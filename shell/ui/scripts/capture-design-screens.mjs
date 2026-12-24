@@ -49,6 +49,15 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   brain-running → ui-panel.png — the result panel keeping its answer with no
+ *             resting banner beside Settings → Voice and answers with Answer
+ *             length on `Normal`, in the dawn and night themes
+ *             (`docs/prd/keep-the-brain-running-on-setting-changes.md`, R3).
+ *             The browser has no shell listener to toggle, so the panel's
+ *             dev-QA `?state=complete` query seeds the running link and the
+ *             group seeds the saved `answer_length` through the same invoke
+ *             boundary; the panel, its answer and the switch are the shipping
+ *             components.
  *   live-context → ui-live-context.png — the panel answering from the live
  *             buffer: its context row naming the window and the seconds used
  *             (`Terminal — last 40 s`) in place of the capture chip, in the
@@ -1526,6 +1535,43 @@ const GROUPS = {
     });
 
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** The result panel keeping its answer with no resting banner beside the
+   *  Answer length control set to `Normal` (`docs/prd/keep-the-brain-running-on-setting-changes.md`,
+   *  R3), in the dawn and night themes. The browser has no shell listener to
+   *  toggle, so the panel's dev-QA `?state=complete` query holds the running
+   *  link and the Settings section comes from `openVoice`; the
+   *  panel, its answer and the switch are the shipping components. */
+  async "brain-running"(browser, baseUrl) {
+    const [panelDawn, panelNight, voiceDawn, voiceNight] = await Promise.all([
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete" },
+        selector: ".panel-surface",
+        colorScheme: "light",
+        size: PANEL_SIZE,
+      }),
+      shot(browser, {
+        baseUrl,
+        query: { view: "panel", state: "complete" },
+        selector: ".panel-surface",
+        colorScheme: "dark",
+        size: PANEL_SIZE,
+      }),
+      openVoice(browser, { baseUrl, answerLength: "normal", colorScheme: "light" }),
+      openVoice(browser, { baseUrl, answerLength: "normal", colorScheme: "dark" }),
+    ]);
+
+    return [
+      {
+        name: "ui-panel.png",
+        png: composeRows([
+          [panelDawn, voiceDawn],
+          [panelNight, voiceNight],
+        ]),
+      },
+    ];
   },
 
   /** The result panel answering from live context (`docs/prd/live-companion.md`,
