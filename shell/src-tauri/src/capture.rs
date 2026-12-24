@@ -146,7 +146,8 @@ pub struct WindowMeta {
     pub h: u32,
     /// macOS window layer (`kCGWindowLayer`): 0 is a normal application
     /// window; higher layers are menu-bar extras, panels and OS overlays.
-    /// Non-macOS builds use 0.
+    /// Only the macOS window list reads this; non-macOS builds have no window
+    /// list to offer.
     pub layer: i32,
 }
 
@@ -273,6 +274,10 @@ mod mac {
         };
 
         let mut layers = HashMap::new();
+        // The on-screen-only scope matches what the picker can actually see:
+        // an xcap window this snapshot misses (another Space, or one that
+        // appeared between the two calls) has no layer entry and stays at -1,
+        // which fails closed as ineligible rather than trusting a stale layer.
         let Some(array) = copy_window_info(
             kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
             kCGNullWindowID,
@@ -622,6 +627,9 @@ mod tests {
             overlay(32, "Window Server", 0, true),
             overlay(33, "ControlCenter", 25, true),
             overlay(34, "Safari", 3, true),
+            // `meta_of` leaves the layer at -1 when the window server did
+            // not answer; an unread layer is never a normal window.
+            overlay(35, "Unknown", -1, true),
         ];
         assert_eq!(frontmost_candidate(&overlays_only, 1), None);
     }
