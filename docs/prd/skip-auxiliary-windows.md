@@ -103,11 +103,12 @@ method is added. RFC-0028 records the rule and the alternatives.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png && grep -q '^## Reproduction steps$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md && grep -q '^## Window-server list$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md` → exit 0
   - Evidence: [docs/evidence/2026-12-24/skip-auxiliary-windows/R3.md](../evidence/2026-12-24/skip-auxiliary-windows/R3.md)
-- [ ] R4 — The repository shall carry `scripts/northstar/skip-auxiliary-windows.sh` that prints
+- [x] R4 — The repository shall carry `scripts/northstar/skip-auxiliary-windows.sh` that prints
   the count of the three guarantees and exits 0 only at the target, checking both cargo tests,
   the committed screenshot and its repro manifest.
   - Serves: the northstar number must be reproducible on this Mac after the feature lands.
   - Gate: `bash scripts/northstar/skip-auxiliary-windows.sh` → `3`
+  - Evidence: [docs/evidence/2026-12-24/skip-auxiliary-windows/R4.md](../evidence/2026-12-24/skip-auxiliary-windows/R4.md)
 
 ### Baseline gate
 
@@ -151,3 +152,6 @@ image-and-manifest gate; R4 adds a bash script with its own gate.
   last 18 s`) while the untitled 1512×68 layer-0 auxiliary strip was on the window server;
   the committed screenshot and repro manifest sit beside each other, and the sidecar attached
   five 3024×1898 content frames, never the 3024×136 strip.
+- 2026-12-24 — R4 implemented: `scripts/northstar/skip-auxiliary-windows.sh` counts the two
+  Rust guarantee tests, the committed screenshot and its repro manifest, prints `3` on
+  stdout, exits 0 only at the target, and keeps diagnostics on stderr.
