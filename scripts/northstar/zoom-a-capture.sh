@@ -8,6 +8,11 @@
 # and test diagnostics stay in the leg-failure message on stderr.
 set -uo pipefail
 
+# shellcheck source=scripts/northstar/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+northstar_slug="zoom-a-capture"
+
 root="$(git rev-parse --show-toplevel)" || {
   echo 0
   exit 1
@@ -33,20 +38,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-rust_test() {
-  local t="$1"
-  if ! printf '%s\n' "$list" | grep -qx "$t: test"; then
-    printf 'zoom-a-capture northstar leg failed: %s is not in the test list\n' "$t" >&2
-    return 1
-  fi
-  local out
-  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q ' 1 passed; 0 failed'; then
-    return 0
-  fi
-  printf 'zoom-a-capture northstar leg failed: %s\n%s\n' "$t" "$out" >&2
-  return 1
-}
 
 ui_test() {
   local name="$1"
@@ -60,7 +51,7 @@ ui_test() {
   return 1
 }
 
-if rust_test timeline::tests::capture_original_serves_the_stored_bytes_and_refuses_escape; then
+if northstar_rust_test timeline::tests::capture_original_serves_the_stored_bytes_and_refuses_escape; then
   n=$((n + 1))
 else
   printf 'zoom-a-capture northstar leg failed: stored bytes served and escape refused\n' >&2
@@ -78,14 +69,14 @@ else
   printf 'zoom-a-capture northstar leg failed: arrows walk day, Esc closes\n' >&2
 fi
 
-if rust_test timeline::tests::timeline_row_carries_what_the_viewer_shows &&
+if northstar_rust_test timeline::tests::timeline_row_carries_what_the_viewer_shows &&
   ui_test "shows the row metadata and offers reveal"; then
   n=$((n + 1))
 else
   printf 'zoom-a-capture northstar leg failed: metadata row and Reveal in Finder\n' >&2
 fi
 
-if rust_test capture_store::tests::delete_one_forgets_only_the_named_capture &&
+if northstar_rust_test capture_store::tests::delete_one_forgets_only_the_named_capture &&
   ui_test "delete from the viewer runs the same confirm"; then
   n=$((n + 1))
 else

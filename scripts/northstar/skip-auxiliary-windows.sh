@@ -10,6 +10,11 @@
 # (3); diagnostics stay on stderr.
 set -uo pipefail
 
+# shellcheck source=scripts/northstar/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+northstar_slug="skip-auxiliary-windows"
+
 root="$(git rev-parse --show-toplevel)" || {
   echo 0
   exit 1
@@ -27,32 +32,12 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-rust_test() {
-  local t="$1"
-  if ! printf '%s\n' "$list" | grep -qx "$t: test"; then
-    printf 'skip-auxiliary-windows northstar leg failed: %s is not in the test list\n' "$t" >&2
-    return 1
-  fi
-  local out
-  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q ' 1 passed; 0 failed'; then
-    return 0
-  fi
-  printf 'skip-auxiliary-windows northstar leg failed: %s\n%s\n' "$t" "$out" >&2
-  return 1
-}
 
-if rust_test capture::tests::auxiliary_layer0_windows_are_not_candidates; then
-  n=$((n + 1))
-else
-  printf 'skip-auxiliary-windows northstar leg failed: the picker skips auxiliary layer-0 strips\n' >&2
-fi
+northstar_rust_leg capture::tests::auxiliary_layer0_windows_are_not_candidates \
+  "the picker skips auxiliary layer-0 strips"
 
-if rust_test live_context::tests::pump_skips_auxiliary_window_for_real_content_window; then
-  n=$((n + 1))
-else
-  printf 'skip-auxiliary-windows northstar leg failed: the pump refuses an auxiliary-only list\n' >&2
-fi
+northstar_rust_leg live_context::tests::pump_skips_auxiliary_window_for_real_content_window \
+  "the pump refuses an auxiliary-only list"
 
 shot="docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png"
 manifest="docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md"

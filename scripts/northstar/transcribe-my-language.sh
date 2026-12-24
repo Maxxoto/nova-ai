@@ -5,6 +5,11 @@
 # guarantees hold. Exits 0 only at the target (6). Diagnostics stay on stderr.
 set -uo pipefail
 
+# shellcheck source=scripts/northstar/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+northstar_slug="transcribe-my-language"
+
 root="$(git rev-parse --show-toplevel)" || {
   echo 0
   exit 1
@@ -25,27 +30,13 @@ fi
 
 n=0
 
-rust_test() {
-  local t="$1"
-  if ! printf '%s\n' "$list" | grep -qx "$t: test"; then
-    printf 'transcribe-my-language northstar leg failed: %s is not in the test list\n' "$t" >&2
-    return 1
-  fi
-  local out
-  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
-    return 0
-  fi
-  printf 'transcribe-my-language northstar leg failed: %s\n%s\n' "$t" "$out" >&2
-  return 1
-}
 
 for t in \
   models::tests::the_model_row_reports_its_languages \
   settings::tests::stt_language_round_trips_and_rejects_unknown \
   voice::tests::parakeet_refuses_a_language_it_cannot_serve \
   voice::tests::the_setting_reaches_the_whisper_params; do
-  if rust_test "$t"; then n=$((n + 1)); fi
+  if northstar_rust_test "$t"; then n=$((n + 1)); fi
 done
 
 if out="$(uv run pytest -q tests/unit/test_meeting_note.py::test_the_note_records_its_language --disable-warnings 2>&1)" &&

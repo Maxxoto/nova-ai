@@ -6,6 +6,12 @@
 # hold. Exits 0 only at the target (6). Diagnostics stay on stderr.
 set -uo pipefail
 
+# shellcheck source=scripts/northstar/lib.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
+
+northstar_slug="make-the-answer-length-count"
+northstar_exact=1
+
 root="$(git rev-parse --show-toplevel)" || {
   echo 0
   exit 1
@@ -31,20 +37,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-rust_test() {
-  local t="$1"
-  if ! grep -qx "$t: test" <<<"$list"; then
-    printf 'make-the-answer-length-count northstar leg failed: %s is not in the test list\n' "$t" >&2
-    return 1
-  fi
-  local out
-  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" -- --exact 2>&1)" &&
-    grep -q 'test result: ok\. 1 passed; 0 failed' <<<"$out"; then
-    return 0
-  fi
-  printf 'make-the-answer-length-count northstar leg failed: %s\n%s\n' "$t" "$out" >&2
-  return 1
-}
 
 py_test() {
   local t="$1" out
@@ -69,8 +61,8 @@ ui_test() {
 }
 
 # 1. Settings keeps the two positions and resets an unknown one to short.
-if rust_test settings::tests::settings_roundtrip_preserves_values &&
-  rust_test settings::tests::normalize_resets_invalid_enums_and_keeps_valid; then
+if northstar_rust_test settings::tests::settings_roundtrip_preserves_values &&
+  northstar_rust_test settings::tests::normalize_resets_invalid_enums_and_keeps_valid; then
   n=$((n + 1))
 else
   printf 'make-the-answer-length-count northstar leg failed: settings keep normal and reset unknown to short\n' >&2
@@ -79,10 +71,10 @@ fi
 # 2. Every ask route carries the length through the one helper: the typed
 #    session.ask, the shared voiced ask (voice button and push-to-talk), and a
 #    stored value other than normal leaves as short.
-if rust_test brain::tests::the_typed_session_ask_route_carries_the_saved_answer_length &&
-  rust_test ask::tests::the_shared_voiced_ask_carries_the_saved_answer_length &&
-  rust_test ask::tests::answer_length_rides_on_the_site_payload_without_touching_it &&
-  rust_test ask::tests::answer_length_reads_an_unknown_stored_value_as_short &&
+if northstar_rust_test brain::tests::the_typed_session_ask_route_carries_the_saved_answer_length &&
+  northstar_rust_test ask::tests::the_shared_voiced_ask_carries_the_saved_answer_length &&
+  northstar_rust_test ask::tests::answer_length_rides_on_the_site_payload_without_touching_it &&
+  northstar_rust_test ask::tests::answer_length_reads_an_unknown_stored_value_as_short &&
   grep -qF 'ask::voiced_ask(' shell/src-tauri/src/lib.rs &&
   grep -qF 'brain.send("session.ask", asked.params)' shell/src-tauri/src/lib.rs; then
   n=$((n + 1))
@@ -91,7 +83,7 @@ else
 fi
 
 # 3. Moving the switch reaches the next ask with no relaunch.
-if rust_test ask::tests::the_scope_is_read_at_ask_time; then
+if northstar_rust_test ask::tests::the_scope_is_read_at_ask_time; then
   n=$((n + 1))
 else
   printf 'make-the-answer-length-count northstar leg failed: a moved switch reaches the next ask\n' >&2
