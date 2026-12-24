@@ -139,11 +139,15 @@ centred. The window is ordinary — it may take keyboard focus, unlike the resul
 `brain::research_start` takes the injected `AppHandle` and calls
 `research::apply_start(&app, &brain, &question)`:
 
-1. `start_effects` trims the question; empty/whitespace returns
+1. `apply_start` checks `supervisor::research_is_active()`; while a research job is
+   streaming it returns `Err("a research job is already running")` without touching the
+   brain, so a question submitted from a reopened tray window cannot queue a second job
+   over the first job's panel progress;
+2. `start_effects` trims the question; empty/whitespace returns
    `Err("a research job needs a question")` without touching the brain;
-2. otherwise `brain.send("research.start", json!({ "question": trimmed }))` — the existing
+3. otherwise `brain.send("research.start", json!({ "question": trimmed }))` — the existing
    command's validation message and method string stay identical;
-3. on `Ok`, apply the returned effects in order: `HideQuestionWindow`, then `ShowPanel`
+4. on `Ok`, apply the returned effects in order: `HideQuestionWindow`, then `ShowPanel`
    (hide the `research` window if it exists, then `panel::show(&app)`).
 
 On any error the window is not hidden and the panel is not shown; the command returns the
@@ -152,21 +156,27 @@ On any error the window is not hidden and the panel is not shown; the command re
 **UI.** `ResearchWindow` is a form:
 - a `<textarea>` labelled `Question` (auto-focused on mount), placeholder
   `What do you want to research?`;
-- a `Start research` submit button (disabled while a request is in flight);
-- a `Cancel` button, and Esc anywhere in the window, call `hide_research` and never
-  `research_start`;
+- a `Start research` submit button (disabled while a request is in flight), with the
+  in-flight guard in the submit handler itself so Enter cannot fire `research_start`
+  twice while a request is pending;
+- a `Cancel` button, and Esc anywhere in the window, clear the question field and any
+  alert, then call `hide_research` and never `research_start`, so reopening the window
+  from the tray starts blank;
 - Enter submits (Shift+Enter keeps a newline in the textarea); whitespace-only input sets
   a `role="alert"` message `Type a question to research.` and invokes nothing;
 - on success the field is cleared; on a rejected promise (`brain offline`, sidecar
-  refusal) the alert shows the refusal sentence verbatim and the typed question stays in
-  the field so the person can retry without retyping.
+  refusal, a job already running) the alert shows the refusal sentence verbatim and the
+  typed question stays in the field so the person can retry without retyping.
 
 ### 4.3 Measurement protocol
 
-The northstar counts working end-to-end outcomes, not file existence: one Rust leg for
-the tray entry and start effects (including blank/offline refusal), one Playwright leg
-for the question window's submit/blank/Esc/refused-start behaviour, and one image leg
-for the committed question-window capture embedded in the PRD. The exact command is
+The northstar counts working end-to-end outcomes, not file existence: one Rust leg
+(`cargo test --lib`) carrying the R1 tray gate test and the R2 start-effects gate test
+(which asserts blank/offline refusal as well as the ordered effects), one Playwright leg
+(`shell/ui/tests/research-window.spec.ts`) carrying the two R3 gate tests — `submits a
+typed question, shows the panel and keeps the text on shell refusal` and `refuses blank
+input and closes on Esc without starting a job` — and one image leg for the committed
+question-window capture embedded in the PRD. The exact command is
 `bash scripts/northstar/start-a-research-job.sh`; the target is 3 and the script exits 0
 only at 3.
 
@@ -186,7 +196,7 @@ callers. The `research` window label leaves no saved state; unloading the app cl
 ## 5. Interfaces and data structures
 
 - `shell/src-tauri/src/research.rs` (new):
-  - `pub const RESEARCH_LABEL: &str = "research";`
+  - `pub const WINDOW_LABEL: &str = "research";`
   - `pub const MENU_ID: &str = "research";`
   - `pub const MENU_LABEL: &str = "Research…";`
   - `pub const WINDOW_TITLE: &str = "Ruoxi — Research";`
@@ -213,7 +223,9 @@ callers. The `research` window label leaves no saved state; unloading the app cl
 - `shell/ui/scripts/capture-design-screens.mjs`: new group `research-question` writing
   `ui-research-question.png` (dawn + night tiles) from the shipping window at
   `?view=research` with a seeded question.
-- `shell/ui/tests/research-window.spec.ts`: the two test names named in the PRD gates.
+- `shell/ui/tests/research-window.spec.ts`: the two R3 gate tests named in §4.3 —
+  `submits a typed question, shows the panel and keeps the text on shell refusal` and
+  `refuses blank input and closes on Esc without starting a job`.
 
 ## 6. Risks and failure modes
 
@@ -222,7 +234,7 @@ callers. The `research` window label leaves no saved state; unloading the app cl
 | Brain is offline or the window closes while a job is already queued | `research_start` rejects with `brain offline`; a click seems to do nothing if the error is swallowed | The window stays open, shows the shell sentence verbatim in a `role="alert"`, and keeps the typed question; the Playwright spec and the Rust blank/offline leg both assert the refusal path |
 | The result panel steals focus or a question field lands in the non-activating panel | Typing goes nowhere or clicking the panel activates Ruoxi (QA #238) | The question lives in its own ordinary decorated window; the panel is untouched and `NS_STYLE_NONACTIVATING` stays as is |
 | A blank or whitespace question spends a 12-step budget | An empty research brief or an error banner in the panel | Both the UI (`Type a question to research.`) and the Rust `start_effects` reject trimmed-empty input before `brain.send`; tests assert `research_start` is not invoked |
-| Two submits in one window start two jobs | Two `research.start` requests queue and the first progress is overwritten | The submit button is disabled while the promise is pending; a second submission after success is impossible because the window hides and the field clears |
+| Two submits or a reopened window start two jobs | Two `research.start` requests queue and the first progress is overwritten | The submit button is disabled and the submit handler ignores Enter while a request is pending; after success the window hides and the field clears; if the tray reopens the window while a job streams, `apply_start` sees `supervisor::research_is_active()` and refuses with `a research job is already running`, keeping the window open and the first job's progress intact |
 | The window is already open when the tray row is clicked again | A second duplicate window or a lost in-progress question | `show` focuses the existing `research` window instead of building another, as Settings and Timeline do |
 | The tray item is present but the window URL is wrong or the panel never shows | Clicking Research opens nothing, or the job runs invisible | The Rust leg pins the tray pair and the ordered start effects; the Playwright leg drives the production `?view=research` route; the image leg proves the window renders |
 

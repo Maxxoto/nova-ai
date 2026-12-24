@@ -64,10 +64,12 @@ Give the research job one front door: a **Research…** item in the tray menu th
 small, focusable question window. The person types a question and submits it; the existing
 `research_start` command trims it, sends `research.start`, hides the question window, and
 shows the result panel where the plan, every step and the finished brief stream as they
-already do. A blank question is refused in place, Esc or Cancel closes the window without
-starting a job, and a refused start (for example `brain offline`) keeps the window open
-with the typed question and the shell's sentence. The result panel stays non-activating;
-the question window is an ordinary decorated window, like Settings and Timeline.
+already do. A blank question is refused in place, a question submitted while a research
+job is already streaming is refused without starting a second job, Esc or Cancel closes
+the window without starting a job and discards the draft, and a refused start (for
+example `brain offline`) keeps the window open with the typed question and the shell's
+sentence. The result panel stays non-activating; the question window is an ordinary
+decorated window, like Settings and Timeline.
 
 | Rejected | Reason |
 | --- | --- |
@@ -93,17 +95,18 @@ the question window is an ordinary decorated window, like Settings and Timeline.
   - Serves: "no panel, tray, hotkey or Settings control starts a research job".
   - Gate: `cd shell/src-tauri && cargo test --lib the_tray_offers_a_research_entry_point` → `1 passed`
 - [ ] R2 — When `research_start` receives a question, the shell shall trim it, refuse a
-  whitespace-only question without sending anything, and on an accepted question send
-  `research.start` with the trimmed text, hide the research question window, and show the
-  result panel; on a refusal (`brain offline` or empty) it shall leave the question window
-  open and show the refusal instead of hiding it.
+  whitespace-only question and a question submitted while a research job is already
+  streaming without sending anything, and on an accepted question send `research.start`
+  with the trimmed text, hide the research question window, and show the result panel; on
+  a refusal (`brain offline`, empty, or a job already running) it shall leave the question
+  window open and show the refusal instead of hiding it.
   - Serves: the existing command has no path from the app to a visible running job.
   - Gate: `cd shell/src-tauri && cargo test --lib starting_research_hides_the_question_window_and_shows_the_panel` → `1 passed`
 - [ ] R3 — In the research question window, typing a question and submitting it (button
   or Enter) shall focus the field on open, call `research_start` with the trimmed question,
   refuse a blank question in place without invoking the shell, close the window on Esc or
-  Cancel without starting a job, and — when `research_start` rejects — keep the typed
-  question and show the shell's refusal sentence verbatim.
+  Cancel without starting a job and clear the draft, and — when `research_start` rejects —
+  keep the typed question and show the shell's refusal sentence verbatim.
   - Serves: the typed trigger must be honest about blank input and shell refusals, not
     silently do nothing or discard what the person typed.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-window.spec.ts` → `2 passed`
