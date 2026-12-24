@@ -635,6 +635,10 @@ fn is_panel_anchor(anchor: &str) -> bool {
 /// profiles (RFC-0025 §4.1, §5): offline mode, the LLM endpoint/models, the
 /// vault path, the sidecar command/arguments and the ping interval. Every
 /// other preference is read per use and needs no respawn.
+///
+/// Keep this list in sync with the spawn environment in
+/// `llm::env_from_parts` and the sidecar command setup in
+/// `supervisor.rs`; a new spawn-read field belongs in both places.
 pub fn brain_recycle_needed(before: &Settings, after: &Settings) -> bool {
     before.offline != after.offline
         || before.llm.base_url != after.llm.base_url
@@ -1371,6 +1375,36 @@ mod tests {
             "an unreadable payload must recycle conservatively"
         );
         assert_eq!(crate::supervisor::brain_epoch(), before + 2);
+    }
+
+    /// Northstar measurement fixture (PRD `keep-the-brain-running-on-setting-changes`):
+    /// flip Answer length Short → Normal → Short through the real save and
+    /// serialized `settings:changed` listener path, and print the number of
+    /// brain recycles the shipping code requested. The northstar command
+    /// reads this count and compares it with the target 0.
+    #[test]
+    fn northstar_answer_length_toggle_does_not_recycle() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let baseline = std::sync::Mutex::new(read_path(&path));
+        let mut recycles = 0u64;
+        for answer_length in ["normal", "short"] {
+            let saved = update_path(&path, |settings| {
+                settings.answer_length = answer_length.to_string();
+                settings.clone()
+            })
+            .expect("save answer length");
+            let payload = serde_json::to_string(&saved).expect("serialize emitted payload");
+            let before = crate::supervisor::brain_epoch();
+            crate::supervisor::handle_settings_changed(&baseline, &payload);
+            recycles += crate::supervisor::brain_epoch() - before;
+        }
+        println!("NORTHSTAR_RECYCLES={recycles}");
+        assert_eq!(
+            recycles, 0,
+            "toggling Answer length must not recycle the brain"
+        );
     }
 
     #[test]
