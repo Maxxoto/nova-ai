@@ -15,8 +15,8 @@
 Live context now rejects OS chrome and non-zero window layers, but it still accepts a layer-0
 auxiliary window that an app exposes beside its real content window, so it watches and sends
 blank 32-point strips. `frontmost_candidate` accepts any non-minimized, non-zero-size layer-0
-window outside its own process (preferring a focused one, but focus is only the ranking, not
-an eligibility test)
+window outside its own process whose app name is not in `is_system_app` (preferring a focused
+one, but focus is only the ranking, not an eligibility test)
 (`shell/src-tauri/src/capture.rs:170-185`), and `meta_of` defaults a missing title to an empty
 string (`shell/src-tauri/src/capture.rs:312-328`). QA issue #296 reproduced the result on the
 running app: with Settings focused, the tray read `Live Context: Orca — last N s` while the
@@ -79,11 +79,11 @@ window, or to no candidate at all.
   `window.height().unwrap_or(0)` (`shell/src-tauri/src/capture.rs:312-328`), so the auxiliary
   strip is reported as `title: ""`, `h: 32`, `layer: 0` and passes every current check.
 - Both live context (`live_context.rs:558-566`, via `frontmost_candidate`) and the manual
-  window capture path (`capture.rs:399-411`) use this picker. Manual fullscreen
-  (`capture.rs:371-395`, `Monitor::capture_image`) and region (`capture.rs:432-470`,
+  window capture path (`capture.rs:399-430`) use this picker. Manual fullscreen
+  (`capture.rs:371-397`, `Monitor::capture_image`) and region (`capture.rs:432-472`,
   `screencapture -i`) capture do not call `frontmost_candidate`, so the new title and height
   terms cannot reject a fullscreen or region grab. `frame_from_capture`
-  (`live_context.rs:570-585`) prefers `captured.app`/`captured.title` over the listed window,
+  (`live_context.rs:570-587`) prefers `captured.app`/`captured.title` over the listed window,
   so a stale listed title cannot misname the held frame. QA #296 shows the live-context
   consequence: `live frame (3024, 64) → (1568, 33) for the model` five times, and the answer
   reports blank strips instead of the visible document.
@@ -149,8 +149,9 @@ migration, so reverting restores the previous layer-only picker without touching
 - `docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png` — committed
   screenshot of the tray/panel naming the content window, for R3.
 - `docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md` — repro manifest
-  beside the screenshot: the QA #296 reproduction steps and the window-server list showing the
-  untitled layer-0 strip next to the chosen titled content window, for R3.
+  beside the screenshot with `## Reproduction steps` and `## Window-server list` sections:
+  the QA #296 reproduction steps and the window-server list showing the untitled layer-0 strip
+  next to the chosen titled content window, for R3.
 - `scripts/northstar/skip-auxiliary-windows.sh` — the three-leg northstar command for R4.
 
 ## 6. Risks and failure modes
@@ -161,7 +162,7 @@ migration, so reverting restores the previous layer-only picker without touching
 | A real content window is shorter than 64 points (a tiny floating toolbar) | The picker skips it and selects the window behind it | 64 points is above the 32-point title/tab strip observed in issue #296 and below any normal content window in the fixtures; the threshold is a named constant so a later measured case can adjust it |
 | The changed shared picker alters manual window capture | `capture::tests::focused_foreign_window_wins` or another existing test fails | Existing tests already use titled 400–1080-point fixtures; `cargo test --lib` is the baseline gate and must stay green |
 | The live-context pump picks a stale `Captured` app/title from a window that changed between listing and grab | The held frame's title disagrees with the chosen content window | `frame_from_capture` already prefers `captured.app`/`captured.title`; the R2 fixture sets them to the content window and asserts the held `LiveWindow` |
-| The visual evidence is taken while only one titled window is open, so it cannot show the bug's fix | A screenshot that does not prove the auxiliary strip was skipped | R3 captures the tray and panel while a layer-0 strip window is present (for example the QA reproduction), names the content window rather than the strip owner's blank title, and commits a manifest beside the png recording those reproduction steps and the window-server list |
+| The visual evidence is taken while only one titled window is open, so it cannot show the bug's fix | A screenshot that does not prove the auxiliary strip was skipped | R3 captures the tray and panel while a layer-0 strip window is present (for example the QA reproduction), names the content window rather than the strip owner's blank title, and commits a manifest beside the png with `## Reproduction steps` and `## Window-server list` sections recording those reproduction steps and the window-server list |
 
 ## 7. Open questions
 
@@ -184,7 +185,7 @@ migration, so reverting restores the previous layer-only picker without touching
 | --- | --- | --- | --- |
 | §4.2 | Layer-0 candidates require a non-blank title and height >= 64 points | `R1` | `cd shell/src-tauri && cargo test --lib capture::tests::auxiliary_layer0_windows_are_not_candidates` → `1 passed` |
 | §4.2 | The live-context pump holds the real content window and refuses an auxiliary-only list | `R2` | `cd shell/src-tauri && cargo test --lib live_context::tests::pump_skips_auxiliary_window_for_real_content_window` → `1 passed` |
-| §4.3 | The running app shows the tray and panel naming the real content window | `R3` | `test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png && test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md` → exit 0 |
+| §4.3 | The running app shows the tray and panel naming the real content window | `R3` | `test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png && grep -q '^## Reproduction steps$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md && grep -q '^## Window-server list$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md` → exit 0 |
 | §4.3 | The northstar counts all three guarantees | `R4` | `bash scripts/northstar/skip-auxiliary-windows.sh` → `3` |
 
 ## 10. Milestone alignment
@@ -199,3 +200,5 @@ context from the desktop app.
 - 2026-12-24 — review feedback: aligned the eligibility wording in §1 and §4.1, recorded that
   fullscreen/region capture bypass the picker, stated `WindowMeta.h`'s logical-point unit, and
   tied R3 evidence to a repro manifest.
+- 2026-12-24 — review feedback: confirmed the cited code ranges at the current head, restored
+  the `is_system_app` exclusion in §1, and tied the R3 gate to the manifest's required sections.

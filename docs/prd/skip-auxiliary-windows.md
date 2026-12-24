@@ -95,11 +95,11 @@ method is added. RFC-0028 records the rule and the alternatives.
   - Gate: `cd shell/src-tauri && cargo test --lib live_context::tests::pump_skips_auxiliary_window_for_real_content_window` → `1 passed`
 - [ ] R3 — The PRD shall show the running app's tray and panel naming the real content window
   instead of the untitled layer-0 strip while live context is on, tied to the QA #296
-  reproduction by a manifest beside the screenshot that records the reproduction steps and the
-  window-server list showing the untitled layer-0 strip next to the chosen titled content
-  window.
+  reproduction by a manifest beside the screenshot with `## Reproduction steps` and
+  `## Window-server list` sections recording the reproduction steps and the window-server list
+  showing the untitled layer-0 strip next to the chosen titled content window.
   - Serves: a review of a visible change nobody can see.
-  - Gate: `test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png && test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md` → exit 0
+  - Gate: `test -s docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.png && grep -q '^## Reproduction steps$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md && grep -q '^## Window-server list$' docs/evidence/2026-12-24/skip-auxiliary-windows/ui-live-context-window.md` → exit 0
 - [ ] R4 — The repository shall carry `scripts/northstar/skip-auxiliary-windows.sh` that prints
   the count of the three guarantees and exits 0 only at the target, checking both cargo tests,
   the committed screenshot and its repro manifest.
@@ -111,8 +111,8 @@ method is added. RFC-0028 records the rule and the alternatives.
 Every requirement also satisfies the repository gate:
 `bash ~/.orca/automations/nova-ai-loop/gate.sh` prints `GATE: PASS` (the same commands are in
 `AGENTS.md` §4). R1 and R2 touch the Rust shell and name their own `cargo test --lib` gates
-above; `shell/src-tauri` must compile and pass `cargo test --lib`; R3 names its image-and-
-manifest gate; R4 adds a bash script with its own gate.
+above; `shell/src-tauri` must compile and pass `cargo test --lib`; R3 names its
+image-and-manifest gate; R4 adds a bash script with its own gate.
 
 ## 4. Visual
 
@@ -132,3 +132,6 @@ manifest gate; R4 adds a bash script with its own gate.
 - 2026-12-24 — PRD written from QA issue #296 and the `capture.rs` picker code.
 - 2026-12-24 — review feedback: R3 now requires a repro manifest beside the screenshot, R4
   checks it too, and the baseline paragraph no longer counts R4 as Rust-shell code.
+- 2026-12-24 — review feedback: verified the cited capture/live-context line ranges, required
+  the manifest's reproduction and window-list sections in the R3 gate, and rewrapped the
+  baseline paragraph.
