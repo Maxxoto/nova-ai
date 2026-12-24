@@ -110,7 +110,7 @@ decorated window, like Settings and Timeline.
   - Serves: the typed trigger must be honest about blank input and shell refusals, not
     silently do nothing or discard what the person typed.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/research-window.spec.ts` → `2 passed` · evidence: docs/evidence/2026-12-24/start-a-research-job/R3.md
-- [ ] R4 — The PRD shall show the research question window with a typed question.
+- [x] R4 — The PRD shall show the research question window with a typed question.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/start-a-research-job/ui-research-question.png` → exit 0
 
@@ -145,3 +145,4 @@ dawn and night themes, captured with
 - 2026-12-24 — R1 landed: the tray installs one `Research…` row from `research::menu_entry()` that opens or focuses the decorated `?view=research` question window.
 - 2026-12-24 — R2 landed: `research::apply_start` refuses a running job first, trims and validates the question, sends `research.start`, then hides the question window and shows the result panel only on success; `show_research`/`hide_research` are registered.
 - 2026-12-24 — R3 landed: `?view=research` renders `ResearchWindow` with a focused `Question` field; submit and Enter call `research_start` with the trimmed question, blank input is refused in place, rejected starts keep the draft and show the shell sentence verbatim, and Esc/Cancel call `hide_research` without starting a job.
+  - 2026-12-24 — R4 landed: the `research-question` capture group renders the shipping `ResearchWindow` with a typed question in the dawn and night themes into `docs/evidence/2026-12-24/start-a-research-job/ui-research-question.png`, embedded under `## 4. Visual`.
