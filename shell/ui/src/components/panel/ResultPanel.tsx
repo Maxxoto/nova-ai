@@ -75,6 +75,7 @@ export type ResultPanelProps = {
   net: NetState;
   inflight?: boolean;
   answer?: string;
+  errorMessage?: string | null;
   /** R5 of `docs/prd/live-companion.md`: the frames this answer was read
      from, named but not carried — a save records them as provenance. */
   liveRefs?: string[];
@@ -116,6 +117,7 @@ export default function ResultPanel({
   net,
   inflight,
   answer,
+  errorMessage,
   liveRefs,
   liveContextRow,
   transcript,
@@ -424,6 +426,7 @@ export default function ResultPanel({
         <AnswerStream
           state={state}
           answer={answer}
+          errorMessage={errorMessage}
           transcript={transcript}
           capture={capture}
           captureSkipped={captureSkipped}

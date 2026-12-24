@@ -311,6 +311,9 @@ export default function App() {
   const [panelNet, setPanelNet] = useState<NetState>("local_only");
   const [panelVisible, setPanelVisible] = useState(true);
   const [liveState, setLiveState] = useState<PanelState>("idle");
+  /* RFC-0031: the shell's refusal sentence carried from `panel:error` into
+     the error banner; null falls back to the generic model-error copy. */
+  const [liveErrorMessage, setLiveErrorMessage] = useState<string | null>(null);
   const [liveAnswer, setLiveAnswer] = useState("");
   const liveAnswerRef = useRef("");
   liveAnswerRef.current = liveAnswer;
@@ -666,7 +669,11 @@ export default function App() {
              `brain offline` message; prose that only contains it is a model
              error and keeps the model's banner. */
           else if (isLinkRefusal(p?.message)) leaveOnLinkRefusal();
-          else setLiveState("error");
+          else {
+            const message = typeof p?.message === "string" ? p.message.trim() : "";
+            setLiveErrorMessage(message || null);
+            setLiveState("error");
+          }
         }),
       );
       /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
@@ -864,6 +871,7 @@ export default function App() {
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
+          errorMessage={isTauri ? liveErrorMessage : null}
           liveRefs={isTauri ? liveRefs : undefined}
           liveContextRow={isTauri ? liveContextRow : panelViewLiveContextRow}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}

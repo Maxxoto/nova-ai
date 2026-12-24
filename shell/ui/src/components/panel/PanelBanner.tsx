@@ -42,7 +42,13 @@ function RestGlyph({ className }: GlyphProps): ReactElement {
 }
 
 type PanelBannerProps =
-  | { kind: "error"; capture?: { id: string; time: string }; offline: boolean; onAction?: () => void }
+  | {
+      kind: "error";
+      capture?: { id: string; time: string };
+      offline: boolean;
+      message?: string | null;
+      onAction?: () => void;
+    }
   | { kind: "degraded"; phase: RestingPhase; onAction?: () => void };
 
 /** RFC-0016 §5: each phase in its own words — a retry is still scheduled, or
@@ -54,7 +60,8 @@ const RESTING_WORDS: Record<RestingPhase, string> = {
 
 export default function PanelBanner(props: PanelBannerProps) {
   if (props.kind === "error") {
-    const { capture, offline, onAction } = props;
+    const { capture, offline, onAction, message } = props;
+    const sentence = message?.trim() || "Couldn’t reach the model. Your capture is safe locally.";
     const base = capture
       ? `Last attempt ${capture.time} · capture ${capture.id} kept on disk`
       : "The capture stays in your local store";
@@ -67,7 +74,7 @@ export default function PanelBanner(props: PanelBannerProps) {
         >
           <AlertGlyph className="h-4 w-4 flex-none text-destructive" />
           <span className="flex-1 font-ui text-[13px] leading-[1.4] text-destructive">
-            Couldn’t reach the model. Your capture is safe locally.
+            {sentence}
           </span>
           <button
             type="button"

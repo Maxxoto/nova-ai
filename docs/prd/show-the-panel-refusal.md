@@ -98,12 +98,13 @@ abort and link-refusal early branches exactly as they are (RFC-0031).
 
 ## 3. Requirements
 
-- [ ] R1 — When the shell emits `panel:error` with a non-empty `message`, the panel shall
+- [x] R1 — When the shell emits `panel:error` with a non-empty `message`, the panel shall
   render that exact trimmed sentence as the primary line of the error banner, keep the
   Retry control and the capture/offline detail line, and never replace the message with
   the generic “Couldn’t reach the model” copy.
   - Serves: the shell's refusal sentence is emitted and discarded, so a damaged model is reported as an unreachable model.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/panel-error-message.spec.ts --grep "shows the shell's refusal sentence"` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/show-the-panel-refusal/R1.md
 - [ ] R2 — When `panel:error` arrives with a missing, empty or whitespace-only message, the
   panel shall show the existing generic “Couldn’t reach the model. Your capture is safe
   locally.” sentence so the error banner is never blank.
@@ -151,3 +152,6 @@ detail line below and the Retry control beside it.
   `ask.rs:644-650` and recorded the raw transcription error path (`ask.rs:793`) as an
   RFC §6 risk. The Visual embed keeps the `docs/evidence/…` path because `features.py
   prd-check` requires that exact repo-root form; a checker fix belongs in a separate PR.
+- 2026-12-24 — R1 landed: the trimmed `panel:error` message is carried into the error
+  banner as its primary sentence; gate `1 passed`; evidence at
+  `docs/evidence/2026-12-24/show-the-panel-refusal/R1.md`.
