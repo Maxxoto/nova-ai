@@ -147,3 +147,7 @@ detail line below and the Retry control beside it.
 
 - 2026-12-24 — PRD written from QA issue #259, the emitted `panel:error` refusal at
   `ask.rs:791-794` / `voice.rs:683`, and the dropped message at `App.tsx:661-669`.
+- 2026-12-24 — review fixes: unified the `refused_ask_event` citation at
+  `ask.rs:644-650` and recorded the raw transcription error path (`ask.rs:793`) as an
+  RFC §6 risk. The Visual embed keeps the `docs/evidence/…` path because `features.py
+  prd-check` requires that exact repo-root form; a checker fix belongs in a separate PR.

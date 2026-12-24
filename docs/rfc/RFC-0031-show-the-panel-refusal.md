@@ -35,7 +35,7 @@ $ nl -ba shell/ui/src/App.tsx | sed -n '661,670p'
 The error banner then ignores the event entirely and paints one hardcoded sentence
 (`shell/ui/src/components/panel/PanelBanner.tsx:69-71`), rendered from
 `shell/ui/src/components/panel/AnswerStream.tsx:144-145`. The shell side sends the real
-reason from `shell/src-tauri/src/ask.rs:648-650` and `:791-794`; a corrupted speech model
+reason from `shell/src-tauri/src/ask.rs:644-650` and `:791-794`; a corrupted speech model
 reaches that path as the exact sentence `shell/src-tauri/src/voice.rs:683` emits:
 `no voice model downloaded — Settings → Models`. QA issue #259 showed the app log carrying
 that sentence while the panel painted **“Couldn’t reach the model. Your capture is safe
@@ -160,6 +160,7 @@ persisted file or shell command shape changes, so rollback is a code revert and 
 | A blank or malformed payload paints an empty banner | An old shell or bad event leaves the banner with no sentence | R2's test emits missing and whitespace-only messages and requires the generic fallback |
 | An abort or link refusal is painted as a model error | A dead link shows “Couldn’t reach the model” again | Existing early branches run before the error state; R3's test keeps abort and link refusals out of the error banner |
 | A long refusal sentence overflows the banner row | The Retry control is pushed off or text is clipped | The banner's sentence flex item wraps; R1's test asserts the full sentence is visible alongside Retry |
+| A raw shell error string reaches the banner verbatim | `ask.rs:793` forwards raw transcription errors (`whisper state: …`, `parakeet decode failed: …`) and `supervisor.rs:744`/`:857` forwards sidecar error text or `brain error`, so a technical string can appear as the headline | Accepted for this PRD, which renders the shell's message verbatim; the curated paths (`NO_VOICE_MODEL`, `GAVE_UP`, `brain timed out`, `brain restarted`) stay prose, and curating the remaining raw error strings belongs to the shell in a separate change |
 | Existing resting/refusal specs depend on the banner's presence | Unrelated panel tests turn red | Keep the generic sentence as fallback and run `e2e/resting-ask.spec.ts` in the measurement protocol |
 
 ## 7. Open questions
