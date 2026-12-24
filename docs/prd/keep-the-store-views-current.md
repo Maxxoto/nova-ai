@@ -90,10 +90,10 @@ needed for these paths.
 
 ## 3. Requirements
 
-- [ ] R1 — When the Settings window regains focus after the capture store or memory changed
+- [x] R1 — When the Settings window regains focus after the capture store or memory changed
   in another window (for example a Timeline clear marking a deleted capture ref), the Memory
   section shall re-read so the row shows `[deleted-capture]` and the store stats stay
-  current, without closing or reopening Settings.
+  current, without closing or reopening Settings. · evidence: docs/evidence/2026-12-24/keep-the-store-views-current/R1.md
   - Serves: "a person who clears captures for privacy still reads a deleted capture id in
     Settings."
   - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Settings memory re-reads the swept refs when the window regains focus"` → `1 passed`
@@ -151,3 +151,5 @@ R3 image is captured from the built UI after the change.
 - 2026-12-24 — review follow-up: cited the non-activating shell facts behind the stays-focused
   exclusion (`shell/src-tauri/src/panel.rs:596`, `:343-388`, `lib.rs:339-361`, `panel.rs:1424`) and renamed the R2
   gate to name both halves, with the spec emitting `tauri://focus` through `__emitTauri`.
+- 2026-12-24 — R1 implemented: Settings focus bumps `memoryKey` so Memory re-reads, with a per-refresh
+  generation guard in `MemorySection`; evidence `docs/evidence/2026-12-24/keep-the-store-views-current/R1.md`.
