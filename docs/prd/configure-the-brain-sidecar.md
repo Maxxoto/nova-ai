@@ -45,9 +45,9 @@ assistant with no sentence telling the person which path failed.
 ## 2. Solution
 
 Add a Brain section to the Settings window showing the saved sidecar command and arguments,
-saved through a new validated `set_sidecar_config` command that refuses blank, missing,
-directory, non-executable or not-on-PATH commands with a plain sentence and leaves the
-saved profile unchanged. A valid save keeps the person's spelling (so the default `python3`
+saved through a new validated `set_sidecar_config` command that refuses blank, relative,
+missing, directory, non-executable or not-on-PATH commands (pointing a bare-name miss at an
+absolute path) with a plain sentence and leaves the saved profile unchanged. A valid save keeps the person's spelling (so the default `python3`
 still prefers a bundled frozen brain), emits the existing `settings:changed` event, and
 lets the existing `brain_recycle_needed` listener restart the sidecar when the command or
 arguments actually changed (RFC-0033).
@@ -79,13 +79,14 @@ arguments actually changed (RFC-0033).
   - Serves: the Settings window already parses the sidecar fields but draws no row, so the README's documented override can only be changed by hand-editing `settings.json`.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/sidecar-settings.spec.ts --grep "the Brain section saves or refuses the sidecar command"` → `1 passed`
 - [ ] R2 — When `set_sidecar_config` is called, the shell shall validate the command before
-  writing: refuse a blank command, a path that does not exist, a directory, a
-  non-executable file, and a bare name not found on `PATH` with a plain sentence naming the
-  reason and the path/name, leaving the saved `sidecar_command` and `sidecar_args`
-  unchanged; accept an existing executable path or a bare name on `PATH`, store the
-  trimmed typed spelling and parsed arguments (dropping empty tokens), and accept the
-  exact default `python3 -m app.interfaces.sidecar` when a bundled brain file is present
-  even if `python3` is absent from `PATH`.
+  writing: refuse a blank command, a relative or `~/`-prefixed path, a path that does not
+  exist, a directory, a non-executable file, and a bare name not found on the GUI `PATH`
+  with a plain sentence naming the reason and the path/name, leaving the saved
+  `sidecar_command` and `sidecar_args` unchanged; the bare-name refusal shall point at
+  using an absolute path; accept an existing absolute executable path or a bare name on
+  `PATH`, store the trimmed typed spelling and the UI-split arguments (dropping empty
+  tokens), and accept the exact default `python3 -m app.interfaces.sidecar` when a
+  bundled brain file is present even if `python3` is absent from `PATH`.
   - Serves: a blank or mistyped command reaches the profile today and fails as a silent spawn loop.
   - Gate: `cd shell/src-tauri && cargo test --lib sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile` → `1 passed`
 - [ ] R3 — When a valid `set_sidecar_config` save changes `sidecar_command` or
@@ -125,3 +126,4 @@ as well.
 ## 6. History
 
 - 2026-12-24 — PRD written from the README sidecar override instruction and the missing Settings rows on `origin/stage`.
+- 2026-12-24 — Review follow-up: R2 now names relative/`~/` paths as refused and the bare-name refusal as pointing at an absolute path, reflecting the GUI `PATH` caveat.

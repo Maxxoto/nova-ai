@@ -124,21 +124,30 @@ Validation rules:
 
 - Trim the command. An empty command is refused with
   `sidecar command is empty — enter the Python executable, for example /path/.venv/bin/python`.
-- A command containing `/` is treated as a path and must exist, be a regular file (not a
-  directory) and be executable (`mode & 0o111 != 0` on Unix). Each failure names the
-  path and the reason (`sidecar command does not exist: …`, `sidecar command is not a
-  file: …`, `sidecar command is not executable: …`).
+- A command containing `/` is treated as a path and must be an absolute path; a
+  relative path (including `~/…`, which is not tilde-expanded) is refused with
+  `sidecar command must be an absolute path: <path>` instead of being resolved against
+  the app's working directory, which differs between `tauri dev` and a packaged launch.
+  An absolute path must exist, be a regular file (not a directory) and be executable
+  (`mode & 0o111 != 0` on Unix). Each failure names the path and the reason
+  (`sidecar command does not exist: …`, `sidecar command is not a file: …`,
+  `sidecar command is not executable: …`).
 - A bare command name is searched on `PATH` using `std::env::split_paths`; found entries
   must pass the same regular/executable checks, and a miss is refused with
-  `sidecar command not found on PATH: <name>`.
+  `sidecar command not found on PATH: <name> — use an absolute path`. The check runs in
+  the GUI app's inherited environment, which on macOS omits terminal-only entries such
+  as Homebrew and pyenv, so a bare name that works in a terminal may be refused; the
+  refusal sentence therefore points at an absolute path, and the field help text says so.
 - When the trimmed command is `python3` and the parsed arguments equal `-m` and
   `app.interfaces.sidecar` and a bundled brain file exists at
   `resource_dir()/brain/brain`, the config is accepted without a `python3` on `PATH`, so
   the packaged default remains savable on a Python-free Mac.
-- Arguments are split on ASCII whitespace; empty tokens are dropped, no shell quoting or
-  expansion is interpreted, and an empty argument list is allowed (the command alone may
-  be a launcher). The command keeps the person's typed spelling (`python3` stays
-  `python3`) so `sidecar_is_default()` still selects the bundled brain.
+- Arguments are owned by the UI: it splits the field on ASCII whitespace and sends
+  `args: Vec<String>` already split, no shell quoting or expansion interpreted, and an
+  empty argument list is allowed (the command alone may be a launcher). The validator
+  drops empty tokens and trims each argument. The command keeps the person's typed
+  spelling (`python3` stays `python3`) so `sidecar_is_default()` still selects the
+  bundled brain.
 
 | Option | Cost | Why rejected |
 | --- | --- | --- |
@@ -173,10 +182,9 @@ new field exists to undo.
 
 ## 5. Interfaces and data structures
 
-- `pub fn validate_sidecar_config(command: &str, args: &[String], bundled_brain: bool) -> Result<(String, Vec<String>), String>` in `shell/src-tauri/src/settings.rs` — trims the command, splits/cleans arguments, applies §4.2 rules; returns the spelling and arguments to store.
-- `pub fn split_sidecar_args(raw: &str) -> Vec<String>` if argument tokenising is kept on the shell side; whitespace-only split, no quoting (or the UI sends `args: Vec<String>` already split and the pure validator only filters empties).
+- `pub fn validate_sidecar_config(command: &str, args: &[String], bundled_brain: bool) -> Result<(String, Vec<String>), String>` in `shell/src-tauri/src/settings.rs` — trims the command, trims and drops empty argument tokens (the UI has already split them), applies §4.2 rules; returns the spelling and arguments to store.
 - `#[tauri::command] pub fn set_sidecar_config(app: tauri::AppHandle, command: String, args: Vec<String>) -> Result<Settings, String>` — validates before `update`, emits `settings:changed`, returns the saved `Settings`; added to `invoke_handler` in `shell/src-tauri/src/lib.rs`.
-- Refusal sentences: `sidecar command is empty — enter the Python executable, for example /path/.venv/bin/python`; `sidecar command does not exist: <path>`; `sidecar command is not a file: <path>`; `sidecar command is not executable: <path>`; `sidecar command not found on PATH: <name>`.
+- Refusal sentences: `sidecar command is empty — enter the Python executable, for example /path/.venv/bin/python`; `sidecar command must be an absolute path: <path>`; `sidecar command does not exist: <path>`; `sidecar command is not a file: <path>`; `sidecar command is not executable: <path>`; `sidecar command not found on PATH: <name> — use an absolute path`.
 - UI state/command: Settings window calls `invokeTauriAsync("set_sidecar_config", { command, args })`; reads `sidecar_command`/`sidecar_args` from the existing `get_settings` payload and `settings:changed` event; no new persisted field.
 - Failure log (existing, unchanged): `ruoxi: brain sidecar failed to spawn: {e}`.
 
@@ -185,9 +193,11 @@ new field exists to undo.
 | Risk | How it shows up | Mitigation |
 | --- | --- | --- |
 | A stale Settings write from another row drops the just-saved sidecar config | `setField` sends the whole profile from `settingsRef` | The command emits `settings:changed` with the returned `Settings`; the window's existing listener updates `settingsRef`, and the save handler adopts the returned `Settings` before clearing the unsaved note |
+| A bare name that works in the terminal (`python3.12`, `pip`-installed Python) is refused by the GUI's narrower `PATH` | A person pastes a bare interpreter name that fails the app's lookup | Refusal says to use an absolute path and field help text warns the GUI `PATH` differs from the terminal; an absolute path is accepted directly |
+| A relative or `~`-prefixed path depends on the launch working directory or tilde expansion | `~/.venv/bin/python` or `.venv/bin/python` passes in `tauri dev` and fails in the bundle, or vice versa | Relative paths (including `~/…`) are refused with `sidecar command must be an absolute path: <path>`; no tilde expansion is implied |
 | `/usr/bin/env`-style launchers or system Python on a Homebrew Mac | A saved path resolves but the spawned process fails | Validation checks what it can without spawning; the supervisor's existing log and resting banner report runtime failure, and this RFC does not promise runtime typechecking |
 | Bare `python3` not found on a Python-free packaged Mac | Saving the untouched default would be refused | The bundled-brain exception in §4.2 accepts the exact default when `resource_dir()/brain/brain` exists; a non-default command still requires a real executable |
-| Argument splitting surprises a path with spaces | A token splits at the space | The documented arguments are `-m app.interfaces.sidecar`; path spaces belong in the command field which is not split. The help text says whitespace-separated and quotes are not interpreted |
+| Argument splitting surprises a path with spaces | A token splits at the space | The documented arguments are `-m app.interfaces.sidecar`; path spaces belong in the command field which is not split. The UI splits the arguments field on ASCII whitespace, sends `args: Vec<String>`, and the help text says whitespace-separated and quotes are not interpreted |
 | Validation changes the stored value or triggers unnecessary recycles | Saving the same values restarts the sidecar or rewrites `python3` | Store the trimmed user spelling, and compare before/after with `brain_recycle_needed`; unchanged config emits no changed spawn-read field and requests no recycle |
 | Windows executable checks | Unix mode bits do not exist | On non-Unix, accept an existing regular file for a path/bare resolution; the Unix executable-bit check is `#[cfg(unix)]` |
 
@@ -208,7 +218,7 @@ new field exists to undo.
 | RFC section | Decision | PRD requirement | Gate |
 | --- | --- | --- | --- |
 | §4.2, §5 | Settings → Brain rows render the saved command/arguments, save through `set_sidecar_config`, and restore the previous values with the shell refusal | `R1` | `pnpm --dir shell/ui exec playwright test tests/sidecar-settings.spec.ts --grep "the Brain section saves or refuses the sidecar command"` → `1 passed` |
-| §4.2, §5 | Shell validator refuses empty/missing/directory/non-executable/not-on-PATH commands and leaves the saved profile unchanged; accepts absolute executable and bare PATH name; preserves the typed spelling and bundled default | `R2` | `cd shell/src-tauri && cargo test --lib sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile` → `1 passed` |
+| §4.2, §5 | Shell validator refuses empty/relative/missing/directory/non-executable/not-on-PATH commands and leaves the saved profile unchanged; accepts absolute executable and bare PATH name; preserves the typed spelling and bundled default | `R2` | `cd shell/src-tauri && cargo test --lib sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile` → `1 passed` |
 | §4.2, §6 | A valid changed save emits `settings:changed` and requests one recycle via `brain_recycle_needed`; an unchanged save requests none | `R3` | `cd shell/src-tauri && cargo test --lib sidecar_config_save_recycles_brain_only_on_change` → `1 passed` |
 | §4.3 | The shipping Settings window shows the Brain section with saved values in the PRD visual | `R4` | `test -s docs/evidence/2026-12-24/configure-the-brain-sidecar/ui-brain-settings.png` → exit 0 |
 
@@ -222,3 +232,4 @@ order or depend on `bring-the-brain-back`, though it emits into the same existin
 ## 11. Changelog
 
 - 2026-12-24 — RFC written from the README sidecar override instruction and the missing Settings rows on `origin/stage` `e628fba9`.
+- 2026-12-24 — Review follow-up: require absolute paths (refuse relative and `~/…`), note the GUI `PATH` caveat and point the refusal at an absolute path, and assign argument splitting to the UI with the validator filtering empty tokens.
