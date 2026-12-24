@@ -140,6 +140,12 @@
  *             shell, so the group drives the shipping `ResultPanel` through the
  *             same event/invoke boundary the e2e harness uses and takes the
  *             target window shot through `--target-shot <png>`.
+ *   panel-error → ui-panel-error.png — the panel error banner carrying the
+ *             shell's own corrupt-model refusal sentence, with the capture-safe
+ *             detail line and Retry (`docs/prd/show-the-panel-refusal.md`, R4).
+ *             The browser has no shell, so the group drives the shipping
+ *             `App`/`ResultPanel` through the same event/invoke boundary the
+ *             e2e harness uses and emits `panel:capture` then `panel:error`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
@@ -1368,6 +1374,91 @@ async function openSafeInsert(browser, { baseUrl, colorScheme }) {
   }
 }
 
+/** The panel error banner showing the shell's own refusal sentence
+ *  (`docs/prd/show-the-panel-refusal.md`, R4). The browser has no shell, so the
+ *  shipping `App` is driven through the same event/invoke boundary the e2e
+ *  harness stubs: `panel:capture` sets the capture line and `panel:error`
+ *  carries the refusal `voice.rs`/`ask.rs` emit for a corrupt or missing model. */
+const PANEL_REFUSAL_SENTENCE = "no voice model downloaded — Settings → Models";
+
+async function openPanelError(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: PANEL_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    const callbacks = new Map();
+    const listeners = new Map();
+    let nextCallback = 1;
+    window.__LISTENERS__ = listeners;
+    window.__EMIT__ = (event, payload) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+    };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (cb) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd, args) => {
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+          return handler;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "get_settings") {
+          return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
+        }
+        return null;
+      },
+    };
+  });
+  const response = await page.goto(url(baseUrl, { view: "panel" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  await page.waitForFunction(() => {
+    const listeners = window.__LISTENERS__;
+    return (
+      listeners instanceof Map &&
+      (listeners.get("panel:capture") ?? []).length > 0 &&
+      (listeners.get("panel:error") ?? []).length > 0
+    );
+  });
+  await page.evaluate((sentence) => {
+    window.__EMIT__("panel:capture", {
+      id: "cap-refuse",
+      time: "09:41",
+      scope: "window",
+      width: 1440,
+      height: 900,
+    });
+    window.__EMIT__("panel:error", { message: sentence });
+  }, PANEL_REFUSAL_SENTENCE);
+  const surface = page.locator(".panel-surface").first();
+  await surface.waitFor({ state: "visible", timeout: 15_000 });
+  const banner = surface.locator(".panel-error-banner");
+  await banner.waitFor({ state: "visible", timeout: 15_000 });
+  const headline = (await banner.locator('[role="status"] span.flex-1').textContent()) ?? "";
+  if (headline !== PANEL_REFUSAL_SENTENCE) {
+    throw new Error(`capture: refusal sentence did not paint verbatim (got '${headline}')`);
+  }
+  if (!(await banner.getByRole("button", { name: "Retry" }).isVisible())) {
+    throw new Error("capture: error banner has no Retry control");
+  }
+  await page.waitForTimeout(400);
+  try {
+    return await surface.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -1806,6 +1897,16 @@ const GROUPS = {
     const [dawn, night] = await Promise.all([panel("light"), panel("dark")]);
 
     return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
+  },
+
+  /** The panel error banner carrying the shell's corrupt-model refusal sentence,
+   *  with the capture-safe detail line and Retry
+   *  (`docs/prd/show-the-panel-refusal.md`, R4). The browser has no shell, so
+   *  `openPanelError` drives the shipping panel through the Tauri event/invoke
+   *  boundary. */
+  async "panel-error"(browser, baseUrl) {
+    const png = await openPanelError(browser, { baseUrl, colorScheme: "light" });
+    return [{ name: "ui-panel-error.png", png }];
   },
 
   /** The result panel after clicking Insert when the shell refuses the write
