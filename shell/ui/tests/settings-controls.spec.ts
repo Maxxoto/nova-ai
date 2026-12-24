@@ -1366,6 +1366,102 @@ test("Meeting context summary shows the saved state and defaults on", async ({ p
 });
 
 /**
+ * Settings-view mock for the `Use for full screen` display picker. Seeds
+ * display 1 as the chosen display plus a second display, accepts `set_settings`
+ * writes unless the picked display matches `rejectDisplayId` (compared as
+ * strings so a string/number drift in the write path still hits the rejection
+ * branch), and answers the other Tauri commands Settings loads.
+ */
+async function installFullscreenPickerMock(page: Page, rejectDisplayId: number | string) {
+  await page.addInitScript((rejectId) => {
+    const state = {
+      offline: true,
+      default_scope: "fullscreen",
+      theme: "dawn",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+      fullscreen_display_id: 1,
+    };
+    const displays = [
+      { id: "1", name: "Built-in Display", width: 1512, height: 982, scale: 2, primary: true },
+      { id: "2", name: "Studio Display", width: 2560, height: 1440, scale: 2, primary: false },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (String(next.fullscreen_display_id) === String(rejectId)) {
+            throw new Error("settings.json is read-only");
+          }
+          Object.assign(state, next);
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return displays;
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  }, rejectDisplayId);
+}
+
+/**
+ * `honour-the-default-scope` measure audit (2026-12-24): the "Use for full
+ * screen" picker decides which display the "Whole screen" scope captures, and
+ * it shared the optimistic write that swallowed a rejected `set_settings`: the
+ * picked display stayed pressed while the shell kept the previous one and the
+ * person saw no reason. It must put the choice back and say why.
+ */
+test("a rejected Full-screen capture picker write puts the choice back and shows the reason", async ({ page }) => {
+  await installFullscreenPickerMock(page, 2);
+  await page.goto("/?view=settings");
+
+  const useButtons = page.getByRole("button", { name: "Use for full screen" });
+  await expect(useButtons).toHaveCount(2);
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
+
+  await useButtons.nth(1).click();
+
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "settings.json is read-only" })).toHaveCount(1);
+});
+
+/**
+ * `honour-the-default-scope` review (PR #281, finding 1): the rollback target
+ * must be the display the shell last confirmed, not the one loaded at start.
+ * Accept display 2, then reject display 1: the picker must come back to 2.
+ */
+test("a rejected picker write after a confirmed pick rolls back to the confirmed display", async ({ page }) => {
+  await installFullscreenPickerMock(page, 1);
+  await page.goto("/?view=settings");
+
+  const useButtons = page.getByRole("button", { name: "Use for full screen" });
+  await expect(useButtons).toHaveCount(2);
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+
+  await useButtons.nth(1).click();
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
+
+  // The mock resolves set_settings within a microtask, so display 2 is
+  // confirmed before the next click starts its write.
+  await useButtons.nth(0).click();
+
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "settings.json is read-only" })).toHaveCount(1);
+});
+
+/**
  * R2 of `docs/prd/offer-the-meeting-summary-switch.md`: toggling the
  * `Meeting context summary` switch sends the full settings through
  * `set_settings`, re-reads the shell's saved state after the write succeeds,
