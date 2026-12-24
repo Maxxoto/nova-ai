@@ -172,7 +172,7 @@ const MEETING_AT_MS = MEETING_STARTED_MS + (14 * 60 + 5) * 1000;
    shot's viewport is the window the shell would raise, not a wider one that would
    leave the card stretched. */
 const PROMPT_SIZE = { width: 340, height: 148 };
-const PILL_SIZE = { width: 320, height: 52 };
+const PILL_SIZE = { width: 420, height: 52 };
 const PROMPT_TITLE = "Meet with Andi";
 const PROMPT_RULE = "Google Meet";
 

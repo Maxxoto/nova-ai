@@ -94,12 +94,13 @@ same width (RFC-0032).
   - Serves: the pill prints the raw accelerator `Alt+Shift+D` while the panel and the PRD visual show `⌥⇧D`.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/meeting-pill.spec.ts --grep "the pill renders the registered shortcut as Mac glyphs"` → `1 passed`
   · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/R1.md
-- [ ] R2 — When the shell reports a real meeting title such as
+- [x] R2 — When the shell reports a real meeting title such as
   `Meet - r3b-new - Google Chrome`, the pill shall show that title without clipping it
   at the shell's indicator window width, with the elapsed clock and Stop control still
   fully visible.
   - Serves: the fixed 320 px pill cuts the meeting title to about ten characters, so two calls cannot be told apart without hovering.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/meeting-pill.spec.ts --grep "the pill shows a real meeting title at the shell window width"` → `1 passed`
+  · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/R2.md
 - [ ] R3 — The PRD shall show the shipping meeting pill with the real
   `Meet - r3b-new - Google Chrome` title, elapsed clock and glyph Stop control in the
   dawn and night themes.
@@ -129,3 +130,4 @@ cover (Rust, the UI, packaging) names its own build command above as well.
 
 - 2026-12-24 — PRD written from QA issue #244 and the current pill render path.
 - 2026-12-24 — R1 implemented: the pill formats the registered stop shortcut as Mac glyphs (`⌥⇧D` / `⌥⇧M`) in its control, title and aria-label, with `⌥⇧D` fallback · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/R1.md
+- 2026-12-24 — R2 implemented: the indicator window widens to 420 px (and the capture harness matches) so a real 29-character Meet title fits unclipped beside the clock and glyph Stop control · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/R2.md
