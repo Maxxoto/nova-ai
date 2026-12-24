@@ -300,20 +300,17 @@ impl LiveContext {
 
     /// Drops every held frame whose app matches the current off-list, keeping
     /// the other apps' frames in order. The tray mark reads the remaining
-    /// entries, so it is rebuilt from them without extra work.
-    fn purge_off_listed(&mut self) -> Vec<LiveEntry> {
-        let mut purged = Vec::new();
+    /// entries, so it is rebuilt from them without extra work. Purged frames
+    /// are not counted in `dropped`, which is the rolling window ageing frames
+    /// out, not a settings change removing them on purpose.
+    fn purge_off_listed(&mut self) {
         let mut kept = VecDeque::with_capacity(self.entries.len());
         while let Some(entry) = self.entries.pop_front() {
-            if off_list_matches(&self.off_list, &entry.window.app) {
-                self.dropped += 1;
-                purged.push(entry);
-            } else {
+            if !off_list_matches(&self.off_list, &entry.window.app) {
                 kept.push_back(entry);
             }
         }
         self.entries = kept;
-        purged
     }
 
     /// R4: records what the machine is doing. Being on low power or facing a
@@ -350,7 +347,8 @@ impl LiveContext {
         &self.entries
     }
 
-    /// How many frames fell out of the window since the buffer was created.
+    /// How many frames the rolling window aged out since the buffer was
+    /// created; frames purged by an off-list change are not counted.
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -984,6 +982,12 @@ mod tests {
                 secs: 2
             },
             "the mark is rebuilt from the entries that remain"
+        );
+
+        assert_eq!(
+            live.dropped(),
+            0,
+            "a purge is not the rolling window ageing a frame out"
         );
 
         // The off-list still refuses new frames from the purged app.
