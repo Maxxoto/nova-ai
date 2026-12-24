@@ -82,9 +82,11 @@ GATE: PASS
 
 ## Review follow-up (PR #281, finding 1)
 
-Added `shell/ui/tests/settings-controls.spec.ts:1430` — accepts display 2, then rejects display
+Added `shell/ui/tests/settings-controls.spec.ts:1443` — accepts display 2, then rejects display
 1 and asserts the picker rolls back to display 2. Proven red first by temporarily deleting the
-success-path baseline update (`persistedDisplay.current = next`) in `commitFullscreenDisplay`:
+success-path baseline update (`persistedDisplay.current = next`) in `commitFullscreenDisplay`
+(the red run below predates the shared-mock refactor, so its locator printed line 1430; the test
+now sits at line 1443):
 
 ```text
 1 failed
