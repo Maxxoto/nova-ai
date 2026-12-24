@@ -92,7 +92,8 @@ rollback.
   · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R2.md
   - Serves: "no `title` value can reach the second or third `## Meeting` section, so the transcript is unreachable."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_readable_by_position` → `1 passed`
-- [ ] R3 — When `get_meeting_note` is given a duplicated `title` without `section`, it shall return a tool error naming the number of matching sections and the `section` argument, never silently returning the first section; a unique title, a whole-day read and all existing date/path/vault refusals shall behave as before.
+- [x] R3 — When `get_meeting_note` is given a duplicated `title` without `section`, it shall return a tool error naming the number of matching sections and the `section` argument, never silently returning the first section; a unique title, a whole-day read and all existing date/path/vault refusals shall behave as before.
+  · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R3.md
   - Serves: "the duplicate-title read succeeds with the empty first heading and hides that the title was ambiguous."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_title_read_refuses_ambiguity` → `1 passed`
 - [ ] R4 — The repository shall carry `scripts/northstar/distinguish-duplicate-meeting-notes.sh` that runs the three guarantee tests, prints their passing count as one number, and exits 0 only when the count equals the target.
@@ -120,3 +121,4 @@ R4 adds a bash script with its own gate.
 - 2026-12-24 — Review follow-up: stated that the raw `## ` line rule wins over Markdown fence parsing, and mirrored the blank-heading fixture in the R2 gate test.
 - 2026-12-24 — R1 implemented: `list_meeting_notes` entries carry a per-day 1-based `section` position skipping blank `## ` headings; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R1.md`.
 - 2026-12-24 — R2 implemented: `get_meeting_note` accepts a 1-based `section` position, compares an optional `title` with that heading, and refuses non-positive/non-integer/out-of-range positions and mismatches; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R2.md`.
+- 2026-12-24 — R3 implemented: a duplicated title without `section` is refused with the match count and the `section` argument, while unique-title, whole-day and existing date/path/vault refusals stay unchanged; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R3.md`.

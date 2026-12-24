@@ -292,9 +292,27 @@ impl Server {
                 (json!(heading), section)
             }
             (None, Some(title)) => {
-                let section = extract_section(&markdown, &title)
-                    .ok_or_else(|| format!("meeting note {date} has no section {title:?}"))?;
-                (json!(title), section)
+                let wanted = title.trim();
+                let sections = collect_sections(&markdown);
+                let matches: Vec<(usize, &(String, String))> = sections
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, (heading, _))| heading == wanted)
+                    .collect();
+                match matches.as_slice() {
+                    [] => {
+                        return Err(format!("meeting note {date} has no section {title:?}"));
+                    }
+                    [(_, (heading, section))] => {
+                        (json!(heading), section.clone())
+                    }
+                    _ => {
+                        return Err(format!(
+                            "meeting note {date} has {} sections titled {title:?}; pass section to choose one",
+                            matches.len()
+                        ));
+                    }
+                }
             }
             (None, None) => (Value::Null, markdown),
         };
@@ -392,33 +410,6 @@ fn collect_sections(markdown: &str) -> Vec<(String, String)> {
         .into_iter()
         .map(|(title, body)| (title, body.trim_end().to_string()))
         .collect()
-}
-
-/// The `## <title>` section of a daily note, including its heading and up to
-/// the next `## ` heading, trimmed of trailing blank lines.
-fn extract_section(markdown: &str, title: &str) -> Option<String> {
-    let wanted = title.trim();
-    let mut section = String::new();
-    let mut in_section = false;
-    for line in markdown.lines() {
-        if let Some(heading) = line.strip_prefix("## ") {
-            if in_section {
-                break;
-            }
-            if heading.trim() == wanted {
-                in_section = true;
-            }
-        }
-        if in_section {
-            section.push_str(line);
-            section.push('\n');
-        }
-    }
-    if in_section {
-        Some(section.trim_end().to_string())
-    } else {
-        None
-    }
 }
 
 fn default_data_dir() -> PathBuf {
@@ -1569,5 +1560,122 @@ mod tests {
             "read-only MCP calls must not write, create, migrate or mutate stores, settings or vault notes"
         );
         assert_eq!(fs::read_to_string(vault.join("2026-12-24.md")).unwrap(), note);
+    }
+
+    #[test]
+    fn duplicate_title_read_refuses_ambiguity() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().join("vault");
+        fs::create_dir(&vault).expect("vault dir");
+        let vault = vault.canonicalize().expect("canonical vault");
+        let day24 = "# 2026-12-24\n\n## Meeting\n\nfirst meeting\n\n## Meeting\n\nsecond meeting\n\n## Retro\n\nretro body\n";
+        let day23 = "# 2026-12-23\n\n## Meeting\n\nunique meeting\n";
+        fs::write(vault.join("2026-12-24.md"), day24).expect("write 24");
+        fs::write(vault.join("2026-12-23.md"), day23).expect("write 23");
+        let outside = dir.path().join("outside.md");
+        fs::write(&outside, "## Secret\n\nprivate\n").expect("outside");
+        std::os::unix::fs::symlink(&outside, vault.join("2026-12-22.md")).expect("symlink");
+        fs::write(
+            dir.path().join("settings.json"),
+            json!({"vault_path": vault.to_string_lossy()}).to_string(),
+        )
+        .expect("write settings");
+
+        let call = |arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "get_meeting_note", "arguments": arguments}
+            })
+            .to_string()
+        };
+        let input = [
+            call(json!({"date": "2026-12-24", "title": "Meeting"})),
+            call(json!({"date": "2026-12-24", "title": "Retro"})),
+            call(json!({"date": "2026-12-24"})),
+            call(json!({"date": "2026-12-23", "title": "Meeting"})),
+            call(json!({"date": "1999-01-01", "title": "Meeting"})),
+            call(json!({"date": "../../etc/passwd", "title": "Meeting"})),
+            call(json!({"date": "2026-12-23", "title": "Missing"})),
+            call(json!({"date": "2026-12-22", "title": "Secret"})),
+        ]
+        .join("\n")
+            + "\n";
+        let mut out = Vec::new();
+        Server::new(Some(dir.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut out)
+            .expect("serve");
+        let responses = parse_lines(&out);
+        assert_eq!(responses.len(), 8);
+
+        let tool_payload = |response: &Value| -> Value {
+            let text = response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content");
+            serde_json::from_str(text).expect("tool payload json")
+        };
+
+        // A duplicated title without a section is refused, naming the count and
+        // the section argument instead of silently returning the first heading.
+        assert_eq!(responses[0]["result"]["isError"], true);
+        let ambiguous = responses[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(ambiguous.contains('2'), "{ambiguous}");
+        assert!(ambiguous.contains("section"), "{ambiguous}");
+        assert!(ambiguous.contains("Meeting"), "{ambiguous}");
+
+        // A unique title still returns that section.
+        assert!(responses[1]["result"]["isError"].is_null());
+        let retro = tool_payload(&responses[1]);
+        assert_eq!(retro["title"], "Retro");
+        assert_eq!(retro["markdown"], "## Retro\n\nretro body");
+        assert!(responses[3]["result"]["isError"].is_null());
+        let unique = tool_payload(&responses[3]);
+        assert_eq!(unique["title"], "Meeting");
+        assert_eq!(unique["markdown"], "## Meeting\n\nunique meeting");
+
+        // A whole-day read still returns the complete day markdown.
+        assert!(responses[2]["result"]["isError"].is_null());
+        let whole = tool_payload(&responses[2]);
+        assert_eq!(whole["markdown"], day24);
+
+        // Date, path and vault refusals behave as before.
+        for index in 4..8 {
+            assert_eq!(
+                responses[index]["result"]["isError"], true,
+                "request {index} must be a tool error"
+            );
+        }
+        let traversal = responses[5]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(traversal.contains("date"), "{traversal}");
+        let missing_title = responses[6]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(missing_title.contains("Missing"), "{missing_title}");
+        let escaping = responses[7]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text");
+        assert!(escaping.contains("outside the vault"), "{escaping}");
+
+        let empty = tempfile::tempdir().expect("empty data dir");
+        let mut unconfigured_out = Vec::new();
+        Server::new(Some(empty.path().to_path_buf()))
+            .serve(
+                Cursor::new(call(json!({"date": "2026-12-24", "title": "Meeting"})) + "\n"),
+                &mut unconfigured_out,
+            )
+            .expect("serve unconfigured");
+        let unconfigured = parse_lines(&unconfigured_out);
+        assert_eq!(unconfigured[0]["result"]["isError"], true);
+        assert!(unconfigured[0]["result"]["content"][0]["text"]
+            .as_str()
+            .expect("error text")
+            .contains("vault"));
     }
 }
