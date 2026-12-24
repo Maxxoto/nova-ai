@@ -123,13 +123,14 @@ actions keep their contracts (RFC-0023).
   - Serves: the default PTT chord types `◊` into the target and replaces a selection before the ask reads it.
   - Gate: `cd shell/src-tauri && cargo test --lib ptt::tests::chord_keystroke_is_consumed_before_the_target` → `1 passed`
   - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R1.md
-- [ ] R2 — When the result panel is shown in mini or panel mode, clicking, dragging, or
+- [x] R2 — When the result panel is shown in mini or panel mode, clicking, dragging, or
   clicking its Insert/Copy control shall not make Ruoxi the frontmost application or move the
   focused element away from the captured app; with secure event input enabled on the focused
   field, the click path shall still return the `SecureInput` refusal and write and record
   nothing.
   - Serves: clicking the panel activated Ruoxi, stole focus, cleared secure input and bypassed the password-field refusal.
   - Gate: `cd shell/src-tauri && cargo test --lib panel::tests::panel_click_never_activates_or_steals_focus` → `1 passed`
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R2.md
 - [ ] R3 — When an insertion returns success through Accessibility or the clipboard fallback,
   the shell shall have read the target's focused text before the write and shall read it again
   after the write, and shall return `TextUnchanged` when the text is unchanged or
@@ -165,3 +166,4 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 
 - 2026-12-24 — PRD written with RFC-0023 from QA issues #238, #239 and #240.
 - 2026-12-24 — R1 done: the active PTT event tap consumes the configured chord's key-down, key-up and auto-repeat events while preserving the transition path, with `chord_event_consumed` covered by `ptt::tests::chord_keystroke_is_consumed_before_the_target`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R1.md`.
+- 2026-12-24 — R2 done: the panel is hosted by the non-activating `RuoxiPanel` `NSPanel` subclass (no key/main, first mouse accepted), with the policy and a secure-input click refusal covered by `panel::tests::panel_click_never_activates_or_steals_focus`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R2.md`.

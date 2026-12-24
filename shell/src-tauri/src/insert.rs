@@ -714,7 +714,7 @@ fn record_insertion(app: &tauri::AppHandle, insertion: &Insertion) {
 /// The whole ⌘⏎ path, with the platform passed in so this shape is testable:
 /// secure input first, then the target the capture recorded, then the rewrite or
 /// the insertion.
-fn insert_text_with(
+pub(crate) fn insert_text_with(
     writer: &dyn AxWriter,
     clipboard: &dyn ClipboardPaste,
     secure: &dyn SecureInput,
