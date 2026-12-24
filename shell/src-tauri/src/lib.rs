@@ -471,39 +471,31 @@ fn capture_shortcut_plugin(
     tauri::plugin::Builder::new("ruoxi-capture-shortcuts")
         .setup(move |app, _api| {
             // Startup registers the saved chords, not the shipped defaults, so
-            // a rebind applies on the next start.
+            // a rebind applies on the next start. Each slot registers on its
+            // own so one refused key does not abort the other two.
             let configured =
                 hotkeys::configured_capture_accelerators(&settings::load(app));
-            for (_, accel) in &configured {
-                match accel.parse::<Shortcut>() {
-                    Ok(shortcut) => {
-                        let intents = intents.clone();
-                        let configured = configured.clone();
-                        if let Err(e) = app.global_shortcut().on_shortcut(
-                            shortcut,
-                            move |_app, s, event| {
-                                if event.state != ShortcutState::Pressed {
-                                    return;
-                                }
-                                if let Some(intent) =
-                                    hotkeys::intent_for_configured_accelerator(
-                                        &s.to_string(),
-                                        &configured,
-                                    )
-                                {
-                                    eprintln!("ruoxi: hotkey {s} -> {intent:?}");
-                                    let _ = intents.send(intent);
-                                }
-                            },
-                        ) {
-                            eprintln!("ruoxi: capture hotkey {accel:?} register failed: {e}");
+            hotkeys::register_capture_accelerators(&configured, |accel| {
+                let shortcut = accel
+                    .parse::<Shortcut>()
+                    .map_err(|e| format!("invalid shortcut: {e}"))?;
+                let intents = intents.clone();
+                let configured = configured.clone();
+                app.global_shortcut()
+                    .on_shortcut(shortcut, move |_app, s, event| {
+                        if event.state != ShortcutState::Pressed {
+                            return;
                         }
-                    }
-                    Err(e) => {
-                        eprintln!("ruoxi: capture hotkey {accel:?} invalid: {e}");
-                    }
-                }
-            }
+                        if let Some(intent) = hotkeys::intent_for_configured_accelerator(
+                            &s.to_string(),
+                            &configured,
+                        ) {
+                            eprintln!("ruoxi: hotkey {s} -> {intent:?}");
+                            let _ = intents.send(intent);
+                        }
+                    })
+                    .map_err(|e| e.to_string())
+            });
             Ok(())
         })
         .build()

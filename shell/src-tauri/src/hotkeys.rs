@@ -125,6 +125,24 @@ pub fn intent_for_configured_accelerator(
         .map(|(intent, _)| *intent)
 }
 
+/// Attempts every configured capture accelerator once through `register`.
+/// A refused chord is reported in the returned `(accelerator, error)` list and
+/// logged, and the remaining slots are still attempted so one key owned by
+/// another app cannot take the other two capture gestures down at startup.
+pub fn register_capture_accelerators(
+    configured: &[(CaptureIntent, String)],
+    mut register: impl FnMut(&str) -> Result<(), String>,
+) -> Vec<(String, String)> {
+    let mut refused = Vec::new();
+    for (_, accel) in configured {
+        if let Err(e) = register(accel) {
+            eprintln!("ruoxi: capture hotkey {accel:?} register failed: {e}");
+            refused.push((accel.clone(), e));
+        }
+    }
+    refused
+}
+
 /// Modifier tokens. The PTT event tap matches only the key code and does not
 /// enforce modifiers yet, so they are parsed out and ignored during keycode
 /// lookup.
@@ -656,5 +674,35 @@ mod tests {
         assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+D", &defaults).is_err());
         assert!(validate_ptt_hotkey_with_settings("Alt+Shift+F", &defaults).is_err());
         assert!(validate_dismiss_hotkey_with_settings("Alt+Shift+R", &defaults).is_err());
+    }
+
+    #[test]
+    fn capture_hotkeys_register_each_slot_independently() {
+        let configured = configured_capture_accelerators(&crate::settings::Settings::default());
+        let mut attempted: Vec<String> = Vec::new();
+        let refused = register_capture_accelerators(&configured, |accel| {
+            attempted.push(accel.to_string());
+            if accel == configured[0].1 {
+                Err("already registered by another app".to_string())
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(
+            attempted,
+            vec![
+                "Alt+Shift+R".to_string(),
+                "Alt+Shift+W".to_string(),
+                "Alt+Shift+F".to_string(),
+            ],
+            "a refused slot must not stop the other two from registering"
+        );
+        assert_eq!(
+            refused,
+            vec![(
+                "Alt+Shift+R".to_string(),
+                "already registered by another app".to_string()
+            )]
+        );
     }
 }

@@ -131,11 +131,12 @@ state.
   · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R6.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/rebind-capture-hotkeys/ui-capture-hotkeys.png` → exit 0
-- [ ] R7 — At startup the shell shall register each configured capture accelerator in its
+- [x] R7 — At startup the shell shall register each configured capture accelerator in its
   own `on_shortcut` slot through a `register_capture_accelerators(register)` helper that
   attempts all three slots even when one is refused, reports the refused chord in the
   helper's result and logs `ruoxi: capture hotkey ... register failed`, instead of passing
   the list to `Builder::with_shortcuts` whose first refusal aborts the plugin.
+  · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R7.md
   - Serves: one key owned by another app must not take the other two capture gestures down at startup.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_hotkeys_register_each_slot_independently` → `1 passed`
 
@@ -164,6 +165,7 @@ rendered and the "Applies on the next start." note visible.
 ## 6. History
 
 - 2026-12-24 — R1 implemented: capture hotkey fields, defaults, round-trip and §4.6 load normalization; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R1.md`.
+- 2026-12-24 — R7 implemented: per-slot capture accelerator registration helper reports and logs each refusal while attempting the other two slots; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R7.md`.
 - 2026-12-24 — PRD written.
 - 2026-12-24 — Review: R1 now covers load collision normalization and R2 pins startup registration to `configured_capture_accelerators(&Settings)` with per-shortcut failure logging; RFC-0024 §4.1 line ranges reconciled and §4.6 added.
 - 2026-12-24 — Second review: R1's gate enumerates the §4.6 collision cases, R2 covers only the configured-table dispatch its test checks, per-slot independent registration and refusal logging moved to R7 with its own gate, and RFC-0024 §3/§4.1/§4.6/§5 line ranges and the §4.6 termination invariant were corrected.
