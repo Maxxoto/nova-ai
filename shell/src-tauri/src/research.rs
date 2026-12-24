@@ -79,8 +79,9 @@ pub fn start_effects(question: &str, brain: &BrainLink) -> Result<Vec<StartEffec
 
 /// Claims the single research slot and queues the trimmed question. A refusal
 /// from the shell (blank or offline) releases the slot so the window can be
-/// tried again; a queued question keeps it claimed until the pump finishes, so
-/// a second question cannot slip in before `research_is_active()` turns true.
+/// tried again; a queued question keeps the slot claimed until the pump takes
+/// it over and finishes, so a second question cannot slip in before the job
+/// starts streaming (and Esc does not mistake the queued job for a live turn).
 pub fn reserve_research_start(
     question: &str,
     brain: &BrainLink,
