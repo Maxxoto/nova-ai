@@ -3,7 +3,7 @@
 //! (RFC-0003 §4.1–4.2). Geometry is captured at physical pixels; the store
 //! keeps logical dimensions plus scale factor.
 
-use crate::capture_store::{NewCapture, Scope, Selection};
+use crate::capture_store::{CaptureStore, InsertOutcome, NewCapture, Scope, Selection};
 
 #[derive(Debug)]
 pub enum CaptureError {
@@ -216,6 +216,19 @@ fn now_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// The one save seam used by every live capture path (RFC-0021): extracts
+/// on-device screen text from the frame and stores it with the capture. An
+/// extraction that finds nothing or fails stores no text and never fails the
+/// capture.
+pub fn store_captured(
+    store: &CaptureStore,
+    captured: Captured,
+) -> crate::capture_store::Result<InsertOutcome> {
+    let text = crate::capture_text::extract_text(&captured.png);
+    let new = to_new_capture(captured);
+    store.insert_with_text(&new, text.as_deref())
 }
 
 pub fn to_new_capture(cap: Captured) -> NewCapture {

@@ -114,38 +114,43 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
 
 ## 3. Requirements
 
-- [ ] R1 — When a capture is saved through a live capture path (hotkey, tray item, region
+- [x] R1 — When a capture is saved through a live capture path (hotkey, tray item, region
   commit or unboxed ask), the shell shall run macOS Vision text recognition on the frame
   and store the trimmed recognized lines with the capture's sidecar and index row; when
   recognition returns empty or fails, the capture shall still be saved with no text and the
   save shall not fail.
   - Serves: the words on the captured screen are discarded, so searching them is impossible.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails` → `1 passed`
-- [ ] R2 — When `timeline_list` or `timeline.query` receives a `text` filter, the store
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R1.md
+- [x] R2 — When `timeline_list` or `timeline.query` receives a `text` filter, the store
   shall return captures newest-first whose metadata (`capture_id`, `app`, `window_title`)
   or extracted screen text contains that value as a case-insensitive substring, AND it
   with the existing `day`/`app`/`scope` filters, apply `limit`/`offset` to the full
   matching sequence across the whole store, and keep queries without `text` unchanged.
   - Serves: the filter box only matches the metadata of the newest loaded page.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::text_query_searches_whole_store_with_filters_and_paging` → `1 passed`
-- [ ] R3 — When an existing store is opened or rebuilt, the shell shall add the text column
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R2.md
+- [x] R3 — When an existing store is opened or rebuilt, the shell shall add the text column
   without losing rows, preserve stored text through `rebuild_index`, backfill missing text
   once in the background without resurrecting a deleted capture, and every delete path
   (single capture, local day, all, trim) shall remove that capture's text so a deleted
   capture never appears in a text search.
   - Serves: existing screenshots stay invisible and deleted screen text would remain searchable.
   - Gate: `cd shell/src-tauri && cargo test --lib capture_store::tests::migration_backfill_rebuild_and_delete_keep_text_in_step` → `1 passed`
-- [ ] R4 — When the person types in the timeline search box, the window shall request
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R3.md
+- [x] R4 — When the person types in the timeline search box, the window shall request
   `text` matches from the shell across the whole store (keeping the current paging and
   ignoring responses from an older query), restore the unfiltered newest-first timeline
   when cleared, and display a short excerpt of the captured screen text on a card whose
   match came from that text.
   - Serves: a remembered word must find a capture outside the loaded page and show why it matched.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/timeline-text-search.spec.ts --grep "searches the whole store and explains a screen text match"` → `1 passed`
-- [ ] R5 — The PRD shall show the shipping timeline with a search query matching a capture
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R4.md
+- [x] R5 — The PRD shall show the shipping timeline with a search query matching a capture
   by its screen text, with the match excerpt visible, in the dawn and night themes.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/find-a-capture-by-its-text/ui-capture-text.png` → exit 0
+  · evidence: docs/evidence/2026-12-24/find-a-capture-by-its-text/R5.md
 
 ### Baseline gate
 
@@ -178,3 +183,22 @@ from the shipping components.
 ## 6. History
 
 - 2026-12-24 — PRD written.
+- 2026-12-24 — R1 implemented: macOS Vision extraction in `capture_text.rs` and
+  `capture::store_captured` used by all three live save seams; text stored in sidecar and
+  index; extraction failure still saves the capture.
+- 2026-12-24 — R2 implemented: `text` on `TimelineFilter`/`TimelineQuery` searches
+  metadata and recognized screen text across the whole store case-insensitively, ANDs
+  with day/app/scope and pages the full matching sequence; `TimelineRow.text_match`
+  carries the bounded excerpt for OCR matches.
+- 2026-12-24 — R3 implemented: `CaptureStore::backfill_ocr_text` and
+  `capture_text::backfill_missing` scan rows missing text without holding the index lock
+  and never resurrect a capture deleted mid-extraction; startup spawns the background
+  backfill; migration, rebuild and every delete path keep the text index in step.
+- 2026-12-24 — R4 implemented: the timeline search box debounces a whole-store
+  `timeline_list` request carrying `text`, guards stale responses with a request token,
+  keeps `text` on older pages, reloads the unfiltered first page when cleared, and renders
+  `text_match` under a card matched by screen text; placeholder and help copy name screen
+  text.
+- 2026-12-24 — R5 implemented: `capture-text` group added to `capture-design-screens.mjs`
+  and the both-theme timeline search image captured to
+  `docs/evidence/2026-12-24/find-a-capture-by-its-text/ui-capture-text.png`.
