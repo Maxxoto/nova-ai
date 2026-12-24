@@ -80,13 +80,14 @@ method is added. RFC-0028 records the rule and the alternatives.
 
 ## 3. Requirements
 
-- [ ] R1 — While the shell picks a frontmost window, `frontmost_candidate` shall accept only a
+- [x] R1 — While the shell picks a frontmost window, `frontmost_candidate` shall accept only a
   layer-0 window whose title contains a non-whitespace character and whose height is at least
   64 logical points, so an untitled 32pt auxiliary strip is skipped in favour of its app's
   titled content window, and a list containing only auxiliary/untitled/sub-64pt layer-0 windows
   yields no candidate instead of a blank strip.
   - Serves: "a no-capture ask attached five blank strips instead of the visible document."
   - Gate: `cd shell/src-tauri && cargo test --lib capture::tests::auxiliary_layer0_windows_are_not_candidates` → `1 passed`
+  - Evidence: [docs/evidence/2026-12-24/skip-auxiliary-windows/R1.md](../evidence/2026-12-24/skip-auxiliary-windows/R1.md)
 - [ ] R2 — When the live-context pump runs with an own-process focused window and a foreign
   app exposing an untitled layer-0 auxiliary strip beside its titled content window, it shall
   hold the content window's frame and name, and when the list contains only the auxiliary strip
@@ -135,3 +136,8 @@ image-and-manifest gate; R4 adds a bash script with its own gate.
 - 2026-12-24 — review feedback: verified the cited capture/live-context line ranges, required
   the manifest's reproduction and window-list sections in the R3 gate, and rewrapped the
   baseline paragraph.
+- 2026-12-24 — R1 implemented: `frontmost_candidate` now requires a non-blank title and a
+  height of at least 64 logical points (`MIN_APP_WINDOW_HEIGHT`) alongside the existing
+  layer-0/system/own-process checks; unit test covers the untitled 32pt strip beside its
+  titled content window, auxiliary-only lists, blank titles, sub-64pt height and the 64pt
+  boundary.

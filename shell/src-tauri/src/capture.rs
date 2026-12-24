@@ -165,14 +165,21 @@ fn is_system_app(app: &str) -> bool {
     )
 }
 
+/// Minimum height in logical points of an eligible layer-0 candidate. A
+/// 32-point auxiliary title strip is not a content window; 64 points accepts
+/// every normal content window while skipping the strip QA issue #296 saw.
+const MIN_APP_WINDOW_HEIGHT: u32 = 64;
+
 /// Index of the frontmost capturable window: the focused one when it is not
 /// ours, else the first candidate in z-order. Minimized, zero-size, system,
-/// non-normal-layer, and own-process windows are never eligible.
+/// non-normal-layer, untitled, sub-64-point and own-process windows are never
+/// eligible.
 pub fn frontmost_candidate(windows: &[WindowMeta], own_pid: u32) -> Option<usize> {
     let eligible = |w: &WindowMeta| {
         !w.minimized
             && w.w > 0
-            && w.h > 0
+            && w.h >= MIN_APP_WINDOW_HEIGHT
+            && !w.title.trim().is_empty()
             && w.pid != own_pid
             && w.layer == 0
             && !is_system_app(&w.app)
@@ -632,6 +639,46 @@ mod tests {
             overlay(35, "Unknown", -1, true),
         ];
         assert_eq!(frontmost_candidate(&overlays_only, 1), None);
+    }
+
+    #[test]
+    fn auxiliary_layer0_windows_are_not_candidates() {
+        let window = |pid, title: &str, focused, h| WindowMeta {
+            pid,
+            app: "Orca".to_string(),
+            title: title.to_string(),
+            minimized: false,
+            focused,
+            w: 1512,
+            h,
+            layer: 0,
+        };
+
+        // QA #296: the app's untitled 1512x32 layer-0 strip sits ahead of its
+        // titled 1512x949 content window in z-order and must never win.
+        let windows = vec![
+            window(40, "", false, 32),
+            window(41, "Document", false, 949),
+        ];
+        assert_eq!(
+            frontmost_candidate(&windows, 1),
+            Some(1),
+            "an untitled layer-0 auxiliary strip is skipped for the content window"
+        );
+
+        // A list of only auxiliary windows — untitled, blank-titled or shorter
+        // than 64 points — yields no candidate rather than a blank strip.
+        let auxiliary_only = vec![
+            window(40, "", false, 32),
+            window(42, "Thin strip", true, 32),
+            window(43, "   ", false, 800),
+            window(44, "Short window", false, 63),
+        ];
+        assert_eq!(frontmost_candidate(&auxiliary_only, 1), None);
+
+        // 64 logical points is the inclusive boundary for a titled window.
+        let boundary = vec![window(45, "Panel", false, 64)];
+        assert_eq!(frontmost_candidate(&boundary, 1), Some(0));
     }
 
     #[test]
