@@ -1205,6 +1205,121 @@ mod tests {
         );
     }
 
+    /// R2 (RFC-0025 §4.1, §4.2): every spawn-read field change through an
+    /// announced settings save requests exactly one brain recycle, while the
+    /// silent LLM writers refresh the baseline without recycling and the
+    /// explicit keychain restart path is untouched.
+    #[test]
+    fn spawn_read_change_recycles_the_brain() {
+        let base = Settings::default();
+        let changes: Vec<(&str, Box<dyn Fn(&mut Settings)>)> = vec![
+            ("offline", Box::new(|s| s.offline = !s.offline)),
+            (
+                "llm.base_url",
+                Box::new(|s| s.llm.base_url = "https://example.test/v1".to_string()),
+            ),
+            (
+                "llm.model",
+                Box::new(|s| s.llm.model = "gpt-4.1-mini".to_string()),
+            ),
+            (
+                "llm.vision_model",
+                Box::new(|s| s.llm.vision_model = "gpt-4.1".to_string()),
+            ),
+            (
+                "vault_path",
+                Box::new(|s| s.vault_path = Some(std::path::PathBuf::from("/tmp/vault"))),
+            ),
+            (
+                "sidecar_command",
+                Box::new(|s| s.sidecar_command = "python3.12".to_string()),
+            ),
+            (
+                "sidecar_args",
+                Box::new(|s| s.sidecar_args.push("--debug".to_string())),
+            ),
+            (
+                "ping_interval_secs",
+                Box::new(|s| s.ping_interval_secs += 1),
+            ),
+        ];
+
+        for (name, change) in changes {
+            let baseline = std::sync::Mutex::new(base.clone());
+            let mut next = base.clone();
+            change(&mut next);
+            let before = crate::supervisor::brain_epoch();
+            assert!(
+                crate::supervisor::note_settings_change(&baseline, &next),
+                "changing {name} must request a brain recycle"
+            );
+            assert_eq!(
+                crate::supervisor::brain_epoch(),
+                before + 1,
+                "changing {name} must request exactly one brain recycle"
+            );
+            assert!(
+                !crate::supervisor::note_settings_change(&baseline, &next),
+                "re-announcing the same {name} must not recycle"
+            );
+            assert_eq!(
+                crate::supervisor::brain_epoch(),
+                before + 1,
+                "re-announcing the same {name} must not bump the epoch"
+            );
+        }
+
+        // Several spawn-read edits in one save still request one recycle.
+        let baseline = std::sync::Mutex::new(base.clone());
+        let mut combined = base.clone();
+        combined.offline = !base.offline;
+        combined.llm.model = "gpt-4.1-mini".to_string();
+        combined.vault_path = Some(std::path::PathBuf::from("/tmp/vault"));
+        let before = crate::supervisor::brain_epoch();
+        assert!(crate::supervisor::note_settings_change(&baseline, &combined));
+        assert_eq!(crate::supervisor::brain_epoch(), before + 1);
+
+        // `llm_save_config` writes spawn-read fields silently and refreshes
+        // the baseline; it must never recycle, and the next per-use save must
+        // not recycle either.
+        let baseline = std::sync::Mutex::new(base.clone());
+        let mut saved = base.clone();
+        crate::llm::apply_llm_config(
+            &mut saved,
+            " https://api.example.test/v1 ",
+            " gpt-4.1-mini ",
+            " gpt-4.1 ",
+            true,
+        );
+        let before_save = crate::supervisor::brain_epoch();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before_save,
+            "llm_save_config must stay silent and non-recycling"
+        );
+        assert_eq!(saved.llm.base_url, "https://api.example.test/v1");
+        assert_eq!(saved.llm.model, "gpt-4.1-mini");
+        assert_eq!(saved.llm.vision_model, "gpt-4.1");
+        let mut after_silent = saved.clone();
+        after_silent.answer_length = "normal".to_string();
+        assert!(!crate::supervisor::note_settings_change(&baseline, &after_silent));
+        assert_eq!(crate::supervisor::brain_epoch(), before_save);
+
+        // `llm_clear_api_key` is silent too.
+        crate::llm::apply_llm_key_cleared(&mut saved);
+        let before_clear = crate::supervisor::brain_epoch();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        assert!(!saved.llm.api_key_set);
+        assert_eq!(crate::supervisor::brain_epoch(), before_clear);
+
+        // The explicit keychain path still calls `request_brain_restart`
+        // directly (search-key round trip is proved in search::tests).
+        let before_keychain = crate::supervisor::brain_epoch();
+        crate::supervisor::request_brain_restart();
+        assert_eq!(crate::supervisor::brain_epoch(), before_keychain + 1);
+    }
+
     #[test]
     fn partial_json_fills_defaults() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
