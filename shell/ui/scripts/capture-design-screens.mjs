@@ -85,6 +85,13 @@
  *             has no capture store, so the group seeds one row and its stored
  *             frame through the same invoke boundary the viewer's test stubs;
  *             the viewer and its zoom are the shipping `CaptureViewer`.
+ *   zoom-pan → ui-zoom-pan.png — the capture viewer at 4× after a
+ *             primary-button pointer drag pans an overflowing stored frame to
+ *             its lower-right region (`docs/prd/pan-a-zoomed-capture.md`, R3).
+ *             The browser has no capture store, so the group seeds one row and
+ *             its stored frame through the same invoke boundary the viewer's
+ *             test stubs; the viewer, its drag-pan and its scroll offsets are
+ *             the shipping `CaptureViewer`.
  *   store-policy → ui-store-policy.png — Settings → Privacy with the cap and the
  *             `Keep captures` window both off their defaults, so the two
  *             controls are legible beside the store's size and the `Delete
@@ -355,6 +362,7 @@ async function openTimeline(browser, { baseUrl, rows, colorScheme = "light", siz
             h_px: row.h_px,
             scale: row.scale,
             bytes: row.bytes,
+            ...(row.inserted ? { inserted: row.inserted } : {}),
           };
           return text_match ? { ...base, text_match } : base;
         });
@@ -756,7 +764,7 @@ const VIEWER_SELECTION = { x: 943, y: 108, w: 1034, h: 672 };
 /** The stored frame: the whole display with one region marked, so the viewer
  *  shows the mark that is in the pixels instead of drawing a second rectangle. */
 function viewerFrame() {
-  const { w, h } = VIEWER_ROW;
+  const { w_px: w, h_px: h } = VIEWER_ROW;
   const mark = VIEWER_SELECTION;
   /* Rows of a document, drawn as text lines: a 2560 × 1080 screen is mostly
      prose, and the lines are what a reader zooms in to check. */
@@ -1548,6 +1556,57 @@ const GROUPS = {
     return [{ name: "ui-store-views.png", png: composeRows([[dawn], [night]]) }];
   },
 
+  /** The timeline card for a capture whose answer was inserted, in the dawn
+   *  and night themes: the one card carries the recorded target and path from
+   *  `inserted`, and the untouched capture beside it carries no such line
+   *  (`docs/prd/write-the-answer-in-place.md`, R8 refinement). The browser has
+   *  no Rust store, so the rows come through the same invoke boundary the e2e
+   *  harness stubs; the timeline and its card are the shipping components. */
+  async "timeline-insertion"(browser, baseUrl) {
+    const rows = [
+      {
+        capture_id: "cap-inserted-answer",
+        ts_ms: new Date(2026, 11, 24, 12, 0, 0).getTime(),
+        scope: "window",
+        app: "Google Chrome",
+        window_title: "Weekly review",
+        w_px: 1440,
+        h_px: 900,
+        scale: 2,
+        bytes: 284_620,
+        inserted: { target_app: "Google Chrome", method: "accessibility" },
+      },
+      {
+        capture_id: "cap-untouched-note",
+        ts_ms: new Date(2026, 11, 24, 11, 40, 0).getTime(),
+        scope: "window",
+        app: "Notes",
+        window_title: "Meeting notes",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 188_410,
+      },
+    ];
+    const capture = async (colorScheme) => {
+      const page = await openTimeline(browser, { baseUrl, rows, colorScheme });
+      try {
+        await page.locator("[data-inserted]").waitFor({ state: "visible", timeout: 15_000 });
+        await page.getByText("Weekly review", { exact: true }).waitFor({
+          state: "visible",
+          timeout: 15_000,
+        });
+        await page.mouse.move(1, 1);
+        await page.waitForTimeout(400);
+        return await page.screenshot();
+      } finally {
+        await page.close();
+      }
+    };
+    const [dawn, night] = await Promise.all([capture("light"), capture("dark")]);
+    return [{ name: "ui-timeline-insertion.png", png: composeRows([[dawn], [night]]) }];
+  },
+
   /** The timeline holding captures older than its first page
    *  (`docs/prd/reach-the-older-captures.md`, R4). The render window mounts
    *  sixty cards at a time by design, so the group walks it to the end of the
@@ -1986,6 +2045,62 @@ const GROUPS = {
       const zoomed = await dialog.screenshot();
 
       return [{ name: "ui-viewer.png", png: compose({ top: [fitted], bottom: zoomed }) }];
+    } finally {
+      await page.close();
+    }
+  },
+  /** The viewer at 4× panned by a primary-button drag to the lower-right of
+   *  the overflowing stored frame (`docs/prd/pan-a-zoomed-capture.md`, R3).
+   *  The frame is seeded through the invoke boundary because a browser has no
+   *  capture store; the viewer, its drag-pan and its scroll offsets are the
+   *  shipping `CaptureViewer`. */
+  async "zoom-pan"(browser, baseUrl) {
+    const page = await openViewer(browser, { baseUrl, row: VIEWER_ROW, frame: viewerFrame() });
+    try {
+      const card = page.locator(`[data-capture-id="${VIEWER_ROW.capture_id}"]`).first();
+      await card.waitFor({ state: "visible", timeout: 15_000 });
+      await card.click();
+
+      const dialog = page.getByRole("dialog", { name: VIEWER_ROW.window_title });
+      await dialog.waitFor({ state: "visible", timeout: 15_000 });
+      await page.locator('[aria-label="Zoom 1 of 8"]').waitFor({ state: "visible", timeout: 15_000 });
+      await page.waitForTimeout(400);
+
+      /* Fit (1×) → 2× → 4×, the scale the PRD's image names. */
+      const modifier = process.platform === "darwin" ? "Meta" : "Control";
+      await page.keyboard.press(`${modifier}+=`);
+      await page.keyboard.press(`${modifier}+=`);
+      await page.locator('[aria-label="Zoom 4 of 8"]').waitFor({ state: "visible", timeout: 5_000 });
+      await page.waitForTimeout(250);
+
+      /* The 4× frame overflows the stage in both axes: drag from the
+         lower-right toward the upper-left, the gesture QA #256 reported,
+         until the frame scrolls to its lower-right corner. */
+      const stage = dialog.locator("[data-zoom-stage]");
+      const box = await stage.boundingBox();
+      if (!box) throw new Error("capture: the viewer stage has no box to drag");
+      let panned = { left: 0, top: 0, maxLeft: 1, maxTop: 1 };
+      for (let drag = 0; drag < 12; drag += 1) {
+        await page.mouse.move(box.x + box.width - 30, box.y + box.height - 30);
+        await page.mouse.down({ button: "left" });
+        await page.mouse.move(box.x + 2, box.y + 2, { steps: 8 });
+        await page.mouse.up({ button: "left" });
+        const next = await stage.evaluate((node) => ({
+          left: node.scrollLeft,
+          top: node.scrollTop,
+          maxLeft: node.scrollWidth - node.clientWidth,
+          maxTop: node.scrollHeight - node.clientHeight,
+        }));
+        const moved = next.left > panned.left || next.top > panned.top;
+        panned = next;
+        if ((panned.left >= panned.maxLeft && panned.top >= panned.maxTop) || !moved) break;
+      }
+      if (panned.maxLeft <= 0 || panned.maxTop <= 0 || panned.left < panned.maxLeft || panned.top < panned.maxTop) {
+        throw new Error(`capture: the viewer did not pan to its lower-right (${JSON.stringify(panned)})`);
+      }
+      await page.waitForTimeout(150);
+      const pannedShot = await dialog.screenshot();
+      return [{ name: "ui-zoom-pan.png", png: compose({ top: [pannedShot] }) }];
     } finally {
       await page.close();
     }
