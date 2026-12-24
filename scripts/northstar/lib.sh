@@ -3,9 +3,10 @@
 #
 # Source after `set -uo pipefail`, then set `northstar_slug` (the feature slug
 # used in diagnostics) and `list` (the output of `cargo test --lib -- --list`).
-# Set `northstar_exact=1` when a test name is a prefix of another test and
-# cargo needs `--exact`. Helpers print diagnostics only on stderr; stdout stays
-# the single numeric northstar metric.
+# Every leg passes a full `module::tests::name` path and cargo runs it with
+# `--exact`, so one leg can neither drift into a substring match nor ride on
+# another test's pass (PR #331 review finding 5). Helpers print diagnostics
+# only on stderr; stdout stays the single numeric northstar metric.
 
 northstar_rust_test() {
   local t="$1"
@@ -14,12 +15,7 @@ northstar_rust_test() {
     return 1
   fi
   local out
-  if [ "${northstar_exact:-0}" = 1 ]; then
-    if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" -- --exact 2>&1)" &&
-      printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
-      return 0
-    fi
-  elif out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
+  if out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" -- --exact 2>&1)" &&
     printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
     return 0
   fi

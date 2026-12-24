@@ -904,10 +904,14 @@ fn finish_settings_save(
 ) -> Result<Settings, String> {
     match result {
         Ok(outcome) => {
-            // Fold the saved profile into the live-context buffer before the
-            // command returns, so an off-list or window change purges held
-            // frames now rather than waiting for the next pump tick (R2, R3).
-            crate::live_context::sync_settings(settings);
+            if outcome.is_ok() {
+                // Fold the saved profile into the live-context buffer before the
+                // command returns, so an off-list or window change purges held
+                // frames now rather than waiting for the next pump tick (R2, R3).
+                // An apply error wrote nothing, so the buffer keeps the profile
+                // that is still on disk (PR #331 review finding 1).
+                crate::live_context::sync_settings(settings);
+            }
             outcome
         }
         Err(error) => {
@@ -2699,6 +2703,125 @@ mod tests {
             crate::live_context::LiveMark::Waiting,
             "the saved off-list purges the shared buffer before the save returns"
         );
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&Settings::default());
+    }
+
+    /// PR #331 review finding 1: a save whose inner apply returned Err wrote
+    /// nothing, so it must not fold the rejected profile into the shared
+    /// live-context buffer and purge frames held under the persisted profile.
+    #[test]
+    fn finish_settings_save_leaves_live_context_alone_on_apply_error() {
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::live_context::clear_shared();
+        let mut watching = Settings::default();
+        watching.live_context.enabled = true;
+        crate::live_context::sync_settings(&watching);
+        let window = crate::live_context::LiveWindow {
+            pid: 1,
+            app: "1Password".to_string(),
+            title: "Vault".to_string(),
+        };
+        let frame = crate::live_context::LiveFrame {
+            png: vec![0x89, b'P', b'N', b'G'],
+            w_px: 1,
+            h_px: 1,
+            at_ms: 0,
+        };
+        crate::live_context::admit_shared(&window, frame).expect("held before the rejected save");
+
+        let mut rejected = watching.clone();
+        rejected.live_context.off_list = vec!["1password".to_string()];
+        let error = finish_settings_save(
+            Ok(Err("login item com.ruoxi.shell: cannot write".to_string())),
+            None,
+            &rejected,
+            |_| panic!("a rejected apply has nothing to roll back"),
+        )
+        .expect_err("the apply error reaches the saver");
+        assert!(error.contains("cannot write"));
+        assert!(
+            matches!(
+                crate::live_context::shared_mark(),
+                crate::live_context::LiveMark::Watch { .. }
+            ),
+            "a rejected save must not purge frames held under the persisted profile"
+        );
+        let held = crate::live_context::ask_snapshot(true)
+            .expect("the held frame survives a rejected save");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0]["app"], "1Password");
+        assert_eq!(held[0]["title"], "Vault");
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&Settings::default());
+    }
+
+    /// PR #331 review finding 1's atomicity question: the login-item apply
+    /// runs inside `apply_settings` before `update_path` writes anything, so a
+    /// rejected apply leaves the profile on disk untouched, skips the rollback
+    /// branch, and keeps the live-context buffer on the persisted profile.
+    #[test]
+    fn a_failed_login_item_apply_writes_nothing_and_keeps_held_frames() {
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("settings.json");
+        let mut watching = Settings::default();
+        watching.live_context.enabled = true;
+        update_path(&path, |current| {
+            *current = watching.clone();
+        })
+        .expect("seed the persisted profile");
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&watching);
+        let window = crate::live_context::LiveWindow {
+            pid: 1,
+            app: "1Password".to_string(),
+            title: "Vault".to_string(),
+        };
+        let frame = crate::live_context::LiveFrame {
+            png: vec![0x89, b'P', b'N', b'G'],
+            w_px: 1,
+            h_px: 1,
+            at_ms: 0,
+        };
+        crate::live_context::admit_shared(&window, frame).expect("held before the rejected save");
+
+        let mut rejected = watching.clone();
+        rejected.launch_at_login = true;
+        rejected.live_context.off_list = vec!["1password".to_string()];
+        let mut applied_from: Option<bool> = None;
+        let result = update_path(&path, |current| {
+            let before = current.launch_at_login;
+            let outcome = apply_settings(current, &rejected, |_| {
+                Err("login item com.ruoxi.shell: cannot write".to_string())
+            });
+            if outcome.is_ok() && before != rejected.launch_at_login {
+                applied_from = Some(before);
+            }
+            outcome
+        });
+
+        assert_eq!(
+            read_path(&path),
+            watching,
+            "a rejected apply must leave settings.json untouched"
+        );
+        let error = finish_settings_save(result, applied_from, &rejected, |_| {
+            panic!("a rejected apply wrote nothing to roll back")
+        })
+        .expect_err("the apply error reaches the saver");
+        assert!(error.contains("cannot write"));
+        let held = crate::live_context::ask_snapshot(true)
+            .expect("the persisted profile's held frame survives the rejected save");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0]["app"], "1Password");
 
         crate::live_context::clear_shared();
         crate::live_context::sync_settings(&Settings::default());

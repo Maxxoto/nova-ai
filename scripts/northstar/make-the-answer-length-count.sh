@@ -10,7 +10,6 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 northstar_slug="make-the-answer-length-count"
-northstar_exact=1
 
 root="$(git rev-parse --show-toplevel)" || {
   echo 0
