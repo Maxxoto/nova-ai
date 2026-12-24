@@ -83,7 +83,7 @@ same width (RFC-0032).
 - **Metric:** Count of the three shipped guarantees that hold: the pill renders the default and a rebound shortcut as Mac glyphs in its control, title and aria-label; a real 29-character Google Meet title fits without clipping at the shell's indicator window width; and the shipping pill evidence image exists
 - **Command:** `bash scripts/northstar/read-the-meeting-pill.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** not yet measured
+- **Last measured:** 3 — 2026-12-24
 
 ## 3. Requirements
 
@@ -133,3 +133,4 @@ cover (Rust, the UI, packaging) names its own build command above as well.
 - 2026-12-24 — R1 implemented: the pill formats the registered stop shortcut as Mac glyphs (`⌥⇧D` / `⌥⇧M`) in its control, title and aria-label, with `⌥⇧D` fallback · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/R1.md
 - 2026-12-24 — R2 implemented: the indicator window widens to 420 px (and the capture harness matches) so a real 29-character Meet title fits unclipped beside the clock and glyph Stop control · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/R2.md
 - 2026-12-24 — R3 implemented: a `meeting-pill` capture group renders the shipping pill with the real Meet title, elapsed clock and glyph Stop control in the dawn and night themes · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/R3.md
+- 2026-12-24 — Northstar measured at 3/3 (`bash scripts/northstar/read-the-meeting-pill.sh` → `3`, exit 0), adding the missing measurement script the section named · evidence: docs/evidence/2026-12-24/read-the-meeting-pill/northstar.md
