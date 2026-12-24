@@ -631,6 +631,21 @@ fn is_panel_anchor(anchor: &str) -> bool {
     )
 }
 
+/// True only when a field the sidecar reads at spawn differs between two
+/// profiles (RFC-0025 §4.1, §5): offline mode, the LLM endpoint/models, the
+/// vault path, the sidecar command/arguments and the ping interval. Every
+/// other preference is read per use and needs no respawn.
+pub fn brain_recycle_needed(before: &Settings, after: &Settings) -> bool {
+    before.offline != after.offline
+        || before.llm.base_url != after.llm.base_url
+        || before.llm.model != after.llm.model
+        || before.llm.vision_model != after.llm.vision_model
+        || before.vault_path != after.vault_path
+        || before.sidecar_command != after.sidecar_command
+        || before.sidecar_args != after.sidecar_args
+        || before.ping_interval_secs != after.ping_interval_secs
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -1133,6 +1148,62 @@ pub fn resize_onboarding(app: tauri::AppHandle, height: f64, content_height: Opt
 mod tests {
     use super::*;
     use crate::stt_language::SttLanguage;
+
+    /// R1 (RFC-0025 §4.2): saving a preference the running sidecar reads on
+    /// use saves and announces without requesting a brain recycle, even after
+    /// a silent `llm_save_config` wrote a spawn-read field.
+    #[test]
+    fn per_use_change_keeps_the_brain_running() {
+        let base = Settings::default();
+        let baseline = std::sync::Mutex::new(base.clone());
+
+        let before = crate::supervisor::brain_epoch();
+        let mut next = base.clone();
+        next.answer_length = "normal".to_string();
+        next.theme = "dark".to_string();
+        next.read_aloud = !base.read_aloud;
+        next.panel_placement = "custom".to_string();
+        next.panel_open_as = "full".to_string();
+        next.ptt_hotkey = "Alt+Shift+B".to_string();
+        next.dismiss_hotkey = "Alt+Shift+X".to_string();
+        next.default_scope = "fullscreen".to_string();
+        next.pause_captures = !base.pause_captures;
+        next.stt.language = "en".to_string();
+        next.tts.rate = 1.25;
+        next.retention_days = Some(7);
+        next.quota_gb = 2.0;
+        next.meeting_context_summary = !base.meeting_context_summary;
+        next.launch_at_login = !base.launch_at_login;
+        next.live_context.enabled = true;
+        next.annotation.width = "l".to_string();
+        next.watch.interval_ms = 1000;
+        assert!(
+            !crate::supervisor::note_settings_change(&baseline, &next),
+            "a per-use preference save must not request a brain recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before,
+            "a per-use preference save must leave the brain epoch untouched"
+        );
+
+        // `llm_save_config` writes spawn-read fields silently; refreshing the
+        // baseline keeps the following per-use announcement from recycling.
+        let mut saved = next.clone();
+        saved.llm.model = "gpt-4.1-mini".to_string();
+        crate::supervisor::sync_settings_baseline(&baseline, &saved);
+        let mut after_silent = saved.clone();
+        after_silent.answer_length = "short".to_string();
+        assert!(
+            !crate::supervisor::note_settings_change(&baseline, &after_silent),
+            "a per-use save after a silent model-config write must not recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before,
+            "the silent model-config write must not stale the baseline"
+        );
+    }
 
     #[test]
     fn partial_json_fills_defaults() {

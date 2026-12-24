@@ -301,6 +301,48 @@ pub fn request_brain_restart() {
     BRAIN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
+/// Shared last-announced profile the `settings:changed` listener and silent
+/// settings writers compare against (RFC-0025 §5).
+static SETTINGS_BASELINE: std::sync::OnceLock<std::sync::Mutex<settings::Settings>> =
+    std::sync::OnceLock::new();
+
+/// Seeds the baseline from the profile on disk before the listener registers,
+/// so app launch itself is not mistaken for a settings change.
+pub fn seed_settings_baseline(initial: settings::Settings) {
+    let _ = SETTINGS_BASELINE.set(std::sync::Mutex::new(initial));
+}
+
+/// The listener's and silent writers' shared baseline (RFC-0025 §5).
+pub fn settings_baseline() -> &'static std::sync::Mutex<settings::Settings> {
+    SETTINGS_BASELINE.get_or_init(|| std::sync::Mutex::new(settings::Settings::default()))
+}
+
+/// Compares an announced profile against the baseline, records it, and
+/// requests one recycle only when a spawn-read field changed (RFC-0025 §4.2).
+pub fn note_settings_change(
+    last: &std::sync::Mutex<settings::Settings>,
+    next: &settings::Settings,
+) -> bool {
+    let mut baseline = last.lock().unwrap_or_else(|e| e.into_inner());
+    let recycle = settings::brain_recycle_needed(&baseline, next);
+    *baseline = next.clone();
+    drop(baseline);
+    if recycle {
+        request_brain_restart();
+    }
+    recycle
+}
+
+/// Refreshes the baseline after a silent settings write (`llm_save_config`,
+/// `llm_clear_api_key`) without requesting a recycle (RFC-0025 §4.1, §4.2).
+pub fn sync_settings_baseline(
+    last: &std::sync::Mutex<settings::Settings>,
+    next: &settings::Settings,
+) {
+    let mut baseline = last.lock().unwrap_or_else(|e| e.into_inner());
+    *baseline = next.clone();
+}
+
 /// Test seam for code that must prove it requested a recycle.
 #[cfg(test)]
 pub(crate) fn brain_epoch() -> u64 {

@@ -380,10 +380,25 @@ pub fn run() {
                 meeting_notice::watch(app.handle().clone());
             }
 
-            // Settings changes recycle the brain: offline/model/key are read
-            // from the environment at spawn, so a flip must respawn to apply.
-            tauri::Listener::listen(app, "settings:changed", |_event| {
-                supervisor::request_brain_restart();
+            // Recycle the brain only when a setting changed what the sidecar
+            // reads at spawn (RFC-0025 §4.2); per-use preferences are saved
+            // and announced without interrupting the running assistant.
+            supervisor::seed_settings_baseline(settings::load(app.handle()));
+            tauri::Listener::listen(app, "settings:changed", |event| {
+                match serde_json::from_str::<settings::Settings>(event.payload()) {
+                    Ok(next) => {
+                        supervisor::note_settings_change(
+                            supervisor::settings_baseline(),
+                            &next,
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "ruoxi: settings:changed payload unreadable ({error}) — recycling sidecar"
+                        );
+                        supervisor::request_brain_restart();
+                    }
+                }
             });
 
             // The dismiss hotkey is a setting, so it registers here rather
