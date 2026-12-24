@@ -18,7 +18,7 @@ cd "$root" || {
 }
 
 out="$(cd shell/src-tauri && cargo test --lib --quiet \
-  settings::tests::northstar_answer_length_toggle_recycles -- --exact --nocapture 2>&1)"
+  settings::tests::northstar_answer_length_toggle_does_not_recycle -- --exact --nocapture 2>&1)"
 status=$?
 
 recycles="$(printf '%s\n' "$out" | grep -oE 'NORTHSTAR_RECYCLES=[0-9]+' | tail -n 1 | cut -d= -f2 || true)"

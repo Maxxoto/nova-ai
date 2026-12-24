@@ -635,6 +635,10 @@ fn is_panel_anchor(anchor: &str) -> bool {
 /// profiles (RFC-0025 §4.1, §5): offline mode, the LLM endpoint/models, the
 /// vault path, the sidecar command/arguments and the ping interval. Every
 /// other preference is read per use and needs no respawn.
+///
+/// Keep this list in sync with the spawn environment in
+/// `llm::env_from_parts` and the sidecar command setup in
+/// `supervisor.rs`; a new spawn-read field belongs in both places.
 pub fn brain_recycle_needed(before: &Settings, after: &Settings) -> bool {
     before.offline != after.offline
         || before.llm.base_url != after.llm.base_url
@@ -1379,7 +1383,7 @@ mod tests {
     /// brain recycles the shipping code requested. The northstar command
     /// reads this count and compares it with the target 0.
     #[test]
-    fn northstar_answer_length_toggle_recycles() {
+    fn northstar_answer_length_toggle_does_not_recycle() {
         let _epoch = crate::supervisor::lock_brain_epoch_test();
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("settings.json");

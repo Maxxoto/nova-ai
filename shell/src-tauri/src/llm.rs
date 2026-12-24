@@ -85,6 +85,8 @@ pub fn env_for_sidecar(settings: &crate::settings::Settings) -> Vec<(String, Str
     env
 }
 
+/// Fields injected here are mirrored by `settings::brain_recycle_needed`;
+/// add any new spawn-read field to both sites.
 fn env_from_parts(
     settings: &crate::settings::Settings,
     stored_key: Option<String>,

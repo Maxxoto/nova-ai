@@ -318,14 +318,19 @@ fn seed_settings_baseline_into(
 pub fn seed_settings_baseline(initial: settings::Settings) {
     if !seed_settings_baseline_into(&SETTINGS_BASELINE, initial) {
         eprintln!(
-            "ruoxi: settings baseline seeded more than once — keeping the first profile"
+            "ruoxi: settings baseline seeded more than once — keeping the existing profile"
         );
     }
 }
 
 /// The listener's and silent writers' shared baseline (RFC-0025 §5).
 pub fn settings_baseline() -> &'static std::sync::Mutex<settings::Settings> {
-    SETTINGS_BASELINE.get_or_init(|| std::sync::Mutex::new(settings::Settings::default()))
+    SETTINGS_BASELINE.get_or_init(|| {
+        eprintln!(
+            "ruoxi: settings baseline read before seed — starting from the default profile"
+        );
+        std::sync::Mutex::new(settings::Settings::default())
+    })
 }
 
 /// Compares an announced profile against the baseline, records it, and

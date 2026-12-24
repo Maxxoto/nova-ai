@@ -31,7 +31,7 @@ fatal: path 'scripts/northstar/keep-the-brain-running-on-setting-changes.sh' doe
 The command drives the shipping save path and the serialized
 `settings:changed` listener path (`update_path` → `handle_settings_changed`)
 for Answer length Short → Normal → Short in the deterministic cargo fixture
-`settings::tests::northstar_answer_length_toggle_recycles`
+`settings::tests::northstar_answer_length_toggle_does_not_recycle`
 (`shell/src-tauri/src/settings.rs`), counts the brain-epoch bumps that cause
 the recycle log line, and prints that count. It printed `0`, exit 0.
 
