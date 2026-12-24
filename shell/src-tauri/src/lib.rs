@@ -106,6 +106,7 @@ pub fn run() {
             settings::resize_onboarding,
             hotkeys::validate_hotkey,
             hotkeys::validate_dismiss_hotkey,
+            hotkeys::validate_capture_hotkey_command,
             panel::show_panel,
             panel::hide_panel,
             panel::set_panel_mode,

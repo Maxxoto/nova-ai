@@ -9,11 +9,20 @@
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum CaptureIntent {
     Region,
     Window,
     Fullscreen,
+}
+
+fn capture_slot_label(intent: CaptureIntent) -> &'static str {
+    match intent {
+        CaptureIntent::Region => "region",
+        CaptureIntent::Window => "window",
+        CaptureIntent::Fullscreen => "full screen",
+    }
 }
 
 pub const ALL_ACCELERATORS: [&str; 3] = ["Alt+Shift+R", "Alt+Shift+W", "Alt+Shift+F"];
@@ -244,47 +253,125 @@ pub fn ptt_conflict(accel: &str, capture_accels: &[&str]) -> bool {
         .any(|candidate| accelerator_tokens(candidate) == tokens)
 }
 
-/// Validates a candidate push-to-talk accelerator. The `Err` string is shown
-/// verbatim in the Settings window, so it is plain language.
-pub fn validate_ptt_hotkey(accel: &str) -> Result<(), String> {
+fn validate_mappable(accel: &str, purpose: &str) -> Result<(), String> {
     if accel.trim().is_empty() {
-        return Err("Press a key to use for push-to-talk.".to_string());
-    }
-    if ptt_conflict(accel, &ALL_ACCELERATORS) {
-        return Err(format!(
-            "{accel} is already a capture shortcut — choose a different key."
-        ));
+        return Err(format!("Press a key to use for {purpose}."));
     }
     if ptt_keycode(accel).is_none() {
         return Err(format!(
-            "{accel} can't be used for push-to-talk. Try a letter, a number, F1–F12, Space, Return, Tab or Escape."
+            "{accel} can't be used for {purpose}. Try a letter, a number, F1–F12, Space, Return, Tab or Escape."
         ));
     }
     Ok(())
 }
 
-/// Settings UI entry point: validates a candidate PTT hotkey before it is
-/// persisted through `set_settings`.
-#[tauri::command]
-pub fn validate_hotkey(accel: String) -> Result<(), String> {
-    validate_ptt_hotkey(&accel)
+fn validate_hotkey_against_capture<'a>(
+    accel: &str,
+    purpose: &str,
+    capture_accels: impl Iterator<Item = &'a str>,
+) -> Result<(), String> {
+    validate_mappable(accel, purpose)?;
+    if capture_accels
+        .into_iter()
+        .any(|saved| ptt_conflict(accel, &[saved]))
+    {
+        return Err(format!(
+            "{accel} is already a capture shortcut — choose a different key."
+        ));
+    }
+    Ok(())
 }
 
-/// The dismiss hotkey must be mappable, must not collide with a capture
-/// shortcut, and must differ from the push-to-talk key (both are live at
-/// once, so a clash would make one of them dead).
+/// Validates a candidate push-to-talk accelerator against the built-in
+/// capture defaults. The `Err` string is shown verbatim in the Settings
+/// window, so it is plain language.
+pub fn validate_ptt_hotkey(accel: &str) -> Result<(), String> {
+    validate_hotkey_against_capture(accel, "push-to-talk", ALL_ACCELERATORS.iter().copied())
+}
+
+/// Validates a candidate push-to-talk accelerator against the capture chords
+/// saved in settings, not the compile-time defaults.
+pub fn validate_ptt_hotkey_with_settings(
+    accel: &str,
+    settings: &crate::settings::Settings,
+) -> Result<(), String> {
+    let configured = configured_capture_accelerators(settings);
+    validate_hotkey_against_capture(
+        accel,
+        "push-to-talk",
+        configured.iter().map(|(_, saved)| saved.as_str()),
+    )
+}
+
+/// Validates a capture slot's candidate chord against blank/unmappable input
+/// and the other saved capture slots, push-to-talk and dismiss chords.
+pub fn validate_capture_hotkey(
+    intent: CaptureIntent,
+    accel: &str,
+    settings: &crate::settings::Settings,
+) -> Result<(), String> {
+    validate_mappable(accel, "this capture shortcut")?;
+    for (slot, saved) in configured_capture_accelerators(settings) {
+        if slot != intent && ptt_conflict(accel, &[saved.as_str()]) {
+            return Err(format!(
+                "{accel} is already the {} capture shortcut — choose a different key.",
+                capture_slot_label(slot)
+            ));
+        }
+    }
+    if ptt_conflict(accel, &[settings.ptt_hotkey.as_str()]) {
+        return Err(format!(
+            "{accel} is already the push-to-talk hotkey — choose a different key."
+        ));
+    }
+    if ptt_conflict(accel, &[settings.dismiss_hotkey.as_str()]) {
+        return Err(format!(
+            "{accel} is already the dismiss hotkey — choose a different key."
+        ));
+    }
+    Ok(())
+}
+
+/// Settings UI entry point: validates a candidate PTT hotkey against the
+/// saved profile before it is persisted through `set_settings`.
 #[tauri::command]
-pub fn validate_dismiss_hotkey(app: tauri::AppHandle, accel: String) -> Result<(), String> {
-    validate_ptt_hotkey(&accel)?;
-    let ptt = crate::settings::load(&app).ptt_hotkey;
-    if normalize_token(&accel) == normalize_token(&ptt) {
+pub fn validate_hotkey(app: tauri::AppHandle, accel: String) -> Result<(), String> {
+    validate_ptt_hotkey_with_settings(&accel, &crate::settings::load(&app))
+}
+
+/// The dismiss hotkey must be mappable, must not collide with a saved capture
+/// shortcut, and must differ from the saved push-to-talk key (both are live at
+/// once, so a clash would make one of them dead).
+pub fn validate_dismiss_hotkey_with_settings(
+    accel: &str,
+    settings: &crate::settings::Settings,
+) -> Result<(), String> {
+    let configured = configured_capture_accelerators(settings);
+    validate_hotkey_against_capture(
+        accel,
+        "the dismiss hotkey",
+        configured.iter().map(|(_, saved)| saved.as_str()),
+    )?;
+    if ptt_conflict(accel, &[settings.ptt_hotkey.as_str()]) {
         return Err("That key is already the push-to-talk hotkey.".to_string());
     }
     Ok(())
 }
 
-fn normalize_token(accel: &str) -> String {
-    accel.to_lowercase().replace(' ', "")
+#[tauri::command]
+pub fn validate_dismiss_hotkey(app: tauri::AppHandle, accel: String) -> Result<(), String> {
+    validate_dismiss_hotkey_with_settings(&accel, &crate::settings::load(&app))
+}
+
+/// Settings UI entry point for the three capture slots. Exposed to the UI as
+/// `validate_capture_hotkey`.
+#[tauri::command(rename = "validate_capture_hotkey")]
+pub fn validate_capture_hotkey_command(
+    app: tauri::AppHandle,
+    intent: CaptureIntent,
+    accel: String,
+) -> Result<(), String> {
+    validate_capture_hotkey(intent, &accel, &crate::settings::load(&app))
 }
 
 #[cfg(test)]
@@ -496,7 +583,78 @@ mod tests {
 
     #[test]
     fn validate_hotkey_command_delegates_to_validator() {
-        assert_eq!(validate_hotkey("F8".to_string()), Ok(()));
-        assert!(validate_hotkey("Alt+Shift+R".to_string()).is_err());
+        let settings = crate::settings::Settings::default();
+        assert_eq!(validate_ptt_hotkey_with_settings("F8", &settings), Ok(()));
+        assert!(validate_ptt_hotkey_with_settings("Alt+Shift+R", &settings).is_err());
+    }
+
+    #[test]
+    fn capture_hotkey_conflicts_cover_capture_ptt_and_dismiss() {
+        let defaults = crate::settings::Settings::default();
+        let saved = crate::settings::Settings {
+            capture_region_hotkey: "Alt+Shift+1".to_string(),
+            capture_window_hotkey: "Alt+Shift+2".to_string(),
+            capture_fullscreen_hotkey: "Alt+Shift+3".to_string(),
+            ptt_hotkey: "Alt+Shift+V".to_string(),
+            dismiss_hotkey: "Alt+Shift+D".to_string(),
+            ..crate::settings::Settings::default()
+        };
+
+        // Blank or unmappable candidate chords are refused with a plain reason.
+        for bad in ["", "   ", "F13", "MediaPlayPause", "Shift"] {
+            let err = validate_capture_hotkey(CaptureIntent::Region, bad, &saved)
+                .expect_err("must reject blank or unmappable capture chord");
+            assert!(!err.trim().is_empty(), "{bad:?}");
+        }
+
+        // Another saved capture slot is refused, including alias/order/space forms.
+        let err = validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+2", &saved)
+            .expect_err("window slot clash");
+        assert!(err.contains("Alt+Shift+2"), "{err}");
+        assert!(
+            validate_capture_hotkey(CaptureIntent::Region, "option + shift + 2", &saved).is_err()
+        );
+        // Its own saved chord is still acceptable on re-save.
+        assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+1", &saved).is_ok());
+
+        // Saved push-to-talk and dismiss chords are refused for a capture slot.
+        let err = validate_capture_hotkey(CaptureIntent::Window, "Alt+Shift+V", &saved)
+            .expect_err("saved ptt clash");
+        assert!(err.to_lowercase().contains("push-to-talk"), "{err}");
+        let err = validate_capture_hotkey(CaptureIntent::Fullscreen, "Alt+Shift+D", &saved)
+            .expect_err("saved dismiss clash");
+        assert!(err.to_lowercase().contains("dismiss"), "{err}");
+        assert!(validate_capture_hotkey(CaptureIntent::Window, "option + shift + d", &saved).is_err());
+
+        // The old defaults are free once the saved capture slots were rebound.
+        assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+W", &saved).is_ok());
+
+        // PTT and dismiss validators read the saved capture fields, not constants.
+        for saved_capture in [
+            saved.capture_region_hotkey.as_str(),
+            saved.capture_window_hotkey.as_str(),
+            saved.capture_fullscreen_hotkey.as_str(),
+        ] {
+            assert!(
+                validate_ptt_hotkey_with_settings(saved_capture, &saved).is_err(),
+                "ptt must refuse saved capture {saved_capture}"
+            );
+            assert!(
+                validate_dismiss_hotkey_with_settings(saved_capture, &saved).is_err(),
+                "dismiss must refuse saved capture {saved_capture}"
+            );
+        }
+        assert!(validate_ptt_hotkey_with_settings("Alt+Shift+R", &saved).is_ok());
+        assert!(validate_dismiss_hotkey_with_settings("Alt+Shift+W", &saved).is_ok());
+        // Dismiss still refuses the saved push-to-talk chord through shared normalization.
+        assert!(validate_dismiss_hotkey_with_settings("Alt+Shift+V", &saved).is_err());
+        assert!(validate_dismiss_hotkey_with_settings("option + shift + v", &saved).is_err());
+
+        // Defaults: capture slots refuse each other's chords and saved PTT/dismiss.
+        assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+W", &defaults).is_err());
+        assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+V", &defaults).is_err());
+        assert!(validate_capture_hotkey(CaptureIntent::Region, "Alt+Shift+D", &defaults).is_err());
+        assert!(validate_ptt_hotkey_with_settings("Alt+Shift+F", &defaults).is_err());
+        assert!(validate_dismiss_hotkey_with_settings("Alt+Shift+R", &defaults).is_err());
     }
 }
