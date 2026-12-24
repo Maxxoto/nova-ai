@@ -306,10 +306,21 @@ pub fn request_brain_restart() {
 static SETTINGS_BASELINE: std::sync::OnceLock<std::sync::Mutex<settings::Settings>> =
     std::sync::OnceLock::new();
 
+fn seed_settings_baseline_into(
+    cell: &std::sync::OnceLock<std::sync::Mutex<settings::Settings>>,
+    initial: settings::Settings,
+) -> bool {
+    cell.set(std::sync::Mutex::new(initial)).is_ok()
+}
+
 /// Seeds the baseline from the profile on disk before the listener registers,
 /// so app launch itself is not mistaken for a settings change.
 pub fn seed_settings_baseline(initial: settings::Settings) {
-    let _ = SETTINGS_BASELINE.set(std::sync::Mutex::new(initial));
+    if !seed_settings_baseline_into(&SETTINGS_BASELINE, initial) {
+        eprintln!(
+            "ruoxi: settings baseline seeded more than once — keeping the first profile"
+        );
+    }
 }
 
 /// The listener's and silent writers' shared baseline (RFC-0025 §5).
@@ -343,10 +354,41 @@ pub fn sync_settings_baseline(
     *baseline = next.clone();
 }
 
+/// Applies one `settings:changed` payload the way the shell listener does
+/// (RFC-0025 §4.2): parse the complete emitted profile, compare it against the
+/// baseline, and recycle on a spawn-read change or an unreadable payload.
+pub fn handle_settings_changed(
+    last: &std::sync::Mutex<settings::Settings>,
+    payload: &str,
+) -> bool {
+    match serde_json::from_str::<settings::Settings>(payload) {
+        Ok(next) => note_settings_change(last, &next),
+        Err(error) => {
+            eprintln!(
+                "ruoxi: settings:changed payload unreadable ({error}) — recycling sidecar"
+            );
+            request_brain_restart();
+            true
+        }
+    }
+}
+
 /// Test seam for code that must prove it requested a recycle.
 #[cfg(test)]
 pub(crate) fn brain_epoch() -> u64 {
     BRAIN_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Serialises tests that read or bump the process-global `BRAIN_EPOCH` so the
+/// parallel runner cannot turn a sibling test's recycle into a random flake.
+#[cfg(test)]
+static BRAIN_EPOCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn lock_brain_epoch_test() -> std::sync::MutexGuard<'static, ()> {
+    BRAIN_EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// One sidecar generation: spawn, pump until it dies, then kill it.
@@ -1471,6 +1513,26 @@ mod tests {
             ask_terminal_event(&failed),
             Some(("panel:error", json!({ "message": "boom" })))
         );
+    }
+
+    #[test]
+    fn settings_baseline_seeds_once_and_keeps_the_first_profile() {
+        let cell = std::sync::OnceLock::new();
+        let mut first = settings::Settings::default();
+        first.answer_length = "normal".to_string();
+        assert!(seed_settings_baseline_into(&cell, first.clone()));
+        let mut second = settings::Settings::default();
+        second.answer_length = "short".to_string();
+        assert!(!seed_settings_baseline_into(&cell, second));
+        assert_eq!(*cell.get().unwrap().lock().unwrap(), first);
+    }
+
+    #[test]
+    fn settings_baseline_defaults_to_the_default_profile() {
+        let baseline = settings_baseline()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(*baseline, settings::Settings::default());
     }
 
     #[test]

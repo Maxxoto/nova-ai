@@ -1154,6 +1154,7 @@ mod tests {
     /// a silent `llm_save_config` wrote a spawn-read field.
     #[test]
     fn per_use_change_keeps_the_brain_running() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
         let base = Settings::default();
         let baseline = std::sync::Mutex::new(base.clone());
 
@@ -1211,6 +1212,7 @@ mod tests {
     /// explicit keychain restart path is untouched.
     #[test]
     fn spawn_read_change_recycles_the_brain() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
         let base = Settings::default();
         let changes: Vec<(&str, Box<dyn Fn(&mut Settings)>)> = vec![
             ("offline", Box::new(|s| s.offline = !s.offline)),
@@ -1314,10 +1316,61 @@ mod tests {
         assert_eq!(crate::supervisor::brain_epoch(), before_clear);
 
         // The explicit keychain path still calls `request_brain_restart`
-        // directly (search-key round trip is proved in search::tests).
-        let before_keychain = crate::supervisor::brain_epoch();
-        crate::supervisor::request_brain_restart();
-        assert_eq!(crate::supervisor::brain_epoch(), before_keychain + 1);
+        // directly; `search::tests::saving_or_clearing_a_search_key_recycles_the_brain`
+        // proves that round trip.
+    }
+
+    /// Drives the persisted profile through the serialized `settings:changed`
+    /// payload the listener consumes (PR #302 finding 4), so the real save path
+    /// and the emitted serde shape — not hand-built values — decide the recycle.
+    #[test]
+    fn listener_parses_the_emitted_profile_and_recycles_conservatively() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("settings.json");
+        let baseline = std::sync::Mutex::new(read_path(&path));
+        let before = crate::supervisor::brain_epoch();
+
+        let per_use = update_path(&path, |settings| {
+            settings.answer_length = "normal".to_string();
+            settings.clone()
+        })
+        .expect("save per-use preference");
+        let payload = serde_json::to_string(&per_use).expect("serialize emitted payload");
+        let parsed: Settings = serde_json::from_str(&payload).expect("parse emitted payload");
+        assert_eq!(parsed, per_use, "the emitter's payload must round-trip every field");
+        assert!(
+            !crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a real per-use save payload must not recycle"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before);
+
+        let spawn_read = update_path(&path, |settings| {
+            settings.answer_length = "normal".to_string();
+            settings.llm.base_url = "https://api.example.test/v1".to_string();
+            settings.llm.model = "gpt-4.1-mini".to_string();
+            settings.llm.vision_model = "gpt-4.1".to_string();
+            settings.vault_path = Some(std::path::PathBuf::from("/tmp/vault"));
+            settings.sidecar_command = "python3.12".to_string();
+            settings.sidecar_args.push("--debug".to_string());
+            settings.ping_interval_secs += 1;
+            settings.clone()
+        })
+        .expect("save spawn-read preferences");
+        let payload = serde_json::to_string(&spawn_read).expect("serialize emitted payload");
+        let parsed: Settings = serde_json::from_str(&payload).expect("parse emitted payload");
+        assert_eq!(parsed, spawn_read, "every spawn-read field must survive the payload");
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a real spawn-read save payload must recycle"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before + 1);
+
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, "{not json"),
+            "an unreadable payload must recycle conservatively"
+        );
+        assert_eq!(crate::supervisor::brain_epoch(), before + 2);
     }
 
     #[test]

@@ -385,20 +385,10 @@ pub fn run() {
             // and announced without interrupting the running assistant.
             supervisor::seed_settings_baseline(settings::load(app.handle()));
             tauri::Listener::listen(app, "settings:changed", |event| {
-                match serde_json::from_str::<settings::Settings>(event.payload()) {
-                    Ok(next) => {
-                        supervisor::note_settings_change(
-                            supervisor::settings_baseline(),
-                            &next,
-                        );
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "ruoxi: settings:changed payload unreadable ({error}) — recycling sidecar"
-                        );
-                        supervisor::request_brain_restart();
-                    }
-                }
+                supervisor::handle_settings_changed(
+                    supervisor::settings_baseline(),
+                    event.payload(),
+                );
             });
 
             // The dismiss hotkey is a setting, so it registers here rather
