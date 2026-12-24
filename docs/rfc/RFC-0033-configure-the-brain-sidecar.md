@@ -124,8 +124,9 @@ Validation rules:
 
 - Trim the command. An empty command is refused with
   `sidecar command is empty — enter the Python executable, for example /path/.venv/bin/python`.
-- A command containing `/` is treated as a path and must be an absolute path; a
-  relative path (including `~/…`, which is not tilde-expanded) is refused with
+- A command that contains a path separator `/` (or `\` on Windows) is classified as a
+  path and must be absolute according to `Path::is_absolute` semantics for the host OS;
+  a relative path (including `~/…`, which is not tilde-expanded) is refused with
   `sidecar command must be an absolute path: <path>` instead of being resolved against
   the app's working directory, which differs between `tauri dev` and a packaged launch.
   An absolute path must exist, be a regular file (not a directory) and be executable
@@ -137,8 +138,11 @@ Validation rules:
   `sidecar command not found on PATH: <name> — use an absolute path`. The check runs in
   the GUI app's inherited environment, which on macOS omits terminal-only entries such
   as Homebrew and pyenv, so a bare name that works in a terminal may be refused; the
-  refusal sentence therefore points at an absolute path, and the field help text says so.
-- When the trimmed command is `python3` and the parsed arguments equal `-m` and
+  refusal sentence therefore points at an absolute path, and the field help text says so:
+  it states that a bare name is resolved on the GUI `PATH` (which may differ from the
+  terminal's), that paths must be absolute, that `~` is not expanded, and that arguments
+  are whitespace-separated without quoting.
+- When the trimmed command is `python3` and the UI-split arguments equal `-m` and
   `app.interfaces.sidecar` and a bundled brain file exists at
   `resource_dir()/brain/brain`, the config is accepted without a `python3` on `PATH`, so
   the packaged default remains savable on a Python-free Mac.
@@ -193,13 +197,13 @@ new field exists to undo.
 | Risk | How it shows up | Mitigation |
 | --- | --- | --- |
 | A stale Settings write from another row drops the just-saved sidecar config | `setField` sends the whole profile from `settingsRef` | The command emits `settings:changed` with the returned `Settings`; the window's existing listener updates `settingsRef`, and the save handler adopts the returned `Settings` before clearing the unsaved note |
-| A bare name that works in the terminal (`python3.12`, `pip`-installed Python) is refused by the GUI's narrower `PATH` | A person pastes a bare interpreter name that fails the app's lookup | Refusal says to use an absolute path and field help text warns the GUI `PATH` differs from the terminal; an absolute path is accepted directly |
+| A bare name that works in the terminal (`python3.12`, a pyenv or Homebrew interpreter) is refused by the GUI's narrower `PATH` | A person pastes a bare interpreter name that fails the app's lookup | Refusal says to use an absolute path and field help text warns the GUI `PATH` differs from the terminal; an absolute path is accepted directly |
 | A relative or `~`-prefixed path depends on the launch working directory or tilde expansion | `~/.venv/bin/python` or `.venv/bin/python` passes in `tauri dev` and fails in the bundle, or vice versa | Relative paths (including `~/…`) are refused with `sidecar command must be an absolute path: <path>`; no tilde expansion is implied |
 | `/usr/bin/env`-style launchers or system Python on a Homebrew Mac | A saved path resolves but the spawned process fails | Validation checks what it can without spawning; the supervisor's existing log and resting banner report runtime failure, and this RFC does not promise runtime typechecking |
 | Bare `python3` not found on a Python-free packaged Mac | Saving the untouched default would be refused | The bundled-brain exception in §4.2 accepts the exact default when `resource_dir()/brain/brain` exists; a non-default command still requires a real executable |
 | Argument splitting surprises a path with spaces | A token splits at the space | The documented arguments are `-m app.interfaces.sidecar`; path spaces belong in the command field which is not split. The UI splits the arguments field on ASCII whitespace, sends `args: Vec<String>`, and the help text says whitespace-separated and quotes are not interpreted |
 | Validation changes the stored value or triggers unnecessary recycles | Saving the same values restarts the sidecar or rewrites `python3` | Store the trimmed user spelling, and compare before/after with `brain_recycle_needed`; unchanged config emits no changed spawn-read field and requests no recycle |
-| Windows executable checks | Unix mode bits do not exist | On non-Unix, accept an existing regular file for a path/bare resolution; the Unix executable-bit check is `#[cfg(unix)]` |
+| Windows executable checks | Unix mode bits do not exist | On non-Unix, accept an existing regular file for a path/bare resolution and classify paths by `Path::is_absolute` (both `\` and `/` separators); the Unix executable-bit check is `#[cfg(unix)]` |
 
 ## 7. Open questions
 
@@ -233,3 +237,4 @@ order or depend on `bring-the-brain-back`, though it emits into the same existin
 
 - 2026-12-24 — RFC written from the README sidecar override instruction and the missing Settings rows on `origin/stage` `e628fba9`.
 - 2026-12-24 — Review follow-up: require absolute paths (refuse relative and `~/…`), note the GUI `PATH` caveat and point the refusal at an absolute path, and assign argument splitting to the UI with the validator filtering empty tokens.
+- 2026-12-24 — Second review follow-up: classify paths per OS via `Path::is_absolute` (including Windows `\`), require the field help text to cover the GUI `PATH`, absolute/no-`~` rules and whitespace arguments, align argument terminology, and replace "pip-installed Python" with pyenv/Homebrew.

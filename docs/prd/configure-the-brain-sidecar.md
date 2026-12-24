@@ -74,8 +74,11 @@ arguments actually changed (RFC-0033).
   Save control; saving shall call `set_sidecar_config` with the trimmed command and parsed
   arguments, adopt the returned saved profile, show the saved values when Settings is
   reopened, and on a refused save shall restore the previous saved values and show the
-  shell's refusal sentence. Changing unrelated controls shall preserve the saved sidecar
-  command and arguments.
+  shell's refusal sentence. The command field's help text shall state that a bare name is
+  resolved on the GUI `PATH` (which may differ from the terminal's), that paths must be
+  absolute, that `~` is not expanded, and that arguments are whitespace-separated without
+  quoting; the Playwright gate asserts this help text. Changing unrelated controls shall
+  preserve the saved sidecar command and arguments.
   - Serves: the Settings window already parses the sidecar fields but draws no row, so the README's documented override can only be changed by hand-editing `settings.json`.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/sidecar-settings.spec.ts --grep "the Brain section saves or refuses the sidecar command"` → `1 passed`
 - [ ] R2 — When `set_sidecar_config` is called, the shell shall validate the command before
@@ -127,3 +130,4 @@ as well.
 
 - 2026-12-24 — PRD written from the README sidecar override instruction and the missing Settings rows on `origin/stage`.
 - 2026-12-24 — Review follow-up: R2 now names relative/`~/` paths as refused and the bare-name refusal as pointing at an absolute path, reflecting the GUI `PATH` caveat.
+- 2026-12-24 — Second review follow-up: R1 now requires and gates the help text covering the GUI `PATH`, absolute paths, no `~` expansion and whitespace-separated arguments.
