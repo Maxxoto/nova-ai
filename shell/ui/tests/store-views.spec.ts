@@ -139,6 +139,8 @@ type TimelineRow = {
 type TimelineStub = {
   calls: Call[];
   rows: TimelineRow[];
+  holdCount: number;
+  releaseRefresh: () => void;
 };
 
 async function openTimelineWithStub(page: Page, count: number): Promise<void> {
@@ -155,7 +157,30 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
       scale: 2,
       bytes: 120_000,
     }));
-    const stub = { calls: [] as Call[], rows };
+    const stub = {
+      calls: [] as Call[],
+      rows,
+      holdCount: 0,
+      releaseRefresh: () => {},
+    };
+    let holdPromise: Promise<void> | null = null;
+    let holdResolve: (() => void) | null = null;
+    const holdRefresh = async () => {
+      if (stub.holdCount <= 0) return;
+      stub.holdCount -= 1;
+      if (!holdPromise) {
+        holdPromise = new Promise<void>((resolve) => {
+          holdResolve = resolve;
+        });
+      }
+      await holdPromise;
+    };
+    stub.releaseRefresh = () => {
+      stub.holdCount = 0;
+      holdResolve?.();
+      holdPromise = null;
+      holdResolve = null;
+    };
     const callbacks = new Map<number, (ev: { payload: unknown }) => void>();
     const listeners = new Map<string, number[]>();
     let nextId = 1;
@@ -194,14 +219,18 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
             : rows;
           const offset = typeof filter.offset === "number" ? filter.offset : 0;
           const limit = typeof filter.limit === "number" ? filter.limit : matching.length;
-          return matching.slice(offset, offset + limit).map((row) => ({ ...row }));
+          const result = matching.slice(offset, offset + limit).map((row) => ({ ...row }));
+          await holdRefresh();
+          return result;
         }
         if (cmd === "capture_store_stats") {
-          return {
+          const result = {
             count: rows.length,
             bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
             oldest_ms: rows[rows.length - 1]?.ts_ms ?? null,
           };
+          await holdRefresh();
+          return result;
         }
         if (cmd === "capture_thumbnail") return null;
         return null;
@@ -356,4 +385,141 @@ test("Timeline keeps its store count and cards in step on focus and filter chang
   await expect(page.locator("[data-capture-id]")).toHaveCount(28);
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
   await expect(scopeCard).toContainText("Counts cover every one of your 28 captures.");
+
+  // A second focus refresh proves the listener stays live after the first: the
+  // handler bumps the reload key with the functional update form.
+  await page.evaluate(
+    ({ captureId, tsMs }) => {
+      const stub = (window as unknown as Record<string, unknown>)
+        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      stub.rows.unshift({
+        capture_id: captureId,
+        ts_ms: tsMs,
+        scope: "window",
+        app: "Safari",
+        window_title: "Capture 29",
+        w_px: 1000,
+        h_px: 700,
+        scale: 2,
+        bytes: 105_000,
+      });
+      ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+        "tauri://focus",
+      );
+    },
+    { captureId: "cap_29", tsMs: Date.UTC(2026, 11, 24, 12, 3, 0) },
+  );
+  await expect(page.locator('[data-capture-id="cap_29"]')).toBeVisible();
+  await expect(page.locator("[data-capture-id]")).toHaveCount(29);
+  await expect(storeCard.getByText("29", { exact: true })).toBeVisible();
+  await expect(scopeCard).toContainText("Counts cover every one of your 29 captures.");
+});
+
+test("Timeline keeps the newer refresh when an older in-flight refresh answers last", async ({
+  page,
+}) => {
+  await openTimelineWithStub(page, 26);
+  const storeCard = page.locator("section", {
+    has: page.getByRole("heading", { name: "Store" }),
+  });
+  await expect(page.locator("[data-capture-id]")).toHaveCount(26);
+  await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (
+          (window as unknown as Record<string, unknown>)
+            .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+        ).calls.some(
+          (call) => call.cmd === "plugin:event|listen" && call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // The first focus refresh is in flight while a second capture arrives; its
+  // rows and stats answers are computed now (27) and held until released.
+  const beforeHeldCalls = await page.evaluate(
+    () =>
+      (
+        (window as unknown as Record<string, unknown>)
+          .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+      ).calls.length,
+  );
+  await page.evaluate(
+    ({ captureId, tsMs }) => {
+      const stub = (window as unknown as Record<string, unknown>)
+        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      stub.rows.unshift({
+        capture_id: captureId,
+        ts_ms: tsMs,
+        scope: "window",
+        app: "Terminal",
+        window_title: "Capture 27",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 140_000,
+      });
+      stub.holdCount = 2;
+      ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+        "tauri://focus",
+      );
+    },
+    { captureId: "cap_27", tsMs: Date.UTC(2026, 11, 24, 12, 1, 0) },
+  );
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (since) => {
+          const calls = (
+            (window as unknown as Record<string, unknown>)
+              .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub
+          ).calls.slice(since);
+          return (
+            calls.some((call) => call.cmd === "timeline_list") &&
+            calls.some((call) => call.cmd === "capture_store_stats")
+          );
+        },
+        beforeHeldCalls,
+      ),
+    )
+    .toBe(true);
+
+  await page.evaluate(
+    ({ captureId, tsMs }) => {
+      const stub = (window as unknown as Record<string, unknown>)
+        .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+      stub.rows.unshift({
+        capture_id: captureId,
+        ts_ms: tsMs,
+        scope: "region",
+        app: "Notes",
+        window_title: "Capture 28",
+        w_px: 900,
+        h_px: 700,
+        scale: 2,
+        bytes: 110_000,
+      });
+      ((window as unknown as Record<string, unknown>).__emitTauri as (event: string) => void)(
+        "tauri://focus",
+      );
+    },
+    { captureId: "cap_28", tsMs: Date.UTC(2026, 11, 24, 12, 2, 0) },
+  );
+  await expect(page.locator('[data-capture-id="cap_28"]')).toBeVisible();
+  await expect(page.locator("[data-capture-id]")).toHaveCount(28);
+  await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
+
+  // Release the older answers (27 rows and count) last; the generation guard
+  // must keep the newer 28-row state instead of letting them overwrite it.
+  await page.evaluate(() => {
+    const stub = (window as unknown as Record<string, unknown>)
+      .__STORE_VIEWS_TIMELINE_STUB__ as TimelineStub;
+    stub.releaseRefresh();
+  });
+  await page.waitForTimeout(150);
+  await expect(page.locator('[data-capture-id="cap_28"]')).toBeVisible();
+  await expect(page.locator("[data-capture-id]")).toHaveCount(28);
+  await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
 });
