@@ -93,10 +93,10 @@ rollback.
   step that makes the frame fit clamps both offsets to 0 and re-centers the fitted frame.
   - Serves: "a trackpad scroll over the stage changed 4× to 2× instead of moving the frame" — pan must be added without taking wheel zoom away.
   - Gate: `cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts -g "wheel still zooms without panning"` → `1 passed` · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R2.md
-- [ ] R3 — The PRD shall show the zoomed capture viewer scrolled to its lower-right region
+- [x] R3 — The PRD shall show the zoomed capture viewer scrolled to its lower-right region
   after a pointer drag, proving the pan affordance on the real UI.
   - Serves: a review of a visible change nobody can see.
-  - Gate: `test -s docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` → exit 0
+  - Gate: `test -s docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` → exit 0 · evidence: docs/evidence/2026-12-24/pan-a-zoomed-capture/R3.md
 - [ ] R4 — The repository shall carry `scripts/northstar/pan-a-zoomed-capture.sh` that runs
   the two guarantee tests, prints their passing count plus the screenshot check as one
   number, and exits 0 only when the count equals the target.
@@ -137,3 +137,7 @@ from the shipping UI once R1 lands.
 - 2026-12-24 — R2 landed: added the Playwright test pinning plain wheel zoom 4× → 2× with
   both scroll offsets unchanged while the frame still overflows, and offsets clamped to 0
   with the fitted frame re-centered; the wheel listener stays unchanged.
+- 2026-12-24 — R3 landed: added the `zoom-pan` capture group that seeds the stored frame,
+  zooms to 4×, drags the stage to its lower-right corner and commits
+  `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png`; `viewerFrame` now reads
+  `w_px`/`h_px` so the full 2560 × 1080 frame renders instead of being clipped.
