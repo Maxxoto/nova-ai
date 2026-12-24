@@ -147,3 +147,6 @@ from the shipping UI once R1 lands.
 - 2026-12-24 — Northstar measured at 3/3 via
   `bash scripts/northstar/pan-a-zoomed-capture.sh`; the viewer's zoom/pan path was
   audited for dead controls and friction and none was found.
+- 2026-12-24 — Review follow-up on the northstar record: linked feature commit
+  `e08e5509`, gave the audit's `shell/ui/tests/zoom.spec.ts` path one spelling, and
+  recorded the 8-test / `pnpm build` run at the measured head.

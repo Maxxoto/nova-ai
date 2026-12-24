@@ -29,20 +29,32 @@ $ echo $?
   downward wheel notch steps 4× → 2× while the frame overflows and leaves both
   scroll offsets unchanged, then clamps both to 0 and re-centres at fit.
 - The PRD's image `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png`
-  exists and is non-empty.
+  exists and is non-empty (committed on `stage` in `e08e5509`, Pan a zoomed
+  capture #321).
 
 ## User-visible path audit
 
 - The viewer's Zoom out, Zoom in, Fit, Reveal in Finder, Delete, and Close
-  controls are all wired: the zoom buttons call `zoomBy` with clamping and
-  disabled states at 1×/8×, Fit resets `zoom` to `ZOOM_MIN`, Reveal invokes
-  `capture_reveal`, Delete opens the typed `ConfirmDelete` guard and invokes
-  `capture_delete`, and Close calls `onClose`. The stage's grab/grabbing cursor
-  appears only when the frame overflows, `onDragStart` prevents the native image
-  drag, and pointer capture ends the pan on pointer up/cancel. The whole
-  `tests/zoom.spec.ts` file (8 tests) passed and `pnpm build` succeeded, so no
-  dead control or friction was found in this feature's path and no scope was
-  added.
+  controls are all wired (landed in `e08e5509`, inspected in
+  `shell/ui/src/components/timeline/CaptureViewer.tsx`): the zoom buttons call
+  `zoomBy` with clamping and disabled states at 1×/8×, Fit resets `zoom` to
+  `ZOOM_MIN`, Reveal invokes `capture_reveal`, Delete opens the typed
+  `ConfirmDelete` guard and invokes `capture_delete`, and Close calls `onClose`.
+  The stage's grab/grabbing cursor appears only when the frame overflows,
+  `onDragStart` prevents the native image drag, and pointer capture ends the pan
+  on pointer up/cancel.
+
+  Verified at head `532213f3` on 2026-12-24:
+
+  ```
+  $ cd shell/ui && pnpm exec playwright test tests/zoom.spec.ts
+  8 passed (5.0s)
+  $ pnpm build
+  ✓ built in 706ms
+  ```
+
+  So no dead control or friction was found in this feature's path and no scope
+  was added.
 
 ## Gate
 
