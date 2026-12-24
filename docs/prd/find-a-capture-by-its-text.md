@@ -110,7 +110,7 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
   proof shows the matched timeline
 - **Command:** `bash scripts/northstar/find-a-capture-by-its-text.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 5
-- **Last measured:** not yet measured
+- **Last measured:** 5 — 2026-12-24
 
 ## 3. Requirements
 
@@ -202,3 +202,12 @@ from the shipping components.
 - 2026-12-24 — R5 implemented: `capture-text` group added to `capture-design-screens.mjs`
   and the both-theme timeline search image captured to
   `docs/evidence/2026-12-24/find-a-capture-by-its-text/ui-capture-text.png`.
+- 2026-12-24 — northstar measured at 5/5: added the missing northstar command
+  (`scripts/northstar/find-a-capture-by-its-text.sh`) that runs the three Rust
+  guarantees, the Playwright whole-store search test and checks the committed
+  both-theme visual proof; recorded the result and audited the timeline search
+  path (search box wired to whole-store `timeline_list`, clear control, snippet
+  rendering, no dead controls).
+- 2026-12-24 — northstar command hardened after review: the image leg reads the
+  PRD's own markdown link and checks that file, pnpm retries with the registry
+  when the offline store is cold, and early failures diagnose on stderr.
