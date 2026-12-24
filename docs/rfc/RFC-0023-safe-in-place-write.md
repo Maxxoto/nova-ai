@@ -5,7 +5,7 @@
 - **Parent:** [RFC-0002](RFC-0002-platform-shell.md) (Platform Shell & Lifecycle)
 - **Relates to:** [RFC-0004](RFC-0004-voice-input-stt.md) (amends §4.4 PTT lifecycle) · [RFC-0002](RFC-0002-platform-shell.md) (amends §4.4 panel window policy and §3's native write adapter) · [RFC-0009](RFC-0009-privacy-offline.md) (local-only data)
 - **Covers (PRD):** [`docs/prd/write-the-answer-safely.md`](../prd/write-the-answer-safely.md)
-- **Measured on:** macOS 26.0.1 on Apple M4 (automation Mac), debug shell build from `origin/stage` `33c9b292`, 2026-12-24
+- **Measured on:** macOS 26.0.1 on Apple M4 (automation Mac), debug shell build from `origin/stage` `363fea4b`, 2026-12-24
 - **Milestone:** post-M2 — an improvement to a shipped feature
 
 ---
@@ -51,8 +51,9 @@ and differs — an unchanged or unreadable target becomes a refusal and records 
 1. The PTT listener consumes the configured chord's key-down, key-up and auto-repeat events
    before they reach the focused app, while still emitting the same press/release transitions.
 2. The result panel is hosted by a true non-activating `NSPanel` subclass whose window never
-   becomes key or main and accepts the first click without activating Ruoxi; clicking or
-   dragging the panel leaves the captured app frontmost and focused and leaves secure input on.
+   becomes key or main and whose content view accepts the first click without activating
+   Ruoxi; clicking or dragging the panel leaves the captured app frontmost and focused and
+   leaves secure input on.
 3. Both write paths (Accessibility and clipboard fallback) take a pre-write snapshot of the
    target's focused text, read it again after the write, and return a refusal unless the text
    changed; refusals add `TextUnchanged` and `TargetUnreadable`, record no insertion, and keep
@@ -120,54 +121,74 @@ subclass; and require a before/after target-text change before an insertion coun
 | Keep the plain `NSWindow` and ignore the first click | Hides a control behind a click | The panel's buttons are the only Insert/Copy trigger; ignoring the click makes Insert unusable, and a second click still activates |
 | Make the panel an always-on-top key window | Simple Tauri config | Violates README:45 and RFC-0002 §4.4 by definition; keystrokes stop reaching the user's app |
 | Trust the `Ok(())` from Accessibility or the posted ⌘V | No extra reads | QA #240 proved both can report `Ok` while the field is unchanged; the panel and the insertion record lie |
-| Compare only the selected range and length | One accessibility read | A no-op paste leaves the same range and text; an equal-length replacement can also be missed; compare the focused text snapshot plus selected range |
+| Compare only the selected range and length | One accessibility read | A no-op paste leaves the same range and text; an equal-length replacement can also be missed; compare the focused text value before and after (the selection is captured for rewrite/undo but is not part of the equality check) |
 | Record the attempt and mark it unverified in the timeline | Preserves a row | Still tells the user Insert succeeded; the row exists only for a write that landed and is refusable by Undo |
 
 **PTT consumption.** Construct the tap with `CGEventTapOptions::Default` (an active tap, allowed
-by the Accessibility permission already required for PTT) and a pure helper
+by the Accessibility permission already required for PTT: `ptt::spawn_listener` already returns
+`PermissionDenied` unless `AXIsProcessTrusted()` at `ptt.rs:85`, and `lib.rs:301` already asks
+for Accessibility for push-to-talk, so this adds no new permission prompt) and a pure helper
 `ptt::chord_event_consumed(keycode, down, autorepeat, pressed, target, mods_held) -> bool`.
 The helper is true for the configured `target` key when it is the press (modifiers held), its
 release while `pressed` is true, or an auto-repeat while `pressed` is true. In the callback, when
 the helper is true, update `pressed`/send the transition exactly as today (a repeat changes no
 state) and return `CallbackResult::Drop`; otherwise return `CallbackResult::Keep`. Every other key
 and modifier combination keeps its current path, so ordinary typing and other shortcuts are
-unchanged.
+unchanged. Because an active tap can be disabled by the system, the callback also handles
+`CGEventType::TapDisabledByTimeout` and `CGEventType::TapDisabledByUserInput` exactly as the
+esc tap does (`panel.rs:911`): re-enable the tap through its mach port, reset `pressed` and
+end any active hold so a disabled tap cannot strand an ask, and return `CallbackResult::Keep`.
+The PTT tests assert the tap is constructed with `CGEventTapOptions::Default`, cover the
+consumed/passed decisions and the tap-disabled re-enable branch.
 
 **Non-activating panel.** In `panel.rs`, give the panel window an AppKit `NSPanel` subclass
 (`RuoxiPanel`, no instance variables, installed before the first show) with
-`NSWindowStyleMaskNonactivatingPanel`, `becomesKeyOnlyIfNeeded = true`, `hidesOnDeactivate =
-false`, and overrides returning `false` from `canBecomeKeyWindow` and `canBecomeMainWindow` and
-`true` from `acceptsFirstMouse:`. Keep the existing floating level, all-spaces behaviour and
-native drag region. Clicking a panel control is then delivered to the WebView without making
-Ruoxi the active application, so the captured app stays frontmost, its focused element is
-unchanged, and `SecureInput` still reports enabled. Keep the `insert_answer` focus guard as a
-second line, but test the window policy that prevents focus from moving in the first place.
+`NSWindowStyleMaskNonactivatingPanel`, `hidesOnDeactivate = false`, and overrides returning
+`false` from `canBecomeKeyWindow` and `canBecomeMainWindow`. `acceptsFirstMouse:` is an `NSView`
+method, not an `NSWindow` method, so override it on the panel's content view (the WebView host
+`NSView`) to return `true`; an override on `RuoxiPanel` would never be called and the first click
+could be swallowed ordering the panel front. Do not set `becomesKeyOnlyIfNeeded` (it has no
+effect once the window can never become key). Neither mini nor panel mode contains a text input
+— the answer is read-only and Settings and timeline are separate windows — so never becoming key
+breaks no editing or search. Keep the existing floating level, all-spaces behaviour and native
+drag region. Clicking a panel control is then delivered to the WebView without making Ruoxi the
+active application, so the captured app stays frontmost, its focused element is unchanged, and
+`SecureInput` still reports enabled. Keep the `insert_answer` focus guard as a second line, but
+test the window policy that prevents focus from moving in the first place: the test asserts the
+installed panel window is the `RuoxiPanel` `NSPanel` subclass, both key/main overrides are
+false, and the content view accepts first mouse.
 
 **Verified write.** Extend `AxWriter` with `read_focused_text(&self, pid: u32) ->
 Result<Option<String>, AxFailure>` returning the focused element's full `AXValue`, and a
 snapshot `TargetTextSnapshot { value, selection }` built from the existing
-`read_target_range`. Before writing, `write_answer` captures the snapshot when readable (no
-snapshot means the target exposes no readable text). After the Accessibility call returns
-`Ok(())`, or after the clipboard fallback posts ⌘V and restores the pasteboard, re-read the
-snapshot. The platform implementation polls the snapshot for up to 500 ms in 20 ms steps to
-allow the posted ⌘V to be handled; tests inject a scripted `TargetVerifier`/reader, so no unit
-test sleeps. A post-write snapshot equal to the pre-write snapshot returns
-`InsertRefusal::TextUnchanged { capture_id, pid, method }`; a target where neither before nor
-after can be read returns `InsertRefusal::TargetUnreadable { capture_id, pid, method }`; a
-changed snapshot returns `Insertion` and only then reaches `record_insertion`. On a refusal the
-clipboard is already restored by the existing `write_via_clipboard` path and no insertion is
-recorded.
+`read_target_range`; equality compares the focused text `value` only, never the selection. The
+selection is recorded for the rewrite/undo path but a caret or selection move alone is not a
+confirmed write. Before writing, `write_answer` attempts to capture the pre-write snapshot.
+After the Accessibility call returns `Ok(())`, or after the clipboard fallback posts ⌘V and
+restores the pasteboard, re-read the snapshot. The platform implementation polls the snapshot
+for up to 500 ms in 20 ms steps to allow the posted ⌘V to be handled; tests inject a scripted
+`TargetVerifier`/reader, so no unit test sleeps. If both reads succeed and the text value is
+unchanged, return `InsertRefusal::TextUnchanged { capture_id, pid, method }`. If the before
+read, the after read, or both cannot be read (including exactly one of the two succeeding),
+return `InsertRefusal::TargetUnreadable { capture_id, pid, method }`; a failed after-read is
+never treated as success. Only a changed after text value returns `Insertion` and reaches
+`record_insertion`. On a refusal the clipboard is already restored by the existing
+`write_via_clipboard` path and no insertion is recorded.
 
 ### 4.3 Measurement protocol
 
 The northstar is the count of the four guarantees in the PRD, printed by
-`bash scripts/northstar/write-the-answer-safely.sh`: four cargo tests (PTT consumption, panel
-non-activation, verified refusal, and the visual evidence file) each count only when the exact
-test runs and passes one test and the image exists. Measure on this Mac against the debug shell
-build from `origin/stage`; additionally re-run the three QA reproductions (plain TextEdit
-selection under the default chord, secure field with Insert clicked, thin-AX ignore-paste
-target, and Chrome AX no-op) once per issue and expect no `◊`, no focus change on the panel
-click, a visible refusal sentence, and no new `inserted_app` row. The target is 4 of 4.
+`bash scripts/northstar/write-the-answer-safely.sh`: each cargo-test guarantee counts 1 only
+when its exact test runs and passes one test, and the visual guarantee only when the committed
+image exists. The R1 test asserts the tap option is `CGEventTapOptions::Default` and the
+consumed/passed decisions; the R2 test asserts the installed panel window is the `RuoxiPanel`
+`NSPanel` subclass with `canBecomeKeyWindow`/`canBecomeMainWindow` false and the content view's
+`acceptsFirstMouse:` true; the R3 test asserts the value-only before/after comparison and both
+refusal reasons. The script does not count the manual QA reproductions; as an acceptance check
+once per issue, also re-run the three QA reproductions (plain TextEdit selection under the
+default chord, secure field with Insert clicked, thin-AX ignore-paste target, and Chrome AX
+no-op) and expect no `◊`, no focus change on the panel click, a visible refusal sentence, and
+no new `inserted_app` row. The target is 4 of 4.
 
 ### 4.4 Packaging
 
@@ -193,19 +214,23 @@ design.
   — pure decision used by the active event tap.
 - `ptt::spawn_listener` — tap option changes from `CGEventTapOptions::ListenOnly` to
   `CGEventTapOptions::Default`; callback returns `CallbackResult::Drop` for a consumed chord
-  event and `CallbackResult::Keep` otherwise.
+  event and `CallbackResult::Keep` otherwise, and handles `TapDisabledByTimeout` /
+  `TapDisabledByUserInput` by re-enabling the tap and ending any hold.
 - `panel::RuoxiPanel` — `NSPanel` subclass installed on the panel window: non-activating style
-  mask, `becomesKeyOnlyIfNeeded = true`, `canBecomeKeyWindow`/`canBecomeMainWindow` false,
-  `acceptsFirstMouse:` true.
+  mask, `hidesOnDeactivate = false`, `canBecomeKeyWindow`/`canBecomeMainWindow` false.
+- panel content view (`NSView`) — overrides `acceptsFirstMouse:` to return `true` (an `NSView`
+  method, not a window method).
 - `panel::panel_style_policy() -> PanelStylePolicy` — testable description of the style mask,
-  key/main flags and first-mouse acceptance used by `apply_macos_panel_style`.
+  key/main flags and content-view first-mouse acceptance used by `apply_macos_panel_style`;
+  the test asserts the installed window class is `RuoxiPanel`, an `NSPanel` subclass.
 - `AxWriter::read_focused_text(&self, pid: u32) -> Result<Option<String>, AxFailure>` — reads the
   focused element's full `AXValue`.
 - `insert::TargetTextSnapshot { value: Option<String>, selection: Option<Selection> }` — the
-  before/after comparison unit.
+  before/after comparison unit; equality compares `value` only, not `selection`.
 - `InsertRefusal::TextUnchanged { capture_id, pid, method }` and
   `InsertRefusal::TargetUnreadable { capture_id, pid, method }` — serialized `reason` values
-  `text_unchanged` and `target_unreadable` with panel sentences.
+  `text_unchanged` and `target_unreadable` with panel sentences; `TargetUnreadable` covers the
+  before read, the after read, or both being unavailable.
 - `scripts/northstar/write-the-answer-safely.sh` — prints the 0–4 guarantee count and exits 0
   only at 4.
 
@@ -213,12 +238,14 @@ design.
 
 | Risk | How it shows up | Mitigation |
 | --- | --- | --- |
+| Active PTT tap needs Accessibility permission where listen-only needed Input Monitoring | Existing PTT users might see a new permission prompt | `ptt::spawn_listener` already refuses unless `AXIsProcessTrusted()` (`ptt.rs:85`) and the shell already prompts Accessibility for push-to-talk (`lib.rs:301`, `:305`), so the active tap adds no new permission grant |
+| The system disables the active tap (timeout or user input) | Push-to-talk silently stops working, or a hold is stranded | Handle `CGEventType::TapDisabledByTimeout` and `TapDisabledByUserInput` by re-enabling the tap (same pattern as the esc tap, `panel.rs:911`), reset `pressed` and end any active hold; a test covers the disabled event |
 | Active PTT tap suppresses a legitimate chord in the target app | A user pressing the configured chord in a different app cannot type it there | The chord is a global push-to-talk hotkey already owned by Ruoxi; consumption applies only to the configured key and modifier state, with unit tests for unmodified `V`, `Option+Shift+other`, and auto-repeat |
 | PTT key-up is not consumed after the modifiers are released | A stray key event reaches the target on release | Consume the release while the internal `pressed` state is true regardless of modifier flags, matching the existing release rule, and test it |
 | Swapping in an `NSPanel` subclass destabilises Tauri's window or a future tao update | Crash or blank panel on show | Minimal subclass with no ivars installed before first show, existing Tauri handle kept; tests cover show/hide/mode switch and the debug app is launched in the QA run; reverting the commit restores the plain window |
-| A target reports no readable `AXValue` even though the write worked | Legitimate app refuses with `TargetUnreadable` | Fall back to the existing selection/range snapshot; only refuse when both reads are unavailable, and the refusal says Ruoxi could not confirm the write so the user can paste manually |
+| A target reports no readable `AXValue` even though the write worked | Legitimate app refuses with `TargetUnreadable` | Fall back to the existing text/range read for the missing side; if either the before or after focused text value cannot be read, refuse with `TargetUnreadable` rather than assuming success, and the refusal says Ruoxi could not confirm the write so the user can paste manually |
 | A slow target applies the paste after the poll window | User sees a refusal while the text appears later | Poll up to 500 ms after the posted ⌘V; do not record a row when unconfirmed; the message says the write could not be confirmed, never that nothing happened |
-| The before/after read sees the caret change only | A no-op AX write moves the selected range but not text | Snapshot includes the focused text value, not only the selection range; a test covers an equal-range no-op |
+| The before/after read sees the caret change only | A no-op AX write moves the selected range but not text | Equality compares the focused text value only, never the selection range (selection is captured only for rewrite/undo); a test covers a caret/selection-only change refusing as `TextUnchanged` |
 | Secure input is re-enabled only after the click completes | A click still slips past the guard on a fast password field | The window never activates, so secure input never turns off on click; the existing pre-write `secure.is_enabled()` guard and the new non-activation test keep the refusal path |
 
 ## 7. Open questions
@@ -241,7 +268,7 @@ design.
 | RFC section | Decision | PRD requirement | Gate |
 | --- | --- | --- | --- |
 | §4.2 PTT consumption | Active tap drops the configured chord's key events | `R1` | `cd shell/src-tauri && cargo test --lib ptt::tests::chord_keystroke_is_consumed_before_the_target` → `1 passed` |
-| §4.2 Non-activating panel | `NSPanel` subclass with non-activating mask, never key/main, first mouse accepted | `R2` | `cd shell/src-tauri && cargo test --lib panel::tests::panel_click_never_activates_or_steals_focus` → `1 passed` |
+| §4.2 Non-activating panel | `NSPanel` subclass with non-activating mask, never key/main, content view accepts first mouse | `R2` | `cd shell/src-tauri && cargo test --lib panel::tests::panel_click_never_activates_or_steals_focus` → `1 passed` |
 | §4.2 Verified write | Before/after target text snapshot; refusal and no record unless changed | `R3` | `cd shell/src-tauri && cargo test --lib insert::tests::insert_refuses_when_target_text_did_not_change` → `1 passed` |
 | §4.3 Measurement protocol | Committed image shows refusal beside untouched target | `R4` | `test -s docs/evidence/2026-12-24/write-the-answer-safely/ui-safe-insert.png` → exit 0 |
 
@@ -254,3 +281,8 @@ the product. It should land before any new work builds on the insertion record o
 ## 11. Changelog
 
 - 2026-12-24 — RFC written with the PRD proposal for QA issues #238, #239 and #240.
+- 2026-12-24 — Revised from nova-ruoxi's review of PR #292: provenance corrected to
+  `363fea4b`, first-mouse override moved to the content view (and dead
+  `becomesKeyOnlyIfNeeded` removed), snapshot equality fixed to value-only, mixed read failures
+  refuse as `TargetUnreadable`, and tap-disabled re-enable plus the existing Accessibility
+  permission recorded.

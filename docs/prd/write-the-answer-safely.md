@@ -109,7 +109,7 @@ actions keep their contracts (RFC-0023).
 
 ## Northstar
 
-- **Metric:** Count of the feature's four shipped safety guarantees that hold: the configured PTT chord is consumed before the target app, clicking or dragging the panel never activates Ruoxi or changes focus, an insertion is confirmed by a changed target text snapshot or refused without recording, and the committed image shows the refusal beside the untouched target
+- **Metric:** Count of the feature's four shipped safety guarantees that the northstar script proves: the PTT tap is built with the active `CGEventTapOptions::Default` option and drops the configured chord's key events (R1), the panel is installed as the `RuoxiPanel` `NSPanel` subclass whose `canBecomeKeyWindow`/`canBecomeMainWindow` are false and whose content view accepts first mouse (R2), an insertion is confirmed by a changed focused text value or refused with `TextUnchanged`/`TargetUnreadable` without recording (R3), and the committed image shows the refusal beside the untouched target (R4)
 - **Command:** `bash scripts/northstar/write-the-answer-safely.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 4
 - **Last measured:** not yet measured
@@ -119,21 +119,28 @@ actions keep their contracts (RFC-0023).
 - [ ] R1 — While the configured push-to-talk chord is held (including auto-repeat) and
   released, the shell shall consume the chord's key-down, key-up and repeat events so they are
   never delivered to the focused target application, while still starting and stopping the ask
-  exactly as before; all other key events shall pass through unchanged.
+  exactly as before; all other key events shall pass through unchanged. The tap shall be built
+  with the active `CGEventTapOptions::Default` option, and the requirement's test shall assert
+  both that tap option and the consumed/passed decisions.
   - Serves: the default PTT chord types `◊` into the target and replaces a selection before the ask reads it.
   - Gate: `cd shell/src-tauri && cargo test --lib ptt::tests::chord_keystroke_is_consumed_before_the_target` → `1 passed`
 - [ ] R2 — When the result panel is shown in mini or panel mode, clicking, dragging, or
   clicking its Insert/Copy control shall not make Ruoxi the frontmost application or move the
   focused element away from the captured app; with secure event input enabled on the focused
   field, the click path shall still return the `SecureInput` refusal and write and record
-  nothing.
+  nothing. The requirement's test shall assert the installed panel window is the `RuoxiPanel`
+  `NSPanel` subclass with `canBecomeKeyWindow`/`canBecomeMainWindow` false and that the content
+  view overrides `acceptsFirstMouse:` to return true.
   - Serves: clicking the panel activated Ruoxi, stole focus, cleared secure input and bypassed the password-field refusal.
   - Gate: `cd shell/src-tauri && cargo test --lib panel::tests::panel_click_never_activates_or_steals_focus` → `1 passed`
 - [ ] R3 — When an insertion returns success through Accessibility or the clipboard fallback,
-  the shell shall have read the target's focused text before the write and shall read it again
-  after the write, and shall return `TextUnchanged` when the text is unchanged or
-  `TargetUnreadable` when neither the before nor after text can be read; a refusal shall record
-  no insertion in the capture store and shall leave the clipboard restored.
+  the shell shall have read the target's focused text value before the write and shall read it
+  again after the write; a result shall be success only when both reads succeed and the after
+  text value differs from the before text value. It shall return `TextUnchanged` when both
+  reads succeed and the text value is unchanged, and `TargetUnreadable` when the before read,
+  the after read, or both cannot be read; a selection or caret change alone counts as
+  unchanged. A refusal shall record no insertion in the capture store and shall leave the
+  clipboard restored.
   - Serves: Insert reported success, showed Undo and recorded a write while the target text stayed unchanged.
   - Gate: `cd shell/src-tauri && cargo test --lib insert::tests::insert_refuses_when_target_text_did_not_change` → `1 passed`
 - [ ] R4 — The PRD shall show the panel's refusal state after clicking Insert beside the
@@ -163,3 +170,6 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 ## 6. History
 
 - 2026-12-24 — PRD written with RFC-0023 from QA issues #238, #239 and #240.
+- 2026-12-24 — Refined from nova-ruoxi's review of PR #292: gates and northstar name the real
+  tap option and installed subclass, `TargetUnreadable` covers either failed read, and
+  selection-only changes count as unchanged.
