@@ -35,24 +35,14 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
+northstar_rust_leg ptt::tests::chord_keystroke_is_consumed_before_the_target \
+  "the configured PTT chord is consumed before the target app"
 
-if northstar_rust_test ptt::tests::chord_keystroke_is_consumed_before_the_target; then
-  n=$((n + 1))
-else
-  printf 'write-the-answer-safely northstar leg failed: the configured PTT chord is consumed before the target app\n' >&2
-fi
+northstar_rust_leg panel::tests::panel_click_never_activates_or_steals_focus \
+  "clicking or dragging the panel never activates Ruoxi or changes focus"
 
-if northstar_rust_test panel::tests::panel_click_never_activates_or_steals_focus; then
-  n=$((n + 1))
-else
-  printf 'write-the-answer-safely northstar leg failed: clicking or dragging the panel never activates Ruoxi or changes focus\n' >&2
-fi
-
-if northstar_rust_test insert::tests::insert_refuses_when_target_text_did_not_change; then
-  n=$((n + 1))
-else
-  printf 'write-the-answer-safely northstar leg failed: an insertion is confirmed by a changed target text snapshot or refused without recording\n' >&2
-fi
+northstar_rust_leg insert::tests::insert_refuses_when_target_text_did_not_change \
+  "an insertion is confirmed by a changed target text snapshot or refused without recording"
 
 # Read the image link from the PRD itself and check that file, so a re-capture
 # into a new dated directory is measured instead of demanding the newest file.

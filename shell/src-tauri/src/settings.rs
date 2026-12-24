@@ -890,16 +890,26 @@ fn apply_settings(
     Ok(previous)
 }
 
-/// Finishes a settings save: an apply error reaches the saver unchanged, while
-/// a failed profile write rolls back the login item that the apply installed so
-/// the plist and settings.json do not disagree until the next launch.
+/// Finishes a settings save: on success the saved profile is folded into the
+/// live-context buffer before the command returns, so an off-list or window
+/// change purges held frames now rather than waiting for the next pump tick.
+/// An apply error reaches the saver unchanged, while a failed profile write
+/// rolls back the login item that the apply installed so the plist and
+/// settings.json do not disagree until the next launch.
 fn finish_settings_save(
     result: Result<Result<Settings, String>, String>,
     applied_from: Option<bool>,
+    settings: &Settings,
     rollback_login_item: impl FnOnce(bool) -> Result<(), String>,
 ) -> Result<Settings, String> {
     match result {
-        Ok(outcome) => outcome,
+        Ok(outcome) => {
+            // Fold the saved profile into the live-context buffer before the
+            // command returns, so an off-list or window change purges held
+            // frames now rather than waiting for the next pump tick (R2, R3).
+            crate::live_context::sync_settings(settings);
+            outcome
+        }
         Err(error) => {
             if let Some(previous) = applied_from {
                 if let Err(rollback) = rollback_login_item(previous) {
@@ -936,13 +946,9 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
         }
         outcome
     });
-    let previous = finish_settings_save(result, applied_from, |enabled| {
+    let previous = finish_settings_save(result, applied_from, &settings, |enabled| {
         login_item::sync(enabled).map(|_| ())
     })?;
-    // Fold the saved profile into the live-context buffer before the command
-    // returns, so an off-list or window change purges held frames now rather
-    // than waiting for the next pump tick (R2, R3).
-    crate::live_context::sync_settings(&settings);
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     if placement_changed(&previous, &settings) {
@@ -2296,6 +2302,7 @@ mod tests {
         let error = finish_settings_save(
             Err("write settings: disk full".to_string()),
             Some(false),
+            &Settings::default(),
             |previous| {
                 rollbacks.push(previous);
                 Ok(())
@@ -2647,22 +2654,53 @@ mod tests {
         }
     }
 
-    /// PR #317 review finding 4: saving the profile must fold the switch,
-    /// pause and off-list into the live-context buffer synchronously instead
-    /// of leaving an off-list purge to the next pump tick.
+    /// PR #317 review finding 3: a successful save folds the profile into the
+    /// shared live-context buffer through `sync_settings` before returning, so
+    /// an off-list added in Settings purges held frames immediately instead of
+    /// waiting for the next pump tick.
     #[test]
-    fn set_settings_syncs_live_context_on_save() {
-        let source = include_str!("settings.rs");
-        let production = &source[..source.find("#[cfg(test)]").expect("a tests module")];
-        let start = production
-            .find("pub async fn set_settings(")
-            .expect("set_settings is declared");
-        let body = &production[start..];
-        let end = body.find("\n}\n").expect("set_settings closes");
-        let body = &body[..end];
-        assert!(
-            body.contains("crate::live_context::sync_settings(&settings)"),
-            "set_settings must fold the saved profile into the live-context buffer before returning"
+    fn finish_settings_save_syncs_live_context_on_success() {
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::live_context::clear_shared();
+        let mut watching = Settings::default();
+        watching.live_context.enabled = true;
+        crate::live_context::sync_settings(&watching);
+        let window = crate::live_context::LiveWindow {
+            pid: 1,
+            app: "1Password".to_string(),
+            title: "Vault".to_string(),
+        };
+        let frame = crate::live_context::LiveFrame {
+            png: vec![0x89, b'P', b'N', b'G'],
+            w_px: 1,
+            h_px: 1,
+            at_ms: 0,
+        };
+        crate::live_context::admit_shared(&window, frame).expect("held before the off-list");
+        assert!(matches!(
+            crate::live_context::shared_mark(),
+            crate::live_context::LiveMark::Watch { .. }
+        ));
+
+        let mut saved = watching.clone();
+        saved.live_context.off_list = vec!["1password".to_string()];
+        let outcome = finish_settings_save(
+            Ok(Ok(watching.clone())),
+            None,
+            &saved,
+            |_| panic!("a successful save has nothing to roll back"),
+        )
+        .expect("a successful save returns the previous profile");
+        assert_eq!(outcome, watching);
+        assert_eq!(
+            crate::live_context::shared_mark(),
+            crate::live_context::LiveMark::Waiting,
+            "the saved off-list purges the shared buffer before the save returns"
         );
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&Settings::default());
     }
 }

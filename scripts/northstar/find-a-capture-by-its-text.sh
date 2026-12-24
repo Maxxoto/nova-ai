@@ -37,7 +37,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-
 # Playwright lives in shell/ui's gitignored node_modules; install offline from
 # the local pnpm store when a fresh checkout does not have it yet.
 if [ ! -d shell/ui/node_modules ]; then
@@ -48,23 +47,14 @@ if [ ! -d shell/ui/node_modules ]; then
   fi
 fi
 
-if northstar_rust_test capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails; then
-  n=$((n + 1))
-else
-  printf 'find-a-capture-by-its-text northstar leg failed: on-device extraction saves text and survives failure\n' >&2
-fi
+northstar_rust_leg capture_text::tests::extracts_text_and_saves_capture_even_when_extraction_fails \
+  "on-device extraction saves text and survives failure"
 
-if northstar_rust_test capture_store::tests::text_query_searches_whole_store_with_filters_and_paging; then
-  n=$((n + 1))
-else
-  printf 'find-a-capture-by-its-text northstar leg failed: whole-store text query with filters and paging\n' >&2
-fi
+northstar_rust_leg capture_store::tests::text_query_searches_whole_store_with_filters_and_paging \
+  "whole-store text query with filters and paging"
 
-if northstar_rust_test capture_store::tests::migration_backfill_rebuild_and_delete_keep_text_in_step; then
-  n=$((n + 1))
-else
-  printf 'find-a-capture-by-its-text northstar leg failed: migration, rebuild, backfill and delete keep text in step\n' >&2
-fi
+northstar_rust_leg capture_store::tests::migration_backfill_rebuild_and_delete_keep_text_in_step \
+  "migration, rebuild, backfill and delete keep text in step"
 
 ui_out="$(cd shell/ui && pnpm exec playwright test tests/timeline-text-search.spec.ts --grep "searches the whole store and explains a screen text match" 2>&1)"
 ui_ok=$?

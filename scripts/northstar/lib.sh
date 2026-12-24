@@ -20,7 +20,7 @@ northstar_rust_test() {
       return 0
     fi
   elif out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>&1)" &&
-    printf '%s\n' "$out" | grep -q ' 1 passed; 0 failed'; then
+    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
     return 0
   fi
   printf '%s northstar leg failed: %s\n%s\n' "$northstar_slug" "$t" "$out" >&2
@@ -30,10 +30,10 @@ northstar_rust_test() {
 # Runs one rust-test leg, increments the caller's `n` on success, and on
 # failure prints the leg's own description after the test diagnostics.
 northstar_rust_leg() {
-  local t="$1" what="$2"
+  local t="$1" what="${2:-}"
   if northstar_rust_test "$t"; then
     n=$((n + 1))
-  else
+  elif [ -n "$what" ]; then
     printf '%s northstar leg failed: %s\n' "$northstar_slug" "$what" >&2
   fi
 }

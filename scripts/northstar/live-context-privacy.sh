@@ -31,7 +31,6 @@ list="$(cd shell/src-tauri && cargo test --lib -- --list 2>&1)" || {
   list=""
 }
 
-
 northstar_rust_leg capture::tests::overlay_windows_are_not_candidate_windows \
   "OS chrome and overlays are never candidates"
 
