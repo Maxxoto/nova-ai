@@ -96,7 +96,9 @@ rollback.
   · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R3.md
   - Serves: "the duplicate-title read succeeds with the empty first heading and hides that the title was ambiguous."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_title_read_refuses_ambiguity` → `1 passed`
-- [ ] R4 — The repository shall carry `scripts/northstar/distinguish-duplicate-meeting-notes.sh` that runs the three guarantee tests, prints their passing count as one number, and exits 0 only when the count equals the target.
+- [x] R4 — The repository shall carry `scripts/northstar/distinguish-duplicate-meeting-notes.sh` that runs the three guarantee tests, prints their passing count as one number, and exits 0 only when the count equals the target.
+
+  · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R4.md
   - Serves: the feature's northstar number must be reproducible on this Mac after the change lands.
   - Gate: `bash scripts/northstar/distinguish-duplicate-meeting-notes.sh` → `3`
 
