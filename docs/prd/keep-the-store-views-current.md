@@ -111,10 +111,11 @@ needed for these paths.
     they find a workaround."
   - Gate: `pnpm --dir shell/ui exec playwright test tests/store-views.spec.ts --grep "Timeline keeps its store count and cards in step on focus and filter change"` → `1 passed`
   · evidence: docs/evidence/2026-12-24/keep-the-store-views-current/R2.md
-- [ ] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
+- [x] R3 — The PRD shall show the Timeline with its `STORE` card, scope caption and cards
   agreeing after a capture arrives while the window is open.
   - Serves: a review of a visual change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/keep-the-store-views-current/ui-store-views.png` → exit 0
+  · evidence: docs/evidence/2026-12-24/keep-the-store-views-current/R3.md
 
 ### Baseline gate
 
@@ -157,3 +158,6 @@ R3 image is captured from the built UI after the change.
 - 2026-12-24 — R2 implemented: Timeline subscribes to `tauri://focus` and re-reads rows and store stats
   in one generation-guarded pass, with stats refreshed on filter changes; evidence
   `docs/evidence/2026-12-24/keep-the-store-views-current/R2.md`.
+- 2026-12-24 — R3 implemented: added the `store-views` capture group and captured the agreeing
+  Timeline after a new capture arrives and the window regains focus; evidence
+  `docs/evidence/2026-12-24/keep-the-store-views-current/R3.md`.
