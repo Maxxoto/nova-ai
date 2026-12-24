@@ -84,7 +84,8 @@ rollback.
 
 ## 3. Requirements
 
-- [ ] R1 — When `list_meeting_notes` lists any daily note, each entry shall carry a distinct 1-based `section` position in document order among that day's non-empty `## ` headings (blank `## ` headings skipped), while keeping `date`, `title` and `path` and still applying the requested limit to the number of listed sections as today. The gate test includes a duplicate title and a blank `## ` heading and asserts both are handled by the same counting rule as reading.
+- [x] R1 — When `list_meeting_notes` lists any daily note, each entry shall carry a distinct 1-based `section` position in document order among that day's non-empty `## ` headings (blank `## ` headings skipped), while keeping `date`, `title` and `path` and still applying the requested limit to the number of listed sections as today. The gate test includes a duplicate title and a blank `## ` heading and asserts both are handled by the same counting rule as reading.
+  · evidence: docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R1.md
   - Serves: "three identical entries leave the caller no key to choose among the duplicate `## Meeting` sections."
   - Gate: `cd shell/src-tauri && cargo test --lib mcp::tests::duplicate_titled_sections_are_listed_with_positions` → `1 passed`
 - [ ] R2 — When `get_meeting_note` is given a `date` and a `section` from the listing, it shall return exactly that section's heading and body (including for duplicate titles); positions count the same non-empty `## ` headings in document order as R1; when `title` is also supplied it must agree with that heading, and a non-positive/non-integer/out-of-range `section` or a mismatch shall be a tool error. The gate test includes a blank `## ` heading and asserts reading skips it by the same counting rule as listing.
@@ -116,3 +117,4 @@ R4 adds a bash script with its own gate.
 - 2026-12-24 — PRD written from QA issue #288's duplicate-title evidence and the current MCP reader.
 - 2026-12-24 — Review follow-up: one counting rule for blank `## ` headings (skipped by both list and get), `section` applies to every listed entry, R2 limits errors to non-positive/non-integer/out-of-range/mismatch, and the limit semantics are cited from the current reader.
 - 2026-12-24 — Review follow-up: stated that the raw `## ` line rule wins over Markdown fence parsing, and mirrored the blank-heading fixture in the R2 gate test.
+- 2026-12-24 — R1 implemented: `list_meeting_notes` entries carry a per-day 1-based `section` position skipping blank `## ` headings; evidence in `docs/evidence/2026-12-24/distinguish-duplicate-meeting-notes/R1.md`.

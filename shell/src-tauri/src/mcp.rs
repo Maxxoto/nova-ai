@@ -244,6 +244,7 @@ impl Server {
                     continue;
                 }
             };
+            let mut section = 0usize;
             for line in text.lines() {
                 if notes.len() >= limit {
                     break;
@@ -251,10 +252,12 @@ impl Server {
                 if let Some(title) = line.strip_prefix("## ") {
                     let title = title.trim();
                     if !title.is_empty() {
+                        section += 1;
                         notes.push(json!({
                             "date": day,
                             "title": title,
-                            "path": path.display().to_string()
+                            "path": path.display().to_string(),
+                            "section": section
                         }));
                     }
                 }
@@ -1142,6 +1145,70 @@ mod tests {
             .as_str()
             .expect("error text")
             .contains("vault"));
+    }
+
+    #[test]
+    fn duplicate_titled_sections_are_listed_with_positions() {
+        use std::fs;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = dir.path().join("vault");
+        fs::create_dir(&vault).expect("vault dir");
+        let vault = vault.canonicalize().expect("canonical vault");
+        let day24 = "# 2026-12-24\n\n## Meeting\n\nfirst meeting\n\n##   \n\n## Meeting\n\nsecond meeting\n";
+        let day23 = "# 2026-12-23\n\n## Retro\n\nshipped the capture filter\n";
+        fs::write(vault.join("2026-12-24.md"), day24).expect("write 24");
+        fs::write(vault.join("2026-12-23.md"), day23).expect("write 23");
+        fs::write(
+            dir.path().join("settings.json"),
+            json!({"vault_path": vault.to_string_lossy()}).to_string(),
+        )
+        .expect("write settings");
+
+        let call = |arguments: Value| {
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "list_meeting_notes", "arguments": arguments}
+            })
+            .to_string()
+        };
+        let input = [call(json!({})), call(json!({"limit": 2}))].join("\n") + "\n";
+        let mut out = Vec::new();
+        Server::new(Some(dir.path().to_path_buf()))
+            .serve(Cursor::new(input), &mut out)
+            .expect("serve");
+        let responses = parse_lines(&out);
+        assert_eq!(responses.len(), 2);
+
+        let notes_of = |response: &Value| -> Vec<Value> {
+            let text = response["result"]["content"][0]["text"]
+                .as_str()
+                .expect("text content");
+            let payload: Value = serde_json::from_str(text).expect("tool payload json");
+            payload["notes"].as_array().expect("notes array").clone()
+        };
+
+        let all = notes_of(&responses[0]);
+        assert_eq!(all.len(), 3, "blank ## heading must be skipped");
+        assert_eq!(all[0]["date"], "2026-12-24");
+        assert_eq!(all[0]["title"], "Meeting");
+        assert_eq!(all[0]["section"], 1);
+        assert_eq!(all[1]["date"], "2026-12-24");
+        assert_eq!(all[1]["title"], "Meeting");
+        assert_eq!(all[1]["section"], 2);
+        assert_eq!(all[2]["date"], "2026-12-23");
+        assert_eq!(all[2]["title"], "Retro");
+        assert_eq!(all[2]["section"], 1, "positions restart within each day");
+        for entry in &all {
+            assert!(entry["path"].as_str().is_some(), "path stays on each entry");
+        }
+
+        let limited = notes_of(&responses[1]);
+        assert_eq!(limited.len(), 2, "limit still bounds the listed sections");
+        assert_eq!(limited[0]["section"], 1);
+        assert_eq!(limited[1]["section"], 2);
     }
 
     #[test]
