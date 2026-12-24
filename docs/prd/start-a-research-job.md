@@ -12,7 +12,7 @@ depends: []
 # Start a research job from the app
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** In progress — R1 (tray entry opens the research question window)
 - **Refs:** QA issue #255 · `shell/src-tauri/src/lib.rs:124` (`brain::research_start`
   registered) · `shell/src-tauri/src/brain.rs:116-121` (the command, with no window or
   panel step) · `shell/src-tauri/src/tray.rs:568-676` (the menu, no research row) ·
@@ -89,11 +89,11 @@ decorated window, like Settings and Timeline.
 
 ## 3. Requirements
 
-- [ ] R1 — When the app is running, the tray menu shall offer one `Research…` item that
+- [x] R1 — When the app is running, the tray menu shall offer one `Research…` item that
   opens a decorated, focusable research question window for `?view=research`, focusing the
   already-open window instead of creating a second one.
   - Serves: "no panel, tray, hotkey or Settings control starts a research job".
-  - Gate: `cd shell/src-tauri && cargo test --lib the_tray_offers_a_research_entry_point` → `1 passed`
+  - Gate: `cd shell/src-tauri && cargo test --lib the_tray_offers_a_research_entry_point` → `1 passed` · evidence: docs/evidence/2026-12-24/start-a-research-job/R1.md
 - [ ] R2 — When `research_start` receives a question, the shell shall trim it, refuse a
   whitespace-only question and a question submitted while a research job is already
   streaming without sending anything, and on an accepted question send `research.start`
@@ -142,3 +142,4 @@ dawn and night themes, captured with
 
 - 2026-12-24 — PRD written from QA issue #255, the `research_start` caller grep and the
   research-assistant R6 scope note; RFC-0026 written alongside it.
+- 2026-12-24 — R1 landed: the tray installs one `Research…` row from `research::menu_entry()` that opens or focuses the decorated `?view=research` question window.
