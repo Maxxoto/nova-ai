@@ -253,11 +253,11 @@ impl InsertRefusal {
                 "A password field has the keyboard in the app that was captured (pid {pid}), so Ruoxi did not write there. Click into a normal text field and press ⌘⏎ again."
             ),
             Self::TextUnchanged { pid, method, .. } => format!(
-                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change. Nothing was recorded — check the field and paste the answer only if it has not appeared.",
+                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change. Nothing was recorded — copy the answer and paste it yourself.",
                 method.as_str()
             ),
             Self::TargetUnreadable { pid, method, .. } => format!(
-                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}) because its text field could not be read. Nothing was recorded — check the field and paste the answer only if it has not appeared.",
+                "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}) because its text field could not be read. Nothing was recorded — check the field, and copy and paste the answer only if it has not appeared.",
                 method.as_str()
             ),
             Self::NothingToUndo { .. } => {
@@ -534,10 +534,11 @@ fn confirm_target_text(
 }
 
 /// The fallback: remember the pasteboard, put the answer there, paste it into
-/// the captured pid, then give the pasteboard back. The restore happens whether
-/// or not the paste worked — the clipboard is the user's either way. Once the
-/// pasteboard is back, the target is re-read: a paste that changed nothing is
-/// refused as unconfirmed rather than recorded.
+/// the captured pid, and give the pasteboard back once the outcome is known.
+/// The restore happens whether or not the paste worked — the clipboard is the
+/// user's either way. The target is re-read before the restore so a slow
+/// target cannot swap the answer for the user's earlier clipboard mid-paste;
+/// a paste that changed nothing is refused as unconfirmed rather than recorded.
 fn write_via_clipboard(
     writer: &dyn AxWriter,
     clipboard: &dyn ClipboardPaste,
@@ -1710,6 +1711,13 @@ mod tests {
                 vec![Ok(Some(before.to_string())), Err(failure)].into();
         }
 
+        /// The before-read fails while the after-read is readable: the mirror
+        /// of `script_text_read_error_after` that keeps the `&&` -> `||` fix pinned.
+        fn script_text_read_error_before(&self, failure: AxFailure, after: &str) {
+            *self.text_readings.lock().expect("text_readings") =
+                vec![Err(failure), Ok(Some(after.to_string()))].into();
+        }
+
         fn writes(&self) -> Vec<(u32, String)> {
             self.writes.lock().expect("writes").clone()
         }
@@ -2130,6 +2138,13 @@ mod tests {
             unchanged.message
         );
 
+        assert!(
+            unchanged.message
+                .contains("copy the answer and paste it yourself"),
+            "the panel tells the user to copy the restored answer: {}",
+            unchanged.message
+        );
+
         let unreadable = InsertFailure::from(InsertRefusal::TargetUnreadable {
             capture_id: "cap-1".to_string(),
             pid: CAPTURED,
@@ -2147,6 +2162,35 @@ mod tests {
             "the panel explains how to recover from the unreadable target: {}",
             unreadable.message
         );
+    }
+
+    #[test]
+    fn insert_refuses_when_the_before_read_fails() {
+        const CAPTURED: u32 = 4321;
+        let target = InsertTarget::from_capture(&capture("cap-1", Some(CAPTURED)))
+            .expect("a window capture carries the pid it was taken from");
+        let writer = RecordingAxWriter::default();
+        writer.script_text_read_error_before(
+            AxFailure::Unavailable("transient AX read failure".to_string()),
+            "AFTER",
+        );
+        let clip = FakeClipboard::with_text("earlier");
+
+        match write_answer(&writer, &clip, &target, "the answer") {
+            Err(InsertRefusal::TargetUnreadable {
+                capture_id,
+                pid,
+                method,
+            }) => {
+                assert_eq!(capture_id, "cap-1");
+                assert_eq!(pid, CAPTURED);
+                assert_eq!(method, InsertMethod::Accessibility);
+            }
+            other => panic!(
+                "an unreadable before-read must refuse even when the after-read is readable, got {other:?}"
+            ),
+        }
+        assert_eq!(clip.text(), "earlier", "the clipboard is still restored");
     }
 
     #[test]

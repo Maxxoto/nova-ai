@@ -1086,7 +1086,7 @@ async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
 /** The shell's own sentence for a refused `TextUnchanged` write
  *  (`InsertRefusal::message` in `shell/src-tauri/src/insert.rs`). */
 const SAFE_INSERT_REFUSAL_TAIL =
-  "Nothing was recorded — check the field and paste the answer only if it has not appeared.";
+  "Nothing was recorded — copy the answer and paste it yourself.";
 const SAFE_INSERT_REFUSAL =
   `Ruoxi could not confirm the accessibility write into the app that was captured (pid 44098): its text did not change. ${SAFE_INSERT_REFUSAL_TAIL}`;
 
