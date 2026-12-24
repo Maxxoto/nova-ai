@@ -126,8 +126,9 @@ state.
   · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R5.md
   - Serves: onboarding would keep naming the default keys after a rebind.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/onboarding-preferences.spec.ts --grep "Onboarding shows the saved capture hotkeys"` → `1 passed`
-- [ ] R6 — The PRD shall show **Settings → Voice and answers** with the three capture
+- [x] R6 — The PRD shall show **Settings → Voice and answers** with the three capture
   hotkey rows and their saved keycaps.
+  · evidence: docs/evidence/2026-12-24/rebind-capture-hotkeys/R6.md
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/rebind-capture-hotkeys/ui-capture-hotkeys.png` → exit 0
 - [ ] R7 — At startup the shell shall register each configured capture accelerator in its
@@ -170,3 +171,4 @@ rendered and the "Applies on the next start." note visible.
 - 2026-12-24 — R3 implemented: capture-hotkey validator refusing blank/unmappable chords and collisions with other saved capture slots, PTT and dismiss; PTT/dismiss validators now read the saved capture fields; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R3.md`.
 - 2026-12-24 — R4 implemented: Settings → Voice and answers draws Capture region, Capture window and Capture full screen rows from the saved settings, each validating through `validate_capture_hotkey` and persisting/rolling back through `set_settings`; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R4.md`.
 - 2026-12-24 — R5 implemented: onboarding reads the saved region, window and full-screen capture accelerators from `get_settings`, shows all three on the Ready step and names the saved region chord in the Accessibility why-line; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R5.md`.
+- 2026-12-24 — R6 implemented: added the `capture-hotkeys` capture group and committed Settings → Voice and answers with the three capture rows, saved keycaps and next-start note in both themes; evidence `docs/evidence/2026-12-24/rebind-capture-hotkeys/R6.md`.

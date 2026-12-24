@@ -49,6 +49,13 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   capture-hotkeys → ui-capture-hotkeys.png — Settings → Voice and answers with
+ *             the Capture region, Capture window and Capture full screen rows,
+ *             their saved keycaps and the "Applies on the next start." note in
+ *             the dawn and night themes (`docs/prd/rebind-capture-hotkeys.md`,
+ *             R6). The browser has no shell behind the window, so the group
+ *             seeds the saved shortcuts and theme through the same invoke
+ *             boundary; the rows and keycaps are the shipping `SettingsWindow`.
  *   live-context → ui-live-context.png — the panel answering from the live
  *             buffer: its context row naming the window and the seconds used
  *             (`Terminal — last 40 s`) in place of the capture chip, in the
@@ -722,6 +729,81 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
   }
   const section = page.locator("#voice");
   await section.waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/** Settings → Voice and answers with the three saved capture hotkeys, in the
+ *  theme the page's own `prefers-color-scheme` branch picks. In the app the
+ *  shell answers `get_settings`; in the browser there is no shell, so the group
+ *  seeds the saved capture chords through the same `__TAURI_INTERNALS__.invoke`
+ *  boundary the e2e harness stubs. The rows, their keycaps and the "Applies on
+ *  the next start." note are the shipping `SettingsWindow` (`docs/prd/rebind-capture-hotkeys.md`, R6).
+ */
+async function openCaptureHotkeys(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ theme }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              theme,
+              answer_length: "short",
+              ptt_hotkey: "F8",
+              dismiss_hotkey: "Alt+Shift+D",
+              capture_region_hotkey: "Alt+Shift+1",
+              capture_window_hotkey: "Alt+Shift+2",
+              capture_fullscreen_hotkey: "Alt+Shift+3",
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { theme: colorScheme === "dark" ? "night" : "dawn" },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const section = page.locator("#voice");
+  await section.waitFor({ state: "visible", timeout: 15_000 });
+  for (const [label, keycap] of [
+    ["Capture region", "1"],
+    ["Capture window", "2"],
+    ["Capture full screen", "3"],
+  ]) {
+    const row = page.getByText(label, { exact: true }).locator("..").locator("..");
+    await row.waitFor({ state: "visible", timeout: 15_000 });
+    const caps = await row.locator("kbd").allTextContents();
+    if (caps.join(" ") !== `⌥ ⇧ ${keycap}`) {
+      throw new Error(`capture: ${label} expected saved keycaps ⌥ ⇧ ${keycap}, got ${caps.join(" ")}`);
+    }
+  }
+  await page.getByText("Applies on the next start.").waitFor({ state: "visible", timeout: 15_000 });
   await page.waitForTimeout(400);
   try {
     return await section.screenshot();
@@ -1526,6 +1608,17 @@ const GROUPS = {
     });
 
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** Settings → Voice and answers with the three saved capture hotkey rows and
+   *  their keycaps, in the dawn and night themes, above the "Applies on the
+   *  next start." note (`docs/prd/rebind-capture-hotkeys.md`, R6). */
+  async "capture-hotkeys"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      openCaptureHotkeys(browser, { baseUrl, colorScheme: "light" }),
+      openCaptureHotkeys(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [{ name: "ui-capture-hotkeys.png", png: compose({ top: [dawn], bottom: night }) }];
   },
 
   /** The result panel answering from live context (`docs/prd/live-companion.md`,
