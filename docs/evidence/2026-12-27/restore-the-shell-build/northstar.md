@@ -10,7 +10,7 @@
 Run from the repository root:
 
 ```bash
-n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --tests --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4
+n=0; python3 -c 'import json,sys; b=json.load(open("shell/src-tauri/tauri.conf.json")).get("bundle") or {}; sys.exit(0 if not b.get("resources") else 1)' && n=$((n+1)); uv run pytest -q tests/unit/test_package_shell.py --disable-warnings >/dev/null && n=$((n+1)); (cd shell/src-tauri && cargo test --lib >/dev/null 2>&1) && n=$((n+1)); (cd shell/src-tauri && cargo test --no-run >/dev/null 2>&1) && n=$((n+1)); echo "$n"; test "$n" -eq 4
 ```
 
 ## Output
@@ -69,16 +69,23 @@ $ uv run pytest -q tests/unit/test_rust_test_targets.py --disable-warnings
 
 ```text
 $ make shell-test
-test result: ok. 452 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.43s
-
+     Running unittests src/lib.rs (target/debug/build/nova-shell/1784d4df878dffb0/out/nova_shell-1784d4df878dffb0)
+running 454 tests
+test result: ok. 452 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 2.39s
+     Running unittests src/main.rs (target/debug/build/nova-shell/30f04f8566260cb8/out/nova_shell-30f04f8566260cb8)
+running 0 tests
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+     Running tests/capture_store.rs (target/debug/build/nova-shell/563492ea92f8ef4f/out/capture_store-563492ea92f8ef4f)
 running 8 tests
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
-
+     Running tests/sidecar_integration.rs (target/debug/build/nova-shell/20fc57c0fd2254dd/out/sidecar_integration-20fc57c0fd2254dd)
 running 3 tests
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.16s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.21s
 
    Doc-tests nova_shell
+
 running 0 tests
+
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 ```
 
