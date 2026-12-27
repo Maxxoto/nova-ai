@@ -85,8 +85,9 @@ class InMemoryMemoryAdapter(MemoryPort):
             logger.debug(f"Search result: {search_result}")
 
             # LangMem's search tool normally returns a JSON string. A blank
-            # result, or parsed JSON with no content (null, [], {}), means there
-            # are no memories; any other non-empty string is returned trimmed.
+            # result, or parsed JSON with no content (null, [], {}, or ""),
+            # means there are no memories; any other non-empty string is
+            # returned trimmed.
             if isinstance(search_result, str):
                 stripped = search_result.strip()
                 if stripped:
@@ -94,13 +95,7 @@ class InMemoryMemoryAdapter(MemoryPort):
                         parsed = json.loads(stripped)
                     except ValueError:
                         return stripped
-                    if not (
-                        parsed is None
-                        or (
-                            isinstance(parsed, (list, dict, str))
-                            and len(parsed) == 0
-                        )
-                    ):
+                    if parsed not in (None, [], {}, ""):
                         return stripped
             logger.info(f"No memories found for user {user_id}")
             return None

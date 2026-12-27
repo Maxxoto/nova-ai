@@ -3,6 +3,8 @@
 import inspect
 from pathlib import Path
 
+import pytest
+
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
@@ -114,3 +116,17 @@ async def test_longterm_memory_returns_stored_memories_string():
     adapter.search_memory_tool = FakeSearch()
 
     assert await adapter.get_longterm_memory("user-with-memories") == stored
+
+
+@pytest.mark.parametrize("empty_result", ["[]", "null", "{}", "", "[ ]"])
+async def test_longterm_memory_empty_results_are_none(empty_result):
+    """Every empty shape the search tool can emit must read back None."""
+    adapter, _ = build_adapter()
+
+    class FakeSearch:
+        async def ainvoke(self, *args, **kwargs):
+            return empty_result
+
+    adapter.search_memory_tool = FakeSearch()
+
+    assert await adapter.get_longterm_memory("user-with-empty-memories") is None
