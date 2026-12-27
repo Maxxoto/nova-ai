@@ -168,6 +168,13 @@ pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     start_with_app(tap, None)
 }
 
+/// Opens the default input device and the real system-audio tap without an app
+/// handle to notify, for probes and tests that drive a meeting without a
+/// running shell. The shell's own path is [`start_notifying`].
+pub fn start() -> Result<MeetingCapture, String> {
+    start_with(system_audio::start)
+}
+
 fn start_with_app(
     tap: TapFactory,
     app: Option<tauri::AppHandle>,
