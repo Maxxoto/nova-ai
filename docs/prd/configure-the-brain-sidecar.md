@@ -69,7 +69,7 @@ arguments actually changed (RFC-0033).
 
 ## 3. Requirements
 
-- [ ] R1 — In **Settings → Models**, a Brain section shall show the saved `sidecar_command`
+- [x] R1 — In **Settings → Models**, a Brain section shall show the saved `sidecar_command`
   and `sidecar_args` (arguments as whitespace-separated tokens) in editable fields with a
   Save control; saving shall call `set_sidecar_config` with the trimmed command and parsed
   arguments, adopt the returned saved profile, show the saved values when Settings is
@@ -81,6 +81,7 @@ arguments actually changed (RFC-0033).
   preserve the saved sidecar command and arguments.
   - Serves: the Settings window already parses the sidecar fields but draws no row, so the README's documented override can only be changed by hand-editing `settings.json`.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/sidecar-settings.spec.ts --grep "the Brain section saves or refuses the sidecar command"` → `1 passed`
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R1.md
 - [ ] R2 — When `set_sidecar_config` is called, the shell shall validate the command before
   writing: refuse a blank command, a relative or `~/`-prefixed path, a path that does not
   exist, a directory, a non-executable file, and a bare name not found on the GUI `PATH`
@@ -131,3 +132,4 @@ as well.
 - 2026-12-24 — PRD written from the README sidecar override instruction and the missing Settings rows on `origin/stage`.
 - 2026-12-24 — Review follow-up: R2 now names relative/`~/` paths as refused and the bare-name refusal as pointing at an absolute path, reflecting the GUI `PATH` caveat.
 - 2026-12-24 — Second review follow-up: R1 now requires and gates the help text covering the GUI `PATH`, absolute paths, no `~` expansion and whitespace-separated arguments.
+- 2026-12-27 — R1 implemented: Settings → Models renders the Brain command/arguments rows with the GUI PATH/absolute-path/no-`~`/no-quoting help, saves through `set_sidecar_config`, adopts the returned profile, and restores the saved values with the shell's refusal sentence; gated by the new Playwright spec.
