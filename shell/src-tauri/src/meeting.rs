@@ -140,6 +140,7 @@ mod tests {
             focused: true,
             w: 1280,
             h: 800,
+            layer: 0,
         }
     }
 

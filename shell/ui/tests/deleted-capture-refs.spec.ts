@@ -153,3 +153,46 @@ test("clearing from the Timeline also reports the swept refs", async ({ page }) 
   await expect(page.getByRole("status")).toContainText("1 note marked");
   await expect(page.getByRole("status")).toContainText("Nothing left the machine at any point.");
 });
+
+test("a failed clear from the Timeline re-reads the store instead of leaving deleted rows on screen", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const row = {
+      capture_id: "cap_del_01",
+      ts_ms: 1_758_211_353_000,
+      scope: "region",
+      app: "Preview",
+      window_title: "A window",
+      w_px: 800,
+      h_px: 600,
+      scale: 2,
+      bytes: 120_000,
+    };
+    let cleared = false;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "timeline_list") return cleared ? [] : [row];
+        if (cmd === "capture_store_stats") {
+          return cleared ? { count: 0, bytes: 0, oldest_ms: null } : { count: 1, bytes: 120_000, oldest_ms: row.ts_ms };
+        }
+        if (cmd === "capture_delete_all") {
+          // clear_local_store deletes the captures before opening the memory
+          // store, so a failed sweep leaves the rows gone while the command rejects.
+          cleared = true;
+          throw new Error("memory store unavailable");
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=timeline");
+  await expect(page.getByText("cap_del_01", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Delete all captures…" }).click();
+  await page.getByLabel("Confirmation").fill("DELETE");
+  await page.getByRole("button", { name: "Delete all", exact: true }).click();
+
+  await expect(page.getByRole("status")).toContainText("The clear may be incomplete.");
+  await expect(page.getByText("cap_del_01", { exact: true })).toHaveCount(0);
+});

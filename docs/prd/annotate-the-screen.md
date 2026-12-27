@@ -76,7 +76,7 @@ second label for it, a shape renderer, and an op schema the model can produce.
 - **Metric:** Count of the feature's seven shipped guarantees that hold: the sidecar parses typed, normalised draw ops beside the answer, drops and counts invalid ops, the shell maps ops onto the capture's display through the panel flip, the annotation layer is click-through above full-screen and never takes focus, colour/width/lifetime round-trip through Settings, ops fade and clear by lifetime or ⌥⇧D, and labels are spoken in draw order (R8's painter is blocked and not counted)
 - **Command:** `n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf 'annotate-the-screen northstar: cargo test --list failed, so none of the five rust legs ran\n' >&2; for t in annotations::tests::annotation_ops_map_to_display_points annotations::tests::annotation_layer_is_click_through annotations::tests::annotation_style_round_trips_through_settings annotations::tests::annotations_expire_after_their_ttl annotations::tests::annotations_speak_in_draw_order; do if printf '%s\n' "$list" | grep -qx "$t: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null) && printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then n=$((n+1)); else printf 'annotate-the-screen northstar leg failed: %s\n' "$t" >&2; fi; done; for t in tests/unit/test_annotations.py::test_parses_the_draw_ops_from_the_scripted_answer tests/unit/test_annotations.py::test_drops_an_op_outside_the_screen; do if out=$(uv run pytest -q "$t" --disable-warnings 2>/dev/null) && printf '%s\n' "$out" | grep -q '^1 passed'; then n=$((n+1)); else printf 'annotate-the-screen northstar leg failed: %s\n' "$t" >&2; fi; done; echo "$n"; test "$n" -eq 7` → one number on stdout, exit 0 only at the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, the pytest legs require their exact node id to run and report a line starting `1 passed`, a failed leg is named on stderr, and a `--list` failure is named once)
 - **Target:** 7
-- **Last measured:** 7 — 2026-12-20
+- **Last measured:** 7 — 2026-12-23
 
 ## 3. Requirements
 
@@ -184,3 +184,8 @@ app once R3 and R4 land.
   `set_settings`), covered by `shell/ui/tests/annotation-settings.spec.ts`, captured in
   `docs/evidence/2026-12-20/annotate-the-screen/ui-annotations-row.png`, and recorded in
   `docs/evidence/2026-12-20/annotate-the-screen/northstar.md`.
+- 2026-12-23 — Measured 7/7 on 2026-12-23. Usability audit: the Settings → Annotations
+  colour, stroke width and lifetime pickers still save, restore and clamp through
+  `set_settings` (`shell/ui/tests/annotation-settings.spec.ts`: 2 passed); no dead control
+  or friction found, so no code change was needed beyond the branch's pending dedupe fix
+  carried in this PR. Recorded in `docs/evidence/2026-12-23/annotate-the-screen/northstar.md`.

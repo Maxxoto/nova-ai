@@ -1,0 +1,7 @@
+Samantha|Good morning everyone, let's start the weekly sync for Project Atlas. Today we need to review the launch checklist, the onboarding flow, and the beta feedback from the pilot customers.
+Fred|Thanks. The onboarding flow is mostly done, but the email verification step still fails for Google Workspace accounts. I think we should ship the beta without that fix and patch it next week.
+Samantha|I disagree, because most of the pilot customers use Google Workspace. Let's keep the beta on Friday and make email verification the top priority. Can you fix it by Thursday?
+Fred|Yes, I will fix the Google Workspace verification by Thursday afternoon and add a regression test. I will also check the atlas-metrics dashboard latency.
+Samantha|Great. Decision: the beta stays on Friday, and we will invite only the ten pilot customers until verification is fixed. Priya, can you update the release notes and send the pilot invitation by Wednesday?
+Karen|Sure, I will update the release notes and send the pilot invitation by Wednesday noon. I will also add the known issue about Google Workspace to the notes.
+Samantha|One more thing: we approved the new pricing page copy, and the atlas-metrics aggregation query moves to the nightly job next sprint. No action this week. Let's wrap up; next sync is Tuesday at ten.

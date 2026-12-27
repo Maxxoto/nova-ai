@@ -31,6 +31,13 @@ check() {
   echo "package: ready"
 }
 
+usage() {
+  echo "usage: scripts/package-shell.sh [--check|--bundle]" >&2
+  exit 2
+}
+
+[ "$#" -le 1 ] || usage
+
 case "${1:-}" in
   --check)
     check
@@ -43,7 +50,6 @@ case "${1:-}" in
     npx --yes @tauri-apps/cli@2 build --config tauri.bundle.conf.json
     ;;
   *)
-    echo "usage: scripts/package-shell.sh [--check|--bundle]"
-    exit 2
+    usage
     ;;
 esac
