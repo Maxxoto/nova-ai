@@ -83,16 +83,14 @@ class InMemoryMemoryAdapter(MemoryPort):
             logger.debug(f"Search result type: {type(search_result)}")
             logger.debug(f"Search result: {search_result}")
 
-            # If we have actual search results, process them
-            if (
-                search_result
-                and isinstance(search_result, str)
-                and len(search_result.strip()) > 0
-            ):
-                return search_result
-            else:
-                logger.info(f"No memories found for user {user_id}")
-                return None
+            # If we have actual search results, process them. LangMem's search tool
+            # returns a JSON string; an empty list means there are no memories.
+            if isinstance(search_result, str):
+                stripped = search_result.strip()
+                if stripped and stripped != "[]":
+                    return stripped
+            logger.info(f"No memories found for user {user_id}")
+            return None
 
         except Exception as e:
             logger.error(

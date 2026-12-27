@@ -93,3 +93,10 @@ async def test_clear_conversation_memory_is_idempotent():
 
     assert await adapter.clear_conversation_memory("thread-to-clear") is True
     assert await adapter.get_conversation_history("thread-to-clear") is None
+
+
+async def test_longterm_memory_absent_for_unknown_user_is_none():
+    """A user with no stored memories must read back None, not an empty result."""
+    adapter, _ = build_adapter()
+
+    assert await adapter.get_longterm_memory("user-with-no-memories") is None
