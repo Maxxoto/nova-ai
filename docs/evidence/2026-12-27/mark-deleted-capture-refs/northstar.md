@@ -1,21 +1,21 @@
 # Northstar — mark-deleted-capture-refs
 
 - **Requirement:** `measure` job — the northstar was due a measurement (5 days since 2026-12-22).
-- **Metric:** Count of the feature's four guarantees that hold: a deleted capture's ref is replaced by `[deleted-capture]` while the note body and other refs stay, the marker survives a reopen from Markdown, delete reports every removed capture id, and clearing the local store sweeps memory refs in the same pass
-- **Target:** 4
+- **Metric:** Count of the feature's five guarantees that hold: a deleted capture's ref is replaced by `[deleted-capture]` while the note body and other refs stay, the marker survives a reopen from Markdown, delete reports every removed capture id, clearing the local store sweeps memory refs in the same pass, and the clearing UI reports the swept counts and refreshes the Memory list, including after a partial failure (the Playwright spec `shell/ui/tests/deleted-capture-refs.spec.ts`)
+- **Target:** 5
 
 ## Command
 
 Run from the repository root:
 
 ```bash
-out=$(cd shell/src-tauri && cargo test --lib -- --exact memory::tests::deleting_a_capture_marks_its_ref memory::tests::a_marked_ref_survives_reopen capture_store::tests::delete_all_reports_the_ids_it_removed capture_store::tests::clearing_the_store_marks_memory_refs 2>/dev/null); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -n1); n="${n:-0}"; echo "$n"; test "$st" -eq 0 && test "$n" -eq 4
+out=$(cd shell/src-tauri && cargo test --lib -- --exact memory::tests::deleting_a_capture_marks_its_ref memory::tests::a_marked_ref_survives_reopen capture_store::tests::delete_all_reports_the_ids_it_removed capture_store::tests::clearing_the_store_marks_memory_refs 2>/dev/null); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -n1); n="${n:-0}"; if pnpm --dir shell/ui exec playwright test tests/deleted-capture-refs.spec.ts >/dev/null 2>&1; then ui=1; else ui=0; fi; n=$((n + ui)); echo "$n"; test "$st" -eq 0 && test "$n" -eq 5
 ```
 
 ## Output
 
 ```text
-4
+5
 ```
 
 Exit status `0`.
@@ -30,9 +30,12 @@ test memory::tests::a_marked_ref_survives_reopen ... ok
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 454 filtered out; finished in 0.01s
 ```
 
+The Playwright spec `shell/ui/tests/deleted-capture-refs.spec.ts` passed `8 passed`,
+giving the fifth guarantee.
+
 ## Verdict
 
-PASS — measured `4` against target `4` on 2026-12-27.
+PASS — measured `5` against target `5` on 2026-12-27.
 
 ## Refinement check (user-visible path)
 

@@ -1820,15 +1820,12 @@ export default function SettingsWindow({
                   </>
                 ) : null}
                 {storeNote ? (
-                  <>
-                    {" "}
-                    <span
-                      role={storeNote.tone === "error" ? "alert" : "status"}
-                      className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
-                    >
-                      {storeNote.message}
-                    </span>
-                  </>
+                  <span
+                    role={storeNote.tone === "error" ? "alert" : "status"}
+                    className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {storeNote.message}
+                  </span>
                 ) : null}
               </>
             }
