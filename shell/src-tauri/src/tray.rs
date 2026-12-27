@@ -33,6 +33,11 @@ pub const TRIM_ITEM_ID: &str = "last_trim";
 pub const FORGET_ITEM_ID: &str = "forget_today";
 /// The meeting control's id: the one line that starts and stops a call.
 pub const MEETING_ITEM_ID: &str = "meeting_toggle";
+/// The coach watch mark and its stop control (R6 of `coach-the-game`): the
+/// mark names the watched window, and the stop control is live only while a
+/// watch is running.
+pub const WATCH_MARK_ITEM_ID: &str = "coach_watch_mark";
+pub const WATCH_STOP_ITEM_ID: &str = "coach_watch_stop";
 
 /// The installed last-trim item, kept so [`note_trim`] can rewrite its words
 /// without rebuilding the menu. The item's own text is the record — there is no
@@ -55,6 +60,10 @@ static LIVE_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLoc
 /// The one meeting control: "Start Meeting" while idle, "Stop Meeting" while a
 /// call records. Rewritten in place by [`refresh_meeting_line`].
 static MEETING_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+/// The watch mark's line, rewritten in place as a watch starts and stops.
+static WATCH_MARK_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
+/// The watch stop control, enabled only while a window is watched.
+static WATCH_STOP_ITEM: std::sync::OnceLock<MenuItem<tauri::Wry>> = std::sync::OnceLock::new();
 
 /// Bytes in binary units, one decimal above the byte — `8.0 MB`, `512 B`.
 /// Kept free of Tauri so the words are testable on their own.
@@ -136,6 +145,70 @@ fn forgotten_label(forgotten: &ForgottenDay) -> String {
 /// and the line it came from cannot disagree about which day it is.
 fn today_local() -> LocalDay {
     capture_store::local_day(capture_store::now_ms(), capture_store::local_utc_offset_secs())
+}
+
+/// Defensive fallback when the half-open day-range invariant is ever broken:
+/// one minute, not one millisecond, so the refresher waits instead of waking
+/// roughly twice a second.
+const ROLLOVER_FALLBACK_MS: u64 = 60_000;
+
+/// Milliseconds from `now_ms` until the next local midnight — the instant the
+/// tray's forget line starts naming a different day. Pure so a test can pin
+/// the boundary in any offset; never zero, so a scheduler cannot spin.
+pub(crate) fn ms_until_next_local_day(now_ms: u64, offset_secs: i64) -> u64 {
+    let day = capture_store::local_day(now_ms, offset_secs);
+    let remaining = day.end_ms.saturating_sub(now_ms as i64);
+    if remaining <= 0 {
+        ROLLOVER_FALLBACK_MS
+    } else {
+        remaining as u64
+    }
+}
+
+/// The longest the rollover thread sleeps before re-reading the clock and the
+/// machine's offset. Capping the wait means a timezone or offset change
+/// mid-wait is seen within five minutes instead of pinning the old boundary
+/// for up to a day.
+const ROLLOVER_RECHECK_MS: u64 = 5 * 60 * 1000;
+/// A short margin after the boundary so the next iteration reads a clock that
+/// has actually crossed local midnight.
+const ROLLOVER_MARGIN_MS: u64 = 500;
+
+/// How long one cycle of the rollover thread sleeps before it re-derives the
+/// next local boundary. Capped at [`ROLLOVER_RECHECK_MS`] so the offset is
+/// re-read at least every five minutes, with the crossing margin only applied
+/// when the boundary itself is inside that window.
+pub(crate) fn rollover_wait_ms(now_ms: u64, offset_secs: i64) -> u64 {
+    ms_until_next_local_day(now_ms, offset_secs)
+        .saturating_add(ROLLOVER_MARGIN_MS)
+        .min(ROLLOVER_RECHECK_MS)
+}
+
+/// Keeps the forget line true across midnight: a tray that runs for weeks
+/// would otherwise keep yesterday's count and enabled state, and a click would
+/// forget a day it never named. Re-reads the day and offset at least every
+/// five minutes, refreshes when either changes (a local midnight or a
+/// timezone change mid-wait), and repeats for the life of the process.
+pub fn spawn_day_rollover_refresh(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        let mut shown = {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            (capture_store::local_day(now, offset).day, offset)
+        };
+        loop {
+            let now = capture_store::now_ms();
+            let offset = capture_store::local_utc_offset_secs();
+            let today = (capture_store::local_day(now, offset).day, offset);
+            if today != shown {
+                refresh_forget_line(&app);
+                shown = today;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(rollover_wait_ms(
+                now, offset,
+            )));
+        }
+    });
 }
 
 /// Forgets `day` in the store at `root` and answers what the click should say.
@@ -410,6 +483,29 @@ pub fn refresh_meeting_line(app: &tauri::AppHandle) {
     });
 }
 
+/// Rewrites the tray's watch mark and stop control from the watcher's own
+/// state: while a watch runs the mark names its window and the stop control is
+/// live; stopped, the mark says so and the control is disabled. Called by the
+/// watch lifecycle and by the tray's stop click, so the visible state never
+/// disagrees with whether a stream is actually running.
+pub fn refresh_watch_lines(app: &tauri::AppHandle) {
+    let target = crate::watcher::watching_target();
+    let (mark, stop_enabled) = crate::watcher::watch_tray_lines(target.as_ref());
+    let runner = app.clone();
+    let _ = runner.run_on_main_thread(move || {
+        if let Some(item) = WATCH_MARK_ITEM.get() {
+            if let Err(e) = item.set_text(mark) {
+                eprintln!("ruoxi: watch mark text failed: {e}");
+            }
+        }
+        if let Some(item) = WATCH_STOP_ITEM.get() {
+            if let Err(e) = item.set_enabled(stop_enabled) {
+                eprintln!("ruoxi: watch stop state failed: {e}");
+            }
+        }
+    });
+}
+
 /// Writes the meeting line for a match the user's own switches are holding back
 /// (R4): the line names the meeting and which of the two stopped it, and the
 /// tooltip says the same, so a prompt that never appeared is still stated
@@ -485,6 +581,23 @@ pub fn install(
         true,
         None::<&str>,
     )?;
+    // R6: a watch is visible while it runs and can be stopped from here.
+    let watch_mark = MenuItem::with_id(
+        app,
+        WATCH_MARK_ITEM_ID,
+        "Not Watching",
+        false,
+        None::<&str>,
+    )?;
+    let _ = WATCH_MARK_ITEM.set(watch_mark.clone());
+    let watch_stop = MenuItem::with_id(
+        app,
+        WATCH_STOP_ITEM_ID,
+        "Stop Watching",
+        false,
+        None::<&str>,
+    )?;
+    let _ = WATCH_STOP_ITEM.set(watch_stop.clone());
     // RFC-0003:133's notice: a disabled line installed with the empty report,
     // rewritten in place by `note_trim`. Disabled because it is a record, not a
     // control — there is nothing for a click on it to do.
@@ -545,6 +658,8 @@ pub fn install(
             &capture_region,
             &capture_window,
             &capture_fullscreen,
+            &watch_mark,
+            &watch_stop,
             &last_trim,
             &meeting,
             &forget_today,
@@ -577,6 +692,9 @@ pub fn install(
             "capture_region" => send_intent(&intents, hotkeys::CaptureIntent::Region),
             "capture_window" => send_intent(&intents, hotkeys::CaptureIntent::Window),
             "capture_fullscreen" => send_intent(&intents, hotkeys::CaptureIntent::Fullscreen),
+            WATCH_STOP_ITEM_ID => {
+                let _ = crate::watcher::stop_watching(app);
+            }
             MEETING_ITEM_ID => {
                 if crate::meeting_recorder::is_recording() {
                     if let Err(e) = crate::meeting_capture::meeting_stop(app.clone(), None) {
@@ -734,6 +852,60 @@ mod tests {
         // Its own id: the trim record rewrites `last_trim` in place, so a shared
         // id would let a trim replace a live control with a report of itself.
         assert_ne!(FORGET_ITEM_ID, TRIM_ITEM_ID);
+    }
+
+    #[test]
+    fn the_forget_line_refreshes_when_the_local_day_rolls_over() {
+        // An always-running tray line left on screen overnight would keep
+        // yesterday's count and enabled state, then click into a new day with
+        // nothing in it. The refresher sleeps until this boundary, never zero
+        // (which would spin) and never negative (which would panic).
+        const JAKARTA: i64 = 25_200;
+        let day = crate::capture_store::local_day(1_758_132_000_000, JAKARTA);
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64 - 1_000, JAKARTA),
+            1_000,
+            "one second before local midnight waits one second"
+        );
+        assert_eq!(
+            ms_until_next_local_day(day.end_ms as u64, JAKARTA),
+            86_400_000,
+            "at the boundary the wait is the whole next day, never zero"
+        );
+        const NEW_YORK: i64 = -18_000;
+        let ny = crate::capture_store::local_day(1_758_132_000_000, NEW_YORK);
+        assert_eq!(
+            ms_until_next_local_day(ny.start_ms as u64, NEW_YORK),
+            86_400_000,
+            "the boundary follows the machine's own offset, not UTC"
+        );
+
+        // The loop re-reads the clock and the offset at least every five
+        // minutes, so a timezone change mid-wait cannot pin the old boundary
+        // for a day; only a boundary inside that window gets the crossing
+        // margin added.
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 1_000, JAKARTA),
+            1_500,
+            "a second before midnight sleeps through the boundary plus the margin"
+        );
+        assert_eq!(
+            rollover_wait_ms(day.end_ms as u64 - 500, JAKARTA),
+            1_000,
+            "the margin keeps the sleep above zero at the boundary"
+        );
+        let midday = day.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(midday, JAKARTA),
+            ROLLOVER_RECHECK_MS,
+            "midday sleeps one recheck window, not the rest of the day"
+        );
+        let ny_midday = ny.start_ms as u64 + 12 * 60 * 60 * 1_000;
+        assert_eq!(
+            rollover_wait_ms(ny_midday, NEW_YORK),
+            ROLLOVER_RECHECK_MS,
+            "a different offset also stays capped until its own boundary nears"
+        );
     }
 
     #[test]

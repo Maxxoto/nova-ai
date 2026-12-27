@@ -38,10 +38,16 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
   const [pendingKind, setPendingKind] = useState<PermissionKind | null>(null);
   const [demoDone, setDemoDone] = useState(false);
   const [preferences, setPreferences] = useState<PreferenceValues>(DEFAULT_PREFERENCES);
+  const [preferenceError, setPreferenceError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState(false);
   const [pttHotkey, setPttHotkey] = useState(PTT_KEY_LABEL);
 
   const settingsRef = useRef<SettingsRecord | null>(null);
+  const preferenceWrites = useRef<Record<PreferenceField, number>>({
+    offline: 0,
+    launch_at_login: 0,
+    read_aloud: 0,
+  });
   const stepRegionRef = useRef<HTMLDivElement>(null);
 
   const isTauri = !!window.__TAURI_INTERNALS__?.invoke;
@@ -117,12 +123,31 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
   }, []);
 
   const handleToggle = (field: PreferenceField, next: boolean) => {
-    setPreferences((prev) => ({ ...prev, [field]: next }));
     const current = settingsRef.current;
+    const previous =
+      current && typeof current[field] === "boolean" ? (current[field] as boolean) : preferences[field];
+    setPreferences((prev) => ({ ...prev, [field]: next }));
+    setPreferenceError(null);
     if (!current) return;
     const updated = { ...current, [field]: next };
     settingsRef.current = updated;
-    invokeTauriAsync("set_settings", { settings: updated })?.catch(() => undefined);
+    const generation = (preferenceWrites.current[field] += 1);
+    const write = invokeTauriAsync("set_settings", { settings: updated });
+    if (!write) return;
+    write.catch((error) => {
+      if (preferenceWrites.current[field] !== generation) return;
+      setPreferences((prev) => ({ ...prev, [field]: previous }));
+      if (settingsRef.current) settingsRef.current = { ...settingsRef.current, [field]: previous };
+      setPreferenceError(
+        `Couldn't save that preference — ${
+          typeof error === "string" && error.trim()
+            ? error.trim()
+            : error instanceof Error && error.message.trim()
+              ? error.message.trim()
+              : "the shell refused the change."
+        }`,
+      );
+    });
   };
 
   const handleContinue = () => {
@@ -179,7 +204,16 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
             />
           )}
           {step === "first-capture" && <FirstCaptureStep reducedMotion={reducedMotion} onDemoDone={handleDemoDone} />}
-          {step === "preferences" && <PreferencesStep values={preferences} onToggle={handleToggle} />}
+          {step === "preferences" && (
+            <>
+              <PreferencesStep values={preferences} onToggle={handleToggle} />
+              {preferenceError ? (
+                <p role="alert" className={`${CAPTION} mt-3 text-destructive`}>
+                  {preferenceError}
+                </p>
+              ) : null}
+            </>
+          )}
           {step === "models" && (
             <ModelsStep offline={preferences.offline} onTurnOffOffline={() => handleToggle("offline", false)} />
           )}
