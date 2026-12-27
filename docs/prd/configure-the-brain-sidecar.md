@@ -94,13 +94,14 @@ arguments actually changed (RFC-0033).
   - Serves: a blank or mistyped command reaches the profile today and fails as a silent spawn loop.
   - Gate: `cd shell/src-tauri && cargo test --lib sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile` → `1 passed`
   - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R2.md
-- [ ] R3 — When a valid `set_sidecar_config` save changes `sidecar_command` or
+- [x] R3 — When a valid `set_sidecar_config` save changes `sidecar_command` or
   `sidecar_args`, the shell shall emit `settings:changed` and the existing
   `brain_recycle_needed` path shall request exactly one brain recycle; a save with the same
   command and arguments shall emit the saved state without requesting a recycle, and a
   refused save shall emit nothing.
   - Serves: a saved sidecar change must take effect without relaunching the app, and a refused or unchanged save must not drop an in-flight ask.
   - Gate: `cd shell/src-tauri && cargo test --lib sidecar_config_save_recycles_brain_only_on_change` → `1 passed`
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R3.md
 - [ ] R4 — The PRD shall show the shipping Settings window with the Brain section's saved
   command and arguments fields in the dawn theme.
   - Serves: a review of a visible Settings change nobody can see
@@ -135,3 +136,4 @@ as well.
 - 2026-12-24 — Second review follow-up: R1 now requires and gates the help text covering the GUI `PATH`, absolute paths, no `~` expansion and whitespace-separated arguments.
 - 2026-12-27 — R1 implemented: Settings → Models renders the Brain command/arguments rows with the GUI PATH/absolute-path/no-`~`/no-quoting help, saves through `set_sidecar_config`, adopts the returned profile, and restores the saved values with the shell's refusal sentence; gated by the new Playwright spec.
 - 2026-12-27 — R2 implemented: the shell validates the sidecar command before writing (blank, relative/`~/`, missing, directory, non-executable and not-on-`PATH` refusals keep the saved profile), accepts absolute/bare executables and the bundled-brain default, and registers `set_sidecar_config`; gated by the new Rust validator test.
+- 2026-12-27 — R3 implemented: `set_sidecar_config` announces a successful save through one seam that emits `settings:changed` once and nothing on refusal; the listener recycles the brain once when command or arguments changed and none when unchanged or refused; gated by the new Rust save/recycle test.

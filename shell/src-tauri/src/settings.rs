@@ -831,6 +831,19 @@ fn apply_sidecar_config(
     Ok(())
 }
 
+/// R3 (RFC-0033 §4.2, §5): announce one successful sidecar save through the
+/// window event and let the `settings:changed` listener decide whether the
+/// spawn-read change needs a brain recycle. A validation refusal returns the
+/// error without emitting, so a refused save never announces an unapplied state.
+fn finish_sidecar_config_save(
+    result: Result<Settings, String>,
+    emit: impl FnOnce(&Settings),
+) -> Result<Settings, String> {
+    let saved = result?;
+    emit(&saved);
+    Ok(saved)
+}
+
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let dir = app
@@ -982,13 +995,14 @@ pub fn set_sidecar_config(
         .resource_dir()
         .map(|dir| dir.join("brain").join("brain").is_file())
         .unwrap_or(false);
-    let settings = update(&app, |settings| {
+    let result = update(&app, |settings| {
         apply_sidecar_config(settings, &command, &args, bundled_brain)
             .map(|_| settings.clone())
-    })??;
-    use tauri::Emitter;
-    let _ = app.emit("settings:changed", &settings);
-    Ok(settings)
+    })?;
+    finish_sidecar_config_save(result, |saved| {
+        use tauri::Emitter;
+        let _ = app.emit("settings:changed", saved);
+    })
 }
 
 /// Writes `stt.language` through the closed set, so a value Settings cannot
@@ -2753,6 +2767,119 @@ mod tests {
         )
         .expect_err("the bundled-brain exception covers only the exact default");
         assert!(error.contains("not found on PATH"), "got {error:?}");
+    }
+
+    /// R3 (RFC-0033 §4.2, §5): a valid sidecar save that changes the command
+    /// or arguments emits `settings:changed` and the existing listener path
+    /// requests exactly one brain recycle; an unchanged save still emits the
+    /// saved state without recycling, and a refused save emits nothing and
+    /// leaves the profile untouched.
+    #[test]
+    fn sidecar_config_save_recycles_brain_only_on_change() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let home = tempfile::tempdir().expect("tempdir");
+        let profile = home.path().join("settings.json");
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).expect("create bin");
+        let first = bin.join("python-first");
+        let second = bin.join("python-second");
+        for executable in [&first, &second] {
+            fs::write(executable, b"#!/bin/sh\n").expect("write executable");
+            make_sidecar_executable(executable);
+        }
+
+        let seeded = update_path(&profile, |settings| {
+            settings.sidecar_command = first.display().to_string();
+            settings.sidecar_args = vec!["-m".to_string(), "app.interfaces.sidecar".to_string()];
+            settings.clone()
+        })
+        .expect("seed sidecar profile");
+        let baseline = std::sync::Mutex::new(seeded.clone());
+
+        let run_save = |command: &str, args: &[String], bundled_brain: bool| {
+            let mut emitted: Vec<Settings> = Vec::new();
+            let result = update_path(&profile, |settings| {
+                apply_sidecar_config(settings, command, args, bundled_brain)
+                    .map(|_| settings.clone())
+            })
+            .and_then(|inner| inner);
+            let result = finish_sidecar_config_save(result, |saved| emitted.push(saved.clone()));
+            (result, emitted)
+        };
+
+        let before = crate::supervisor::brain_epoch();
+
+        // Changing the arguments is a spawn-read change: one emit, one recycle.
+        let changed_args = vec![
+            "-m".to_string(),
+            "app.interfaces.sidecar".to_string(),
+            "--debug".to_string(),
+        ];
+        let (result, emitted) = run_save(&first.display().to_string(), &changed_args, false);
+        let saved = result.expect("a valid changed save succeeds");
+        assert_eq!(emitted.len(), 1, "a successful save emits settings:changed once");
+        assert_eq!(emitted[0], saved, "the emitted state is the saved profile");
+        let payload = serde_json::to_string(&emitted[0]).expect("serialize emitted payload");
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a changed sidecar config must request a brain recycle through the listener"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 1,
+            "a changed sidecar save requests exactly one brain recycle"
+        );
+
+        // Saving the same command and arguments again still emits the saved
+        // state, but requests no recycle.
+        let (result, emitted) = run_save(&first.display().to_string(), &changed_args, false);
+        let saved = result.expect("an unchanged save succeeds");
+        assert_eq!(emitted.len(), 1, "an unchanged save still emits the saved state");
+        assert_eq!(emitted[0], saved);
+        let payload = serde_json::to_string(&emitted[0]).expect("serialize emitted payload");
+        assert!(
+            !crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "an unchanged sidecar save must not request a recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 1,
+            "an unchanged sidecar save must not bump the brain epoch"
+        );
+
+        // A refused save emits nothing and leaves the profile byte-for-byte
+        // unchanged (so the recycle count does not move either).
+        let saved_before = fs::read(&profile).expect("read saved profile");
+        let (result, emitted) = run_save("~/bin/python", &changed_args, false);
+        let error = result.expect_err("a relative path is refused");
+        assert!(error.contains("absolute path"), "got {error:?}");
+        assert!(emitted.is_empty(), "a refused save must emit nothing");
+        assert_eq!(
+            fs::read(&profile).expect("read saved profile"),
+            saved_before,
+            "a refused save must leave the saved profile unchanged"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 1,
+            "a refused save must not request a recycle"
+        );
+
+        // Changing the command itself is also one emit and one recycle.
+        let (result, emitted) = run_save(&second.display().to_string(), &changed_args, false);
+        let saved = result.expect("a valid changed command succeeds");
+        assert_eq!(saved.sidecar_command, second.display().to_string());
+        assert_eq!(emitted.len(), 1, "a changed command save emits once");
+        let payload = serde_json::to_string(&emitted[0]).expect("serialize emitted payload");
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a changed command must request a brain recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 2,
+            "a changed command requests exactly one more brain recycle"
+        );
     }
 
     /// PR #120 review, finding 3: the lost-update fix in that pull request
