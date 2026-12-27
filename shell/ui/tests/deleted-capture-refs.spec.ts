@@ -196,3 +196,53 @@ test("a failed clear from the Timeline re-reads the store instead of leaving del
   await expect(page.getByRole("status")).toContainText("The clear may be incomplete.");
   await expect(page.getByText("cap_del_01", { exact: true })).toHaveCount(0);
 });
+
+test("a partially failed clear from Settings re-reads the Memory list", async ({ page }) => {
+  await page.addInitScript(() => {
+    let marked = false;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { quota_gb: 5 };
+        if (cmd === "capture_store_stats") {
+          return marked
+            ? { count: 0, bytes: 0, oldest_ms: null }
+            : { count: 1, bytes: 120_000, oldest_ms: 1_758_211_353_000 };
+        }
+        if (cmd === "memory_list") {
+          return [
+            {
+              id: "mem_deleted_ref",
+              kind: "semantic",
+              created: "2026-12-15T00:00:00.000Z",
+              source_refs: [marked ? "[deleted-capture]" : "cap_del_01"],
+              snippet: "A fact learned from a capture.",
+            },
+          ];
+        }
+        if (cmd === "memory_archived_list") return [];
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        if (cmd === "capture_delete_all") {
+          // mark_deleted_captures writes notes one by one, so a failure can
+          // land after a note was already marked while the command rejects.
+          marked = true;
+          throw new Error("memory write failed");
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+  const memory = page.locator("#memory");
+  await expect(memory).toContainText("cap_del_01");
+
+  await confirmDeleteAll(page);
+
+  await expect(page.locator("#privacy").getByRole("alert")).toContainText(
+    "The clear may be incomplete.",
+  );
+  await expect(memory).toContainText("[deleted-capture]");
+  await expect(memory).not.toContainText("cap_del_01");
+});

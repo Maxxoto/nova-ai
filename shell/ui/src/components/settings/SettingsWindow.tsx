@@ -1732,6 +1732,10 @@ export default function SettingsWindow({
       },
       () => {
         setStoreNote({ tone: "error", message: CLEAR_FAILED_NOTICE });
+        /* clear_local_store deletes the captures first and marks notes one by
+           one, so a failed clear can already have changed what memory holds;
+           re-read it instead of keeping the pre-clear refs on screen. */
+        setMemoryKey((key) => key + 1);
         refreshStats();
       },
     );
