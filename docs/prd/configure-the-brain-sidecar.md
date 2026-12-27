@@ -82,7 +82,7 @@ arguments actually changed (RFC-0033).
   - Serves: the Settings window already parses the sidecar fields but draws no row, so the README's documented override can only be changed by hand-editing `settings.json`.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/sidecar-settings.spec.ts --grep "the Brain section saves or refuses the sidecar command"` → `1 passed`
   - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R1.md
-- [ ] R2 — When `set_sidecar_config` is called, the shell shall validate the command before
+- [x] R2 — When `set_sidecar_config` is called, the shell shall validate the command before
   writing: refuse a blank command, a relative or `~/`-prefixed path, a path that does not
   exist, a directory, a non-executable file, and a bare name not found on the GUI `PATH`
   with a plain sentence naming the reason and the path/name, leaving the saved
@@ -93,6 +93,7 @@ arguments actually changed (RFC-0033).
   bundled brain file is present even if `python3` is absent from `PATH`.
   - Serves: a blank or mistyped command reaches the profile today and fails as a silent spawn loop.
   - Gate: `cd shell/src-tauri && cargo test --lib sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile` → `1 passed`
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R2.md
 - [ ] R3 — When a valid `set_sidecar_config` save changes `sidecar_command` or
   `sidecar_args`, the shell shall emit `settings:changed` and the existing
   `brain_recycle_needed` path shall request exactly one brain recycle; a save with the same
@@ -133,3 +134,4 @@ as well.
 - 2026-12-24 — Review follow-up: R2 now names relative/`~/` paths as refused and the bare-name refusal as pointing at an absolute path, reflecting the GUI `PATH` caveat.
 - 2026-12-24 — Second review follow-up: R1 now requires and gates the help text covering the GUI `PATH`, absolute paths, no `~` expansion and whitespace-separated arguments.
 - 2026-12-27 — R1 implemented: Settings → Models renders the Brain command/arguments rows with the GUI PATH/absolute-path/no-`~`/no-quoting help, saves through `set_sidecar_config`, adopts the returned profile, and restores the saved values with the shell's refusal sentence; gated by the new Playwright spec.
+- 2026-12-27 — R2 implemented: the shell validates the sidecar command before writing (blank, relative/`~/`, missing, directory, non-executable and not-on-`PATH` refusals keep the saved profile), accepts absolute/bare executables and the bundled-brain default, and registers `set_sidecar_config`; gated by the new Rust validator test.

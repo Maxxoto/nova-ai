@@ -712,6 +712,125 @@ pub fn validate_vault_path(path: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("vault path is unreadable: {} ({e})", path.display()))
 }
 
+/// R2 (RFC-0033 §4.2): validate the brain sidecar command before it is saved.
+/// A path must be absolute and name an existing regular executable file; a
+/// bare name resolves on the inherited GUI `PATH`. The exact default is
+/// accepted when a bundled brain exists, so a Python-free packaged Mac can
+/// still save its untouched default. Returns the spelling and cleaned
+/// arguments to store (the command is trimmed, each argument trimmed and
+/// empty tokens dropped).
+pub fn validate_sidecar_config(
+    command: &str,
+    args: &[String],
+    bundled_brain: bool,
+) -> Result<(String, Vec<String>), String> {
+    let path_var = std::env::var_os("PATH");
+    validate_sidecar_config_with_path(command, args, bundled_brain, path_var.as_deref())
+}
+
+fn validate_sidecar_config_with_path(
+    command: &str,
+    args: &[String],
+    bundled_brain: bool,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Result<(String, Vec<String>), String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err(
+            "sidecar command is empty — enter the Python executable, for example /path/.venv/bin/python"
+                .to_string(),
+        );
+    }
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| arg.trim())
+        .filter(|arg| !arg.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let is_exact_default = command == "python3"
+        && args.len() == 2
+        && args[0] == "-m"
+        && args[1] == "app.interfaces.sidecar";
+    if bundled_brain && is_exact_default {
+        return Ok((command.to_string(), args));
+    }
+
+    let looks_like_path = command.contains('/') || (cfg!(windows) && command.contains('\\'));
+    if looks_like_path {
+        let path = Path::new(command);
+        if !path.is_absolute() {
+            return Err(format!(
+                "sidecar command must be an absolute path: {command}"
+            ));
+        }
+        validate_sidecar_path(command, path)?;
+        return Ok((command.to_string(), args));
+    }
+
+    if let Some(path_var) = path_var {
+        for directory in std::env::split_paths(path_var) {
+            if directory.as_os_str().is_empty() {
+                continue;
+            }
+            if is_executable_file(&directory.join(command)) {
+                return Ok((command.to_string(), args));
+            }
+        }
+    }
+    Err(format!(
+        "sidecar command not found on PATH: {command} — use an absolute path"
+    ))
+}
+
+fn validate_sidecar_path(command: &str, path: &Path) -> Result<(), String> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            return Err(format!("sidecar command does not exist: {command}"));
+        }
+    };
+    if !metadata.is_file() {
+        return Err(format!("sidecar command is not a file: {command}"));
+    }
+    if !is_executable_metadata(&metadata) {
+        return Err(format!("sidecar command is not executable: {command}"));
+    }
+    Ok(())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|metadata| metadata.is_file() && is_executable_metadata(&metadata))
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn is_executable_metadata(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable_metadata(_metadata: &fs::Metadata) -> bool {
+    true
+}
+
+/// Validates and applies the sidecar config inside one locked profile update,
+/// so a refusal returns before anything is mutated and the saved profile is
+/// left untouched (R2).
+fn apply_sidecar_config(
+    settings: &mut Settings,
+    command: &str,
+    args: &[String],
+    bundled_brain: bool,
+) -> Result<(), String> {
+    let (command, args) = validate_sidecar_config(command, args, bundled_brain)?;
+    settings.sidecar_command = command;
+    settings.sidecar_args = args;
+    Ok(())
+}
+
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let dir = app
@@ -842,6 +961,31 @@ pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Set
         settings.vault_path = validated;
         settings.clone()
     })?;
+    use tauri::Emitter;
+    let _ = app.emit("settings:changed", &settings);
+    Ok(settings)
+}
+
+/// R2 (RFC-0033 §4.2, §5): Settings → Models' validated Brain save. Refuses a
+/// bad command before the profile is written, keeps the typed spelling and
+/// cleaned arguments on success, emits the saved profile and returns it so the
+/// window adopts exactly what was stored.
+#[tauri::command]
+pub fn set_sidecar_config(
+    app: tauri::AppHandle,
+    command: String,
+    args: Vec<String>,
+) -> Result<Settings, String> {
+    use tauri::Manager;
+    let bundled_brain = app
+        .path()
+        .resource_dir()
+        .map(|dir| dir.join("brain").join("brain").is_file())
+        .unwrap_or(false);
+    let settings = update(&app, |settings| {
+        apply_sidecar_config(settings, &command, &args, bundled_brain)
+            .map(|_| settings.clone())
+    })??;
     use tauri::Emitter;
     let _ = app.emit("settings:changed", &settings);
     Ok(settings)
@@ -2412,6 +2556,203 @@ mod tests {
         let error = validate_vault_path(Path::new("Obsidian/Brain"))
             .expect_err("a relative path is not a vault");
         assert!(error.contains("absolute"), "got {error:?}");
+    }
+
+    #[cfg(unix)]
+    fn make_sidecar_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path)
+            .expect("executable metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).expect("mark sidecar executable");
+    }
+
+    #[cfg(not(unix))]
+    fn make_sidecar_executable(_path: &Path) {}
+
+    /// R2 (RFC-0033 §4.2): `set_sidecar_config` validates before writing, so
+    /// every bad command is refused with a plain sentence naming the reason
+    /// and the path/name while the saved command and arguments stay untouched.
+    /// A valid absolute executable or a bare name on PATH is stored with the
+    /// typed spelling and cleaned arguments, and the exact default is accepted
+    /// when a bundled brain exists even without `python3` on PATH.
+    #[test]
+    fn sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let profile = home.path().join("settings.json");
+        update_path(&profile, |settings| {
+            settings.sidecar_command = "/opt/original/bin/python".to_string();
+            settings.sidecar_args =
+                vec!["-m".to_string(), "app.interfaces.sidecar".to_string()];
+        })
+        .expect("seed saved profile");
+        let saved_before = read_path(&profile);
+
+        let refused = |command: &str, args: &[String], expected: &str| {
+            let error = validate_sidecar_config(command, args, false)
+                .expect_err(&format!("{command:?} must be refused"));
+            assert!(
+                error.contains(expected),
+                "command {command:?}: expected {expected:?}, got {error:?}"
+            );
+        };
+
+        refused("   ", &[], "sidecar command is empty");
+        refused("", &[], "sidecar command is empty");
+        refused(".venv/bin/python", &[], "must be an absolute path");
+        refused("~/bin/python", &[], "must be an absolute path");
+
+        let missing = home.path().join("missing/python");
+        refused(&missing.display().to_string(), &[], "does not exist");
+
+        let directory = home.path().join("a-directory");
+        fs::create_dir_all(&directory).expect("create directory");
+        refused(&directory.display().to_string(), &[], "is not a file");
+
+        let not_executable = home.path().join("not-executable");
+        fs::write(&not_executable, b"#!/bin/sh\n").expect("write plain file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&not_executable)
+                .expect("metadata")
+                .permissions();
+            permissions.set_mode(0o644);
+            fs::set_permissions(&not_executable, permissions).expect("chmod plain file");
+            refused(
+                &not_executable.display().to_string(),
+                &[],
+                "is not executable",
+            );
+        }
+
+        let empty_bin = home.path().join("empty-bin");
+        fs::create_dir_all(&empty_bin).expect("create empty bin");
+        let missing_bare = "ruoxi-sidecar-not-on-path";
+        let error = validate_sidecar_config_with_path(
+            missing_bare,
+            &[],
+            false,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect_err("a bare name not on PATH is refused");
+        assert!(
+            error.contains("not found on PATH"),
+            "got {error:?}"
+        );
+        assert!(
+            error.contains("use an absolute path"),
+            "the bare-name refusal must point at an absolute path, got {error:?}"
+        );
+        assert!(error.contains(missing_bare), "got {error:?}");
+
+        // The save seam must leave the saved profile byte-for-byte unchanged
+        // when validation refuses the command.
+        let refused_write = update_path(&profile, |settings| {
+            apply_sidecar_config(settings, "~/bin/python", &[], false)
+                .map(|_| settings.clone())
+        });
+        assert!(
+            refused_write
+                .expect("the locked update itself succeeds")
+                .is_err(),
+            "the update closure must propagate the refusal"
+        );
+        assert_eq!(
+            read_path(&profile),
+            saved_before,
+            "a refused save must leave the saved command and arguments unchanged"
+        );
+
+        // A bare name that is a real executable on PATH is accepted, keeps the
+        // typed spelling, trims each argument and drops empty tokens.
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).expect("create bin");
+        let bare_path = bin.join("ruoxi-test-python");
+        fs::write(&bare_path, b"#!/bin/sh\n").expect("write bare executable");
+        make_sidecar_executable(&bare_path);
+        let (stored_command, stored_args) = validate_sidecar_config_with_path(
+            "  ruoxi-test-python  ",
+            &[
+                " -m ".to_string(),
+                "".to_string(),
+                "   ".to_string(),
+                "  app.interfaces.sidecar  ".to_string(),
+                "--debug".to_string(),
+            ],
+            false,
+            Some(bin.as_os_str()),
+        )
+        .expect("a bare executable on PATH is accepted");
+        assert_eq!(stored_command, "ruoxi-test-python");
+        assert_eq!(
+            stored_args,
+            vec!["-m", "app.interfaces.sidecar", "--debug"]
+        );
+
+        // An absolute executable is accepted and stored through the same
+        // validate-before-update seam with the trimmed typed spelling.
+        let absolute = home.path().join("venv/bin/python");
+        fs::create_dir_all(absolute.parent().expect("parent")).expect("create venv");
+        fs::write(&absolute, b"#!/bin/sh\n").expect("write absolute executable");
+        make_sidecar_executable(&absolute);
+        let absolute_command = format!("  {}  ", absolute.display());
+        let saved = update_path(&profile, |settings| {
+            apply_sidecar_config(
+                settings,
+                &absolute_command,
+                &[
+                    " ".to_string(),
+                    "-m".to_string(),
+                    " app.interfaces.sidecar ".to_string(),
+                ],
+                false,
+            )
+            .map(|_| settings.clone())
+        })
+        .expect("the locked update itself succeeds")
+        .expect("an existing absolute executable is accepted");
+        assert_eq!(saved.sidecar_command, absolute.display().to_string());
+        assert_eq!(
+            saved.sidecar_args,
+            vec!["-m".to_string(), "app.interfaces.sidecar".to_string()]
+        );
+        assert_eq!(read_path(&profile), saved);
+
+        // The exact default stays savable on a Python-free Mac when a bundled
+        // brain file exists, but a non-default command still needs an
+        // executable and a missing bundled brain does not excuse the default.
+        let (default_command, default_args) = validate_sidecar_config_with_path(
+            " python3 ",
+            &[
+                "-m".to_string(),
+                "app.interfaces.sidecar".to_string(),
+            ],
+            true,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect("bundled brain accepts the exact default without python3 on PATH");
+        assert_eq!(default_command, "python3");
+        assert_eq!(default_args, default_sidecar_args());
+
+        let error = validate_sidecar_config_with_path(
+            "python3",
+            &default_sidecar_args(),
+            false,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect_err("without a bundled brain python3 must resolve on PATH");
+        assert!(error.contains("not found on PATH"), "got {error:?}");
+
+        let error = validate_sidecar_config_with_path(
+            "python3",
+            &["--debug".to_string()],
+            true,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect_err("the bundled-brain exception covers only the exact default");
+        assert!(error.contains("not found on PATH"), "got {error:?}");
     }
 
     /// PR #120 review, finding 3: the lost-update fix in that pull request
