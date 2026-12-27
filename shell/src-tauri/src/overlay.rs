@@ -30,17 +30,13 @@ const DIM_ALPHA: f64 = 0.40;
 
 /// The display the overlay was opened on. `w_logical`/`h_logical` are the
 /// window's viewport in logical points; `scale` converts those to the native
-/// pixels that `capture_image()` returns. `app`/`title` are the frontmost
-/// window behind the overlay when it opened, so the stored region names the
-/// work it was boxed from.
-#[derive(Debug, Clone, PartialEq)]
+/// pixels that `capture_image()` returns.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct OverlayTarget {
     pub monitor_id: u32,
     pub scale: f64,
     pub w_logical: f64,
     pub h_logical: f64,
-    pub app: Option<String>,
-    pub title: Option<String>,
 }
 
 /// Managed like `BrainLink`: `None` when no region session is active.
@@ -61,7 +57,7 @@ impl OverlayState {
 
     #[cfg(target_os = "macos")]
     fn get(&self) -> Option<OverlayTarget> {
-        self.0.lock().ok().and_then(|slot| slot.clone())
+        self.0.lock().ok().and_then(|slot| *slot)
     }
 }
 
@@ -227,7 +223,6 @@ pub fn start(app: &tauri::AppHandle, _admitted: &Admitted) -> Result<(), String>
         xcap::Monitor::from_point(cx, cy).map_err(|e| format!("overlay: no display: {e}"))?;
     let scale = monitor.scale_factor().map_err(|e| e.to_string())? as f64;
     let monitor_id = monitor.id().map_err(|e| e.to_string())?;
-    let (window_app, window_title) = crate::capture::region_window_context(std::process::id());
 
     // `Monitor` geometry comes from macOS `CGDisplayBounds`, so x/y/width/height
     // are already logical points; the backing store is `* scale` and that is
@@ -244,8 +239,6 @@ pub fn start(app: &tauri::AppHandle, _admitted: &Admitted) -> Result<(), String>
         scale,
         w_logical,
         h_logical,
-        app: window_app,
-        title: window_title,
     }));
 
     let built = WebviewWindowBuilder::new(
@@ -430,14 +423,29 @@ fn commit(
         monitor.y().map(|v| v as f64).unwrap_or(0.0),
     );
 
+    // Hit-test the committed box against the windows on screen now that the
+    // overlay is gone, so a box over a background window or on another display
+    // names the window the person actually boxed rather than the window that
+    // happened to be focused when the overlay opened.
+    let (window_app, window_title) = crate::capture::region_context_in_rect(
+        &crate::capture::windows().unwrap_or_default(),
+        std::process::id(),
+        (
+            origin.0 + f64::from(sx) / target.scale,
+            origin.1 + f64::from(sy) / target.scale,
+            f64::from(sw) / target.scale,
+            f64::from(sh) / target.scale,
+        ),
+    );
+
     let captured = crate::capture::Captured {
         scope: crate::capture_store::Scope::Region,
         png,
         w_px,
         h_px,
         scale: target.scale as f32,
-        app: target.app.clone(),
-        title: target.title.clone(),
+        app: window_app,
+        title: window_title,
         display_id: Some(target.monitor_id),
         origin_x: origin.0,
         origin_y: origin.1,

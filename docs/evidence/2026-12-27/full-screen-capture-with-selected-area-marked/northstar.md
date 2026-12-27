@@ -77,3 +77,49 @@ ALL CHECKS PASSED
 rust: 457 passed
 GATE: PASS
 ```
+
+
+## Review follow-up
+
+The northstar command now lives in a checked-in script so the PRD and evidence cannot drift:
+
+```bash
+bash scripts/northstar/full-screen-capture-with-selected-area-marked.sh
+```
+
+```text
+4
+```
+
+Exit status `0`.
+
+The same review also added a hit-test for the committed region selection against window bounds
+(`capture::region_context_in_rect`, pinned by
+`capture::tests::region_context_in_rect_names_the_window_boxed_over_a_background_one`), moved
+the system picker's window snapshot before the picker launches, and clarified the origin and
+`panel:capture` payload docs. The targeted test and the repository gate on the final tree:
+
+```bash
+cd shell/src-tauri && cargo test --lib capture::tests::region_context_in_rect_names_the_window_boxed_over_a_background_one
+```
+
+```text
+test capture::tests::region_context_in_rect_names_the_window_boxed_over_a_background_one ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 459 filtered out; finished in 0.00s
+```
+
+```bash
+bash ~/.orca/automations/nova-ai-loop/gate.sh
+```
+
+```text
+162 passed, 10 warnings in 31.32s
+
+Warnings:
+  S1: pyyaml missing — regex fallback
+
+ALL CHECKS PASSED
+rust: 458 passed
+GATE: PASS
+```
