@@ -69,7 +69,7 @@ arguments actually changed (RFC-0033).
 
 ## 3. Requirements
 
-- [ ] R1 — In **Settings → Models**, a Brain section shall show the saved `sidecar_command`
+- [x] R1 — In **Settings → Models**, a Brain section shall show the saved `sidecar_command`
   and `sidecar_args` (arguments as whitespace-separated tokens) in editable fields with a
   Save control; saving shall call `set_sidecar_config` with the trimmed command and parsed
   arguments, adopt the returned saved profile, show the saved values when Settings is
@@ -81,7 +81,8 @@ arguments actually changed (RFC-0033).
   preserve the saved sidecar command and arguments.
   - Serves: the Settings window already parses the sidecar fields but draws no row, so the README's documented override can only be changed by hand-editing `settings.json`.
   - Gate: `pnpm --dir shell/ui exec playwright test tests/sidecar-settings.spec.ts --grep "the Brain section saves or refuses the sidecar command"` → `1 passed`
-- [ ] R2 — When `set_sidecar_config` is called, the shell shall validate the command before
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R1.md
+- [x] R2 — When `set_sidecar_config` is called, the shell shall validate the command before
   writing: refuse a blank command, a relative or `~/`-prefixed path, a path that does not
   exist, a directory, a non-executable file, and a bare name not found on the GUI `PATH`
   with a plain sentence naming the reason and the path/name, leaving the saved
@@ -92,17 +93,20 @@ arguments actually changed (RFC-0033).
   bundled brain file is present even if `python3` is absent from `PATH`.
   - Serves: a blank or mistyped command reaches the profile today and fails as a silent spawn loop.
   - Gate: `cd shell/src-tauri && cargo test --lib sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile` → `1 passed`
-- [ ] R3 — When a valid `set_sidecar_config` save changes `sidecar_command` or
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R2.md
+- [x] R3 — When a valid `set_sidecar_config` save changes `sidecar_command` or
   `sidecar_args`, the shell shall emit `settings:changed` and the existing
   `brain_recycle_needed` path shall request exactly one brain recycle; a save with the same
   command and arguments shall emit the saved state without requesting a recycle, and a
   refused save shall emit nothing.
   - Serves: a saved sidecar change must take effect without relaunching the app, and a refused or unchanged save must not drop an in-flight ask.
   - Gate: `cd shell/src-tauri && cargo test --lib sidecar_config_save_recycles_brain_only_on_change` → `1 passed`
-- [ ] R4 — The PRD shall show the shipping Settings window with the Brain section's saved
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R3.md
+- [x] R4 — The PRD shall show the shipping Settings window with the Brain section's saved
   command and arguments fields in the dawn theme.
   - Serves: a review of a visible Settings change nobody can see
   - Gate: `test -s docs/evidence/2026-12-24/configure-the-brain-sidecar/ui-brain-settings.png` → exit 0
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R4.md
 
 ### Baseline gate
 
@@ -131,3 +135,7 @@ as well.
 - 2026-12-24 — PRD written from the README sidecar override instruction and the missing Settings rows on `origin/stage`.
 - 2026-12-24 — Review follow-up: R2 now names relative/`~/` paths as refused and the bare-name refusal as pointing at an absolute path, reflecting the GUI `PATH` caveat.
 - 2026-12-24 — Second review follow-up: R1 now requires and gates the help text covering the GUI `PATH`, absolute paths, no `~` expansion and whitespace-separated arguments.
+- 2026-12-27 — R1 implemented: Settings → Models renders the Brain command/arguments rows with the GUI PATH/absolute-path/no-`~`/no-quoting help, saves through `set_sidecar_config`, adopts the returned profile, and restores the saved values with the shell's refusal sentence; gated by the new Playwright spec.
+- 2026-12-27 — R2 implemented: the shell validates the sidecar command before writing (blank, relative/`~/`, missing, directory, non-executable and not-on-`PATH` refusals keep the saved profile), accepts absolute/bare executables and the bundled-brain default, and registers `set_sidecar_config`; gated by the new Rust validator test.
+- 2026-12-27 — R3 implemented: `set_sidecar_config` announces a successful save through one seam that emits `settings:changed` once and nothing on refusal; the listener recycles the brain once when command or arguments changed and none when unchanged or refused; gated by the new Rust save/recycle test.
+- 2026-12-27 — R4 implemented: the `brain-settings` capture group renders the shipping Settings window's Brain section with the saved sidecar command and arguments in the dawn theme; the evidence image is committed beside the R4 evidence file.
