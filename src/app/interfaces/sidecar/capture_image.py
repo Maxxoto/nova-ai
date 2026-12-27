@@ -100,6 +100,44 @@ def for_model(path: str, max_edge: int = MAX_EDGE_PX) -> bytes | None:
     return scaled
 
 
+def for_model_bytes(data: bytes, max_edge: int = MAX_EDGE_PX) -> bytes | None:
+    """The bytes to attach for a frame the shell holds in memory.
+
+    A watched frame lives in the shell's ring buffer and never reaches disk
+    (R3 of ``docs/prd/coach-the-game.md``), so an ask about a live window has no
+    path to resample. This is the same budget as ``for_model`` — RFC-0003 §4.5's
+    ``max_edge`` — measured from the PNG's own header, with ``sips`` reading a
+    scratch copy that is gone before this returns. The bytes handed in are never
+    modified, and a frame that cannot be resampled is attached as it is: a fat
+    image beats an ask that cannot see the window at all.
+    """
+    size = png_dimensions(data)
+    if size is None:
+        LOG.warning("watched frame is not a PNG, handed over as-is")
+        return data
+    if max(size) <= max_edge:
+        return data
+
+    with tempfile.TemporaryDirectory(prefix="nova-model-") as scratch:
+        path = os.path.join(scratch, "frame.png")
+        try:
+            Path(path).write_bytes(data)
+        except OSError as exc:
+            LOG.warning("watched frame unwritable: %s", exc)
+            return data
+        scaled = _resample(path, max_edge)
+    if scaled is None:
+        return data
+    scaled_size = png_dimensions(scaled)
+    if scaled_size is None or max(scaled_size) > max_edge:
+        LOG.warning(
+            "watched frame still %s after resample, handed over as-is", scaled_size
+        )
+        return data
+    LOG.info("watched frame %s → %s for the model", size, scaled_size)
+    return scaled
+
+
 def _resample(path: str, max_edge: int) -> bytes | None:
     """``path`` resampled so neither edge exceeds ``max_edge``, as PNG bytes."""
     with tempfile.TemporaryDirectory(prefix="nova-model-") as scratch:

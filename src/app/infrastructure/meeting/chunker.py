@@ -64,6 +64,11 @@ class TranscriptChunk:
     #: that reports no language). R4 of `docs/prd/transcribe-my-language.md`:
     #: the note records it, and marks a meeting whose windows disagreed.
     language: str = ""
+    #: Which side of the call the window was heard on (`microphone` or `call`),
+    #: or empty for a transcript written before the shell recorded labels.
+    source: str = ""
+    #: Optional speaker cluster when one is available.
+    speaker: str = ""
 
 
 def _samples(pcm: bytes) -> array:

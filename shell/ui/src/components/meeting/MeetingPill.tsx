@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { FOCUS_RING } from "../settings/primitives";
-import { formatElapsed } from "../panel/meeting";
+import { formatElapsed, formatMeetingStopKey } from "../panel/meeting";
 import { invokeTauriAsync, listenTauri } from "../../tauri";
 import type { TauriUnlisten } from "../../tauri";
 
@@ -98,6 +98,9 @@ export default function MeetingPill({
   if (!pill) return null;
 
   const elapsed = formatElapsed(Math.max(0, Math.floor((clock - pill.started_ms) / 1000)));
+  /* The shell reports a Tauri accelerator (`Alt+Shift+D`); the pill prints the
+     keys a Mac user reads (`⌥⇧D`), or the default when the shell reports none. */
+  const shortcut = formatMeetingStopKey(pill.shortcut);
 
   const stop = () => {
     // The shell stops the meeting, files its note and hides this window: the
@@ -125,13 +128,13 @@ export default function MeetingPill({
         <button
           type="button"
           onClick={stop}
-          title={pill.shortcut ? `${pill.control} recording · ${pill.shortcut}` : `${pill.control} recording`}
-          aria-label={pill.shortcut ? `${pill.control} recording · ${pill.shortcut}` : `${pill.control} recording`}
+          title={`${pill.control} recording · ${shortcut}`}
+          aria-label={`${pill.control} recording · ${shortcut}`}
           className={`panel-meeting-stop ${FOCUS_RING}`}
         >
           <StopGlyph />
           <span>{pill.control}</span>
-          {pill.shortcut ? <kbd>{pill.shortcut}</kbd> : null}
+          <kbd>{shortcut}</kbd>
         </button>
       </div>
     </div>

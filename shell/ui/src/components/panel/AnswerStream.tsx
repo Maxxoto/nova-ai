@@ -107,8 +107,10 @@ function CiteChip({ capture }: { capture: { id: string; time: string } }) {
 export default function AnswerStream({
   state,
   answer,
+  errorMessage,
   transcript,
   capture,
+  captureSkipped,
   liveContextRow,
   net,
   research,
@@ -121,8 +123,10 @@ export default function AnswerStream({
 }: {
   state: PanelState;
   answer?: string;
+  errorMessage?: string | null;
   transcript?: string;
   capture?: CaptureInfo;
+  captureSkipped?: string | null;
   liveContextRow?: string;
   net: NetState;
   research?: ResearchView | null;
@@ -140,7 +144,15 @@ export default function AnswerStream({
   const cancel = onPttCancel ?? (() => undefined);
 
   if (state === "error") {
-    return <PanelBanner kind="error" capture={capture} offline={net === "offline"} onAction={onRetry} />;
+    return (
+      <PanelBanner
+        kind="error"
+        capture={capture}
+        offline={net === "offline"}
+        message={errorMessage}
+        onAction={onRetry}
+      />
+    );
   }
   /* The design's `degraded` chip is the spent budget — the state `?state=`
      paints in the gallery. The live link's phase arrives as `resting` below.
@@ -153,6 +165,10 @@ export default function AnswerStream({
     <ContextRow live={liveContextRow} />
   ) : capture ? (
     <ContextRow scope={capture.scope} width={capture.width} height={capture.height} />
+  ) : captureSkipped ? (
+    <div className="ctx ctx-skipped" role="status">
+      <span className="ctx-label">no capture — {captureSkipped}</span>
+    </div>
   ) : null;
 
   if (state === "ask") {
@@ -196,7 +212,11 @@ export default function AnswerStream({
   }
 
   if (state === "thinking") {
-    const scopeWord = capture ? SCOPE_LABELS[capture.scope].toLowerCase() : "capture";
+    const scopeWord = capture
+      ? SCOPE_LABELS[capture.scope].toLowerCase()
+      : captureSkipped
+        ? "question"
+        : "capture";
     if (research) {
       return (
         <>
