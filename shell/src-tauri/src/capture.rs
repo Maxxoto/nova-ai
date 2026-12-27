@@ -194,6 +194,29 @@ pub fn frontmost_candidate(windows: &[WindowMeta], own_pid: u32) -> Option<usize
         .map(|(i, _)| i)
 }
 
+pub fn region_context_for(
+    windows: &[WindowMeta],
+    own_pid: u32,
+) -> (Option<String>, Option<String>) {
+    let Some(index) = frontmost_candidate(windows, own_pid) else {
+        return (None, None);
+    };
+    let window = &windows[index];
+    let app = window.app.trim();
+    let title = window.title.trim();
+    (
+        (!app.is_empty()).then(|| app.to_string()),
+        (!title.is_empty()).then(|| title.to_string()),
+    )
+}
+
+/// The app and window title beside a region capture, read from the screen as
+/// the picker opens: the timeline can then name and filter a region like a
+/// window capture, and the record no longer says the app was unknown.
+pub fn region_window_context(own_pid: u32) -> (Option<String>, Option<String>) {
+    region_context_for(&windows().unwrap_or_default(), own_pid)
+}
+
 pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, CaptureError> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, width, height);
@@ -464,6 +487,7 @@ mod mac {
         let (w, h) = super::png_dimensions(&png).ok_or(CaptureError::NoTarget)?;
         let (x, y) = cursor_point();
         let monitor = Monitor::from_point(x, y).ok();
+        let (app, title) = super::region_window_context(std::process::id());
         Ok(Captured {
             scope: Scope::Region,
             png,
@@ -473,8 +497,8 @@ mod mac {
                 .as_ref()
                 .and_then(|m| m.scale_factor().ok())
                 .unwrap_or(1.0),
-            app: None,
-            title: None,
+            app,
+            title,
             display_id: monitor.and_then(|m| m.id().ok()),
             // The system picker never reports the rect it grabbed; the cursor
             // at return time (the drag's release point) is the nearest anchor
@@ -576,6 +600,26 @@ mod tests {
         // A region or fullscreen frame has no single window behind it, and the
         // record says so rather than naming the frontmost app at insert time.
         assert_eq!(to_new_capture(captured(None, None)).target_pid, None);
+    }
+
+    #[test]
+    fn region_context_names_the_frontmost_window_behind_our_own() {
+        let mut overlay = meta(1, "Ruoxi", false, true, 1512, 982);
+        overlay.title = "Ruoxi region".to_string();
+        let mut document = meta(20, "Preview", false, false, 900, 700);
+        document.title = "Oxidative phosphorylation".to_string();
+
+        // Our overlay is focused and owns a normal window, but a region capture
+        // still names the work the person boxed from — never our own chrome.
+        assert_eq!(
+            region_context_for(&[overlay, document], 1),
+            (
+                Some("Preview".to_string()),
+                Some("Oxidative phosphorylation".to_string())
+            ),
+            "a region capture names the app and window behind the overlay"
+        );
+        assert_eq!(region_context_for(&[], 1), (None, None));
     }
 
     #[test]
