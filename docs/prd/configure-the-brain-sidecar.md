@@ -102,10 +102,11 @@ arguments actually changed (RFC-0033).
   - Serves: a saved sidecar change must take effect without relaunching the app, and a refused or unchanged save must not drop an in-flight ask.
   - Gate: `cd shell/src-tauri && cargo test --lib sidecar_config_save_recycles_brain_only_on_change` → `1 passed`
   - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R3.md
-- [ ] R4 — The PRD shall show the shipping Settings window with the Brain section's saved
+- [x] R4 — The PRD shall show the shipping Settings window with the Brain section's saved
   command and arguments fields in the dawn theme.
   - Serves: a review of a visible Settings change nobody can see
   - Gate: `test -s docs/evidence/2026-12-24/configure-the-brain-sidecar/ui-brain-settings.png` → exit 0
+  - evidence: docs/evidence/2026-12-27/configure-the-brain-sidecar/R4.md
 
 ### Baseline gate
 
@@ -137,3 +138,4 @@ as well.
 - 2026-12-27 — R1 implemented: Settings → Models renders the Brain command/arguments rows with the GUI PATH/absolute-path/no-`~`/no-quoting help, saves through `set_sidecar_config`, adopts the returned profile, and restores the saved values with the shell's refusal sentence; gated by the new Playwright spec.
 - 2026-12-27 — R2 implemented: the shell validates the sidecar command before writing (blank, relative/`~/`, missing, directory, non-executable and not-on-`PATH` refusals keep the saved profile), accepts absolute/bare executables and the bundled-brain default, and registers `set_sidecar_config`; gated by the new Rust validator test.
 - 2026-12-27 — R3 implemented: `set_sidecar_config` announces a successful save through one seam that emits `settings:changed` once and nothing on refusal; the listener recycles the brain once when command or arguments changed and none when unchanged or refused; gated by the new Rust save/recycle test.
+- 2026-12-27 — R4 implemented: the `brain-settings` capture group renders the shipping Settings window's Brain section with the saved sidecar command and arguments in the dawn theme; the evidence image is committed beside the R4 evidence file.
