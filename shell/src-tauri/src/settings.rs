@@ -979,6 +979,15 @@ pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Set
     Ok(settings)
 }
 
+/// True when the packaged resource directory contains the frozen brain at
+/// `brain/brain`. Kept apart from the Tauri handle so a test can drive the
+/// packaged-layout seam directly (PR #335 finding 2).
+fn bundled_brain_in_resource_dir(resource_dir: Option<&Path>) -> bool {
+    resource_dir
+        .map(|dir| dir.join("brain").join("brain").is_file())
+        .unwrap_or(false)
+}
+
 /// R2 (RFC-0033 §4.2, §5): Settings → Models' validated Brain save. Refuses a
 /// bad command before the profile is written, keeps the typed spelling and
 /// cleaned arguments on success, emits the saved profile and returns it so the
@@ -990,11 +999,8 @@ pub fn set_sidecar_config(
     args: Vec<String>,
 ) -> Result<Settings, String> {
     use tauri::Manager;
-    let bundled_brain = app
-        .path()
-        .resource_dir()
-        .map(|dir| dir.join("brain").join("brain").is_file())
-        .unwrap_or(false);
+    let resource_dir = app.path().resource_dir().ok();
+    let bundled_brain = bundled_brain_in_resource_dir(resource_dir.as_deref());
     let result = update(&app, |settings| {
         apply_sidecar_config(settings, &command, &args, bundled_brain)
             .map(|_| settings.clone())
@@ -1044,7 +1050,14 @@ fn apply_settings(
     if previous.launch_at_login != next.launch_at_login {
         apply_login_item(next.launch_at_login)?;
     }
-    *current = next.clone();
+    // The sidecar command and arguments belong to the validated
+    // `set_sidecar_config` path; a whole-profile save keeps the stored pair so
+    // a stale or hand-built payload cannot write an unvalidated command
+    // (RFC-0033, PR #335 finding 1).
+    let mut applied = next.clone();
+    applied.sidecar_command = current.sidecar_command.clone();
+    applied.sidecar_args = current.sidecar_args.clone();
+    *current = applied;
     Ok(previous)
 }
 
@@ -1098,22 +1111,27 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     // profile keeps the previous value so the switch does not turn back on by
     // itself when Settings is reopened.
     let mut applied_from: Option<bool> = None;
+    let mut saved_profile: Option<Settings> = None;
     let result = update(&app, |current| {
         let before = current.launch_at_login;
         let outcome = apply_settings(current, &settings, |enabled| {
             login_item::sync(enabled).map(|_| ())
         });
-        if outcome.is_ok() && before != settings.launch_at_login {
-            applied_from = Some(before);
+        if outcome.is_ok() {
+            if before != current.launch_at_login {
+                applied_from = Some(before);
+            }
+            saved_profile = Some(current.clone());
         }
         outcome
     });
-    let previous = finish_settings_save(result, applied_from, &settings, |enabled| {
+    let saved = saved_profile.unwrap_or_else(|| settings.clone());
+    let previous = finish_settings_save(result, applied_from, &saved, |enabled| {
         login_item::sync(enabled).map(|_| ())
     })?;
     use tauri::Emitter;
-    let _ = app.emit("settings:changed", &settings);
-    if placement_changed(&previous, &settings) {
+    let _ = app.emit("settings:changed", &saved);
+    if placement_changed(&previous, &saved) {
         // Async commands run off the main thread; reposition keeps its window
         // calls on the main thread as the sync command used to.
         let handle = app.clone();
@@ -1126,7 +1144,7 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     // notice an insert's trim does. The scan runs off the IPC thread; a trim
     // failure is logged rather than failing a settings write that already saved.
     let previous_policy = previous.retention_policy();
-    let policy = settings.retention_policy();
+    let policy = saved.retention_policy();
     if previous_policy != policy {
         use tauri::Manager;
         match app.path().app_data_dir() {
@@ -2570,6 +2588,44 @@ mod tests {
         let error = validate_vault_path(Path::new("Obsidian/Brain"))
             .expect_err("a relative path is not a vault");
         assert!(error.contains("absolute"), "got {error:?}");
+    }
+
+    #[test]
+    fn generic_settings_save_preserves_the_validated_sidecar_config() {
+        let mut current = Settings::default();
+        apply_sidecar_config(&mut current, "python3", &default_sidecar_args(), true)
+            .expect("seed a validated sidecar config");
+        let mut next = current.clone();
+        next.theme = "night".to_string();
+        next.sidecar_command = "/missing/python".to_string();
+        next.sidecar_args = vec!["--bogus".to_string()];
+
+        apply_settings(&mut current, &next, |_| Ok(())).expect("unrelated save succeeds");
+
+        assert_eq!(current.theme, "night");
+        assert_eq!(
+            current.sidecar_command, "python3",
+            "set_settings must not overwrite the validated sidecar command"
+        );
+        assert_eq!(current.sidecar_args, default_sidecar_args());
+    }
+
+    #[test]
+    fn bundled_brain_layout_seam_detects_the_packaged_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!bundled_brain_in_resource_dir(None));
+        assert!(!bundled_brain_in_resource_dir(Some(dir.path())));
+
+        let brain_dir = dir.path().join("brain");
+        fs::create_dir_all(&brain_dir).expect("create brain resource dir");
+        assert!(!bundled_brain_in_resource_dir(Some(dir.path())));
+
+        fs::create_dir_all(brain_dir.join("brain")).expect("directory named brain is not a file");
+        assert!(!bundled_brain_in_resource_dir(Some(dir.path())));
+
+        fs::remove_dir(brain_dir.join("brain")).expect("clear directory slot");
+        fs::write(brain_dir.join("brain"), b"frozen brain").expect("write brain file");
+        assert!(bundled_brain_in_resource_dir(Some(dir.path())));
     }
 
     #[cfg(unix)]

@@ -143,3 +143,38 @@ test("the Brain section saves or refuses the sidecar command", async ({ page }) 
   await expect(page.getByLabel("Sidecar command")).toHaveValue("/opt/brain/.venv/bin/python");
   await expect(page.getByLabel("Sidecar arguments")).toHaveValue("-m app.interfaces.sidecar --debug");
 });
+
+
+test("the Brain section warns when a saved argument contains whitespace", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      launch_at_login: false,
+      theme: "dawn",
+      panel_open_as: "mini",
+      quota_gb: 5,
+      retention_days: null,
+      sidecar_command: "/opt/brain/.venv/bin/python",
+      sidecar_args: ["-m", "app.interfaces.sidecar", "/Users/me/My Folder"],
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") {
+          return { ...state, sidecar_args: [...state.sidecar_args] };
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+
+  await page.goto("/?view=settings");
+  const brain = page.getByRole("group", { name: "Brain" });
+  await expect(brain).toBeVisible();
+  await expect(brain).toContainText("contains whitespace");
+  await expect(brain).toContainText("Saving splits arguments on whitespace");
+});

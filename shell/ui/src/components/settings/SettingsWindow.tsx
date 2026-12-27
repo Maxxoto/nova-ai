@@ -442,6 +442,7 @@ function BrainSidecarRows({
   onSaved: (next: Settings) => void;
 }) {
   const savedArgs = sidecarArgs.join(" ");
+  const savedArgsHaveWhitespace = sidecarArgs.some((arg) => /\s/.test(arg));
   const [commandDraft, setCommandDraft] = useState(sidecarCommand);
   const [argsDraft, setArgsDraft] = useState(savedArgs);
   const [busy, setBusy] = useState(false);
@@ -539,6 +540,16 @@ function BrainSidecarRows({
         paths must be absolute on this Mac and ~ is not expanded. Arguments are
         whitespace-separated, without quoting — a path with spaces belongs in the command field.
       </p>
+      {savedArgsHaveWhitespace ? (
+        <p
+          role="status"
+          className="max-w-[70ch] font-ui text-[12px] leading-[1.45] text-destructive"
+        >
+          A saved argument contains whitespace. Saving splits arguments on whitespace
+          without quoting, so it becomes several arguments — put a path with spaces in
+          the Sidecar command field instead.
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" disabled={busy} onClick={() => void save()} className={PRIMARY_BUTTON_SM}>
           {busy ? "Saving…" : "Save brain"}
