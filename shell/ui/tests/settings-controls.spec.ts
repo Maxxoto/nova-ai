@@ -100,7 +100,7 @@ test("the saved Launch at login switch is drawn in Settings and persists through
       .filter((call) => call.cmd === "set_settings")
       .map((call) => call.args?.settings ?? {}),
   );
-  expect(writes.length).toBeGreaterThan(0);
+  expect(writes.length).toBe(1);
   expect(writes[writes.length - 1].launch_at_login).toBe(false);
   expect(writes[writes.length - 1].theme).toBe("night");
   expect(writes[writes.length - 1].panel_open_as).toBe("panel");
