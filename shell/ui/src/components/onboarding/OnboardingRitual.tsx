@@ -139,6 +139,8 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
     if (!write) return;
     write
       .then(() => {
+        // Deliberately no generation check: a superseded write that still
+        // succeeded changed disk, so its value is the one to roll back to.
         persistedPreferences.current = { ...persistedPreferences.current, [field]: next };
       })
       .catch((error) => {

@@ -45,3 +45,35 @@ ALL CHECKS PASSED
 rust: 458 passed
 GATE: PASS
 ```
+
+## Approval follow-up (nova-ruoxi, 2026-12-27 02:15 UTC)
+
+1. **Missing success-branch test (suggestion)** — added `a successful Launch at
+   login toggle survives a later rejected toggle in onboarding` to
+   `shell/ui/tests/onboarding-preferences.spec.ts`: load off, toggle on
+   succeeds, toggle off rejects, switch rolls back to the persisted `on`.
+2. **Other preference write paths (question)** — only `handleToggle` writes
+   preferences; `handleContinue` only advances steps and the `get_settings`
+   effect seeds `persistedPreferences` from disk.
+3. **Deliberate success/catch asymmetry (suggestion)** — added a comment above
+   the onboarding success handler explaining that a superseded write which
+   still succeeded changed disk and must be recorded as the persisted value.
+4. **PRD history ordering (nitpick)** — moved the 2026-12-27 measure entry
+   below the 2026-12-23 review entry so the list is chronological.
+
+## Proof
+
+```text
+$ pnpm --dir shell/ui exec playwright test tests/onboarding-preferences.spec.ts tests/settings-controls.spec.ts
+  28 passed (6.0s)
+
+$ <northstar command from docs/prd/launch-at-login.md>
+8
+# exit 0
+
+$ bash ~/.orca/automations/nova-ai-loop/gate.sh
+169 passed, 10 warnings in 25.37s
+ALL CHECKS PASSED
+rust: 458 passed
+GATE: PASS
+```
