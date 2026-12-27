@@ -100,3 +100,17 @@ async def test_longterm_memory_absent_for_unknown_user_is_none():
     adapter, _ = build_adapter()
 
     assert await adapter.get_longterm_memory("user-with-no-memories") is None
+
+
+async def test_longterm_memory_returns_stored_memories_string():
+    """A user who does have memories must read back the trimmed result string."""
+    adapter, _ = build_adapter()
+    stored = '[{"kind": "profile", "text": "my address is Jakarta"}]'
+
+    class FakeSearch:
+        async def ainvoke(self, *args, **kwargs):
+            return f"  {stored}  "
+
+    adapter.search_memory_tool = FakeSearch()
+
+    assert await adapter.get_longterm_memory("user-with-memories") == stored

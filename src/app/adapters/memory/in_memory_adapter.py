@@ -1,5 +1,6 @@
 """In-Memory Memory Adapter for hexagonal architecture with LangMem integration."""
 
+import json
 import logging
 from typing import List, Dict, Any, Optional
 
@@ -83,12 +84,24 @@ class InMemoryMemoryAdapter(MemoryPort):
             logger.debug(f"Search result type: {type(search_result)}")
             logger.debug(f"Search result: {search_result}")
 
-            # If we have actual search results, process them. LangMem's search tool
-            # returns a JSON string; an empty list means there are no memories.
+            # LangMem's search tool normally returns a JSON string. A blank
+            # result, or parsed JSON with no content (null, [], {}), means there
+            # are no memories; any other non-empty string is returned trimmed.
             if isinstance(search_result, str):
                 stripped = search_result.strip()
-                if stripped and stripped != "[]":
-                    return stripped
+                if stripped:
+                    try:
+                        parsed = json.loads(stripped)
+                    except ValueError:
+                        return stripped
+                    if not (
+                        parsed is None
+                        or (
+                            isinstance(parsed, (list, dict, str))
+                            and len(parsed) == 0
+                        )
+                    ):
+                        return stripped
             logger.info(f"No memories found for user {user_id}")
             return None
 
