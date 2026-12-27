@@ -27,6 +27,7 @@ from app.interfaces.sidecar.annotations import (
 )
 from app.interfaces.sidecar.capture_image import (
     for_model as capture_image_for_model,
+    for_model_bytes as capture_image_for_model_bytes,
     resize_png as live_frame_for_model,
 )
 from app.interfaces.sidecar.llm_clients import (
@@ -40,6 +41,7 @@ from app.interfaces.sidecar.envelopes import (
     PROTO_VER,
     AskParams,
     LiveFrame,
+    WatchFrame,
     ErrorCode,
     ResearchParams,
     RpcError,
@@ -55,6 +57,16 @@ from app.interfaces.sidecar.research import (
     ResearchStep,
     run_research_job,
     save_brief,
+)
+from datetime import datetime
+from app.infrastructure.meeting.chunker import TranscriptChunk
+from app.infrastructure.meeting.summary import (
+    MeetingContext,
+    digest_params,
+    extractive_digest,
+    ground_digest,
+    parse_digest,
+    summary_prompt,
 )
 
 _STARTED_AT = time.monotonic()
@@ -111,6 +123,17 @@ _EPISODIC_CAP_CHARS = 4800
 _MAX_LIVE_FRAMES = 5
 
 
+def _is_digest_fact(line: str) -> bool:
+    """Whether a digest line is a fact rather than structure.
+
+    `refresh_digest` writes facts as `- ` lines under `#`/`##` headings, but
+    this treats any non-blank, non-heading line as a fact so a format change
+    cannot silently undercount dropped lines.
+    """
+    stripped = line.strip()
+    return bool(stripped) and not stripped.startswith("#")
+
+
 def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
     """Keep whole fact lines up to `cap`, and say what did not fit.
 
@@ -119,21 +142,42 @@ def _trim_digest(text: str, cap: int = _DIGEST_CAP_CHARS) -> str:
     a single line longer than the cap is kept even though it overflows: the cap
     is soft, a partial fact is not. When facts are dropped, the block ends with
     a marker naming how many, so a missing fact is never read as an absent one.
+    Only fact lines are counted — blank lines and `#` headings in the real
+    digest are structure, never dropped facts.
     """
     if len(text) <= cap:
         return text
     lines = text.split("\n")
     kept: list[str] = []
-    dropped = 0
+    # Past-the-end sentinel: the for-else returns before this is read, so a
+    # digest whose first line already overflows is kept whole with no marker.
+    dropped_from = len(lines)
     for index, line in enumerate(lines):
         if kept and len("\n".join([*kept, line])) > cap:
-            dropped = len(lines) - index
+            dropped_from = index
             break
         kept.append(line)
     else:
         return text
+    dropped = sum(1 for line in lines[dropped_from:] if _is_digest_fact(line))
+    while kept and not kept[-1].strip():
+        kept.pop()
+    if dropped == 0:
+        return "\n".join(kept)
     marker = f"[digest truncated: {dropped} more fact line(s) did not fit]"
     return "\n".join([*kept, "", marker])
+
+
+def _decode_watch_frame(encoded: str) -> bytes | None:
+    """One watched frame's PNG bytes, or ``None`` when the shell sent junk.
+
+    A frame that cannot be decoded is dropped with a log line rather than
+    failing the ask: the question is still answerable, just without that frame.
+    """
+    try:
+        return base64.b64decode(encoded, validate=True)
+    except (ValueError, TypeError):
+        return None
 
 
 class SidecarServer:
@@ -779,22 +823,26 @@ class SidecarServer:
         """
         if not self._turns:
             return ""
+        turns = list(self._turns)
         kept: list[str] = []
         used = 0
         dropped = 0
-        for turn in reversed(self._turns):
+        for turn in reversed(turns):
             entry = f"User: {turn['q']}\nRuoxi: {turn['a']}"
             cost = len(entry) + 1  # the newline that joins it to the block
             if kept and used + cost > _EPISODIC_CAP_CHARS:
-                dropped += 1
-                continue
+                # A turn that does not fit ends the window: older turns are
+                # dropped whole too, so the model never reads two non-adjacent
+                # turns as if they were neighbours.
+                dropped = len(turns) - len(kept)
+                break
             kept.append(entry)
             used += cost
         kept.reverse()
         lines = ["", "Recent conversation (context only):", *kept]
         if dropped:
             lines.append(
-                f"[episodic window truncated: {dropped} older turn(s) did not fit]"
+                f"[episodic window truncated: {dropped} older turn(s) omitted]"
             )
         return "\n".join(lines)
 
@@ -818,8 +866,26 @@ class SidecarServer:
         used = set(re.findall(r"\[(mem_[A-Za-z0-9]+|cap_[A-Za-z0-9]+)\]", answer))
         bogus = used - valid
         cleaned = answer
-        for bad in bogus:
-            cleaned = cleaned.replace(f"[{bad}]", "")
+        for bad in sorted(bogus):
+            marker = re.escape(bad)
+            # A marker that opens a line takes only the space after it, so the
+            # line's indentation stays put.
+            cleaned = re.sub(
+                rf"(?m)^([ \t]*)\[{marker}\][ \t]*(?=\S)", r"\1", cleaned
+            )
+            # A marker alone on its line leaves no whitespace-only line behind.
+            cleaned = re.sub(
+                rf"(?m)^[ \t]*\[{marker}\][ \t]*(?=\r?$)", "", cleaned
+            )
+            # Anywhere else the marker takes the horizontal gap before it with
+            # it, and the gap after it only when punctuation or a closing
+            # bracket follows, so the artifact stays closed without rewriting
+            # unrelated prose, code indentation or hard breaks.
+            cleaned = re.sub(
+                rf"[ \t]*\[{marker}\][ \t]*(?=[.,;:!?)\]}}])|[ \t]*\[{marker}\]",
+                "",
+                cleaned,
+            )
         return cleaned, len(bogus)
 
     async def _build_messages(
@@ -873,11 +939,38 @@ class SidecarServer:
                         "image_url": {"url": f"data:image/png;base64,{encoded}"},
                     }
                 )
+        # R3 of `docs/prd/coach-the-game.md`: a watched window's last few
+        # seconds arrive as frames the shell already holds in memory — there is
+        # no id to look up, no path to read and no crop to run. They are
+        # attached oldest first, so the model reads them as a sequence.
+        watched = 0
+        for frame in params.frames:
+            raw = _decode_watch_frame(frame.png_b64)
+            if raw is None:
+                LOG.warning("watched frame is not base64; dropped")
+                continue
+            image = capture_image_for_model_bytes(raw)
+            if image is None:
+                continue
+            encoded = base64.b64encode(image).decode("ascii")
+            content.append(
+                {
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/png;base64,{encoded}"},
+                }
+            )
+            watched += 1
         system = (
             "You are Ruoxi, a zh/en study companion. "
             "Answer in the user's language; when a screenshot is attached, "
             "read it and answer about what matters in it."
         )
+        if watched:
+            system = system + (
+                "\n\nThe attached images are the last few seconds of the window "
+                "the user is watching, oldest first. Answer about what is "
+                "happening in them — the user asked without leaving that window."
+            )
         # The one place an answer's length is stated (R2 of
         # ``docs/prd/make-the-answer-length-count.md``): the base sentence used
         # to call the companion "concise" while the switch went unread, so the
@@ -1108,6 +1201,20 @@ class SidecarServer:
         elif method == "config.test":
             result = await asyncio.to_thread(llm_config_test, request.params if isinstance(request.params, dict) else None)
             await self._send(RpcResponse(id=request.id, result=result))
+        elif method == "meeting.summarize":
+            try:
+                result = await self._meeting_summarize(
+                    request.params if isinstance(request.params, dict) else {}
+                )
+            except Exception as exc:
+                await self._send(
+                    RpcResponse(
+                        id=request.id,
+                        error=_err(ErrorCode.INVALID_PARAMS, f"bad params: {exc}"),
+                    )
+                )
+            else:
+                await self._send(RpcResponse(id=request.id, result=result))
         elif method == "session.abort":
             self._abort.set()
             self._cancel_ask()
@@ -1202,6 +1309,80 @@ class SidecarServer:
         finally:
             self._busy = False
             self._ask_task = None
+
+    async def _meeting_summarize(self, params: dict[str, object]) -> dict[str, object]:
+        """R5 of `docs/prd/contextual-meeting-notes.md`: one structured digest.
+
+        The shell sends the closed meeting's context and transcript chunks on
+        stop. Offline mode (or an unconfigured/failed model) returns the
+        deterministic extractive digest with no model call; online, the
+        configured model is asked once and every citation is checked against
+        the real chunks before the digest is returned.
+        """
+        raw_chunks = params.get("chunks")
+        if not isinstance(raw_chunks, list):
+            raise ValueError("chunks must be a list")
+        chunks: list[TranscriptChunk] = []
+        for position, raw in enumerate(raw_chunks):
+            if not isinstance(raw, dict):
+                raise ValueError(f"chunk {position} must be an object")
+            chunks.append(
+                TranscriptChunk(
+                    index=int(raw.get("index", position)),
+                    start=float(raw.get("start", 0.0)),
+                    end=float(raw.get("end", 0.0)),
+                    text=str(raw.get("text", "")),
+                    language=str(raw.get("language", "") or ""),
+                    source=str(raw.get("source", "") or ""),
+                    speaker=str(raw.get("speaker", "") or ""),
+                )
+            )
+        started_ms = int(params.get("started_ms", 0) or 0)
+        started = datetime.fromtimestamp(started_ms / 1000.0).astimezone()
+        sources = params.get("sources")
+        keyterms = params.get("keyterms")
+        context = MeetingContext(
+            title=str(params.get("title", "") or ""),
+            rule=str(params.get("rule", "") or ""),
+            started=started,
+            duration_seconds=float(params.get("duration_seconds", 0.0) or 0.0),
+            language=str(params.get("language", "") or ""),
+            sources=tuple(str(s) for s in sources) if isinstance(sources, list) else (),
+            keyterms=tuple(str(k) for k in keyterms) if isinstance(keyterms, list) else (),
+        )
+        if offline_mode():
+            LOG.info("meeting.summarize | offline — extractive fallback, %d chunk(s)", len(chunks))
+            return digest_params(extractive_digest(chunks), chunks, "extractive")
+        scripted = bool(os.environ.get("RUOXI_LLM_SCRIPT", "").strip())
+        base_url = os.environ.get("RUOXI_LLM_BASE_URL", "").strip()
+        api_key = os.environ.get("RUOXI_LLM_API_KEY", "").strip()
+        if not scripted and (not base_url or not api_key):
+            LOG.info("meeting.summarize | model unconfigured — extractive fallback")
+            return digest_params(extractive_digest(chunks), chunks, "extractive")
+        try:
+            response = await self._llm_client().chat_completion(
+                messages=[{"role": "user", "content": summary_prompt(context, chunks)}]
+            )
+            content = ""
+            if isinstance(response, dict):
+                content = str(response.get("response") or "")
+                if not content:
+                    try:
+                        content = str(response["choices"][0]["message"]["content"] or "")
+                    except (KeyError, IndexError, TypeError):
+                        pass
+            digest = ground_digest(parse_digest(content), chunks)
+            if not (digest.summary or digest.decisions or digest.action_items):
+                LOG.info("meeting.summarize | no grounded lines — extractive fallback")
+                return digest_params(extractive_digest(chunks), chunks, "extractive")
+            LOG.info(
+                "meeting.summarize | llm: %d summary, %d decisions, %d actions",
+                len(digest.summary), len(digest.decisions), len(digest.action_items),
+            )
+            return digest_params(digest, chunks, "llm")
+        except Exception as exc:  # noqa: BLE001 — a failed summary falls back, never loses the note
+            LOG.warning("meeting.summarize | model failed (%s) — extractive fallback", exc)
+            return digest_params(extractive_digest(chunks), chunks, "extractive")
 
     async def _notify_research_plan(
         self, answer_id: str, plan: ResearchPlan

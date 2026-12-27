@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { invokeTauriAsync } from "../../tauri";
 import { CHANGE_BUTTON, FOCUS_RING, Section } from "./primitives";
@@ -77,21 +77,37 @@ export default function MemorySection({ refreshKey = 0 }: { refreshKey?: number 
   const [archived, setArchived] = useState<MemoryRow[]>([]);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  /* Every refresh starts a new generation; an earlier in-flight list read
+     must not overwrite the answer a later focus refresh asked for. */
+  const refreshGeneration = useRef(0);
 
   const refresh = useCallback((q: string) => {
+    const generation = (refreshGeneration.current += 1);
     const list = invokeTauriAsync("memory_list", { query: q.trim().length > 0 ? q.trim() : null });
     if (!list) {
       setRows([]);
       return;
     }
     list.then(
-      (raw) => setRows(Array.isArray(raw) ? (raw as MemoryRow[]) : []),
-      () => setRows([]),
+      (raw) => {
+        if (generation === refreshGeneration.current) {
+          setRows(Array.isArray(raw) ? (raw as MemoryRow[]) : []);
+        }
+      },
+      () => {
+        if (generation === refreshGeneration.current) setRows([]);
+      },
     );
     const archivedList = invokeTauriAsync("memory_archived_list");
     archivedList?.then(
-      (raw) => setArchived(Array.isArray(raw) ? (raw as MemoryRow[]) : []),
-      () => setArchived([]),
+      (raw) => {
+        if (generation === refreshGeneration.current) {
+          setArchived(Array.isArray(raw) ? (raw as MemoryRow[]) : []);
+        }
+      },
+      () => {
+        if (generation === refreshGeneration.current) setArchived([]);
+      },
     );
   }, []);
 

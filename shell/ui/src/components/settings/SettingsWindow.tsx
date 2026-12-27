@@ -109,6 +109,11 @@ type Settings = {
   /** R5 — the Obsidian vault a meeting note is written into; `null` = none. */
   vault_path: string | null;
   /**
+   * RFC-0019 §4.5 — the rollback switch: on (default) asks the brain for a
+   * structured meeting digest; off writes the flat transcript note.
+   */
+  meeting_context_summary: boolean;
+  /**
    * RFC-0009 §5 `quota_gb` — the soft cap on the capture store, in GiB. The
    * store trims to it; `null`/invalid values read as the 5 GiB default, exactly
    * what `settings.rs`'s `normalize` does.
@@ -146,6 +151,7 @@ const DEFAULT_SETTINGS: Settings = {
   sidecar_args: ["-m", "app.interfaces.sidecar"],
   ping_interval_secs: 5,
   vault_path: null,
+  meeting_context_summary: true,
   quota_gb: 5,
   retention_days: null,
   annotation: DEFAULT_ANNOTATION,
@@ -532,6 +538,10 @@ function normalizeSettings(raw: unknown): Settings {
       typeof record.vault_path === "string" && record.vault_path.trim().length > 0
         ? record.vault_path
         : null,
+    meeting_context_summary:
+      typeof record.meeting_context_summary === "boolean"
+        ? record.meeting_context_summary
+        : DEFAULT_SETTINGS.meeting_context_summary,
     /* Mirrors `settings.rs`'s `normalize`: a non-finite or non-positive cap is
        rewritten to the default, and a cap above `MAX_QUOTA_GB` is clamped to
        the ceiling `quota_bytes()` can actually cast to `u64`, so the row
@@ -1105,6 +1115,13 @@ export default function SettingsWindow({
   );
   /** Latest settings for event handlers, so writes never race a re-render. */
   const settingsRef = useRef<Settings>(settings);
+  /** Latest policy the shell confirmed saved. A refused store-policy write
+   *  restores only the field it tried to change to this value, so overlapping
+   *  refusals never roll back to another refused pick. */
+  const savedPolicyRef = useRef<Pick<Settings, "quota_gb" | "retention_days">>({
+    quota_gb: settings.quota_gb,
+    retention_days: settings.retention_days,
+  });
   const [stats, setStats] = useState<CaptureStats | null>(null);
   const [displays, setDisplays] = useState<Display[] | null>(null);
   const [permissions, setPermissions] = useState<PermissionsStatus | null>(null);
@@ -1116,6 +1133,26 @@ export default function SettingsWindow({
     setSettings(next);
   };
 
+  /* Last values the shell reported as persisted, so a rollback after several
+     optimistic clicks restores disk instead of an earlier unpersisted click. */
+  const persistedScope = useRef<CaptureScope>(settings.default_scope);
+  const persistedLaunch = useRef(settings.launch_at_login);
+  const persistedDisplay = useRef<number | null>(settings.fullscreen_display_id);
+  const persistedMeetingSummary = useRef(settings.meeting_context_summary);
+  /** Apply a profile the shell returned, so a later refused write restores the
+   *  policy the shell actually holds. */
+  const applyFromShell = (next: Settings) => {
+    persistedScope.current = next.default_scope;
+    persistedLaunch.current = next.launch_at_login;
+    persistedDisplay.current = next.fullscreen_display_id;
+    persistedMeetingSummary.current = next.meeting_context_summary;
+    savedPolicyRef.current = {
+      quota_gb: next.quota_gb,
+      retention_days: next.retention_days,
+    };
+    apply(next);
+  };
+
   /* R2 — the cap field's draft while it is being typed, and the reason a
      refused value was not saved. `null` means "show the saved cap". */
   const [capDraft, setCapDraft] = useState<string | null>(null);
@@ -1125,24 +1162,80 @@ export default function SettingsWindow({
   const [offListDraft, setOffListDraft] = useState<string | null>(null);
   const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const [startupNote, setStartupNote] = useState<string | null>(null);
+  const [scopeNote, setScopeNote] = useState<string | null>(null);
+  const [displayNote, setDisplayNote] = useState<string | null>(null);
+  const [meetingSummaryNote, setMeetingSummaryNote] = useState<string | null>(null);
+  /* Monotonic per-click tokens: a late rejection may only roll back when no
+     later write has been issued, even if that later write chose the same
+     value again. */
+  const scopeWriteSeq = useRef(0);
+  const launchWriteSeq = useRef(0);
+  const displayWriteSeq = useRef(0);
+  const meetingSummaryWriteSeq = useRef(0);
   /* Bumped after a successful clear so the mounted Memory section re-reads the
      store instead of keeping the deleted capture's id on screen. */
   const [memoryKey, setMemoryKey] = useState(0);
 
+  /* Stable across renders: it closes over only `invokeTauriAsync` (a
+     module-scope function that reads `window.__TAURI_INTERNALS__` on every
+     call) and the `setStats` setter, so the focus listener registered once
+     never reads a stale closure. */
+  const refreshStats = useCallback(() => {
+    const pending = invokeTauriAsync("capture_store_stats");
+    if (!pending) {
+      setStats({ count: 0, bytes: 0, oldest_ms: null });
+      return;
+    }
+    pending.then(
+      (raw) => setStats(normalizeStats(raw)),
+      () => undefined,
+    );
+  }, []);
+
   /* The store policy updates optimistically, then persists the FULL object.
-     If the shell rejects the write, the old value is restored and the row says
-     why instead of showing a policy the store never received. */
+     If the shell rejects the write, the field it tried to change is restored
+     to the last saved value and the row says why instead of showing a policy
+     the store never received. A saved policy trims the store inside
+     `set_settings`, so re-read the size line once the write resolves instead
+     of leaving the old count beside the new cap. */
   const commitStorePolicy = async (patch: Partial<Settings>, failureLabel: string) => {
-    const previous = settingsRef.current;
-    const next = { ...previous, ...patch };
+    const next = { ...settingsRef.current, ...patch };
     apply(next);
     setStoreNote(null);
     const write = invokeTauriAsync("set_settings", { settings: next });
     if (!write) return;
     try {
       await write;
+      /* Confirm only the field this write changed, and only while the row
+         still shows its value: a shell `settings:changed` for a newer profile
+         can land before this promise resolves, and its other policy field is
+         newer than this write's start snapshot. */
+      const current = settingsRef.current;
+      const confirmed: Partial<Pick<Settings, "quota_gb" | "retention_days">> = {};
+      if ("quota_gb" in patch && current.quota_gb === next.quota_gb) {
+        confirmed.quota_gb = next.quota_gb;
+      }
+      if ("retention_days" in patch && current.retention_days === next.retention_days) {
+        confirmed.retention_days = next.retention_days;
+      }
+      if (Object.keys(confirmed).length > 0) {
+        savedPolicyRef.current = { ...savedPolicyRef.current, ...confirmed };
+      }
+      refreshStats();
     } catch (error) {
-      if (settingsRef.current === next) apply(previous);
+      /* Restore only the field this write tried to change, and only while the
+         row still shows the refused value: a newer pick wins over a stale
+         rejection, and an earlier refused pick is never restored as saved. */
+      const current = settingsRef.current;
+      const saved = savedPolicyRef.current;
+      const revert: Partial<Settings> = {};
+      if ("quota_gb" in patch && current.quota_gb === patch.quota_gb) {
+        revert.quota_gb = saved.quota_gb;
+      }
+      if ("retention_days" in patch && current.retention_days === patch.retention_days) {
+        revert.retention_days = saved.retention_days;
+      }
+      if (Object.keys(revert).length > 0) apply({ ...current, ...revert });
       setStoreNote({
         tone: "error",
         message: `Couldn't save ${failureLabel} — ${settingsErrorMessage(error)}`,
@@ -1172,22 +1265,6 @@ export default function SettingsWindow({
     );
   };
 
-  /* Stable across renders: it closes over only `invokeTauriAsync` (a
-     module-scope function that reads `window.__TAURI_INTERNALS__` on every
-     call) and the `setStats` setter, so the focus listener registered once
-     never reads a stale closure. */
-  const refreshStats = useCallback(() => {
-    const pending = invokeTauriAsync("capture_store_stats");
-    if (!pending) {
-      setStats({ count: 0, bytes: 0, oldest_ms: null });
-      return;
-    }
-    pending.then(
-      (raw) => setStats(normalizeStats(raw)),
-      () => undefined,
-    );
-  }, []);
-
   /* The permission rows point at System Settings, so the answer changes while
      this window sits in the background — a tap refused for Screen Recording
      starts working the moment it is granted there. Re-read the shell's status
@@ -1198,17 +1275,18 @@ export default function SettingsWindow({
   }, []);
 
   /* The store changes while this window sits in the background — a capture's
-     insert trims it, or the tray forgets a day — so the size line re-reads the
-     store when the shell reports the window focused (`tauri://focus` follows
-     the OS window, including a title-bar click that never hands the webview
-     DOM focus) instead of showing the count from when the window opened. The
-     permission rows re-read with it for the same reason. */
+     insert trims it, the tray forgets a day, or another window clears it — so
+     the size line, the Memory list and the permission rows re-read the store
+     when the shell reports the window focused (`tauri://focus` follows the OS
+     window, including a title-bar click that never hands the webview DOM
+     focus) instead of showing the snapshot from when the window opened. */
   useEffect(() => {
     let cancelled = false;
     let off: (() => void) | null = null;
     void (async () => {
       const unsubscribe = await listenTauri("tauri://focus", () => {
         if (!cancelled) {
+          setMemoryKey((key) => key + 1);
           refreshStats();
           refreshPermissions();
         }
@@ -1227,7 +1305,7 @@ export default function SettingsWindow({
     let off: (() => void) | null = null;
     void (async () => {
       const unsubscribe = await listenTauri<unknown>("settings:changed", (payload) => {
-        if (!cancelled) apply(normalizeSettings(payload));
+        if (!cancelled) applyFromShell(normalizeSettings(payload));
       });
       if (cancelled) unsubscribe();
       else off = unsubscribe;
@@ -1248,7 +1326,7 @@ export default function SettingsWindow({
           if (!active) return;
           const next = normalizeSettings(raw);
           applyThemeClass(next.theme);
-          apply(next);
+          applyFromShell(next);
         },
         () => undefined,
       );
@@ -1319,8 +1397,8 @@ export default function SettingsWindow({
      value, so roll the switch back and show the shell's reason rather than
      leaving it claiming a state that was never applied. */
   const commitLaunchAtLogin = async (next: boolean) => {
-    const previous = settingsRef.current.launch_at_login;
-    if (next === previous) return;
+    if (next === settingsRef.current.launch_at_login) return;
+    const seq = ++launchWriteSeq.current;
     const nextSettings = { ...settingsRef.current, launch_at_login: next };
     apply(nextSettings);
     setStartupNote(null);
@@ -1328,9 +1406,97 @@ export default function SettingsWindow({
     if (!write) return;
     try {
       await write;
+      persistedLaunch.current = next;
     } catch (error) {
-      apply({ ...settingsRef.current, launch_at_login: previous });
+      // A newer click owns the switch now; a late rejection of this earlier
+      // write must only roll back to the last value the shell persisted.
+      if (launchWriteSeq.current !== seq) return;
+      apply({ ...settingsRef.current, launch_at_login: persistedLaunch.current });
       setStartupNote(`Couldn't change Launch at login — ${settingsErrorMessage(error)}`);
+    }
+  };
+
+  /* The meeting context summary switch persists through `set_settings`, then
+     re-reads the shell's saved profile so the switch shows what survived the
+     write. A rejected write restores the shell-confirmed value and shows the
+     shell's refusal sentence rather than claiming the change was saved. */
+  const commitMeetingContextSummary = async (next: boolean) => {
+    if (next === settingsRef.current.meeting_context_summary) return;
+    const seq = ++meetingSummaryWriteSeq.current;
+    const nextSettings = { ...settingsRef.current, meeting_context_summary: next };
+    apply(nextSettings);
+    setMeetingSummaryNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+    } catch (error) {
+      if (meetingSummaryWriteSeq.current !== seq) return;
+      apply({ ...settingsRef.current, meeting_context_summary: persistedMeetingSummary.current });
+      setMeetingSummaryNote(`Couldn't change Meeting context summary — ${settingsErrorMessage(error)}`);
+      return;
+    }
+    persistedMeetingSummary.current = next;
+    const reload = invokeTauriAsync("get_settings");
+    if (!reload) return;
+    try {
+      const raw = await reload;
+      if (meetingSummaryWriteSeq.current !== seq) return;
+      applyFromShell(normalizeSettings(raw));
+    } catch {
+      /* The write was accepted; keep the confirmed value if the re-read fails. */
+    }
+  };
+
+  /* The default capture scope is wired into the next unboxed ask, so a
+     rejected write must put the switch back and say why rather than leaving it
+     claiming a scope the shell never stored. */
+  const commitDefaultScope = async (next: CaptureScope) => {
+    if (next === settingsRef.current.default_scope) return;
+    const seq = ++scopeWriteSeq.current;
+    const persistedAtClick = persistedScope.current;
+    const nextSettings = { ...settingsRef.current, default_scope: next };
+    apply(nextSettings);
+    setScopeNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    // A null write only means there is no shell (browser preview), where the
+    // optimistic update above is the intended local-only behaviour.
+    if (!write) return;
+    try {
+      await write;
+      persistedScope.current = next;
+    } catch (error) {
+      // A newer click owns the switch now; a late rejection of this earlier
+      // write must not roll back a newer choice, even one to the same scope.
+      if (scopeWriteSeq.current !== seq) return;
+      // Another shell-confirmed save persisted this exact scope while this
+      // write was pending, so the rejected request changed nothing visible.
+      if (persistedScope.current === next && persistedAtClick !== next) return;
+      apply({ ...settingsRef.current, default_scope: persistedScope.current });
+      setScopeNote(`Couldn't change the default capture scope — ${settingsErrorMessage(error)}`);
+    }
+  };
+
+  /* "Use for full screen" picks the display the "Whole screen" scope
+     captures, so a rejected write must put the pressed display back and say
+     why rather than leaving it claiming a display the shell never stored. */
+  const commitFullscreenDisplay = async (next: number) => {
+    if (next === settingsRef.current.fullscreen_display_id) return;
+    const seq = ++displayWriteSeq.current;
+    const persistedAtClick = persistedDisplay.current;
+    const nextSettings = { ...settingsRef.current, fullscreen_display_id: next };
+    apply(nextSettings);
+    setDisplayNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+      persistedDisplay.current = next;
+    } catch (error) {
+      if (displayWriteSeq.current !== seq) return;
+      if (persistedDisplay.current === next && persistedAtClick !== next) return;
+      apply({ ...settingsRef.current, fullscreen_display_id: persistedDisplay.current });
+      setDisplayNote(`Couldn't change the full-screen display — ${settingsErrorMessage(error)}`);
     }
   };
 
@@ -1362,7 +1528,7 @@ export default function SettingsWindow({
         message: "Couldn't save that hotkey — your previous shortcut is unchanged.",
       };
     }
-    apply(next);
+    applyFromShell(next);
     return { ok: true };
   };
 
@@ -1394,7 +1560,7 @@ export default function SettingsWindow({
         message: "Couldn't save that hotkey — your previous shortcut is unchanged.",
       };
     }
-    apply(next);
+    applyFromShell(next);
     return { ok: true };
   };
 
@@ -1824,7 +1990,23 @@ export default function SettingsWindow({
         title="Meetings"
         description="A meeting is transcribed on this Mac. What it writes down goes into your own Obsidian vault."
       >
-        <VaultRow vaultPath={settings.vault_path} onSaved={apply} />
+        <VaultRow vaultPath={settings.vault_path} onSaved={applyFromShell} />
+        <Row
+          label="Meeting context summary"
+          help="When a meeting stops, ask the brain for a grounded Summary, Decisions and Action items; off writes the flat transcript note."
+          side={
+            <Toggle
+              label="Meeting context summary"
+              on={settings.meeting_context_summary}
+              onChange={(next) => void commitMeetingContextSummary(next)}
+            />
+          }
+        />
+        {meetingSummaryNote ? (
+          <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+            {meetingSummaryNote}
+          </p>
+        ) : null}
       </Section>
 
       <Section id="displays" title="Displays">
@@ -1854,7 +2036,7 @@ export default function SettingsWindow({
                         type="button"
                         aria-pressed={picked}
                         disabled={!valid}
-                        onClick={() => setField({ fullscreen_display_id: displayNumber })}
+                        onClick={() => void commitFullscreenDisplay(displayNumber)}
                         className={PICK_BUTTON}
                       >
                         Use for full screen
@@ -1864,6 +2046,11 @@ export default function SettingsWindow({
                 );
               })}
             </div>
+          ) : null}
+          {displayNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {displayNote}
+            </p>
           ) : null}
         </div>
         <div className="flex flex-col">
@@ -1916,7 +2103,7 @@ export default function SettingsWindow({
               <Segmented
                 ariaLabel="Default capture scope"
                 value={settings.default_scope}
-                onChange={(next) => setField({ default_scope: next })}
+                onChange={(next) => void commitDefaultScope(next)}
                 options={[
                   { value: "window", label: "Active window" },
                   { value: "fullscreen", label: "Whole screen" },
@@ -1924,6 +2111,11 @@ export default function SettingsWindow({
               />
             }
           />
+          {scopeNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {scopeNote}
+            </p>
+          ) : null}
         </div>
       </Section>
 

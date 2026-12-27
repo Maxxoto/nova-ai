@@ -35,8 +35,6 @@ control to be dead: PRD §4 explicitly defers the timeline pin toggle to a separ
 and no pin button or placeholder exists in `shell/ui/src`. No dead control or friction was
 found, so no production change was made.
 
-## Gate
-
 ### Review response (PR #186, nova-ruoxi on `7379a88`)
 
 - Finding 4: the Cargo legs now run `cargo test --lib --quiet -- --exact "$t"`, so a
@@ -44,9 +42,12 @@ found, so no production change was made.
 - Findings 1–3 concern `SettingsWindow.tsx` (`tauri://focus` delivery, listener cleanup
   race, and `invokeTauriAsync` stability); those are answered in the pull request with
   the Tauri 2.11.5 crate evidence and fixed in the same commit.
-- Finding 5 (trim northstar sixth leg): the leg now runs the Playwright focus test
-  itself instead of grepping the spec, and is recorded in
-  `docs/evidence/2026-12-19/trim-the-capture-store/northstar.md`.
+- Finding 5 (later, trim northstar sixth leg): on 2026-12-20 the sixth leg was tightened
+  to run the Playwright focus test itself instead of grepping the spec; on 2026-12-22 that
+  tightened command and its measurement were recorded in
+  `docs/evidence/2026-12-22/trim-the-capture-store/northstar.md`.
+
+## Gate
 
 ```text
 
