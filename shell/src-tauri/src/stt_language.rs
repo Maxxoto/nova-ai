@@ -26,10 +26,19 @@ impl SttLanguage {
     /// not be able to crash a recording, and it must not be able to pick a
     /// language nobody asked for.
     pub fn from_setting(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or(SttLanguage::Auto)
+    }
+
+    /// Reads a spelling a caller writes. Unlike a profile load, a write path
+    /// can tell the caller its value is unrecognised, so a command refuses an
+    /// unknown language instead of silently storing `auto` (review, PR #231
+    /// finding 3).
+    pub fn parse(raw: &str) -> Option<Self> {
         match raw {
-            "en" => SttLanguage::En,
-            "id" => SttLanguage::Id,
-            _ => SttLanguage::Auto,
+            "auto" => Some(SttLanguage::Auto),
+            "en" => Some(SttLanguage::En),
+            "id" => Some(SttLanguage::Id),
+            _ => None,
         }
     }
 
@@ -63,6 +72,10 @@ mod tests {
         assert_eq!(SttLanguage::from_setting("auto"), SttLanguage::Auto);
         assert_eq!(SttLanguage::from_setting("en"), SttLanguage::En);
         assert_eq!(SttLanguage::from_setting("id"), SttLanguage::Id);
+        assert_eq!(SttLanguage::parse("auto"), Some(SttLanguage::Auto));
+        assert_eq!(SttLanguage::parse("en"), Some(SttLanguage::En));
+        assert_eq!(SttLanguage::parse("id"), Some(SttLanguage::Id));
+        assert_eq!(SttLanguage::parse("id-ID"), None);
         for unknown in ["", "EN", "id-ID", "english", "japanese"] {
             assert_eq!(
                 SttLanguage::from_setting(unknown),

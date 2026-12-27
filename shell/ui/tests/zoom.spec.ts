@@ -98,7 +98,7 @@ const OTHER_DAY_ROW = { ...ROWS[0], capture_id: "cap_zoom_other_day", ts_ms: DAY
 test("zoom steps and resets", async ({ page }) => {
   const dialog = await openTheViewer(page);
   const image = dialog.getByRole("img");
-  const stage = dialog.locator(".overflow-auto").first();
+  const stage = dialog.locator("[data-zoom-stage]");
 
   /* Fit on open: a 64 px frame in a much larger window is shown at its own
      size — fit scales down, never up. */
@@ -145,7 +145,7 @@ test("zoomed frame keeps its aspect and stays reachable", async ({ page }) => {
   await page.setViewportSize({ width: 380, height: 400 });
   const dialog = await openTheViewer(page);
   const image = dialog.getByRole("img");
-  const stage = dialog.locator(".overflow-auto").first();
+  const stage = dialog.locator("[data-zoom-stage]");
 
   for (let step = 0; step < 3; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
   await expect(dialog.getByLabel("Zoom 8 of 8")).toBeVisible();
@@ -170,6 +170,126 @@ test("zoomed frame keeps its aspect and stays reachable", async ({ page }) => {
   }));
   expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
   expect(overflow.scrollHeight).toBeGreaterThan(overflow.clientHeight);
+});
+
+test("drag pans a zoomed capture", async ({ page }) => {
+  await page.setViewportSize({ width: 380, height: 420 });
+  const dialog = await openTheViewer(page);
+  const image = dialog.getByRole("img");
+  const stage = dialog.locator("[data-zoom-stage]");
+
+  /* At fit the frame is smaller than the stage: a drag moves neither scroll
+     offset nor the zoom. */
+  const fitted = await stage.boundingBox();
+  expect(fitted).not.toBeNull();
+  await page.mouse.move(fitted!.x + fitted!.width / 2, fitted!.y + fitted!.height / 2);
+  await page.mouse.down({ button: "left" });
+  await page.mouse.move(fitted!.x + fitted!.width / 4, fitted!.y + fitted!.height / 4, { steps: 4 });
+  await page.mouse.up({ button: "left" });
+  expect(await stage.evaluate((node) => ({ left: node.scrollLeft, top: node.scrollTop }))).toEqual({
+    left: 0,
+    top: 0,
+  });
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+
+  /* 8× on the 64 px frame overflows the narrow stage in both axes. */
+  for (let step = 0; step < 3; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
+  await expect(dialog.getByLabel("Zoom 8 of 8")).toBeVisible();
+  const max = await stage.evaluate((node) => ({
+    left: node.scrollWidth - node.clientWidth,
+    top: node.scrollHeight - node.clientHeight,
+  }));
+  expect(max.left).toBeGreaterThan(0);
+  expect(max.top).toBeGreaterThan(0);
+
+  /* A primary-button drag from the lower-right edge to the upper-left edge of
+     the stage moves the frame up-left and reaches the far corner in one drag. */
+  const box = await stage.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width - 30, box!.y + box!.height - 30);
+  await page.mouse.down({ button: "left" });
+  await page.mouse.move(box!.x + 2, box!.y + 2, { steps: 8 });
+  await page.mouse.up({ button: "left" });
+
+  const panned = await stage.evaluate((node) => ({ left: node.scrollLeft, top: node.scrollTop }));
+  expect(panned.left).toBe(max.left);
+  expect(panned.top).toBe(max.top);
+
+  /* The frame's lower-right corner is inside the stage after the drag. */
+  const imageBox = await image.boundingBox();
+  expect(imageBox).not.toBeNull();
+  expect(imageBox!.x + imageBox!.width).toBeLessThanOrEqual(box!.x + box!.width + 1);
+  expect(imageBox!.y + imageBox!.height).toBeLessThanOrEqual(box!.y + box!.height + 1);
+
+  /* Dragging back the other way pans the frame in the natural direction. */
+  await page.mouse.move(box!.x + 2, box!.y + 2);
+  await page.mouse.down({ button: "left" });
+  await page.mouse.move(box!.x + 100, box!.y + 100, { steps: 4 });
+  await page.mouse.up({ button: "left" });
+  const back = await stage.evaluate((node) => ({ left: node.scrollLeft, top: node.scrollTop }));
+  expect(back.left).toBe(max.left - 98);
+  expect(back.top).toBe(max.top - 98);
+
+  /* Double-click still resets to fit after panning. */
+  await image.dblclick();
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+  await expect.poll(async () => stage.evaluate((node) => node.scrollLeft + node.scrollTop)).toBe(0);
+});
+
+test("wheel still zooms without panning", async ({ page }) => {
+  /* A narrow stage keeps the 2× frame wider and taller than the viewport, so
+     the wheel step from 4× to 2× still overflows while the next step to 1× fits. */
+  await page.setViewportSize({ width: 140, height: 200 });
+  const dialog = await openTheViewer(page);
+  const image = dialog.getByRole("img");
+  const stage = dialog.locator("[data-zoom-stage]");
+
+  for (let step = 0; step < 2; step += 1) await page.keyboard.press(`${ZOOM_MODIFIER}+=`);
+  await expect(dialog.getByLabel("Zoom 4 of 8")).toBeVisible();
+
+  /* Pan to a non-zero offset inside both axes; the 2× frame still overflows far
+     enough to hold the same offset. */
+  const box = await stage.boundingBox();
+  expect(box).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.down({ button: "left" });
+  await page.mouse.move(box!.x + box!.width / 2 - 20, box!.y + box!.height / 2 - 20, { steps: 4 });
+  await page.mouse.up({ button: "left" });
+  const panned = await stage.evaluate((node) => ({
+    left: node.scrollLeft,
+    top: node.scrollTop,
+  }));
+  expect(panned.left).toBeGreaterThan(0);
+  expect(panned.top).toBeGreaterThan(0);
+
+  /* A downward wheel notch over the stage still steps the zoom (4× → 2×) and
+     leaves the offsets unchanged while the frame still overflows. */
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
+  await page.mouse.wheel(0, 120);
+  await expect(dialog.getByLabel("Zoom 2 of 8")).toBeVisible();
+  const overflow = await stage.evaluate((node) => ({
+    left: node.scrollLeft,
+    top: node.scrollTop,
+    scrollWidth: node.scrollWidth,
+    clientWidth: node.clientWidth,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  }));
+  expect(overflow.scrollWidth).toBeGreaterThan(overflow.clientWidth);
+  expect(overflow.scrollHeight).toBeGreaterThan(overflow.clientHeight);
+  expect({ left: overflow.left, top: overflow.top }).toEqual(panned);
+
+  /* The next downward notch reaches fit: both offsets clamp to 0 and the
+     fitted frame re-centers in the stage. */
+  await page.mouse.wheel(0, 120);
+  await expect(dialog.getByLabel("Zoom 1 of 8")).toBeVisible();
+  await expect.poll(async () => stage.evaluate((node) => node.scrollLeft + node.scrollTop)).toBe(0);
+  const imageBox = await image.boundingBox();
+  const stageBox = await stage.boundingBox();
+  expect(imageBox).not.toBeNull();
+  expect(stageBox).not.toBeNull();
+  expect(Math.abs(imageBox!.x + imageBox!.width / 2 - (stageBox!.x + stageBox!.width / 2))).toBeLessThanOrEqual(1);
+  expect(Math.abs(imageBox!.y + imageBox!.height / 2 - (stageBox!.y + stageBox!.height / 2))).toBeLessThanOrEqual(1);
 });
 
 test("shows the row metadata and offers reveal", async ({ page }) => {
@@ -264,4 +384,50 @@ test("delete from the viewer runs the same confirm", async ({ page }) => {
   /* The card that was deleted is gone from the Timeline: the list matches the
      store instead of leaving a hole that opens a missing file. */
   await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toHaveCount(0);
+});
+
+test("the viewer keeps keyboard focus inside the dialog", async ({ page }) => {
+  const dialog = await openTheViewer(page);
+  const insideViewer = () =>
+    page.evaluate(() => document.activeElement?.closest('[role="dialog"]') !== null);
+
+  /* Opening the viewer moves keyboard focus off the Timeline card and into
+     the dialog, so the next key lands on the viewer's own controls. */
+  await expect.poll(insideViewer).toBe(true);
+
+  /* Tab and Shift+Tab stay inside the viewer instead of walking the Timeline
+     controls behind the modal. */
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(await insideViewer()).toBe(true);
+  }
+  for (let step = 0; step < 8; step += 1) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await insideViewer()).toBe(true);
+  }
+
+  /* While the delete confirmation is open it owns the keyboard too: Tab stays
+     inside the confirmation instead of reaching the viewer or the Timeline
+     behind it. */
+  await dialog.getByRole("button", { name: "Delete capture" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this capture?" });
+  await expect(confirm).toBeVisible();
+  const insideConfirm = () =>
+    page.evaluate(() => document.activeElement?.closest("[data-confirm-delete='true']") !== null);
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("Tab");
+    expect(await insideConfirm()).toBe(true);
+  }
+  for (let step = 0; step < 6; step += 1) {
+    await page.keyboard.press("Shift+Tab");
+    expect(await insideConfirm()).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(confirm).toBeHidden();
+  await expect(dialog).toBeVisible();
+
+  /* Esc closes it and hands focus back to the card that opened it. */
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(page.locator(`[data-capture-id="${ROWS[0].capture_id}"]`)).toBeFocused();
 });
