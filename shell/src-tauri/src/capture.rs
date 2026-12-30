@@ -119,11 +119,12 @@ pub struct Captured {
     pub app: Option<String>,
     pub title: Option<String>,
     pub display_id: Option<u32>,
-    /// Stored image frame origin in CG global top-left logical points — the
-    /// reference the model's normalised coordinates map onto, with the boxed
-    /// selection stored beside it as the panel's "near" anchor. Set by each
-    /// capture path; `(0, 0)` means unknown and the panel falls back to
-    /// centred.
+    /// Logical top-left anchor for the panel's "near" placement. For monitor,
+    /// window and overlay frames this is the stored frame's CG global top-left
+    /// logical origin, with the boxed selection stored beside it as the anchor
+    /// offset; the system picker never reports its rect, so that path stores
+    /// the cursor at return time instead. `(0, 0)` means unknown and the panel
+    /// falls back to centred.
     pub origin_x: f64,
     pub origin_y: f64,
     /// The box the user dragged, when this path knew it. `None` for window and
@@ -142,6 +143,10 @@ pub struct WindowMeta {
     pub title: String,
     pub minimized: bool,
     pub focused: bool,
+    /// Window bounds in CG global top-left logical points: `x`/`y` from
+    /// `kCGWindowBounds`, matching the display and selection coordinate space.
+    pub x: i32,
+    pub y: i32,
     pub w: u32,
     pub h: u32,
     /// macOS window layer (`kCGWindowLayer`): 0 is a normal application
@@ -176,22 +181,90 @@ const MIN_APP_WINDOW_HEIGHT: u32 = 64;
 /// ours, else the first candidate in z-order. Minimized, zero-size, system,
 /// non-normal-layer, untitled, sub-64-point and own-process windows are never
 /// eligible.
+fn eligible_window(w: &WindowMeta, own_pid: u32) -> bool {
+    !w.minimized
+        && w.w > 0
+        && w.h >= MIN_APP_WINDOW_HEIGHT
+        && !w.title.trim().is_empty()
+        && w.pid != own_pid
+        && w.layer == 0
+        && !is_system_app(&w.app)
+}
+
 pub fn frontmost_candidate(windows: &[WindowMeta], own_pid: u32) -> Option<usize> {
-    let eligible = |w: &WindowMeta| {
-        !w.minimized
-            && w.w > 0
-            && w.h >= MIN_APP_WINDOW_HEIGHT
-            && !w.title.trim().is_empty()
-            && w.pid != own_pid
-            && w.layer == 0
-            && !is_system_app(&w.app)
-    };
     windows
         .iter()
         .enumerate()
-        .find(|(_, w)| w.focused && eligible(w))
-        .or_else(|| windows.iter().enumerate().find(|(_, w)| eligible(w)))
+        .find(|(_, w)| w.focused && eligible_window(w, own_pid))
+        .or_else(|| windows.iter().enumerate().find(|(_, w)| eligible_window(w, own_pid)))
         .map(|(i, _)| i)
+}
+
+fn context_of(window: &WindowMeta) -> (Option<String>, Option<String>) {
+    let app = window.app.trim();
+    let title = window.title.trim();
+    (
+        (!app.is_empty()).then(|| app.to_string()),
+        (!title.is_empty()).then(|| title.to_string()),
+    )
+}
+
+pub fn region_context_for(
+    windows: &[WindowMeta],
+    own_pid: u32,
+) -> (Option<String>, Option<String>) {
+    frontmost_candidate(windows, own_pid)
+        .map(|index| context_of(&windows[index]))
+        .unwrap_or((None, None))
+}
+
+/// The app and window title under a committed selection `rect` `(x, y, w, h)`
+/// in CG global top-left logical points: the frontmost eligible window whose
+/// bounds contain the box's centre, else the eligible window with the largest
+/// overlap. This names the background window the person actually boxed instead
+/// of whatever happened to be frontmost when the overlay opened.
+pub fn region_context_in_rect(
+    windows: &[WindowMeta],
+    own_pid: u32,
+    rect: (f64, f64, f64, f64),
+) -> (Option<String>, Option<String>) {
+    let (x, y, w, h) = rect;
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0
+    {
+        return (None, None);
+    }
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let mut centered: Option<usize> = None;
+    let mut overlapping: Option<(usize, f64)> = None;
+    for (index, window) in windows.iter().enumerate() {
+        if !eligible_window(window, own_pid) {
+            continue;
+        }
+        let left = f64::from(window.x);
+        let top = f64::from(window.y);
+        let right = left + f64::from(window.w);
+        let bottom = top + f64::from(window.h);
+        if centered.is_none() && cx >= left && cx < right && cy >= top && cy < bottom {
+            centered = Some(index);
+        }
+        let overlap_w = (x + w).min(right) - x.max(left);
+        let overlap_h = (y + h).min(bottom) - y.max(top);
+        let area = overlap_w.max(0.0) * overlap_h.max(0.0);
+        if area > 0.0 && overlapping.map_or(true, |(_, best)| area > best) {
+            overlapping = Some((index, area));
+        }
+    }
+    let index = centered.or(overlapping.map(|(index, _)| index));
+    index
+        .map(|index| context_of(&windows[index]))
+        .unwrap_or((None, None))
+}
+
+/// The app and window title beside a region capture, read from the screen as
+/// the picker opens: the timeline can then name and filter a region like a
+/// window capture, and the record no longer says the app was unknown.
+pub fn region_window_context(own_pid: u32) -> (Option<String>, Option<String>) {
+    region_context_for(&windows().unwrap_or_default(), own_pid)
 }
 
 pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, CaptureError> {
@@ -337,6 +410,8 @@ mod mac {
             title: window.title().unwrap_or_default(),
             minimized: window.is_minimized().unwrap_or(true),
             focused: window.is_focused().unwrap_or(false),
+            x: window.x().unwrap_or(0),
+            y: window.y().unwrap_or(0),
             w: window.width().unwrap_or(0),
             h: window.height().unwrap_or(0),
             layer,
@@ -451,6 +526,10 @@ mod mac {
             "ruoxi-region-{}.png",
             ulid::Ulid::generate()
         ));
+        // Snapshot the window before the picker takes focus, the same moment
+        // the overlay path reads the screen, so both region routes name the
+        // app the person came from even when focus changes during the pick.
+        let (app, title) = super::region_window_context(std::process::id());
         let status = Command::new("/usr/sbin/screencapture")
             .arg("-i")
             .arg("-x")
@@ -473,8 +552,8 @@ mod mac {
                 .as_ref()
                 .and_then(|m| m.scale_factor().ok())
                 .unwrap_or(1.0),
-            app: None,
-            title: None,
+            app,
+            title,
             display_id: monitor.and_then(|m| m.id().ok()),
             // The system picker never reports the rect it grabbed; the cursor
             // at return time (the drag's release point) is the nearest anchor
@@ -542,6 +621,8 @@ mod tests {
             title: format!("{app} window"),
             minimized,
             focused,
+            x: 0,
+            y: 0,
             w,
             h,
             layer: 0,
@@ -576,6 +657,52 @@ mod tests {
         // A region or fullscreen frame has no single window behind it, and the
         // record says so rather than naming the frontmost app at insert time.
         assert_eq!(to_new_capture(captured(None, None)).target_pid, None);
+    }
+
+    #[test]
+    fn region_context_names_the_frontmost_window_behind_our_own() {
+        let mut overlay = meta(1, "Ruoxi", false, true, 1512, 982);
+        overlay.title = "Ruoxi region".to_string();
+        let mut document = meta(20, "Preview", false, false, 900, 700);
+        document.title = "Oxidative phosphorylation".to_string();
+
+        // Our overlay is focused and owns a normal window, but a region capture
+        // still names the work the person boxed from — never our own chrome.
+        assert_eq!(
+            region_context_for(&[overlay, document], 1),
+            (
+                Some("Preview".to_string()),
+                Some("Oxidative phosphorylation".to_string())
+            ),
+            "a region capture names the app and window behind the overlay"
+        );
+        assert_eq!(region_context_for(&[], 1), (None, None));
+    }
+
+    #[test]
+    fn region_context_in_rect_names_the_window_boxed_over_a_background_one() {
+        let terminal = meta(10, "Terminal", false, true, 400, 400);
+        let mut preview = meta(20, "Preview", false, false, 900, 700);
+        preview.x = 500;
+        preview.y = 100;
+        preview.title = "Oxidative phosphorylation".to_string();
+
+        // A box that misses every eligible window names none rather than
+        // borrowing the frontmost app.
+        assert_eq!(
+            region_context_in_rect(std::slice::from_ref(&preview), 1, (0.0, 0.0, 50.0, 50.0)),
+            (None, None)
+        );
+        // Terminal is focused and first in z-order, but the person boxed the
+        // Preview window behind it: the committed rect decides, not focus.
+        assert_eq!(
+            region_context_in_rect(&[terminal, preview], 1, (620.0, 200.0, 120.0, 80.0)),
+            (
+                Some("Preview".to_string()),
+                Some("Oxidative phosphorylation".to_string())
+            ),
+            "a box over a background window names the window under the box"
+        );
     }
 
     #[test]
@@ -653,6 +780,8 @@ mod tests {
             title: title.to_string(),
             minimized: false,
             focused,
+            x: 0,
+            y: 0,
             w: 1512,
             h,
             layer: 0,

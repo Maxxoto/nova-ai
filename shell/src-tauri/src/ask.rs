@@ -416,9 +416,11 @@ fn px_dim(value: i64) -> u32 {
 }
 
 /// The exact `panel:capture` payload (contract-frozen keys): the record's id
-/// and timestamp plus the scope and pixel size the ask route needs. For a
-/// marked region the pixel size is the boxed selection's footprint, not the
-/// stored whole-display frame's size.
+/// and timestamp plus the scope and the human-facing pixel footprint the
+/// panel's context row shows. For a marked region that footprint is the boxed
+/// selection, not the stored whole-display frame; image framing and model
+/// coordinate mapping read the record's `w_px`/`h_px` and `selection` through
+/// [`CurrentCapture::cg_rect`] instead of this payload.
 pub fn capture_event(record: &CaptureRecord) -> Value {
     // A marked region frame spans the whole display, but the person boxed a
     // selection; the panel's context row names what they pointed at, not the
