@@ -43,12 +43,11 @@ test("the pill renders the registered shortcut as Mac glyphs", async ({ page }) 
   await expect(stop.locator("kbd")).toHaveText("⌥⇧D");
 });
 
-const rustSource = readFileSync(
-  fileURLToPath(new URL("../../src-tauri/src/meeting_notice.rs", import.meta.url)),
-  "utf8",
-);
-
 function shellIndicatorSize(): { width: number; height: number } {
+  const rustSource = readFileSync(
+    fileURLToPath(new URL("../../src-tauri/src/meeting_notice.rs", import.meta.url)),
+    "utf8",
+  );
   const width = rustSource.match(/pub const INDICATOR_W: f64 = ([\d.]+);/);
   const height = rustSource.match(/pub const INDICATOR_H: f64 = ([\d.]+);/);
   expect(width, "INDICATOR_W in meeting_notice.rs").not.toBeNull();

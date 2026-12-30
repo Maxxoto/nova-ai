@@ -14,7 +14,6 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 northstar_slug="write-the-answer-safely"
-northstar_exact=1
 
 root="$(git rev-parse --show-toplevel)" || {
   printf 'write-the-answer-safely northstar: not inside a git checkout\n' >&2

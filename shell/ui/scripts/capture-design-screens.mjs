@@ -61,6 +61,13 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   brain-settings → ui-brain-settings.png — Settings → Models' Brain section
+ *             with the saved sidecar command and arguments fields and the Save
+ *             control in the dawn theme
+ *             (`docs/prd/configure-the-brain-sidecar.md`, R4). The browser has
+ *             no shell behind the window, so the group seeds the saved
+ *             `sidecar_command` and `sidecar_args` through the same invoke
+ *             boundary; the Brain rows are the shipping `SettingsWindow`.
  *   brain-running → ui-panel.png — the result panel keeping its answer with no
  *             resting banner beside Settings → Voice and answers with Answer
  *             length on `Normal`, in the dawn and night themes
@@ -893,6 +900,65 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
   await page.waitForTimeout(400);
   try {
     return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/** Settings → Models' Brain section with the saved `sidecar_command` and
+ *  `sidecar_args` drawn (`docs/prd/configure-the-brain-sidecar.md`, R4). In the
+ *  app the shell answers `get_settings`; in the browser there is no shell, so
+ *  the group seeds that saved sidecar config through the same
+ *  `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs. The Brain rows,
+ *  their help text and the Save control are the shipping `SettingsWindow`. */
+async function openBrain(browser, { baseUrl, command, args, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ command, args, theme }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              theme,
+              answer_length: "short",
+              sidecar_command: command,
+              sidecar_args: args,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { command, args, theme: colorScheme === "dark" ? "night" : "dawn" },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const brain = page.getByRole("group", { name: "Brain" });
+  await brain.waitFor({ state: "visible", timeout: 15_000 });
+  await page.getByLabel("Sidecar command").waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await brain.screenshot();
   } finally {
     await page.close();
   }
@@ -1872,6 +1938,22 @@ const GROUPS = {
     });
 
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** Settings → Models' Brain section with the saved sidecar command and
+   *  arguments, in the dawn theme (`docs/prd/configure-the-brain-sidecar.md`,
+   *  R4). The browser has no shell behind the window, so the save profile is
+   *  seeded through the invoke boundary; the Brain rows and Save control are
+   *  the shipping `SettingsWindow`. */
+  async "brain-settings"(browser, baseUrl) {
+    const brain = await openBrain(browser, {
+      baseUrl,
+      command: "/Users/maxxoto/.venv/bin/python",
+      args: ["-m", "app.interfaces.sidecar"],
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-brain-settings.png", png: compose({ top: [brain] }) }];
   },
 
   /** The result panel keeping its answer with no resting banner beside the

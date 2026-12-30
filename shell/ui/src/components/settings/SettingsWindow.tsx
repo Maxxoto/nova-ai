@@ -422,6 +422,153 @@ function VaultRow({
   );
 }
 
+function splitSidecarArgs(raw: string): string[] {
+  return raw.split(/[\t\n\v\f\r ]+/).filter((token) => token.length > 0);
+}
+
+/**
+ * R1 — the Brain section inside Settings → Models. The shell validates and
+ * saves the sidecar command through `set_sidecar_config`; a refused save puts
+ * the last saved fields back and shows the shell's own sentence, instead of
+ * leaving a command on screen that never reached the profile.
+ */
+function BrainSidecarRows({
+  sidecarCommand,
+  sidecarArgs,
+  onSaved,
+}: {
+  sidecarCommand: string;
+  sidecarArgs: string[];
+  onSaved: (next: Settings) => void;
+}) {
+  const savedArgs = sidecarArgs.join(" ");
+  const savedArgsHaveWhitespace = sidecarArgs.some((arg) => /\s/.test(arg));
+  const [commandDraft, setCommandDraft] = useState(sidecarCommand);
+  const [argsDraft, setArgsDraft] = useState(savedArgs);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ tone: "muted" | "error"; text: string } | null>(null);
+  const headingId = useId();
+  const helpId = useId();
+  const commandId = useId();
+  const argsId = useId();
+
+  useEffect(() => {
+    setCommandDraft(sidecarCommand);
+    setArgsDraft(savedArgs);
+  }, [sidecarCommand, savedArgs]);
+
+  const save = async () => {
+    const command = commandDraft.trim();
+    const args = splitSidecarArgs(argsDraft);
+    const write = invokeTauriAsync("set_sidecar_config", { command, args });
+    if (!write) {
+      setNote({
+        tone: "muted",
+        text: "Saving the brain sidecar needs the desktop app — this preview can't save one.",
+      });
+      return;
+    }
+    setBusy(true);
+    setNote(null);
+    try {
+      const saved = normalizeSettings(await write);
+      onSaved(saved);
+      setCommandDraft(saved.sidecar_command);
+      setArgsDraft(saved.sidecar_args.join(" "));
+    } catch (error) {
+      setCommandDraft(sidecarCommand);
+      setArgsDraft(savedArgs);
+      setNote({ tone: "error", text: settingsErrorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fieldClass = `min-w-0 flex-1 rounded border border-border bg-card px-3 py-2 font-mono text-[12px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`;
+
+  return (
+    <div role="group" aria-labelledby={headingId} className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <h3
+          id={headingId}
+          className="font-ui text-[14px] font-semibold leading-[1.4] text-foreground"
+        >
+          Brain
+        </h3>
+        <p className="max-w-[70ch] font-ui text-[13px] leading-[1.45] text-muted-foreground">
+          The Python brain the panel talks to.
+        </p>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={commandId} className="font-ui text-[12px] text-muted-foreground">
+          Sidecar command
+        </label>
+        <input
+          id={commandId}
+          value={commandDraft}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="/Users/you/.venv/bin/python"
+          aria-describedby={helpId}
+          onChange={(event) => setCommandDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !busy) void save();
+          }}
+          className={fieldClass}
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={argsId} className="font-ui text-[12px] text-muted-foreground">
+          Sidecar arguments
+        </label>
+        <input
+          id={argsId}
+          value={argsDraft}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="-m app.interfaces.sidecar"
+          aria-describedby={helpId}
+          onChange={(event) => setArgsDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !busy) void save();
+          }}
+          className={fieldClass}
+        />
+      </div>
+      <p id={helpId} className="max-w-[70ch] font-ui text-[12px] leading-[1.45] text-muted-foreground">
+        A bare command name is looked up on the GUI PATH, which may differ from the terminal&apos;s;
+        paths must be absolute on this Mac and ~ is not expanded. Arguments are
+        whitespace-separated, without quoting — a path with spaces belongs in the command field.
+      </p>
+      {savedArgsHaveWhitespace ? (
+        <p
+          role="status"
+          className="max-w-[70ch] font-ui text-[12px] leading-[1.45] text-destructive"
+        >
+          A saved argument contains whitespace. Saving splits arguments on whitespace
+          without quoting, so it becomes several arguments — put a path with spaces in
+          the Sidecar command field instead.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={busy} onClick={() => void save()} className={PRIMARY_BUTTON_SM}>
+          {busy ? "Saving…" : "Save brain"}
+        </button>
+        {note ? (
+          <p
+            role={note.tone === "error" ? "alert" : undefined}
+            className={`font-ui text-[12px] leading-[1.5] ${
+              note.tone === "error" ? "text-destructive" : "text-muted-foreground"
+            }`}
+          >
+            {note.text}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /** Mirrors `AnnotationSettings::normalize` in the shell: an unknown palette or
  *  width token reads as the default, and a lifetime the sidecar would refuse is
  *  clamped to its 500..30000 ms bounds, so the rows show what will be drawn. */
@@ -1585,6 +1732,10 @@ export default function SettingsWindow({
       },
       () => {
         setStoreNote({ tone: "error", message: CLEAR_FAILED_NOTICE });
+        /* clear_local_store deletes the captures first and marks notes one by
+           one, so a failed clear can already have changed what memory holds;
+           re-read it instead of keeping the pre-clear refs on screen. */
+        setMemoryKey((key) => key + 1);
         refreshStats();
       },
     );
@@ -1669,15 +1820,12 @@ export default function SettingsWindow({
                   </>
                 ) : null}
                 {storeNote ? (
-                  <>
-                    {" "}
-                    <span
-                      role={storeNote.tone === "error" ? "alert" : "status"}
-                      className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
-                    >
-                      {storeNote.message}
-                    </span>
-                  </>
+                  <span
+                    role={storeNote.tone === "error" ? "alert" : "status"}
+                    className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {storeNote.message}
+                  </span>
                 ) : null}
               </>
             }
@@ -1982,6 +2130,13 @@ export default function SettingsWindow({
       <ModelsSection
         offline={settings.offline}
         onTurnOffOffline={() => setField({ offline: false })}
+        brain={
+          <BrainSidecarRows
+            sidecarCommand={settings.sidecar_command}
+            sidecarArgs={settings.sidecar_args}
+            onSaved={applyFromShell}
+          />
+        }
       />
       <MemorySection refreshKey={memoryKey} />
 
