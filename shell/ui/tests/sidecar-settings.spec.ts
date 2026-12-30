@@ -105,6 +105,9 @@ test("the Brain section saves or refuses the sidecar command", async ({ page }) 
   });
   await expect(command).toHaveValue("/opt/brain/.venv/bin/python");
   await expect(args).toHaveValue("-m app.interfaces.sidecar --debug");
+  await expect(brain.getByRole("status")).toHaveText(
+    "Saved the brain sidecar command and arguments.",
+  );
 
   await page.reload();
   await expect(page.getByLabel("Sidecar command")).toHaveValue("/opt/brain/.venv/bin/python");
