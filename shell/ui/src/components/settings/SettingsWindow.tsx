@@ -82,6 +82,17 @@ const MIN_LIVE_CONTEXT_WINDOW_SECS = 5;
 const MAX_LIVE_CONTEXT_WINDOW_SECS = 600;
 const LIVE_CONTEXT_WINDOW_CHOICES = [15, 30, 60, 120, 300] as const;
 
+/** R1/R4 of `coach-the-game`: the frame budget and answer mode mirror
+ *  `WatchSettings` in `shell/src-tauri/src/watcher.rs` — one frame per two
+ *  seconds and a HUD answer by default, clamped to 250–30000 ms. */
+type WatchAnswerMode = "hud" | "voice";
+type WatchSettings = { interval_ms: number; answer: WatchAnswerMode };
+const WATCH_ANSWER_MODES = ["hud", "voice"] as const;
+const DEFAULT_WATCH: WatchSettings = { interval_ms: 2000, answer: "hud" };
+const MIN_WATCH_INTERVAL_MS = 250;
+const MAX_WATCH_INTERVAL_MS = 30000;
+const WATCH_INTERVAL_CHOICES = [1000, 2000, 5000, 10000] as const;
+
 /** The four modifiers the backend hotkey parser accepts (`global-hotkey`). */
 type HotkeyModifier = "Cmd" | "Ctrl" | "Alt" | "Shift";
 
@@ -131,6 +142,8 @@ type Settings = {
   annotation: AnnotationSettings;
   /** `live-context` — the in-memory window and the apps that never enter it. */
   live_context: LiveContextSettings;
+  /** `coach-the-game` — how a watched window is sampled and answered. */
+  watch: WatchSettings;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -156,6 +169,7 @@ const DEFAULT_SETTINGS: Settings = {
   retention_days: null,
   annotation: DEFAULT_ANNOTATION,
   live_context: DEFAULT_LIVE_CONTEXT,
+  watch: DEFAULT_WATCH,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -624,6 +638,29 @@ function normalizeLiveContext(raw: unknown): LiveContextSettings {
   return { enabled: record.enabled === true, window_secs, off_list: seen };
 }
 
+function normalizeWatch(raw: unknown): WatchSettings {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const interval_ms =
+    typeof record.interval_ms === "number" && Number.isFinite(record.interval_ms)
+      ? Math.min(MAX_WATCH_INTERVAL_MS, Math.max(MIN_WATCH_INTERVAL_MS, Math.round(record.interval_ms)))
+      : DEFAULT_WATCH.interval_ms;
+  return {
+    interval_ms,
+    answer: pick(WATCH_ANSWER_MODES, record.answer, DEFAULT_WATCH.answer),
+  };
+}
+
+function watchIntervalOptions(storedMs: number): { value: string; label: string }[] {
+  const values = new Set<number>(WATCH_INTERVAL_CHOICES);
+  values.add(storedMs);
+  return [...values]
+    .sort((left, right) => left - right)
+    .map((ms) => ({
+      value: String(ms),
+      label: ms < 1000 ? `${ms} ms` : `${ms / 1000} second${ms === 1000 ? "" : "s"}`,
+    }));
+}
+
 function liveContextWindowOptions(storedSecs: number): { value: string; label: string }[] {
   const values = new Set<number>(LIVE_CONTEXT_WINDOW_CHOICES);
   values.add(storedSecs);
@@ -712,6 +749,7 @@ function normalizeSettings(raw: unknown): Settings {
         : null,
     annotation: normalizeAnnotation(record.annotation),
     live_context: normalizeLiveContext(record.live_context),
+    watch: normalizeWatch(record.watch),
   };
 }
 
@@ -1964,6 +2002,59 @@ export default function SettingsWindow({
                   Save apps
                 </button>
               </>
+            }
+          />
+        </div>
+      </Section>
+
+      <Section
+        id="watch"
+        title="Coach watch"
+        description="How a nominated window is sampled and how its answers come back while you watch."
+      >
+        <div className="flex flex-col">
+          <Row
+            label="Answer mode"
+            help="HUD draws the answer over the watched window; Voice speaks it and paints nothing."
+            side={
+              <Segmented
+                ariaLabel="Watch answer mode"
+                value={settings.watch.answer}
+                onChange={(next) =>
+                  setField({
+                    watch: { ...settingsRef.current.watch, answer: next },
+                  })
+                }
+                options={[
+                  { value: "hud", label: "HUD" },
+                  { value: "voice", label: "Voice" },
+                ]}
+              />
+            }
+          />
+          <Row
+            label="Frame budget"
+            help="At most one frame this often; ticks between frames are dropped and counted."
+            side={
+              <select
+                aria-label="Watch frame budget"
+                value={String(settings.watch.interval_ms)}
+                onChange={(event) =>
+                  setField({
+                    watch: {
+                      ...settingsRef.current.watch,
+                      interval_ms: Number(event.target.value),
+                    },
+                  })
+                }
+                className={`h-7 rounded-sm border border-border bg-card px-1 font-ui text-[11px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`}
+              >
+                {watchIntervalOptions(settings.watch.interval_ms).map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
             }
           />
         </div>
