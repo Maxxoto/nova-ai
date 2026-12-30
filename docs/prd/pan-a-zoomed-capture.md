@@ -72,7 +72,7 @@ rollback.
 - **Metric:** Count of the three shipped guarantees that hold: a pointer drag pans an overflowing zoomed capture in both axes to its far corner, plain wheel still zooms without moving scroll offsets while the frame overflows, and the committed screenshot `docs/evidence/2026-12-24/pan-a-zoomed-capture/ui-zoom-pan.png` exists and is non-empty
 - **Command:** `bash scripts/northstar/pan-a-zoomed-capture.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** 3 — 2026-12-24
+- **Last measured:** 3 — 2026-12-31
 
 ## 3. Requirements
 
@@ -150,3 +150,7 @@ from the shipping UI once R1 lands.
 - 2026-12-24 — Review follow-up on the northstar record: linked feature commit
   `e08e5509`, gave the audit's `shell/ui/tests/zoom.spec.ts` path one spelling, and
   recorded the 8-test / `pnpm build` run at the measured head.
+- 2026-12-31 — Northstar re-measured at 3/3 via
+  `bash scripts/northstar/pan-a-zoomed-capture.sh` on head `d0c47d33`; the viewer's
+  zoom/pan path was audited again (8 Playwright tests and `pnpm build` passed) and no
+  dead control or friction was found.
