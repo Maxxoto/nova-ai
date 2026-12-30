@@ -59,10 +59,10 @@ are untouched, and a second clear still reports success.
 
 ## Northstar
 
-- **Metric:** Count of the feature's five guarantees that hold: the port resolves from the domain ports package, the adapter imports, a cleared thread reads back empty, other threads stay intact, and clearing twice succeeds
-- **Command:** `bash scripts/northstar/restore-memory-port.sh` → one number on stdout, exit 0 only at the target with pytest passing (the script holds the five exact node ids and fails closed on a red pytest or missing summary, so the PRD and dated evidence cannot drift)
-- **Target:** 5
-- **Last measured:** 5 — 2026-12-30
+- **Metric:** Count of the feature's twelve pinned guarantees that hold: five memory-port and thread-clearing checks (port resolves, adapter imports, cleared thread reads back empty, other threads stay intact, clearing twice succeeds) and seven long-term-memory checks (unknown user returns `None`, stored memories return trimmed, and five empty search shapes return `None`)
+- **Command:** `bash scripts/northstar/restore-memory-port.sh` → one number on stdout, exit 0 only at the target with pytest passing (the script holds the twelve exact node ids and fails closed on a red pytest or missing summary, so the PRD and dated evidence name the same script)
+- **Target:** 12
+- **Last measured:** 12 — 2026-12-30
 
 ## 3. Requirements
 
@@ -133,3 +133,4 @@ are untouched, and a second clear still reports success.
 - 2026-12-22 — review pass: moved the northstar command into `scripts/northstar/restore-memory-port.sh` so the PRD and both dated evidence files cite one script, and re-ran it under a plain shell and `bash -euo pipefail` to restore the reproducibility claim.
 - 2026-12-27 — northstar measured again: 5/5 guarantees hold; the audit found `get_longterm_memory` returned the JSON string `[]` for a user with no memories instead of `None`, fixed test-first (`test_longterm_memory_absent_for_unknown_user_is_none`) and recorded in the dated evidence.
 - 2026-12-30 — northstar measured again: 5/5 guarantees hold on the synced base; no dead path or friction found in the harness surface.
+- 2026-12-30 — review answered: the northstar now pins all twelve memory-port, thread-clearing and long-term-memory tests (target raised from 5 to 12), the command wording cites one shared script without claiming drift is impossible, and the stored-memory result is documented as returned trimmed.
