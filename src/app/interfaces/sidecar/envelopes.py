@@ -98,11 +98,6 @@ class LiveFrame(BaseModel):
 class AskParams(BaseModel):
     """Params for ``session.ask``.
 
-    ``selection`` is the text the user had selected in the app they captured,
-    read by the shell when the ask went out (R4 of
-    ``docs/prd/write-the-answer-in-place.md``). It is the text the answer
-    rewrites, so it travels as context, not as part of the question.
-
     ``frames`` is what a coach ask carries instead of ``capture_ids``: the last
     few seconds of the window being watched, in memory, so the answer is about
     what the user just saw rather than about a screenshot they had to aim.
@@ -116,7 +111,6 @@ class AskParams(BaseModel):
     transcript: str = Field(min_length=1)
     capture_ids: list[str] = Field(default_factory=list)
     mode: Literal["ask", "save"] = "ask"
-    selection: str | None = None
     frames: list[WatchFrame] = Field(default_factory=list)
     live_context: list[LiveFrame] = Field(default_factory=list)
     # The Settings switch, sent by the shell (R1 of

@@ -166,7 +166,6 @@ mod tests {
             origin_x: 120.0,
             origin_y: 240.0,
             selection: None,
-            target_pid: Some(4242),
         }
     }
 
@@ -265,14 +264,12 @@ mod tests {
         let outcome = handle_intent(&store, &settings, CaptureIntent::Window, &seams);
         match outcome {
             GestureOutcome::Stored {
-                record,
                 created,
                 origin,
                 ..
             } => {
                 assert!(created);
                 assert_eq!(origin, (120.0, 240.0), "the origin travels with the record");
-                assert_eq!(record.target_pid, Some(4242));
             }
             other => panic!("an unpaused gesture was not stored: {other:?}"),
         }

@@ -910,35 +910,14 @@ export default function App() {
               : undefined
           }
           onRetry={isTauri ? retryAsk : undefined}
-          onInsert={
-            isTauri
-              ? (text) => {
-                  /* The shell addresses the write from the capture it holds. A
-                     refusal rejects with `{ reason, message }` (R3–R7), which
-                     the panel shows; the promise is returned so it can. */
-                  return invokeTauriAsync("insert_answer", { text }) ?? undefined;
-                }
-              : undefined
-          }
           onCopy={
             isTauri
               ? (text) => {
-                  /* R7: the primary action when Accessibility is not granted.
-                     The shell owns the pasteboard, so the answer lands there
+                  /* The shell owns the pasteboard, so the answer lands there
                      even if the webview has no clipboard permission. The
-                     promise is returned so a failed write shows in the panel
+                     promise is returned so a failed copy shows in the panel
                      instead of claiming "Copied". */
                   return invokeTauriAsync("copy_answer", { text }) ?? undefined;
-                }
-              : undefined
-          }
-          onUndo={
-            isTauri
-              ? () => {
-                  /* Undo puts back what the last insertion replaced, over the
-                     span the shell recorded when it wrote. Nothing to undo is
-                     a refusal like any other, shown in the panel. */
-                  return invokeTauriAsync("undo_insertion") ?? undefined;
                 }
               : undefined
           }
