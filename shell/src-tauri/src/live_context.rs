@@ -300,20 +300,17 @@ impl LiveContext {
 
     /// Drops every held frame whose app matches the current off-list, keeping
     /// the other apps' frames in order. The tray mark reads the remaining
-    /// entries, so it is rebuilt from them without extra work.
-    fn purge_off_listed(&mut self) -> Vec<LiveEntry> {
-        let mut purged = Vec::new();
+    /// entries, so it is rebuilt from them without extra work. Purged frames
+    /// are not counted in `dropped`, which is the rolling window ageing frames
+    /// out, not a settings change removing them on purpose.
+    fn purge_off_listed(&mut self) {
         let mut kept = VecDeque::with_capacity(self.entries.len());
         while let Some(entry) = self.entries.pop_front() {
-            if off_list_matches(&self.off_list, &entry.window.app) {
-                self.dropped += 1;
-                purged.push(entry);
-            } else {
+            if !off_list_matches(&self.off_list, &entry.window.app) {
                 kept.push_back(entry);
             }
         }
         self.entries = kept;
-        purged
     }
 
     /// R4: records what the machine is doing. Being on low power or facing a
@@ -350,7 +347,8 @@ impl LiveContext {
         &self.entries
     }
 
-    /// How many frames fell out of the window since the buffer was created.
+    /// How many frames the rolling window aged out since the buffer was
+    /// created; frames purged by an off-list change are not counted.
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -573,7 +571,7 @@ fn frame_from_capture(
     at_ms: u64,
 ) -> (LiveWindow, LiveFrame) {
     let window = LiveWindow {
-        pid: captured.target_pid.unwrap_or(listed_window.pid),
+        pid: listed_window.pid,
         app: captured.app.unwrap_or(listed_window.app),
         title: captured.title.unwrap_or(listed_window.title),
     };
@@ -840,6 +838,84 @@ mod tests {
     }
 
     #[test]
+    fn pump_skips_auxiliary_window_for_real_content_window() {
+        // QA #296 / RFC-0028 R2: the pump shares the corrected picker, so an
+        // untitled 32pt layer-0 auxiliary strip beside its app's real content
+        // window is skipped and the held frame is the content window's.
+        let mut settings = Settings::default();
+        settings.live_context.enabled = true;
+        let mut live = LiveContext::from_settings(&settings);
+
+        let meta = |pid, app: &str, title: &str, focused, w, h| crate::capture::WindowMeta {
+            pid,
+            app: app.to_string(),
+            title: title.to_string(),
+            minimized: false,
+            focused,
+            x: 0,
+            y: 0,
+            w,
+            h,
+            layer: 0,
+        };
+        let listed = vec![
+            meta(99, "Ruoxi", "Settings", true, 600, 400),
+            meta(40, "Orca", "", false, 200, 32),
+            meta(41, "Orca", "Document", false, 800, 600),
+        ];
+        let grabbed = crate::capture::Captured {
+            scope: crate::capture_store::Scope::Window,
+            png: crate::capture::encode_png(&[42u8; 4 * 4 * 4], 4, 4).expect("png"),
+            w_px: 4,
+            h_px: 4,
+            scale: 1.0,
+            app: Some("Orca".to_string()),
+            title: Some("Document".to_string()),
+            display_id: Some(1),
+            origin_x: 0.0,
+            origin_y: 0.0,
+            selection: None,
+        };
+
+        let outcome = pump_once(&mut live, 99, 5_000, || Ok(listed), || Ok(grabbed));
+        assert_eq!(
+            outcome,
+            PumpOutcome::Held(LiveMark::Watch {
+                app: "Orca".to_string(),
+                secs: 0
+            }),
+            "the pump holds the content window, not the auxiliary strip"
+        );
+        assert_eq!(live.len(), 1);
+        assert_eq!(live.entries()[0].window.pid, 41);
+        assert_eq!(live.entries()[0].window.app, "Orca");
+        assert_eq!(live.entries()[0].window.title, "Document");
+        assert_eq!(live.entries()[0].frame.at_ms, 5_000);
+
+        // A list with only the auxiliary strip beside our own focused window
+        // yields NoWindow: nothing is photographed or admitted.
+        let mut bare = LiveContext::from_settings(&settings);
+        let auxiliary_only = vec![
+            meta(99, "Ruoxi", "Settings", true, 600, 400),
+            meta(40, "Orca", "", false, 200, 32),
+        ];
+        let grabs = std::cell::Cell::new(0);
+        let outcome = pump_once(
+            &mut bare,
+            99,
+            9_000,
+            || Ok(auxiliary_only),
+            || {
+                grabs.set(grabs.get() + 1);
+                Err(crate::capture::CaptureError::NoTarget)
+            },
+        );
+        assert_eq!(outcome, PumpOutcome::NoWindow);
+        assert_eq!(grabs.get(), 0, "an auxiliary-only list is never photographed");
+        assert!(bare.is_empty(), "nothing is admitted from the auxiliary strip");
+    }
+
+    #[test]
     fn live_context_respects_pause_and_the_off_list() {
         // What the person configured: the feature on, 1Password never watched.
         let mut settings = Settings::default();
@@ -986,6 +1062,12 @@ mod tests {
             "the mark is rebuilt from the entries that remain"
         );
 
+        assert_eq!(
+            live.dropped(),
+            0,
+            "a purge is not the rolling window ageing a frame out"
+        );
+
         // The off-list still refuses new frames from the purged app.
         assert_eq!(
             live.admit(&window("1Password", "Vault"), frame(8_000)),
@@ -1084,6 +1166,8 @@ mod tests {
             title: title.to_string(),
             minimized: false,
             focused,
+            x: 0,
+            y: 0,
             w: 800,
             h: 600,
             layer: 0,
@@ -1104,7 +1188,6 @@ mod tests {
             origin_x: 0.0,
             origin_y: 0.0,
             selection: None,
-            target_pid: Some(8),
         };
 
         let outcome = pump_once(&mut live, 99, 5_000, || Ok(listed), || Ok(grabbed));

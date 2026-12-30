@@ -14,10 +14,10 @@ pub mod capture_gate;
 pub mod capture_note;
 pub mod capture_store;
 pub mod capture_text;
+pub mod clipboard;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
-pub mod insert;
 pub mod live_context;
 pub mod llm;
 pub mod login_item;
@@ -97,6 +97,7 @@ pub fn run() {
             watcher::open_guide_link,
             settings::set_settings,
             settings::set_vault_path,
+            settings::set_sidecar_config,
             settings::stt_save_language,
             settings::show_settings,
             settings::show_onboarding,
@@ -111,10 +112,7 @@ pub fn run() {
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
-            insert::insert_answer,
-            insert::undo_insertion,
-            insert::panel_write_affordance,
-            insert::copy_answer,
+            clipboard::copy_answer,
             memory::memory_save_semantic,
             memory::memory_list,
             memory::memory_archive,
@@ -380,10 +378,15 @@ pub fn run() {
                 meeting_notice::watch(app.handle().clone());
             }
 
-            // Settings changes recycle the brain: offline/model/key are read
-            // from the environment at spawn, so a flip must respawn to apply.
-            tauri::Listener::listen(app, "settings:changed", |_event| {
-                supervisor::request_brain_restart();
+            // Recycle the brain only when a setting changed what the sidecar
+            // reads at spawn (RFC-0025 §4.2); per-use preferences are saved
+            // and announced without interrupting the running assistant.
+            supervisor::seed_settings_baseline(settings::load(app.handle()));
+            tauri::Listener::listen(app, "settings:changed", |event| {
+                supervisor::handle_settings_changed(
+                    supervisor::settings_baseline(),
+                    event.payload(),
+                );
             });
 
             // The dismiss hotkey is a setting, so it registers here rather

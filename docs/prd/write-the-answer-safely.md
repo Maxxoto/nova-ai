@@ -112,34 +112,38 @@ actions keep their contracts (RFC-0023).
 - **Metric:** Count of the feature's four shipped safety guarantees that hold: the configured PTT chord is consumed before the target app, clicking or dragging the panel never activates Ruoxi or changes focus, an insertion is confirmed by a changed target text snapshot or refused without recording, and the committed image shows the refusal beside the untouched target
 - **Command:** `bash scripts/northstar/write-the-answer-safely.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 4
-- **Last measured:** not yet measured
+- **Last measured:** 4 — 2026-12-24
 
 ## 3. Requirements
 
-- [ ] R1 — While the configured push-to-talk chord is held (including auto-repeat) and
+- [x] R1 — While the configured push-to-talk chord is held (including auto-repeat) and
   released, the shell shall consume the chord's key-down, key-up and repeat events so they are
   never delivered to the focused target application, while still starting and stopping the ask
   exactly as before; all other key events shall pass through unchanged.
   - Serves: the default PTT chord types `◊` into the target and replaces a selection before the ask reads it.
   - Gate: `cd shell/src-tauri && cargo test --lib ptt::tests::chord_keystroke_is_consumed_before_the_target` → `1 passed`
-- [ ] R2 — When the result panel is shown in mini or panel mode, clicking, dragging, or
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R1.md
+- [x] R2 — When the result panel is shown in mini or panel mode, clicking, dragging, or
   clicking its Insert/Copy control shall not make Ruoxi the frontmost application or move the
   focused element away from the captured app; with secure event input enabled on the focused
   field, the click path shall still return the `SecureInput` refusal and write and record
   nothing.
   - Serves: clicking the panel activated Ruoxi, stole focus, cleared secure input and bypassed the password-field refusal.
   - Gate: `cd shell/src-tauri && cargo test --lib panel::tests::panel_click_never_activates_or_steals_focus` → `1 passed`
-- [ ] R3 — When an insertion returns success through Accessibility or the clipboard fallback,
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R2.md
+- [x] R3 — When an insertion returns success through Accessibility or the clipboard fallback,
   the shell shall have read the target's focused text before the write and shall read it again
   after the write, and shall return `TextUnchanged` when the text is unchanged or
-  `TargetUnreadable` when neither the before nor after text can be read; a refusal shall record
+  `TargetUnreadable` when either the before or after text cannot be read; a refusal shall record
   no insertion in the capture store and shall leave the clipboard restored.
   - Serves: Insert reported success, showed Undo and recorded a write while the target text stayed unchanged.
   - Gate: `cd shell/src-tauri && cargo test --lib insert::tests::insert_refuses_when_target_text_did_not_change` → `1 passed`
-- [ ] R4 — The PRD shall show the panel's refusal state after clicking Insert beside the
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R3.md
+- [x] R4 — The PRD shall show the panel's refusal state after clicking Insert beside the
   captured app's untouched target text.
   - Serves: a review of a visible change nobody can see.
   - Gate: `test -s docs/evidence/2026-12-24/write-the-answer-safely/ui-safe-insert.png` → exit 0
+  - evidence: docs/evidence/2026-12-24/write-the-answer-safely/R4.md
 
 ### Baseline gate
 
@@ -163,3 +167,10 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 ## 6. History
 
 - 2026-12-24 — PRD written with RFC-0023 from QA issues #238, #239 and #240.
+- 2026-12-24 — R1 done: the active PTT event tap consumes the configured chord's key-down, key-up and auto-repeat events while preserving the transition path, with `chord_event_consumed` covered by `ptt::tests::chord_keystroke_is_consumed_before_the_target`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R1.md`.
+- 2026-12-24 — R2 done: the panel is hosted by the non-activating `RuoxiPanel` `NSPanel` subclass (no key/main, first mouse accepted), with the policy and a secure-input click refusal covered by `panel::tests::panel_click_never_activates_or_steals_focus`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R2.md`.
+- 2026-12-24 — R3 done: both write paths read the focused target text before and after the write and return `TextUnchanged` or `TargetUnreadable` without recording an insertion, covered by `insert::tests::insert_refuses_when_target_text_did_not_change`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R3.md`.
+- 2026-12-24 — R4 done: the `safe-insert` capture group drives the shipping panel through the click on Insert against the shell's `TextUnchanged` refusal and composes the refusal beside a real screenshot of TextEdit's untouched target text, captured to `docs/evidence/2026-12-24/write-the-answer-safely/ui-safe-insert.png`; evidence in `docs/evidence/2026-12-24/write-the-answer-safely/R4.md`.
+- 2026-12-24 — Northstar measured at 4 of 4: the PTT chord consumption, panel non-activation, verified write refusal and committed refusal image guarantees all hold; the measurement command is `scripts/northstar/write-the-answer-safely.sh`, evidence in `docs/evidence/2026-12-24/write-the-answer-safely/northstar.md`.
+- 2026-12-24 — Review follow-up: the active PTT tap re-arms itself on `TapDisabledByTimeout`/`TapDisabledByUserInput` (covered by `ptt::tests::disabled_tap_events_are_recognised`) so a slow callback cannot silently restore the chord leak, and R3's wording now matches the fail-closed refusal when either the before or after read is unreadable.
+- 2026-12-30 — the write-in-place feature this PRD hardened was removed at the owner's request; the panel non-activation and PTT-chord consumption protections remain. The `scripts/northstar/write-the-answer-safely.sh` measurement was removed with the write path.
