@@ -1,0 +1,3 @@
+# Phase 0 live-conversation spike only; not a shipped dependency.
+livekit-agents[resemble]~=1.8
+livekit-plugins-silero
