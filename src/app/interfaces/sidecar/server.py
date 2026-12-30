@@ -841,18 +841,17 @@ class SidecarServer:
         """
         if not self._turns:
             return ""
-        turns = list(self._turns)
         kept: list[str] = []
         used = 0
         dropped = 0
-        for turn in reversed(turns):
+        for turn in reversed(self._turns):
             entry = f"User: {turn['q']}\nRuoxi: {turn['a']}"
             cost = len(entry) + 1  # the newline that joins it to the block
             if kept and used + cost > _EPISODIC_CAP_CHARS:
                 # A turn that does not fit ends the window: older turns are
                 # dropped whole too, so the model never reads two non-adjacent
                 # turns as if they were neighbours.
-                dropped = len(turns) - len(kept)
+                dropped = len(self._turns) - len(kept)
                 break
             kept.append(entry)
             used += cost

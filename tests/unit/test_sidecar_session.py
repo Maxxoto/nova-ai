@@ -399,6 +399,9 @@ def test_a_stale_abort_flag_does_not_mark_the_next_ask(
         f"a stale abort flag marked a completed ask as aborted: {stored}"
     )
     assert stored["messages"][1].get("aborted") is not True
+    assert stored["messages"][1]["content"].strip(), (
+        "the stale abort flag left an empty assistant message"
+    )
     assert _ABORT_MARKER not in stored["messages"][1]["content"], (
         "the stale abort flag suppressed the answer even though no abort landed"
     )
