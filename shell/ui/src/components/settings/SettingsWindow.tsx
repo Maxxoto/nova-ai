@@ -422,6 +422,153 @@ function VaultRow({
   );
 }
 
+function splitSidecarArgs(raw: string): string[] {
+  return raw.split(/[\t\n\v\f\r ]+/).filter((token) => token.length > 0);
+}
+
+/**
+ * R1 — the Brain section inside Settings → Models. The shell validates and
+ * saves the sidecar command through `set_sidecar_config`; a refused save puts
+ * the last saved fields back and shows the shell's own sentence, instead of
+ * leaving a command on screen that never reached the profile.
+ */
+function BrainSidecarRows({
+  sidecarCommand,
+  sidecarArgs,
+  onSaved,
+}: {
+  sidecarCommand: string;
+  sidecarArgs: string[];
+  onSaved: (next: Settings) => void;
+}) {
+  const savedArgs = sidecarArgs.join(" ");
+  const savedArgsHaveWhitespace = sidecarArgs.some((arg) => /\s/.test(arg));
+  const [commandDraft, setCommandDraft] = useState(sidecarCommand);
+  const [argsDraft, setArgsDraft] = useState(savedArgs);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<{ tone: "muted" | "error"; text: string } | null>(null);
+  const headingId = useId();
+  const helpId = useId();
+  const commandId = useId();
+  const argsId = useId();
+
+  useEffect(() => {
+    setCommandDraft(sidecarCommand);
+    setArgsDraft(savedArgs);
+  }, [sidecarCommand, savedArgs]);
+
+  const save = async () => {
+    const command = commandDraft.trim();
+    const args = splitSidecarArgs(argsDraft);
+    const write = invokeTauriAsync("set_sidecar_config", { command, args });
+    if (!write) {
+      setNote({
+        tone: "muted",
+        text: "Saving the brain sidecar needs the desktop app — this preview can't save one.",
+      });
+      return;
+    }
+    setBusy(true);
+    setNote(null);
+    try {
+      const saved = normalizeSettings(await write);
+      onSaved(saved);
+      setCommandDraft(saved.sidecar_command);
+      setArgsDraft(saved.sidecar_args.join(" "));
+    } catch (error) {
+      setCommandDraft(sidecarCommand);
+      setArgsDraft(savedArgs);
+      setNote({ tone: "error", text: settingsErrorMessage(error) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const fieldClass = `min-w-0 flex-1 rounded border border-border bg-card px-3 py-2 font-mono text-[12px] text-foreground transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] focus:border-primary ${FOCUS_RING}`;
+
+  return (
+    <div role="group" aria-labelledby={headingId} className="flex flex-col gap-3">
+      <div className="flex flex-col gap-1">
+        <h3
+          id={headingId}
+          className="font-ui text-[14px] font-semibold leading-[1.4] text-foreground"
+        >
+          Brain
+        </h3>
+        <p className="max-w-[70ch] font-ui text-[13px] leading-[1.45] text-muted-foreground">
+          The Python brain the panel talks to.
+        </p>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={commandId} className="font-ui text-[12px] text-muted-foreground">
+          Sidecar command
+        </label>
+        <input
+          id={commandId}
+          value={commandDraft}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="/Users/you/.venv/bin/python"
+          aria-describedby={helpId}
+          onChange={(event) => setCommandDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !busy) void save();
+          }}
+          className={fieldClass}
+        />
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <label htmlFor={argsId} className="font-ui text-[12px] text-muted-foreground">
+          Sidecar arguments
+        </label>
+        <input
+          id={argsId}
+          value={argsDraft}
+          spellCheck={false}
+          autoComplete="off"
+          placeholder="-m app.interfaces.sidecar"
+          aria-describedby={helpId}
+          onChange={(event) => setArgsDraft(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && !busy) void save();
+          }}
+          className={fieldClass}
+        />
+      </div>
+      <p id={helpId} className="max-w-[70ch] font-ui text-[12px] leading-[1.45] text-muted-foreground">
+        A bare command name is looked up on the GUI PATH, which may differ from the terminal&apos;s;
+        paths must be absolute on this Mac and ~ is not expanded. Arguments are
+        whitespace-separated, without quoting — a path with spaces belongs in the command field.
+      </p>
+      {savedArgsHaveWhitespace ? (
+        <p
+          role="status"
+          className="max-w-[70ch] font-ui text-[12px] leading-[1.45] text-destructive"
+        >
+          A saved argument contains whitespace. Saving splits arguments on whitespace
+          without quoting, so it becomes several arguments — put a path with spaces in
+          the Sidecar command field instead.
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={busy} onClick={() => void save()} className={PRIMARY_BUTTON_SM}>
+          {busy ? "Saving…" : "Save brain"}
+        </button>
+        {note ? (
+          <p
+            role={note.tone === "error" ? "alert" : undefined}
+            className={`font-ui text-[12px] leading-[1.5] ${
+              note.tone === "error" ? "text-destructive" : "text-muted-foreground"
+            }`}
+          >
+            {note.text}
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 /** Mirrors `AnnotationSettings::normalize` in the shell: an unknown palette or
  *  width token reads as the default, and a lifetime the sidecar would refuse is
  *  clamped to its 500..30000 ms bounds, so the rows show what will be drawn. */
@@ -1137,12 +1284,14 @@ export default function SettingsWindow({
      optimistic clicks restores disk instead of an earlier unpersisted click. */
   const persistedScope = useRef<CaptureScope>(settings.default_scope);
   const persistedLaunch = useRef(settings.launch_at_login);
+  const persistedDisplay = useRef<number | null>(settings.fullscreen_display_id);
   const persistedMeetingSummary = useRef(settings.meeting_context_summary);
   /** Apply a profile the shell returned, so a later refused write restores the
    *  policy the shell actually holds. */
   const applyFromShell = (next: Settings) => {
     persistedScope.current = next.default_scope;
     persistedLaunch.current = next.launch_at_login;
+    persistedDisplay.current = next.fullscreen_display_id;
     persistedMeetingSummary.current = next.meeting_context_summary;
     savedPolicyRef.current = {
       quota_gb: next.quota_gb,
@@ -1161,12 +1310,14 @@ export default function SettingsWindow({
   const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
   const [startupNote, setStartupNote] = useState<string | null>(null);
   const [scopeNote, setScopeNote] = useState<string | null>(null);
+  const [displayNote, setDisplayNote] = useState<string | null>(null);
   const [meetingSummaryNote, setMeetingSummaryNote] = useState<string | null>(null);
   /* Monotonic per-click tokens: a late rejection may only roll back when no
      later write has been issued, even if that later write chose the same
      value again. */
   const scopeWriteSeq = useRef(0);
   const launchWriteSeq = useRef(0);
+  const displayWriteSeq = useRef(0);
   const meetingSummaryWriteSeq = useRef(0);
   /* Bumped after a successful clear so the mounted Memory section re-reads the
      store instead of keeping the deleted capture's id on screen. */
@@ -1473,6 +1624,29 @@ export default function SettingsWindow({
     }
   };
 
+  /* "Use for full screen" picks the display the "Whole screen" scope
+     captures, so a rejected write must put the pressed display back and say
+     why rather than leaving it claiming a display the shell never stored. */
+  const commitFullscreenDisplay = async (next: number) => {
+    if (next === settingsRef.current.fullscreen_display_id) return;
+    const seq = ++displayWriteSeq.current;
+    const persistedAtClick = persistedDisplay.current;
+    const nextSettings = { ...settingsRef.current, fullscreen_display_id: next };
+    apply(nextSettings);
+    setDisplayNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+      persistedDisplay.current = next;
+    } catch (error) {
+      if (displayWriteSeq.current !== seq) return;
+      if (persistedDisplay.current === next && persistedAtClick !== next) return;
+      apply({ ...settingsRef.current, fullscreen_display_id: persistedDisplay.current });
+      setDisplayNote(`Couldn't change the full-screen display — ${settingsErrorMessage(error)}`);
+    }
+  };
+
   /* Push-to-talk rebinding is not optimistic: validate first, then persist the
      FULL object and only apply locally once the write resolves. */
   const commitHotkey = async (accel: string): Promise<HotkeyCommitResult> => {
@@ -1558,6 +1732,10 @@ export default function SettingsWindow({
       },
       () => {
         setStoreNote({ tone: "error", message: CLEAR_FAILED_NOTICE });
+        /* clear_local_store deletes the captures first and marks notes one by
+           one, so a failed clear can already have changed what memory holds;
+           re-read it instead of keeping the pre-clear refs on screen. */
+        setMemoryKey((key) => key + 1);
         refreshStats();
       },
     );
@@ -1642,15 +1820,12 @@ export default function SettingsWindow({
                   </>
                 ) : null}
                 {storeNote ? (
-                  <>
-                    {" "}
-                    <span
-                      role={storeNote.tone === "error" ? "alert" : "status"}
-                      className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
-                    >
-                      {storeNote.message}
-                    </span>
-                  </>
+                  <span
+                    role={storeNote.tone === "error" ? "alert" : "status"}
+                    className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {storeNote.message}
+                  </span>
                 ) : null}
               </>
             }
@@ -1955,6 +2130,13 @@ export default function SettingsWindow({
       <ModelsSection
         offline={settings.offline}
         onTurnOffOffline={() => setField({ offline: false })}
+        brain={
+          <BrainSidecarRows
+            sidecarCommand={settings.sidecar_command}
+            sidecarArgs={settings.sidecar_args}
+            onSaved={applyFromShell}
+          />
+        }
       />
       <MemorySection refreshKey={memoryKey} />
 
@@ -2009,7 +2191,7 @@ export default function SettingsWindow({
                         type="button"
                         aria-pressed={picked}
                         disabled={!valid}
-                        onClick={() => setField({ fullscreen_display_id: displayNumber })}
+                        onClick={() => void commitFullscreenDisplay(displayNumber)}
                         className={PICK_BUTTON}
                       >
                         Use for full screen
@@ -2019,6 +2201,11 @@ export default function SettingsWindow({
                 );
               })}
             </div>
+          ) : null}
+          {displayNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {displayNote}
+            </p>
           ) : null}
         </div>
         <div className="flex flex-col">

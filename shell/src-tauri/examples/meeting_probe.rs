@@ -116,6 +116,11 @@ fn main() {
 
     match meeting_capture::start() {
         Ok(capture) => {
+            meeting_recorder::set_sources(
+                meeting_recorder::MeetingSources::from_hears_system_audio(
+                    capture.hears_system_audio(),
+                ),
+            );
             println!(
                 "meeting: capture opened, hears_system_audio={}",
                 capture.hears_system_audio()

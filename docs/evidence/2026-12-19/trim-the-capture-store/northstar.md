@@ -56,10 +56,12 @@ forget a day), the row kept showing the store size from when the window opened.
 ### Review response (PR #186, nova-ruoxi on `7379a88`)
 
 - Finding 5 (later, trim northstar sixth leg): on 2026-12-20 the sixth leg was tightened
-  to run the shipping Playwright focus test instead of grepping the spec. On 2026-12-22
-  that tightened command was recorded with its own measurement in
-  `docs/evidence/2026-12-22/trim-the-capture-store/northstar.md`; the command above and its
-  `6` remain the ones that actually ran on 2026-12-19.
+  to run the shipping Playwright focus test instead of grepping the spec, and the Cargo
+  legs were changed to run with `-- --exact`. On 2026-12-22 that tightened command was
+  recorded with its own measurement in
+  `docs/evidence/2026-12-22/trim-the-capture-store/northstar.md`. The command block above
+  is the 2026-12-20 rewrite (the 2026-12-19 run recorded five Cargo legs without `--exact`
+  and target `5`); it is not the exact command that produced the 19th's number.
 
 ## Gate
 
