@@ -15,14 +15,15 @@ TAURI_DIR = REPO / "shell" / "src-tauri"
 
 
 def test_every_rust_test_target_compiles() -> None:
-    """`make shell-test` is the advertised Rust suite, so every integration
-    target under `shell/src-tauri/tests/` must compile against the current
-    crate API — not only the library target and the sidecar target the
-    northstar names. A stale `tests/capture_store.rs` made `make shell-test`
-    fail before a single test ran. The repository gate's `uv run pytest -q`
-    collects this file from the repository root."""
+    """`make shell-test` is the advertised Rust suite, so every target Cargo
+    builds for `cargo test` — library, integration tests and examples — must
+    compile against the current crate API, not only the library and sidecar
+    targets the northstar names. A stale `tests/capture_store.rs` or
+    `examples/meeting_probe.rs` made `make shell-test` fail before a single
+    test ran. The repository gate's `uv run pytest -q` collects this file from
+    the repository root."""
     result = subprocess.run(
-        ["cargo", "test", "--tests", "--no-run"],
+        ["cargo", "test", "--no-run"],
         cwd=TAURI_DIR,
         capture_output=True,
         text=True,
