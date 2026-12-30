@@ -102,6 +102,26 @@ test("the Web search key saves through search_save_key, restores and clears", as
   expect(await page.evaluate(() => window.localStorage.getItem("search-key"))).toBeNull();
 });
 
+test("Save stays disabled until a replacement key is typed, so a blank Save cannot delete the stored key", async ({ page }) => {
+  await openSettings(page);
+  await page.evaluate(() => window.localStorage.setItem("search-key", "BSA-stored"));
+  await page.reload();
+
+  await expect(page.getByText("Ready", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Configure…" }).last().click();
+  const field = page.getByLabel(/^Search key/);
+  const save = page.getByRole("button", { name: "Save", exact: true }).last();
+
+  await expect(save).toBeDisabled();
+  await field.fill("   ");
+  await expect(save).toBeDisabled();
+  await field.fill("BSA-replacement");
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect(page.getByText("Ready", { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.localStorage.getItem("search-key"))).toBe("BSA-replacement");
+});
+
 test("a refused search key write or clear shows the shell's reason and keeps the honest state", async ({ page }) => {
   await openSettings(page);
 

@@ -80,7 +80,7 @@ provenance — and, when a vault is configured, written as a markdown file
 - **Metric:** Count of the feature's eight shipped guarantees that hold: the search key round-trips through its own Keychain entry and reaches the sidecar as BRAVE_API_KEY, a research job reports its own 12-step budget while an ask keeps 3, the plan is written before the first search and the sub-questions reach the brief in order, the fetcher refuses non-http(s) and private hosts and caps bytes per source, every surviving finding cites a fetched URL and an unsourced brief says so, the panel shows each step and Esc keeps the findings, a finished brief lands in memory with its sources and in the vault without overwriting a note, and the PRD carries the running-job and finished-brief image
 - **Command:** `bash scripts/northstar/research-assistant.sh` → one number on stdout, exit 0 only when the count equals the target (anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output, each pytest leg requires its exact node id(s) to run and report the expected `N passed`, the image leg requires both the screenshot file and its markdown reference in this PRD, a failed leg is named on stderr, and a `--list` failure is named once)
 - **Target:** 8
-- **Last measured:** 8 — 2026-12-23
+- **Last measured:** 8 — 2026-12-30
 
 ## 3. Requirements
 
@@ -206,4 +206,9 @@ and their output are in `docs/evidence/2026-12-10/research-assistant/R8.md`.
   now recycles the brain so `BRAVE_API_KEY` reaches the running sidecar without an app
   restart, and the Settings row says so instead of "apply on the next start"; covered by
   `search::tests::saving_or_clearing_a_search_key_recycles_the_brain` and
+  `shell/ui/tests/search-key.spec.ts`.
+- 2026-12-30 — measure: re-measured 8/8 on this branch. The Settings → Models "Web
+  search" row left Save enabled with an empty replace field, so clicking Save on an
+  already-stored key sent an empty value and silently deleted the Keychain entry. Save
+  is now disabled until a non-whitespace replacement key is typed, covered by
   `shell/ui/tests/search-key.spec.ts`.
