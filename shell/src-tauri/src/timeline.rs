@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::capture_store::{
-    CaptureRecord, CaptureStore, InsertionRecord, Scope, Selection, TimelineFilter,
+    CaptureRecord, CaptureStore, Scope, Selection, TimelineFilter,
 };
 
 pub const TIMELINE_LABEL: &str = "timeline";
@@ -56,10 +56,6 @@ pub struct TimelineRow {
     pub bytes: u64,
     /// `retention == "pinned"`: the captures the trim is told to spare.
     pub pinned: bool,
-    /// Where an answer written from this capture went (R8): the captured app
-    /// and the path that carried the text. Absent until a ⌘⏎ lands, which is
-    /// how a row can say where its answer went without inventing one.
-    pub inserted: Option<InsertionRecord>,
     /// A short excerpt of the recognized screen text around the `text` match
     /// (RFC-0021), present only when the query matched `ocr_text`; metadata-only
     /// matches and queries without `text` leave it absent.
@@ -205,7 +201,6 @@ pub fn row_from_record_for_text(
         scale: record.scale,
         bytes,
         pinned: record.is_pinned(),
-        inserted: record.insertion.clone(),
         text_match,
     }
 }
@@ -605,8 +600,6 @@ mod tests {
             retention: "default".to_string(),
             auto: false,
             selection: None,
-            target_pid: None,
-            insertion: None,
             ocr_text: None,
         }
     }
@@ -836,7 +829,6 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
-                target_pid: None,
             })
             .expect("insert");
 
@@ -895,7 +887,6 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
-                target_pid: None,
             })
             .expect("insert");
 
@@ -926,43 +917,6 @@ mod tests {
             fs::canonicalize(root.join(&outcome.record.path)).expect("canonical path"),
             "Reveal in Finder targets the same file the viewer reads"
         );
-    }
-
-    /// R8 of `docs/prd/write-the-answer-in-place.md`: the `timeline_list` wire
-    /// carries the stored insertion under the exact keys the UI's `readInsertion`
-    /// expects, so the proven rendering test reflects production and not just
-    /// its own stub.
-    #[test]
-    fn timeline_row_serializes_the_recorded_insertion() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        let store = CaptureStore::open(root).expect("store");
-        let outcome = store
-            .insert(&crate::capture_store::NewCapture {
-                scope: Scope::Window,
-                ts_ms: 1_767_000_000_000,
-                display_id: "1".to_string(),
-                app: Some("Google Chrome".to_string()),
-                window_title: Some("Weekly review".to_string()),
-                w_px: 1440,
-                h_px: 900,
-                scale: 2.0,
-                image: marked_frame_png(),
-                ext: "png".to_string(),
-                auto: false,
-                selection: None,
-                target_pid: Some(42),
-            })
-            .expect("insert");
-        store
-            .record_insertion(&outcome.record.capture_id, "accessibility")
-            .expect("record insertion");
-
-        let records = store.timeline(&to_filter(None)).expect("timeline");
-        let row = rows_from(&records, root).into_iter().next().expect("one row");
-        let wire = serde_json::to_value(&row).expect("wire json");
-        assert_eq!(wire["inserted"]["target_app"], "Google Chrome");
-        assert_eq!(wire["inserted"]["method"], "accessibility");
     }
 
     #[test]

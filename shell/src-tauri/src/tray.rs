@@ -977,7 +977,6 @@ mod tests {
                     ext: "png".to_string(),
                     auto: false,
                     selection: None,
-                    target_pid: None,
                 })
                 .expect("insert");
         }

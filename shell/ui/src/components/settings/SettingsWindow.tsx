@@ -1732,6 +1732,10 @@ export default function SettingsWindow({
       },
       () => {
         setStoreNote({ tone: "error", message: CLEAR_FAILED_NOTICE });
+        /* clear_local_store deletes the captures first and marks notes one by
+           one, so a failed clear can already have changed what memory holds;
+           re-read it instead of keeping the pre-clear refs on screen. */
+        setMemoryKey((key) => key + 1);
         refreshStats();
       },
     );
@@ -1816,15 +1820,12 @@ export default function SettingsWindow({
                   </>
                 ) : null}
                 {storeNote ? (
-                  <>
-                    {" "}
-                    <span
-                      role={storeNote.tone === "error" ? "alert" : "status"}
-                      className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
-                    >
-                      {storeNote.message}
-                    </span>
-                  </>
+                  <span
+                    role={storeNote.tone === "error" ? "alert" : "status"}
+                    className={`mt-1 block ${storeNote.tone === "error" ? "text-destructive" : "text-muted-foreground"}`}
+                  >
+                    {storeNote.message}
+                  </span>
                 ) : null}
               </>
             }

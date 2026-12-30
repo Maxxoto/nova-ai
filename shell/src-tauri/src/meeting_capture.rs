@@ -1030,6 +1030,8 @@ mod tests {
             title: "Meet - abc-defg-hij - Google Chrome".to_string(),
             minimized: false,
             focused: true,
+            x: 0,
+            y: 0,
             w: 1280,
             h: 800,
             layer: 0,
