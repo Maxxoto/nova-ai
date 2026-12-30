@@ -39,8 +39,19 @@ in-flight ask or research job to `AbortTurn` (pinned by
 turn and returns to the ready-to-ask state. Research aborts keep their findings via
 `panel:aborted`. No dead control or friction was found in the abort path this run.
 
-## Gate
+## Repository gate
+
+```bash
+bash ~/.orca/automations/nova-ai-loop/gate.sh
+```
 
 ```text
+174 passed, 10 warnings in 124.81s (0:02:04)
+
+Warnings:
+  S1: pyyaml missing — regex fallback
+
+ALL CHECKS PASSED
+rust: 461 passed
 GATE: PASS
 ```
