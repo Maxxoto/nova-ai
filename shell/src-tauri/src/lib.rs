@@ -97,6 +97,7 @@ pub fn run() {
             watcher::open_guide_link,
             settings::set_settings,
             settings::set_vault_path,
+            settings::set_sidecar_config,
             settings::stt_save_language,
             settings::show_settings,
             settings::show_onboarding,
