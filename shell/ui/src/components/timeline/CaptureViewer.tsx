@@ -62,12 +62,14 @@ export default function CaptureViewer({
   onShow,
   onClose,
   onDeleted,
+  onDeleteFailed,
 }: {
   row: CaptureRow;
   day: CaptureRow[];
   onShow: (row: CaptureRow) => void;
   onClose: () => void;
   onDeleted: (row: CaptureRow) => void;
+  onDeleteFailed: () => void;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -296,7 +298,7 @@ export default function CaptureViewer({
     }
     pending.then(
       () => onDeleted(row),
-      () => setNote("Could not delete that capture. Nothing was removed."),
+      () => onDeleteFailed(),
     );
   };
 
