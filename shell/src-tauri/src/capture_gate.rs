@@ -122,7 +122,7 @@ pub fn handle_intent(
             // Read before the capture is consumed: the store schema has no x/y,
             // so the origin travels beside the record instead.
             let origin = (cap.origin_x, cap.origin_y);
-            match store.insert(&crate::capture::to_new_capture(cap)) {
+            match crate::capture::store_captured(store, cap) {
                 Ok(InsertOutcome {
                     record,
                     created,

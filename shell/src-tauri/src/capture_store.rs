@@ -158,6 +158,10 @@ pub struct CaptureRecord {
     /// written into.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insertion: Option<InsertionRecord>,
+    /// Recognized screen text (RFC-0021); absent until Vision yields text or
+    /// when extraction failed, and absent in sidecars written before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ocr_text: Option<String>,
 }
 
 impl CaptureRecord {
@@ -174,6 +178,9 @@ pub struct TimelineFilter {
     pub day: Option<String>,
     pub app: Option<String>,
     pub scope: Option<Scope>,
+    /// Case-insensitive substring over metadata and recognized screen text
+    /// (RFC-0021); absent/blank means no text filter.
+    pub text: Option<String>,
     pub limit: u64,
     pub offset: u64,
 }
@@ -236,6 +243,32 @@ impl CaptureStore {
         })
     }
 
+    /// Opens the capture index without creating directories or files, running
+    /// migrations or writing anything (RFC-0020 §5). An absent index reads as
+    /// an empty store from an in-memory connection with the same schema; an
+    /// existing index is opened read-only with a busy timeout.
+    pub fn open_read_only(root: &Path) -> Result<Self> {
+        let db = root.join("capture_index.sqlite");
+        let conn = if db.is_file() {
+            let conn = Connection::open_with_flags(
+                &db,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            conn
+        } else {
+            let conn = Connection::open_in_memory()?;
+            conn.busy_timeout(std::time::Duration::from_secs(5))?;
+            conn.execute_batch(SCHEMA)?;
+            conn
+        };
+        Ok(Self {
+            conn: Mutex::new(conn),
+            root: root.to_path_buf(),
+            policy: Mutex::new(RetentionPolicy::default()),
+        })
+    }
+
     /// Recreates the SQLite index from the JSON sidecars (the index is always
     /// derived data — RFC-0003 §4.3).
     pub fn rebuild_index(root: &Path) -> Result<Self> {
@@ -247,8 +280,8 @@ impl CaptureStore {
             let text = fs::read_to_string(&path)?;
             let record: CaptureRecord = serde_json::from_str(&text)?;
             conn.execute(
-                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
                 params![
                     record.capture_id,
                     record.ts as i64,
@@ -271,6 +304,7 @@ impl CaptureStore {
                     record.target_pid.map(|pid| pid as i64),
                     record.insertion.as_ref().and_then(|i| i.target_app.clone()),
                     record.insertion.as_ref().map(|i| i.method.clone()),
+                    record.ocr_text.clone(),
                 ],
             )?;
         }
@@ -284,11 +318,74 @@ impl CaptureStore {
     /// what that trim removed beside the record — the insert is the only moment
     /// a trim can run, so it is the only caller that can say a trim happened.
     pub fn insert(&self, new: &NewCapture) -> Result<InsertOutcome> {
+        self.insert_with_text(new, None)
+    }
+
+    /// Backfills recognized text for existing captures that lack it
+    /// (RFC-0021 R3). The scan is idempotent and runs off the caller's thread:
+    /// it snapshots rows with `ocr_text IS NULL`, extracts from each existing
+    /// image without holding the index lock, and only writes the sidecar and
+    /// column if the row still exists without text (so a capture deleted while
+    /// extraction ran is never resurrected). Returns how many rows gained text.
+    pub fn backfill_ocr_text(
+        &self,
+        extract: &dyn Fn(&[u8]) -> Option<String>,
+    ) -> Result<usize> {
+        let candidates: Vec<(String, String)> = {
+            let conn = self.conn.lock().unwrap();
+            let mut stmt = conn.prepare(
+                "SELECT capture_id, path FROM captures WHERE ocr_text IS NULL ORDER BY ts ASC",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()?
+        };
+        let mut filled = 0usize;
+        for (capture_id, rel_path) in candidates {
+            let Ok(bytes) = fs::read(self.root.join(&rel_path)) else {
+                continue;
+            };
+            let Some(text) = extract(&bytes) else {
+                continue;
+            };
+            let text = text.trim();
+            if text.is_empty() {
+                continue;
+            }
+            let conn = self.conn.lock().unwrap();
+            let Some(mut record) = lookup_locked(&conn, &capture_id)? else {
+                continue;
+            };
+            if record.ocr_text.is_some() {
+                continue;
+            }
+            record.ocr_text = Some(text.to_string());
+            let sidecar = self.root.join(&record.path).with_extension("json");
+            fs::write(&sidecar, serde_json::to_string(&record)?)?;
+            let changed = conn.execute(
+                "UPDATE captures SET ocr_text = ?1 WHERE capture_id = ?2 AND ocr_text IS NULL",
+                params![text, capture_id],
+            )?;
+            if changed > 0 {
+                filled += 1;
+            }
+        }
+        Ok(filled)
+    }
+
+    /// The one insert path that writes the recognized text column and sidecar
+    /// field (RFC-0021); `insert` is the no-text wrapper used by fixtures.
+    pub fn insert_with_text(
+        &self,
+        new: &NewCapture,
+        ocr_text: Option<&str>,
+    ) -> Result<InsertOutcome> {
         let sha = hash_hex(&new.image);
         let conn = self.conn.lock().unwrap();
         let existing: Option<CaptureRecord> = conn
             .query_row(
-                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
                  FROM captures WHERE sha256 = ?1",
                 params![sha],
                 row_to_record,
@@ -323,6 +420,7 @@ impl CaptureStore {
             selection: new.selection,
             target_pid: new.target_pid,
             insertion: None,
+            ocr_text: ocr_text.map(str::to_string),
         };
 
         let abs = self.root.join(&rel_path);
@@ -333,8 +431,8 @@ impl CaptureStore {
         let sidecar = abs.with_extension("json");
         fs::write(&sidecar, serde_json::to_string(&record)?)?;
         conn.execute(
-            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
             params![
                 record.capture_id,
                 record.ts as i64,
@@ -357,6 +455,7 @@ impl CaptureStore {
                 record.target_pid.map(|pid| pid as i64),
                 record.insertion.as_ref().and_then(|i| i.target_app.clone()),
                 record.insertion.as_ref().map(|i| i.method.clone()),
+                record.ocr_text.clone(),
             ],
         )?;
         // The store changes size here and nowhere else, so this is the one
@@ -451,12 +550,42 @@ impl CaptureStore {
         let day = filter.day.clone();
         let app = filter.app.clone();
         let scope = filter.scope.map(|s| s.as_str().to_string());
+        let text = filter
+            .text
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_lowercase);
         let limit = i64::try_from(filter.limit.max(1)).unwrap_or(50);
         let offset = i64::try_from(filter.offset).unwrap_or(0);
 
         let conn = self.conn.lock().unwrap();
+        if let Some(needle) = text {
+            // Whole-store substring search: apply day/app/scope in SQL, match
+            // metadata + recognized text in Rust, then page the full matching
+            // sequence so offset/limit walk past the loaded window.
+            let mut stmt = conn.prepare(
+                "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
+                 FROM captures
+                 WHERE (?1 IS NULL OR day = ?1)
+                   AND (?2 IS NULL OR app = ?2)
+                   AND (?3 IS NULL OR scope = ?3)
+                 ORDER BY ts DESC, capture_id DESC",
+            )?;
+            let rows = stmt.query_map(params![day, app, scope], row_to_record)?;
+            let mut matched = Vec::new();
+            for row in rows {
+                let record = row?;
+                if record_matches_text(&record, &needle) {
+                    matched.push(record);
+                }
+            }
+            let start = usize::try_from(filter.offset).unwrap_or(usize::MAX);
+            let take = usize::try_from(filter.limit.max(1)).unwrap_or(usize::MAX);
+            return Ok(matched.into_iter().skip(start).take(take).collect());
+        }
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures
              WHERE (?1 IS NULL OR day = ?1)
                AND (?2 IS NULL OR app = ?2)
@@ -465,6 +594,41 @@ impl CaptureStore {
              LIMIT ?4 OFFSET ?5",
         )?;
         let rows = stmt.query_map(params![day, app, scope, limit, offset], row_to_record)?;
+        let mut records = Vec::new();
+        for row in rows {
+            records.push(row?);
+        }
+        Ok(records)
+    }
+
+    /// Metadata search for the read-only MCP surface (RFC-0020 §5): a
+    /// case-insensitive substring over `capture_id`, `app` and `window_title`,
+    /// plus exact `day` and `app`, all supplied filters ANDed, newest first.
+    /// No filter returns the newest captures; `limit` is clamped to 1..=50.
+    pub fn search_metadata(
+        &self,
+        query: Option<&str>,
+        day: Option<&str>,
+        app: Option<&str>,
+        limit: u64,
+    ) -> Result<Vec<CaptureRecord>> {
+        let query = query.filter(|q| !q.is_empty()).map(str::to_lowercase);
+        let day = day.map(str::to_string);
+        let app = app.map(str::to_string);
+        let limit = i64::try_from(limit.clamp(1, 50)).unwrap_or(50);
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
+             FROM captures
+             WHERE (?1 IS NULL OR day = ?1)
+               AND (?2 IS NULL OR app = ?2)
+               AND (?3 IS NULL OR instr(lower(coalesce(capture_id, '')), ?3) > 0
+                    OR instr(lower(coalesce(app, '')), ?3) > 0
+                    OR instr(lower(coalesce(window_title, '')), ?3) > 0)
+             ORDER BY ts DESC, capture_id DESC
+             LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(params![day, app, query, limit], row_to_record)?;
         let mut records = Vec::new();
         for row in rows {
             records.push(row?);
@@ -670,7 +834,7 @@ impl CaptureStore {
         // a caller wants to report: the captures that outlived their reason go
         // first.
         let mut stmt = conn.prepare(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures ORDER BY ts ASC",
         )?;
         let rows = stmt.query_map([], row_to_record)?;
@@ -774,7 +938,7 @@ const PINNED: &str = "pinned";
 fn lookup_locked(conn: &Connection, capture_id: &str) -> Result<Option<CaptureRecord>> {
     let record = conn
         .query_row(
-            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method
+            "SELECT capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto, sel_x, sel_y, sel_w, sel_h, target_pid, inserted_app, inserted_method, ocr_text
              FROM captures WHERE capture_id = ?1",
             params![capture_id],
             row_to_record,
@@ -853,6 +1017,18 @@ pub fn plan_trim(
         .collect()
 }
 
+fn record_matches_text(record: &CaptureRecord, needle_lower: &str) -> bool {
+    [
+        Some(record.capture_id.as_str()),
+        record.app.as_deref(),
+        record.window_title.as_deref(),
+        record.ocr_text.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|value| value.to_lowercase().contains(needle_lower))
+}
+
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
     let sel = match (
         row.get::<_, Option<i64>>(14)?,
@@ -889,6 +1065,7 @@ fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
         retention: row.get(12)?,
         auto: row.get::<_, i64>(13)? != 0,
         selection: sel,
+        ocr_text: row.get::<_, Option<String>>(21)?,
     })
 }
 
@@ -906,17 +1083,21 @@ fn migrate_index(conn: &Connection) {
             })
             .unwrap_or(false)
     };
-    for col in [
-        "sel_x",
-        "sel_y",
-        "sel_w",
-        "sel_h",
-        "target_pid",
-        "inserted_app",
-        "inserted_method",
+    for (col, ty) in [
+        ("sel_x", "INTEGER"),
+        ("sel_y", "INTEGER"),
+        ("sel_w", "INTEGER"),
+        ("sel_h", "INTEGER"),
+        ("target_pid", "INTEGER"),
+        ("inserted_app", "INTEGER"),
+        ("inserted_method", "INTEGER"),
+        ("ocr_text", "TEXT"),
     ] {
         if !has(col) {
-            let _ = conn.execute(&format!("ALTER TABLE captures ADD COLUMN {col} INTEGER"), []);
+            let _ = conn.execute(
+                &format!("ALTER TABLE captures ADD COLUMN {col} {ty}"),
+                [],
+            );
         }
     }
 }
@@ -1079,7 +1260,8 @@ CREATE TABLE IF NOT EXISTS captures (
     sel_x INTEGER,
     sel_y INTEGER,
     sel_w INTEGER,
-    sel_h INTEGER
+    sel_h INTEGER,
+    ocr_text TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_captures_ts ON captures (ts);
 CREATE INDEX IF NOT EXISTS idx_captures_ts_id ON captures (ts DESC, capture_id DESC);
@@ -1135,6 +1317,12 @@ impl CaptureRouter {
                 .get("scope")
                 .and_then(|v| v.as_str())
                 .and_then(Self::scope_from_wire),
+            text: params
+                .get("text")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_string),
             limit: params.get("limit").and_then(|v| v.as_u64()).unwrap_or(50),
             offset: params.get("offset").and_then(|v| v.as_u64()).unwrap_or(0),
         };
@@ -1930,6 +2118,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         };
         let records = vec![record("a.png", 200), record("b.png", 100)];
         let stats = stats_from(&records, root);
@@ -2321,6 +2510,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         };
         // The store that motivated this: captures from months ago next to the
         // one just taken, and a pinned capture the window must not touch.
@@ -2381,6 +2571,7 @@ mod tests {
             selection: None,
             target_pid: None,
             insertion: None,
+            ocr_text: None,
         };
 
         let records = vec![
@@ -3046,4 +3237,444 @@ mod tests {
         );
     }
 
+
+    #[test]
+    fn text_query_searches_whole_store_with_filters_and_paging() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = CaptureStore::open(dir.path()).expect("open");
+        let base = 1_758_211_353_000u64;
+        let insert = |ts_ms: u64,
+                      scope: Scope,
+                      app: &str,
+                      title: &str,
+                      image: &[u8],
+                      text: Option<&str>| {
+            store
+                .insert_with_text(
+                    &NewCapture {
+                        scope,
+                        ts_ms,
+                        display_id: "1".to_string(),
+                        app: Some(app.to_string()),
+                        window_title: Some(title.to_string()),
+                        w_px: 40,
+                        h_px: 30,
+                        scale: 2.0,
+                        image: image.to_vec(),
+                        ext: "png".to_string(),
+                        auto: false,
+                        selection: None,
+                        target_pid: None,
+                    },
+                    text,
+                )
+                .expect("insert")
+                .record
+        };
+
+        // Newest to oldest; c6 falls on the previous UTC day.
+        let c1 = insert(base + 50_000, Scope::Window, "Preview", "Verification notes", b"t1", None);
+        let c2 = insert(
+            base + 40_000,
+            Scope::Region,
+            "Terminal",
+            "zsh",
+            b"t2",
+            Some("ERROR: verification token expired"),
+        );
+        let c3 = insert(
+            base + 30_000,
+            Scope::Region,
+            "Preview",
+            "Invoice 4482",
+            b"t3",
+            Some("Invoice 4482 paid"),
+        );
+        let c4 = insert(
+            base + 20_000,
+            Scope::Window,
+            "Safari",
+            "Dashboard",
+            b"t4",
+            Some("VERIFICATION pending"),
+        );
+        let c5 = insert(base + 10_000, Scope::Region, "Preview", "Other", b"t5", Some("nothing relevant"));
+        let c6 = insert(
+            base - 86_400_000,
+            Scope::Region,
+            "Preview",
+            "Verification archive",
+            b"t6",
+            None,
+        );
+
+        // Whole store, newest first, case-insensitive, over metadata and OCR
+        // text, with limit/offset applied after filtering all matches.
+        let first_page = store
+            .timeline(&TimelineFilter {
+                text: Some("VEriFiCATION".to_string()),
+                limit: 2,
+                offset: 0,
+                ..Default::default()
+            })
+            .expect("first page");
+        assert_eq!(
+            first_page.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c2.capture_id.clone()]
+        );
+        let second_page = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                limit: 2,
+                offset: 2,
+                ..Default::default()
+            })
+            .expect("second page");
+        assert_eq!(
+            second_page.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c4.capture_id.clone(), c6.capture_id.clone()]
+        );
+
+        // AND with scope, app and day; each drops the non-matching rows.
+        let window = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                scope: Some(Scope::Window),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("scope and text");
+        assert_eq!(
+            window.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c4.capture_id.clone()]
+        );
+        let preview = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                app: Some("Preview".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("app and text");
+        assert_eq!(
+            preview.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c6.capture_id.clone()]
+        );
+        let today = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                day: Some(c1.day.clone()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("day and text");
+        assert_eq!(
+            today.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c1.capture_id.clone(), c2.capture_id.clone(), c4.capture_id.clone()]
+        );
+
+        // Metadata fields each match on their own, not only OCR text.
+        for (needle, expected) in [
+            ("terminal".to_string(), c2.capture_id.clone()),
+            ("Invoice 4482".to_string(), c3.capture_id.clone()),
+            (c3.capture_id.to_lowercase(), c3.capture_id.clone()),
+        ] {
+            let found = store
+                .timeline(&TimelineFilter {
+                    text: Some(needle),
+                    limit: 10,
+                    ..Default::default()
+                })
+                .expect("metadata match");
+            assert!(
+                found.iter().any(|r| r.capture_id == expected),
+                "text filter must match capture metadata: {expected}"
+            );
+        }
+        let unmatched = store
+            .timeline(&TimelineFilter {
+                text: Some("no-such-word".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("unmatched");
+        assert!(unmatched.is_empty());
+        assert!(unmatched.iter().all(|r| r.capture_id != c5.capture_id));
+
+        // Queries without text are unchanged: newest first, paged by SQL.
+        let plain = store
+            .timeline(&TimelineFilter {
+                limit: 2,
+                offset: 2,
+                ..Default::default()
+            })
+            .expect("plain page");
+        assert_eq!(
+            plain.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![c3.capture_id.clone(), c4.capture_id.clone()]
+        );
+        let blank = store
+            .timeline(&TimelineFilter {
+                text: Some("   ".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("blank text");
+        assert_eq!(blank.len(), 6, "blank text is no text filter");
+
+        // The MCP router's timeline.query carries the same filter.
+        let router = CaptureRouter::new(store);
+        let routed = router
+            .route(
+                "timeline.query",
+                &serde_json::json!({ "text": "  verification  ", "limit": 1 }),
+            )
+            .expect("timeline.query routes text");
+        let rows = routed.as_array().expect("records array");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["capture_id"], c1.capture_id);
+    }
+
+    #[test]
+    fn migration_backfill_rebuild_and_delete_keep_text_in_step() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let legacy_ts = 1_758_132_000_000u64;
+        let legacy_day = day_string(legacy_ts);
+        let legacy_rel = format!(
+            "captures/{}/{}/{}/cap_legacy.png",
+            &legacy_day[0..4],
+            &legacy_day[5..7],
+            &legacy_day[8..10]
+        );
+        let legacy_abs = dir.path().join(&legacy_rel);
+        fs::create_dir_all(legacy_abs.parent().unwrap()).expect("legacy dir");
+        fs::write(&legacy_abs, b"legacy image").expect("legacy image");
+        let legacy_sidecar = legacy_abs.with_extension("json");
+        fs::write(
+            &legacy_sidecar,
+            serde_json::to_string(&serde_json::json!({
+                "capture_id": "cap_legacy",
+                "ts": legacy_ts,
+                "day": legacy_day,
+                "scope": "window",
+                "display_id": "1",
+                "app": "Preview",
+                "window_title": "legacy",
+                "path": legacy_rel,
+                "w_px": 40,
+                "h_px": 30,
+                "scale": 2.0,
+                "sha256": "legacy-sha",
+                "retention": "default",
+                "auto": false
+            }))
+            .unwrap(),
+        )
+        .expect("legacy sidecar");
+
+        // An index written before ocr_text existed: opening it adds the column
+        // and keeps every row and its files intact.
+        {
+            let conn = Connection::open(dir.path().join("capture_index.sqlite"))
+                .expect("old index");
+            conn.execute_batch(
+                "CREATE TABLE captures (
+                    capture_id TEXT PRIMARY KEY,
+                    ts INTEGER NOT NULL,
+                    day TEXT NOT NULL,
+                    scope TEXT NOT NULL,
+                    display_id TEXT NOT NULL,
+                    app TEXT,
+                    window_title TEXT,
+                    path TEXT NOT NULL,
+                    w_px INTEGER NOT NULL,
+                    h_px INTEGER NOT NULL,
+                    scale REAL NOT NULL,
+                    sha256 TEXT NOT NULL UNIQUE,
+                    retention TEXT NOT NULL DEFAULT 'default',
+                    auto INTEGER NOT NULL DEFAULT 0,
+                    target_pid INTEGER,
+                    inserted_app TEXT,
+                    inserted_method TEXT,
+                    sel_x INTEGER,
+                    sel_y INTEGER,
+                    sel_w INTEGER,
+                    sel_h INTEGER
+                );",
+            )
+            .expect("old schema");
+            conn.execute(
+                "INSERT INTO captures (capture_id, ts, day, scope, display_id, app, window_title, path, w_px, h_px, scale, sha256, retention, auto)
+                 VALUES (?1, ?2, ?3, 'window', '1', 'Preview', 'legacy', ?4, 40, 30, 2.0, 'legacy-sha', 'default', 0)",
+                rusqlite::params!["cap_legacy", legacy_ts as i64, legacy_day, legacy_rel],
+            )
+            .expect("old row");
+        }
+        let store = CaptureStore::open(dir.path()).expect("open migrated store");
+        let migrated = store
+            .lookup("cap_legacy")
+            .expect("lookup")
+            .expect("old row survives migration");
+        assert_eq!(migrated.ts, legacy_ts);
+        assert_eq!(migrated.ocr_text, None);
+
+        // One background pass backfills rows missing text and is idempotent.
+        let extract = |bytes: &[u8]| -> Option<String> {
+            if bytes == b"legacy image" {
+                Some("Legacy verification code".to_string())
+            } else {
+                None
+            }
+        };
+        assert_eq!(
+            crate::capture_text::backfill_missing(&store, &extract).expect("backfill"),
+            1
+        );
+        let filled = store
+            .lookup("cap_legacy")
+            .expect("lookup")
+            .expect("legacy after backfill");
+        assert_eq!(filled.ocr_text.as_deref(), Some("Legacy verification code"));
+        let raw = fs::read_to_string(&legacy_sidecar).expect("read sidecar");
+        assert!(raw.contains("Legacy verification code"));
+        let found = store
+            .timeline(&TimelineFilter {
+                text: Some("verification".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("text search");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].capture_id, "cap_legacy");
+        assert_eq!(
+            store.backfill_ocr_text(&extract).expect("second backfill"),
+            0,
+            "a row that already has text is not extracted again"
+        );
+
+        // A capture deleted while its extraction is running must not come back:
+        // the backfill never writes a sidecar or row for an id that is gone.
+        let make = |ts_ms: u64, image: &[u8]| NewCapture {
+            scope: Scope::Window,
+            ts_ms,
+            display_id: "1".to_string(),
+            app: Some("Preview".to_string()),
+            window_title: Some("capture".to_string()),
+            w_px: 40,
+            h_px: 30,
+            scale: 2.0,
+            image: image.to_vec(),
+            ext: "png".to_string(),
+            auto: false,
+            selection: None,
+            target_pid: None,
+        };
+        let ghost = store
+            .insert(&make(legacy_ts + 10_000, b"ghost image"))
+            .expect("insert ghost")
+            .record;
+        let ghost_id = ghost.capture_id.clone();
+        let gained = store
+            .backfill_ocr_text(&|bytes: &[u8]| {
+                if bytes == b"ghost image" {
+                    store.delete_one(&ghost_id).expect("delete during extraction");
+                    Some("ghost-token".to_string())
+                } else {
+                    None
+                }
+            })
+            .expect("backfill around delete");
+        assert_eq!(gained, 0, "deleted row gained no text");
+        assert!(store.lookup(&ghost.capture_id).expect("lookup").is_none());
+        assert!(!dir.path().join(&ghost.path).with_extension("json").exists());
+        assert!(store
+            .timeline(&TimelineFilter {
+                text: Some("ghost-token".to_string()),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("ghost search")
+            .is_empty());
+
+        // Rebuilding from sidecars keeps the text the index had.
+        let rebuilt = CaptureStore::rebuild_index(dir.path()).expect("rebuild");
+        let kept = rebuilt
+            .lookup("cap_legacy")
+            .expect("lookup")
+            .expect("legacy after rebuild");
+        assert_eq!(kept.ocr_text.as_deref(), Some("Legacy verification code"));
+
+        // Every delete path removes the capture's text with its row and sidecar.
+        let base = 1_758_211_353_000u64;
+        let day_ms = 86_400_000u64;
+        let insert_text = |ts_ms: u64, image: &[u8], text: &str| {
+            rebuilt
+                .insert_with_text(&make(ts_ms, image), Some(text))
+                .expect("insert with text")
+                .record
+        };
+        let text_hits = |needle: &str| {
+            rebuilt
+                .timeline(&TimelineFilter {
+                    text: Some(needle.to_string()),
+                    limit: 100,
+                    ..Default::default()
+                })
+                .expect("text query")
+                .len()
+        };
+
+        // Single capture.
+        rebuilt.delete_one("cap_legacy").expect("delete one");
+        assert!(rebuilt.lookup("cap_legacy").expect("lookup").is_none());
+        assert!(!legacy_sidecar.exists());
+        assert_eq!(text_hits("Legacy verification code"), 0);
+
+        let beta = insert_text(base, b"beta image", "beta-token");
+        let alpha = insert_text(base + 3 * day_ms, b"alpha image", "alpha-token");
+        let gamma = insert_text(base + 4 * day_ms, b"gamma image", "gamma-token");
+        let delta = insert_text(base + 5 * day_ms, b"delta image", "delta-token");
+
+        // Local day removes only that day's text.
+        rebuilt
+            .delete_local_day(&local_day(base, 0))
+            .expect("delete local day");
+        assert!(rebuilt.lookup(&beta.capture_id).expect("lookup").is_none());
+        assert!(!dir.path().join(&beta.path).with_extension("json").exists());
+        assert_eq!(text_hits("beta-token"), 0);
+        assert_eq!(text_hits("alpha-token"), 1);
+
+        // Trim removes the text of every capture it takes.
+        let trimmed = rebuilt
+            .trim(
+                RetentionPolicy {
+                    window_days: None,
+                    quota_bytes: 0,
+                },
+                base,
+            )
+            .expect("trim");
+        assert!(trimmed.contains(&gamma.capture_id));
+        for gone in [&alpha, &gamma, &delta] {
+            assert!(rebuilt.lookup(&gone.capture_id).expect("lookup").is_none());
+            assert!(!dir.path().join(&gone.path).with_extension("json").exists());
+        }
+        assert_eq!(text_hits("gamma-token"), 0);
+        assert_eq!(text_hits("alpha-token"), 0);
+        assert_eq!(text_hits("delta-token"), 0);
+
+        // Delete all takes the remaining capture's text and sidecar.
+        let epsilon = insert_text(base + 6 * day_ms, b"epsilon image", "epsilon-token");
+        rebuilt.delete_all().expect("delete all");
+        assert!(rebuilt.lookup(&epsilon.capture_id).expect("lookup").is_none());
+        assert!(!dir.path().join(&epsilon.path).with_extension("json").exists());
+        assert_eq!(text_hits("epsilon-token"), 0);
+        assert!(rebuilt
+            .timeline(&TimelineFilter {
+                limit: 100,
+                ..Default::default()
+            })
+            .expect("empty timeline")
+            .is_empty());
+    }
 }

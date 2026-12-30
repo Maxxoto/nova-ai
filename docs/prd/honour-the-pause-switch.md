@@ -187,6 +187,13 @@ producers, the worker seam, the note's window rules, and the one spelling of the
 | Cancel a capture already in flight when the switch flips | Tearing down an overlay a person is drawing in is worse than refusing the frame; the commit asks the gate, which is the moment the bitmap exists |
 | A second switch, or a "pause until" timer | One switch, one meaning; a timer is a schedule nobody asked for and a state the design does not have |
 
+## Northstar
+
+- **Metric:** Count of the feature's seven shipped guarantees that hold: no bitmap producer skips the pause gate, a paused gesture writes nothing and raises one note, the refusal note never takes the keyboard, a paused ask keeps its words and drops its picture, a paused meeting is refused before the microphone, the panel and mini mark show the saved switch on first paint and follow a flip without a restart, and the shipped paused-panel screenshot exists in the PRD
+- **Command:** `(n=0; root=$(git rev-parse --show-toplevel) || { echo 0; exit 1; }; cd "$root" || { echo 0; exit 1; }; if [ ! -d shell/ui/node_modules ]; then pnpm --dir shell/ui install --offline --frozen-lockfile >/dev/null 2>&1; fi; list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" || printf "honour-the-pause-switch northstar: cargo test --list failed, so no rust leg ran\n" >&2; t(){ printf "%s\n" "$list" | grep -qx "$1: test" && out=$(cd shell/src-tauri && cargo test --lib --quiet "$1") && printf "%s\n" "$out" | grep -q "test result: ok\. 1 passed; 0 failed"; }; if t capture::tests::no_producer_takes_a_bitmap_without_the_gate; then n=$((n+1)); else printf "honour-the-pause-switch northstar leg failed: no bitmap producer skips the pause gate\n" >&2; fi; if t capture_gate::tests::a_paused_gesture_writes_nothing_and_says_so; then n=$((n+1)); else printf "honour-the-pause-switch northstar leg failed: paused gesture writes nothing and says so\n" >&2; fi; if t capture_gate::tests::one_note_never_takes_the_keyboard; then n=$((n+1)); else printf "honour-the-pause-switch northstar leg failed: refusal note never takes the keyboard\n" >&2; fi; if t ask::tests::a_paused_ask_keeps_its_words_and_loses_the_picture; then n=$((n+1)); else printf "honour-the-pause-switch northstar leg failed: paused ask keeps words and drops picture\n" >&2; fi; if t meeting_capture::tests::a_paused_meeting_is_refused_before_the_microphone; then n=$((n+1)); else printf "honour-the-pause-switch northstar leg failed: paused meeting refused before microphone\n" >&2; fi; if out="$(cd shell/ui && pnpm exec playwright test e2e/paused.spec.ts 2>&1)" && printf "%s\n" "$out" | grep -F "✓" | grep -F "the panel header shows the saved pause on first paint and follows the tray toggle" >/dev/null && printf "%s\n" "$out" | grep -F "✓" | grep -F "the mini mark names the pause in its state line and tooltip" >/dev/null; then n=$((n+1)); else printf "honour-the-pause-switch northstar leg failed: paused panel and mini mark spec\n%s\n" "$out" >&2; fi; if test -s docs/evidence/2026-12-15/honour-the-pause-switch/ui-captures-paused.png && grep -qF "](docs/evidence/2026-12-15/honour-the-pause-switch/ui-captures-paused.png)" docs/prd/honour-the-pause-switch.md; then n=$((n+1)); else printf "honour-the-pause-switch northstar leg failed: shipped paused screenshot\n" >&2; fi; echo "$n"; test "$n" -eq 7)` → one number on stdout, exit 0 only at the target (runs in a subshell so a missing root cannot exit the caller's shell, anchors itself to the repo root and prints `0` with a non-zero status if it cannot find it; each cargo leg requires the exact test name in `cargo test --lib -- --list` and `1 passed; 0 failed` in its run output; the UI leg requires both named paused-panel tests to be checked ✓; a leg that fails is named on stderr, and a `--list` step that fails is named once)
+- **Target:** 7
+- **Last measured:** 7 — 2026-12-24
+
 ## 3. Requirements
 
 - [x] R1 — The shell shall expose one gate that reads the capture switch and returns a value
@@ -322,3 +329,10 @@ tray and no child process to refuse.
   `?pause=1` seed stops supplying the demo capture so the skipped line is what the panel
   draws; the image is committed under `docs/evidence/2026-12-15/honour-the-pause-switch/`
   and R7's gate and embed moved to that dated path.
+- 2026-12-24 — Northstar added and measured at 7/7: the five Rust gate tests
+  (`capture::tests::no_producer_takes_a_bitmap_without_the_gate`,
+  `capture_gate::tests::a_paused_gesture_writes_nothing_and_says_so`,
+  `capture_gate::tests::one_note_never_takes_the_keyboard`,
+  `ask::tests::a_paused_ask_keeps_its_words_and_loses_the_picture`,
+  `meeting_capture::tests::a_paused_meeting_is_refused_before_the_microphone`) pass,
+  both paused-panel Playwright tests pass, and the shipped `ui-captures-paused.png` is embedded.

@@ -141,18 +141,35 @@ pub fn hide(app: &tauri::AppHandle) {
     }
 }
 
+/// Whether the timer armed for `generation` is still the newest note.
+fn is_current(generation: u64) -> bool {
+    GENERATION.load(Ordering::SeqCst) == generation
+}
+
+/// Hides only when `generation` has not been superseded, so a stale timer's
+/// queued main-thread hop cannot kill a newer refusal's note.
+fn hide_if_current(generation: u64, hide: impl FnOnce()) {
+    if is_current(generation) {
+        hide();
+    }
+}
+
 /// Schedules the note's own disappearance. One timer per note, not per window:
 /// a repeat refusal bumps [`GENERATION`] so the earlier timer expires without
-/// hiding the words the newer gesture just raised.
+/// hiding the words the newer gesture just raised. The generation is checked
+/// again inside the main-thread closure: a refusal arriving between the timer's
+/// wake-up and the queued hop must not have its note hidden by the older timer.
 fn arm_dismiss(app: tauri::AppHandle) {
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     std::thread::spawn(move || {
         std::thread::sleep(VISIBLE_FOR);
-        if GENERATION.load(Ordering::SeqCst) != generation {
+        if !is_current(generation) {
             return;
         }
         let runner = app.clone();
-        let _ = app.run_on_main_thread(move || hide(&runner));
+        let _ = app.run_on_main_thread(move || {
+            hide_if_current(generation, || hide(&runner));
+        });
     });
 }
 
@@ -162,4 +179,25 @@ fn arm_dismiss(app: tauri::AppHandle) {
 #[tauri::command]
 pub fn capture_note_state() -> Option<NoteState> {
     current()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A repeat refusal between the timer's wake-up and its queued main-thread
+    /// hide must survive: the closure re-checks the generation it was armed for.
+    #[test]
+    fn a_stale_timer_never_hides_the_newer_note() {
+        let stale = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        let newer = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut hidden = false;
+        hide_if_current(stale, || hidden = true);
+        assert!(
+            !hidden,
+            "a superseded timer must not hide the newer refusal's note"
+        );
+        hide_if_current(newer, || hidden = true);
+        assert!(hidden, "the newest timer still hides its own note");
+    }
 }

@@ -310,7 +310,16 @@ export default function App() {
   const [panelState, setPanelState] = useState<PanelState>("thinking");
   const [panelNet, setPanelNet] = useState<NetState>("local_only");
   const [panelVisible, setPanelVisible] = useState(true);
-  const [liveState, setLiveState] = useState<PanelState>("idle");
+  const [liveState, setLiveStateRaw] = useState<PanelState>("idle");
+  /* RFC-0031: the shell's refusal sentence carried from `panel:error` into
+     the error banner; null falls back to the generic model-error copy. */
+  const [liveErrorMessage, setLiveErrorMessage] = useState<string | null>(null);
+  /* Every transition out of the error state drops the carried refusal, so a
+     later ask can never inherit an earlier model's sentence. */
+  const setLiveState = (next: PanelState, message: string | null = null) => {
+    setLiveErrorMessage(next === "error" ? message : null);
+    setLiveStateRaw(next);
+  };
   const [liveAnswer, setLiveAnswer] = useState("");
   const liveAnswerRef = useRef("");
   liveAnswerRef.current = liveAnswer;
@@ -325,15 +334,6 @@ export default function App() {
   const [liveCapture, setLiveCapture] = useState<CaptureInfo | undefined>(undefined);
   const [liveCaptureSkipped, setLiveCaptureSkipped] = useState<string | null>(null);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
-  /* R2/R3: the shell accepted a research start but its first event has not
-     arrived yet; the panel still counts this as a running job so a second
-     start cannot fire in the gap before the plan. */
-  const [researchStarting, setResearchStarting] = useState(false);
-  const researchStartingRef = useRef(false);
-  const markResearchStarting = (value: boolean) => {
-    researchStartingRef.current = value;
-    setResearchStarting(value);
-  };
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
   const [livePaused, setLivePaused] = useState(false);
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
@@ -342,30 +342,8 @@ export default function App() {
      (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
      the banner shows over an answer instead of taking its place. */
   const [liveResting, setLiveResting] = useState<RestingPhase | null>(null);
-  /* R2: the tray's `panel:research_compose` event (or the dev-QA
-     `?research_compose=open`) bumps this to open the panel composer. */
-  const [composeSignal, setComposeSignal] = useState(() =>
-    params.get("research_compose") === "open" ? 1 : 0,
-  );
   const lastSpokenQuestionRef = useRef("");
   const pttHeldRef = useRef(false);
-
-  /* R3: only a shell-accepted start clears the previous answer and research
-     state. A refusal rejects before this runs, so the composer keeps the
-     question and shows the shell's sentence. */
-  const startResearch = async (question: string) => {
-    const pending = invokeTauriAsync("research_start", { question });
-    if (!pending) throw new Error("research_start is unavailable");
-    await pending;
-    setLiveAnswer("");
-    setLiveRefs([]);
-    setLiveContextRow("");
-    setLiveTranscript("");
-    setLiveResearch(null);
-    markResearchStarting(true);
-    lastSpokenQuestionRef.current = "";
-    setLiveState("thinking");
-  };
 
   const panelView = params.get("view") === "panel";
   const isTauri = !!window.__TAURI_INTERNALS__?.invoke;
@@ -550,7 +528,6 @@ export default function App() {
      and otherwise the capture with the prompt to ask about it. */
   const leaveOnLinkRefusal = () => {
     setLiveResting((prev) => prev ?? "stopped");
-    markResearchStarting(false);
     setLiveState(liveAnswerRef.current.trim() ? "complete" : "ask");
   };
 
@@ -572,7 +549,6 @@ export default function App() {
       setLiveTranscript("");
       lastSpokenQuestionRef.current = "";
       setLiveResearch(null);
-      markResearchStarting(false);
       setLiveState("ask");
     };
     const start = async () => {
@@ -580,7 +556,6 @@ export default function App() {
         await listenTauri("panel:transcribing", () => {
           setLiveAnswer("");
           setLiveResearch(null);
-          markResearchStarting(false);
           setLiveCaptureSkipped(null);
           setLiveState("transcribing");
         }),
@@ -620,12 +595,19 @@ export default function App() {
         }),
       );
       track(
+        await listenTauri("panel:capture_cleared", () => {
+          setLiveCapture(undefined);
+          setLiveRefs([]);
+          setLiveContextRow("");
+          setLiveCaptureSkipped(null);
+        }),
+      );
+      track(
         await listenTauri("panel:listening", () => {
           setLiveAnswer("");
           setLiveRefs([]);
           setLiveContextRow("");
           setLiveResearch(null);
-          markResearchStarting(false);
           setLiveCaptureSkipped(null);
           setLiveTranscript("");
           lastSpokenQuestionRef.current = "";
@@ -650,10 +632,6 @@ export default function App() {
           setLiveAnswer(p.answer);
           setLiveRefs(p.live_source?.refs ?? []);
           setLiveContextRow(p.live_source?.context_row ?? "");
-          if (researchStartingRef.current) {
-            setLiveResearch((prev) => prev ?? { plan: [], step: null, aborted: false });
-          }
-          markResearchStarting(false);
           setLiveState("complete");
         }),
       );
@@ -667,7 +645,6 @@ export default function App() {
             step: null,
             aborted: false,
           });
-          markResearchStarting(false);
           setLiveState("thinking");
         }),
       );
@@ -676,7 +653,6 @@ export default function App() {
           if (typeof p?.step !== "number" || typeof p?.of !== "number") return;
           const step: ResearchStep = { step: p.step, of: p.of, tool: p.tool ?? "" };
           setLiveResearch((prev) => ({ plan: prev?.plan ?? [], step, aborted: false }));
-          markResearchStarting(false);
         }),
       );
       track(
@@ -687,7 +663,6 @@ export default function App() {
             step: prev?.step ?? null,
             aborted: true,
           }));
-          markResearchStarting(false);
           setLiveState("aborted");
         }),
       );
@@ -701,8 +676,8 @@ export default function App() {
              error and keeps the model's banner. */
           else if (isLinkRefusal(p?.message)) leaveOnLinkRefusal();
           else {
-            markResearchStarting(false);
-            setLiveState("error");
+            const message = typeof p?.message === "string" ? p.message.trim() : "";
+            setLiveState("error", message || null);
           }
         }),
       );
@@ -737,14 +712,6 @@ export default function App() {
       track(
         await listenTauri<{ mode?: string }>("panel:mode", (p) => {
           setMode(readPanelMode(p?.mode ?? null));
-        }),
-      );
-      /* R1/R2: the tray's Research… route asks the panel for its composer.
-         Leave mini mode first so the composer opens in the full panel. */
-      track(
-        await listenTauri("panel:research_compose", () => {
-          setMode("panel");
-          setComposeSignal((count) => count + 1);
         }),
       );
 
@@ -808,8 +775,6 @@ export default function App() {
       if (liveResting === "stopped") invokeTauri("brain_restart");
       return;
     }
-    setLiveResearch(null);
-    markResearchStarting(false);
     setLiveState("thinking");
     const pending = invokeTauriAsync("session_ask", {
       transcript: lastSpokenQuestionRef.current || "what is this?",
@@ -911,6 +876,7 @@ export default function App() {
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
+          errorMessage={isTauri ? liveErrorMessage : null}
           liveRefs={isTauri ? liveRefs : undefined}
           liveContextRow={isTauri ? liveContextRow : panelViewLiveContextRow}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
@@ -927,9 +893,6 @@ export default function App() {
              command the app sends instead of a stand-in. */
           onRestartBrain={() => invokeTauri("brain_restart")}
           research={isTauri ? liveResearch : panelViewResearch.view}
-          researchStarting={isTauri ? researchStarting : false}
-          composeSignal={composeSignal}
-          onStartResearch={isTauri ? startResearch : undefined}
           onStopMeeting={isTauri ? stopMeeting : undefined}
           onCollapse={() => setPanelMode("mini")}
           onPttStart={isTauri ? pttStart : undefined}

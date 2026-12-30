@@ -1,7 +1,10 @@
 """The in-memory adapter imports, fills MemoryPort, and clears a thread it is asked to."""
 
 import inspect
+import json
 from pathlib import Path
+
+import pytest
 
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
@@ -93,3 +96,57 @@ async def test_clear_conversation_memory_is_idempotent():
 
     assert await adapter.clear_conversation_memory("thread-to-clear") is True
     assert await adapter.get_conversation_history("thread-to-clear") is None
+
+
+async def test_longterm_memory_absent_for_unknown_user_is_none():
+    """A user with no stored memories must read back None, not an empty result."""
+    adapter, _ = build_adapter()
+
+    assert await adapter.get_longterm_memory("user-with-no-memories") is None
+
+
+async def test_longterm_memory_returns_stored_memories_string():
+    """A user who does have memories must read back the trimmed result string."""
+    adapter, _ = build_adapter()
+    stored = '[{"kind": "profile", "text": "my address is Jakarta"}]'
+
+    class FakeSearch:
+        async def ainvoke(self, *args, **kwargs):
+            return f"  {stored}  "
+
+    adapter.search_memory_tool = FakeSearch()
+
+    assert await adapter.get_longterm_memory("user-with-memories") == stored
+
+
+@pytest.mark.parametrize("empty_result", ["[]", "null", "{}", "", "[ ]"])
+async def test_longterm_memory_empty_results_are_none(empty_result):
+    """Each empty shape the adapter treats as no memories must read back None."""
+    adapter, _ = build_adapter()
+
+    class FakeSearch:
+        async def ainvoke(self, *args, **kwargs):
+            return empty_result
+
+    adapter.search_memory_tool = FakeSearch()
+
+    assert await adapter.get_longterm_memory("user-with-empty-memories") is None
+
+
+async def test_longterm_memory_accepts_structured_search_results():
+    """A list or object from the search tool must not be silently dropped."""
+    adapter, _ = build_adapter()
+
+    for structured in (
+        [{"kind": "profile", "text": "my address is Jakarta"}],
+        {"kind": "profile", "text": "my address is Jakarta"},
+    ):
+
+        class FakeSearch:
+            async def ainvoke(self, *args, **kwargs):
+                return structured
+
+        adapter.search_memory_tool = FakeSearch()
+        memory = await adapter.get_longterm_memory("user-with-structured-memories")
+        assert memory is not None
+        assert json.loads(memory) == structured
