@@ -1281,6 +1281,9 @@ class SidecarServer:
     async def _run_ask(
         self, request_id: int, answer_id: str, params: AskParams
     ) -> None:
+        # One turn records once: reset here, before any path can abort, because
+        # an ask stopped before `_agent_answer` runs never reaches its reset.
+        self._turn_recorded = False
         try:
             if self._abort.is_set():
                 # Esc beat the task: the turn was requested and stopped, so the
