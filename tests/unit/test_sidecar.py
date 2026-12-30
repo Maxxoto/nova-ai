@@ -932,6 +932,54 @@ def test_invented_citation_is_stripped(tmp_path: Path) -> None:
         sidecar.close()
 
 
+def test_timeline_found_citation_survives(tmp_path: Path) -> None:
+    """A capture id returned by timeline_query is a citation, not fabrication.
+
+    The model may cite a capture it was shown by timeline_query, just as it may
+    cite a memory_search result. The guard must see every id the loop returned,
+    not only the ones from capture_lookup.
+    """
+    script = _script_file(tmp_path, [
+        {"content": "", "tool_calls": [
+            {"id": "c1", "name": "timeline_query", "arguments": "{\"limit\": 5}"}
+        ]},
+        {"content": "You captured Finder at 14:02 [cap_TL1].", "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what did I capture", "capture_ids": []},
+        })
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.search":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": []})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            elif msg.get("method") == "timeline.query":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"capture_id": "cap_TL1", "app": "Finder", "day": "2026-12-30"}
+                ]})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert final is not None
+        answer = str(final["result"]["answer"])
+        assert "[cap_TL1]" in answer, "the id timeline_query returned must survive"
+    finally:
+        sidecar.close()
+
+
 def test_invented_citation_removal_leaves_clean_prose(tmp_path: Path) -> None:
     """Removing a fabricated citation must not leave a space before punctuation.
 
