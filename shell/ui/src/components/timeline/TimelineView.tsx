@@ -70,6 +70,7 @@ function StatsRow({
   stats,
   rows,
   sample,
+  filtered,
   paging,
   exhausted,
   onLoadOlder,
@@ -77,6 +78,7 @@ function StatsRow({
   stats: CaptureStats | null;
   rows: CaptureRow[];
   sample: boolean;
+  filtered: boolean;
   paging: boolean;
   exhausted: boolean;
   onLoadOlder: () => void;
@@ -121,13 +123,17 @@ function StatsRow({
         <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">
           {sample
             ? "Sample counts derived from the demo rows."
-            : remaining > 0
-              ? `Counts cover the newest ${loaded} of ${total} captures — ${remaining} older ${
-                  remaining === 1 ? "capture is" : "captures are"
-                } still on disk.`
-              : `Counts cover every one of your ${loaded} captures.`}
+            : filtered
+              ? exhausted
+                ? `Counts cover every capture matching this filter — ${loaded} in total.`
+                : `Counts cover the newest ${loaded} captures matching this filter.`
+              : remaining > 0
+                ? `Counts cover the newest ${loaded} of ${total} captures — ${remaining} older ${
+                    remaining === 1 ? "capture is" : "captures are"
+                  } still on disk.`
+                : `Counts cover every one of your ${loaded} captures.`}
         </p>
-        {!sample && remaining > 0 && !exhausted ? (
+        {!sample && !exhausted && (filtered ? loaded >= LOAD_LIMIT : remaining > 0) ? (
           <button
             type="button"
             onClick={onLoadOlder}
@@ -136,9 +142,11 @@ function StatsRow({
           >
             {paging
               ? "Reading older captures…"
-              : remaining > LOAD_LIMIT
-                ? `Load ${LOAD_LIMIT} older captures (next page)`
-                : `Load ${remaining} older ${remaining === 1 ? "capture" : "captures"}`}
+              : filtered
+                ? `Load ${LOAD_LIMIT} older matches (next page)`
+                : remaining > LOAD_LIMIT
+                  ? `Load ${LOAD_LIMIT} older captures (next page)`
+                  : `Load ${remaining} older ${remaining === 1 ? "capture" : "captures"}`}
           </button>
         ) : null}
       </section>
@@ -274,7 +282,11 @@ export default function TimelineView({
   };
   /* The count came from the store, so a full first page that already holds
      every row needs no "load older" control — there is nothing to ask for. */
-  const hasOlderOnDisk = stats === null ? true : stats.count > rows.length;
+  const hasOlderOnDisk = queryText
+    ? rows.length >= LOAD_LIMIT && !exhausted
+    : stats === null
+      ? true
+      : stats.count > rows.length;
 
   useEffect(() => {
     if (demo) {
@@ -565,6 +577,7 @@ export default function TimelineView({
         stats={stats}
         rows={rows}
         sample={demo}
+        filtered={queryText.length > 0}
         paging={paging}
         exhausted={exhausted}
         onLoadOlder={loadOlder}

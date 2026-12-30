@@ -95,7 +95,7 @@ fetched one at a time — so a page costs one query, not one decode per row.
   installation does not download browsers), and a
   leg that fails is named on stderr, so a short count says which guarantee broke)
 - **Target:** 7
-- **Last measured:** 7 — 2026-12-23
+- **Last measured:** 7 — 2026-12-30
 
 ## 3. Requirements
 
@@ -204,3 +204,9 @@ group of `capture-design-screens.mjs` seeds one through the same
   press-time closure, the paged order has a `(ts DESC, capture_id DESC)` composite index with
   a query-plan regression test, and the northstar prerequisites now name
   `playwright install chromium` explicitly.
+- 2026-12-30 — measured `7` against target `7`; evidence in
+  `docs/evidence/2026-12-30/reach-the-older-captures/northstar.md`. The audit found that with
+  a text filter active the count line and load control compared the filtered rows against
+  the whole store, claiming unfiltered older captures were on disk and offering a control
+  that paged matches under the wrong count; the count line and control now describe
+  matching captures, with a regression test in `shell/ui/e2e/timeline.spec.ts`.

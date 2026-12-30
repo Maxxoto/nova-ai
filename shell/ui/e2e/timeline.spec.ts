@@ -71,17 +71,23 @@ async function openTimeline(
           if (cmd === "timeline_list") {
             listCalls += 1;
             if (failListAfter > 0 && listCalls > failListAfter) throw new Error("store unavailable");
-            const filter = (args?.filter ?? {}) as { limit?: number; offset?: number };
+            const filter = (args?.filter ?? {}) as { limit?: number; offset?: number; text?: string };
             const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
             const offset = typeof filter.offset === "number" ? filter.offset : 0;
+            const needle = (filter.text ?? "").trim().toLowerCase();
+            const matched = needle
+              ? rows.filter((row) =>
+                  [row.capture_id, row.app, row.window_title].join(" ").toLowerCase().includes(needle),
+                )
+              : rows;
             if (deferListCall > 0 && listCalls === deferListCall) {
-              const deferred = rows.slice(offset, offset + limit);
+              const deferred = matched.slice(offset, offset + limit);
               return new Promise((resolve) => {
                 (window as unknown as Record<string, unknown>).__RESOLVE_DEFERRED_LIST__ = () =>
                   resolve(deferred);
               });
             }
-            return rows.slice(offset, offset + limit);
+            return matched.slice(offset, offset + limit);
           }
           if (cmd === "capture_store_stats") {
             return {
@@ -288,4 +294,36 @@ test("keeps the count line honest after deleting a capture in the viewer", async
   // follow the store instead of claiming a capture that was just deleted.
   await expect(page.getByText("Counts cover every one of your 1009 captures.")).toBeVisible();
   await expect(page.getByRole("button", { name: /^Load \d+ older/ })).toHaveCount(0);
+});
+
+test("pages filtered matches without counting them against the whole store", async ({ page }) => {
+  const rows = store(PAGE * 2 + 10).map((row, index) => ({
+    ...row,
+    app: index % 2 === 0 ? "Chrome" : "Safari",
+  }));
+  await openTimeline(page, rows);
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  await page.getByRole("textbox", { name: "Filter captures" }).fill("Safari");
+  // The filtered page has replaced the unfiltered one: odd-indexed Safari rows now lead.
+  await expect(page.getByText("cap-1", { exact: true })).toBeVisible();
+  await expect(page.getByText("cap-0", { exact: true })).toHaveCount(0);
+
+  // 1005 Safari captures match out of 2010 in the store: one full filtered page
+  // of 1000 is loaded, so the line names the newest matches instead of claiming
+  // that 1010 store rows are still on disk behind them.
+  await expect(page.getByText("Counts cover the newest 1000 captures matching this filter.")).toBeVisible();
+  const load = page.getByRole("button", { name: "Load 1000 older matches (next page)" });
+  await expect(load).toBeVisible();
+  await expect(page.getByText(/of 2010 captures/)).toHaveCount(0);
+
+  await load.click();
+
+  await expect(page.getByText("Counts cover every capture matching this filter — 1005 in total.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /older matches/ })).toHaveCount(0);
+  const filteredCalls = (await timelineCalls(page)).filter(
+    (call) => (call.args?.filter as Record<string, unknown>)?.text === "Safari",
+  );
+  expect(filteredCalls.length).toBe(2);
+  expect((filteredCalls[1].args?.filter as Record<string, unknown>).offset).toBe(PAGE);
 });
