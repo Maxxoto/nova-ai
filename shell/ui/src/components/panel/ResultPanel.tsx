@@ -12,38 +12,9 @@ import { canonicalStateOf } from "./types";
 import { answerProse } from "./answerText";
 import type { CaptureInfo, NetState, PanelState, ResearchView, RestingPhase } from "./types";
 
-/** What the shell may offer for a finished answer — `insert::WriteAffordance`
-    (R7 of `docs/prd/write-the-answer-in-place.md`). The shell decides, because
-    whether this process may write into another app is the OS's verdict. */
-export type WriteAffordance = {
-  primary: "insert" | "copy";
-  label: string;
-  trust: string;
-  missing_permission?: string | null;
-  settings_pane?: string | null;
-};
-
-function InsertGlyph(): ReactElement {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      className="h-3.5 w-3.5"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      aria-hidden="true"
-    >
-      <path d="M12 4v12m0 0 4-4m-4 4-4-4" />
-      <path d="M5 20h14" />
-    </svg>
-  );
-}
-
-/** The shell rejects a refused command with the serialised `InsertFailure`:
- *  `{ reason, message }`. Keep the shell's sentence verbatim; only fall back
- *  when the rejection carries no words at all. */
+/** The shell rejects a refused command with `{ reason, message }`. Keep the
+ *  shell's sentence verbatim; only fall back when the rejection carries no
+ *  words at all. */
 function refusalMessage(error: unknown): string {
   if (typeof error === "string" && error.trim()) return error.trim();
   if (error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
@@ -67,6 +38,23 @@ function CopyGlyph(): ReactElement {
     >
       <rect x="9" y="9" width="11" height="11" rx="2" />
       <path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" />
+    </svg>
+  );
+}
+
+function CheckGlyph(): ReactElement {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      className="h-3.5 w-3.5"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.7"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+    >
+      <path d="m5 12 4 4 10-10" />
     </svg>
   );
 }
@@ -105,9 +93,7 @@ export type ResultPanelProps = {
   onEscape?: () => boolean;
   onCollapse?: () => void;
   onRetry?: () => void;
-  onInsert?: (answer: string) => Promise<unknown> | void;
   onCopy?: (answer: string) => Promise<unknown> | void;
-  onUndo?: () => Promise<unknown> | void;
   onPttStart?: () => void;
   onPttStop?: () => void;
   onPttCancel?: () => void;
@@ -137,9 +123,7 @@ export default function ResultPanel({
   onEscape,
   onCollapse,
   onRetry,
-  onInsert,
   onCopy,
-  onUndo,
   onPttStart,
   onPttStop,
   onPttCancel,
@@ -228,54 +212,33 @@ export default function ResultPanel({
     [],
   );
 
-  /* The panel's primary action. Which one that is belongs to the shell (R7):
-     with Accessibility granted it writes the finished answer back into the app
-     the capture came from — the target comes from the capture it holds, never
-     from what is frontmost — and without it the action copies, because a write
-     would be refused. The button is the only way in: the panel floats without
-     taking keyboard focus, so a webview keydown chord never fires here. */
-  const [affordance, setAffordance] = useState<WriteAffordance | null>(null);
+  /* Copy is the panel's one answer action: the finished answer goes to the
+     pasteboard, never into another app. The button is the only way in because
+     the panel floats without taking keyboard focus. */
   const [copied, setCopied] = useState(false);
-  const [inserted, setInserted] = useState(false);
-  const [writeNotice, setWriteNotice] = useState<string | null>(null);
-  const [writing, setWriting] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [copying, setCopying] = useState(false);
   const copyTimer = useRef<number | null>(null);
   /* Bumped whenever a new answer/capture renders so a promise from the old
-     write cannot mark the new answer as inserted or show its refusal. */
-  const writeEpoch = useRef(0);
-  /* Synchronous guard for one primary write at a time: the disabled button
-     covers a second click after the render, this covers the same tick. */
-  const writeBusy = useRef(false);
+     copy cannot mark the new answer as copied or show its refusal. */
+  const copyEpoch = useRef(0);
+  /* Synchronous guard for one copy at a time: the disabled button covers a
+     second click after the render, this covers the same tick. */
+  const copyBusy = useRef(false);
 
-  /* A new answer is a new write: the undo target and the previous refusal
-     belong to the capture the ask was made from, not to the next one. */
+  /* A new answer is a new copy: the previous confirmation and refusal belong
+     to the answer before it. */
   useEffect(() => {
-    writeEpoch.current += 1;
-    writeBusy.current = false;
-    setWriting(false);
-    setInserted(false);
+    copyEpoch.current += 1;
+    copyBusy.current = false;
+    setCopying(false);
     setCopied(false);
     if (copyTimer.current !== null) {
       window.clearTimeout(copyTimer.current);
       copyTimer.current = null;
     }
-    setWriteNotice(null);
+    setNotice(null);
   }, [state, capture?.id, answer]);
-
-  useEffect(() => {
-    if (state !== "complete") return;
-    const pending = invokeTauriAsync("panel_write_affordance");
-    if (!pending) return;
-    let live = true;
-    pending
-      .then((value) => {
-        if (live) setAffordance(value as WriteAffordance);
-      })
-      .catch(() => undefined);
-    return () => {
-      live = false;
-    };
-  }, [state]);
 
   useEffect(
     () => () => {
@@ -286,10 +249,10 @@ export default function ResultPanel({
 
   const copyAnswer = useCallback((): Promise<void> | undefined => {
     if (!answer || !answer.trim()) return;
-    const epoch = writeEpoch.current;
-    setWriteNotice(null);
+    const epoch = copyEpoch.current;
+    setNotice(null);
     const copiedNow = () => {
-      if (writeEpoch.current !== epoch) return;
+      if (copyEpoch.current !== epoch) return;
       setCopied(true);
       if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
       copyTimer.current = window.setTimeout(() => {
@@ -298,7 +261,7 @@ export default function ResultPanel({
       }, 2000);
     };
     const refused = (error: unknown) => {
-      if (writeEpoch.current === epoch) setWriteNotice(refusalMessage(error));
+      if (copyEpoch.current === epoch) setNotice(refusalMessage(error));
     };
     if (onCopy) {
       return Promise.resolve()
@@ -315,71 +278,20 @@ export default function ResultPanel({
     return navigator.clipboard.writeText(answer).then(copiedNow, refused);
   }, [answer, onCopy]);
 
-  const runPrimary = useCallback(() => {
-    if (state !== "complete" || !answer || !answer.trim() || writeBusy.current) return;
-    const epoch = writeEpoch.current;
-    setWriteNotice(null);
+  const runCopy = useCallback(() => {
+    if (state !== "complete" || !answer || !answer.trim() || copyBusy.current) return;
+    const epoch = copyEpoch.current;
+    const pending = copyAnswer();
+    if (!pending) return;
+    copyBusy.current = true;
+    setCopying(true);
     const settle = () => {
-      if (writeEpoch.current !== epoch) return false;
-      writeBusy.current = false;
-      setWriting(false);
-      return true;
+      if (copyEpoch.current !== epoch) return;
+      copyBusy.current = false;
+      setCopying(false);
     };
-    if (affordance?.primary === "copy") {
-      const pending = copyAnswer();
-      if (!pending) return;
-      writeBusy.current = true;
-      setWriting(true);
-      void pending.then(settle, settle);
-      return;
-    }
-    writeBusy.current = true;
-    setWriting(true);
-    /* Chained through `then` so a synchronous throw from the callback is a
-       refusal like a rejected promise, never an uncaught click-handler error. */
-    Promise.resolve()
-      .then(() => onInsert?.(answer))
-      .then(
-        () => {
-          if (!settle()) return;
-          setInserted(true);
-        },
-        (error) => {
-          if (!settle()) return;
-          setWriteNotice(refusalMessage(error));
-        },
-      );
-  }, [affordance, answer, copyAnswer, onInsert, state]);
-
-  /* The panel's undo (R6): put back the text the last insertion replaced, in
-     the app that answer went to. It is a button because the panel floats
-     without taking keyboard focus, so a webview ⌘Z keydown never fires here —
-     the same reason the ⌘⏎ chord was withdrawn. */
-  const runUndo = useCallback(() => {
-    if (!onUndo) return;
-    const epoch = writeEpoch.current;
-    setWriteNotice(null);
-    Promise.resolve()
-      .then(() => onUndo())
-      .then(
-        () => {
-          if (writeEpoch.current === epoch) setInserted(false);
-        },
-        (error) => {
-          if (writeEpoch.current === epoch) setWriteNotice(refusalMessage(error));
-        },
-      );
-  }, [onUndo]);
-
-  /* The trust chip is the one place the panel says why it cannot write. It
-     opens the Privacy pane the shell resolves through `permissions.rs`'s map
-     (`pane_for`), never a pane name the UI made up. */
-  const openMissingPermission = () => {
-    if (!affordance?.missing_permission) return;
-    invokeTauriAsync("open_privacy_pane", { kind: affordance.missing_permission })?.catch(
-      () => undefined,
-    );
-  };
+    void pending.then(settle, settle);
+  }, [answer, copyAnswer, state]);
 
   /* The whole card is a drag surface; controls inside (buttons, the pill)
      must keep their clicks, so the drag only begins off-controls. */
@@ -468,45 +380,22 @@ export default function ResultPanel({
             />
             <div className="flex items-center gap-1.5">
               <ReadAloudButton reading={reading} onRead={startReading} onStop={stopReading} />
-              {inserted && onUndo ? (
-                <button
-                  type="button"
-                  onClick={runUndo}
-                  title="Put back the text the last insertion replaced"
-                  className={`panel-secondary-action ${FOCUS_RING}`}
-                >
-                  <span>Undo</span>
-                </button>
-              ) : null}
-              {affordance ? (
-                <button
-                  type="button"
-                  onClick={runPrimary}
-                  title={affordance.label}
-                  disabled={writing}
-                  className={`panel-primary-action ${FOCUS_RING}`}
-                >
-                  {affordance.primary === "copy" ? <CopyGlyph /> : <InsertGlyph />}
-                  <span>{copied ? "Copied" : affordance.label}</span>
-                </button>
-              ) : null}
+              <button
+                type="button"
+                onClick={runCopy}
+                title={copied ? "Copied" : "Copy"}
+                aria-label={copied ? "Copied" : "Copy"}
+                disabled={copying}
+                className={`panel-copy-action ${FOCUS_RING}`}
+              >
+                {copied ? <CheckGlyph /> : <CopyGlyph />}
+              </button>
             </div>
           </div>
-          {writeNotice ? (
+          {notice ? (
             <p role="alert" className="panel-write-notice">
-              {writeNotice}
+              {notice}
             </p>
-          ) : null}
-          {affordance?.missing_permission ? (
-            <button
-              type="button"
-              onClick={openMissingPermission}
-              title="Open Accessibility in System Settings"
-              className={`panel-trust-chip ${FOCUS_RING}`}
-            >
-              <span aria-hidden="true">!</span>
-              <span>{affordance.trust}</span>
-            </button>
           ) : null}
         </div>
       ) : null}

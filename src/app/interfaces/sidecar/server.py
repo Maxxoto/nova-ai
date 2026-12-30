@@ -909,20 +909,6 @@ class SidecarServer:
         self, params: AskParams, memory_hits: list[dict[str, object]] | None = None
     ) -> list[dict[str, object]]:
         content: list[dict[str, object]] = [{"type": "text", "text": params.transcript}]
-        # A rewrite ask carries the text the shell read from the user's
-        # selection: the model has to see it to answer with its replacement.
-        rewrite = bool(params.selection and params.selection.strip())
-        if rewrite:
-            content.append(
-                {
-                    "type": "text",
-                    "text": (
-                        "The user selected this text in the app they are looking at. "
-                        "Answer with the replacement text only, ready to be written "
-                        "over the selection:\n\n" + params.selection
-                    ),
-                }
-            )
         live = self._ask_live_frames(params)
         found_image = False
         records: list[dict[str, object]] = []
@@ -981,8 +967,7 @@ class SidecarServer:
             "You are Ruoxi, a zh/en study companion. "
             "Answer in the user's language."
         )
-        if not rewrite:
-            system = system + "\n\n" + _GROUNDING_LINE
+        system = system + "\n\n" + _GROUNDING_LINE
         # The humanizer rules ride on every answer: the panel is where a person
         # reads the prose, and github.com/blader/humanizer's patterns are what
         # keep it from sounding like a chatbot (built-in skill, always loaded
@@ -999,10 +984,9 @@ class SidecarServer:
         # to call the companion "concise" while the switch went unread, so the
         # model read two claims and obeyed the fixed one.
         system = system + "\n\n" + _ANSWER_LENGTH_LINES[params.length]
-        # The drawing channel is advertised only when an image is attached, and
-        # never for a rewrite: a rewrite is text written back over a selection,
-        # and draw ops without a capture have no screen to point at.
-        if not rewrite and found_image:
+        # The drawing channel is advertised only when an image is attached:
+        # draw ops without a capture have no screen to point at.
+        if found_image:
             system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
