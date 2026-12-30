@@ -712,6 +712,138 @@ pub fn validate_vault_path(path: &Path) -> Result<PathBuf, String> {
         .map_err(|e| format!("vault path is unreadable: {} ({e})", path.display()))
 }
 
+/// R2 (RFC-0033 §4.2): validate the brain sidecar command before it is saved.
+/// A path must be absolute and name an existing regular executable file; a
+/// bare name resolves on the inherited GUI `PATH`. The exact default is
+/// accepted when a bundled brain exists, so a Python-free packaged Mac can
+/// still save its untouched default. Returns the spelling and cleaned
+/// arguments to store (the command is trimmed, each argument trimmed and
+/// empty tokens dropped).
+pub fn validate_sidecar_config(
+    command: &str,
+    args: &[String],
+    bundled_brain: bool,
+) -> Result<(String, Vec<String>), String> {
+    let path_var = std::env::var_os("PATH");
+    validate_sidecar_config_with_path(command, args, bundled_brain, path_var.as_deref())
+}
+
+fn validate_sidecar_config_with_path(
+    command: &str,
+    args: &[String],
+    bundled_brain: bool,
+    path_var: Option<&std::ffi::OsStr>,
+) -> Result<(String, Vec<String>), String> {
+    let command = command.trim();
+    if command.is_empty() {
+        return Err(
+            "sidecar command is empty — enter the Python executable, for example /path/.venv/bin/python"
+                .to_string(),
+        );
+    }
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| arg.trim())
+        .filter(|arg| !arg.is_empty())
+        .map(str::to_string)
+        .collect();
+
+    let is_exact_default = command == "python3"
+        && args.len() == 2
+        && args[0] == "-m"
+        && args[1] == "app.interfaces.sidecar";
+    if bundled_brain && is_exact_default {
+        return Ok((command.to_string(), args));
+    }
+
+    let looks_like_path = command.contains('/') || (cfg!(windows) && command.contains('\\'));
+    if looks_like_path {
+        let path = Path::new(command);
+        if !path.is_absolute() {
+            return Err(format!(
+                "sidecar command must be an absolute path: {command}"
+            ));
+        }
+        validate_sidecar_path(command, path)?;
+        return Ok((command.to_string(), args));
+    }
+
+    if let Some(path_var) = path_var {
+        for directory in std::env::split_paths(path_var) {
+            if directory.as_os_str().is_empty() {
+                continue;
+            }
+            if is_executable_file(&directory.join(command)) {
+                return Ok((command.to_string(), args));
+            }
+        }
+    }
+    Err(format!(
+        "sidecar command not found on PATH: {command} — use an absolute path"
+    ))
+}
+
+fn validate_sidecar_path(command: &str, path: &Path) -> Result<(), String> {
+    let metadata = match fs::metadata(path) {
+        Ok(metadata) => metadata,
+        Err(_) => {
+            return Err(format!("sidecar command does not exist: {command}"));
+        }
+    };
+    if !metadata.is_file() {
+        return Err(format!("sidecar command is not a file: {command}"));
+    }
+    if !is_executable_metadata(&metadata) {
+        return Err(format!("sidecar command is not executable: {command}"));
+    }
+    Ok(())
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    fs::metadata(path)
+        .map(|metadata| metadata.is_file() && is_executable_metadata(&metadata))
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+fn is_executable_metadata(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o111 != 0
+}
+
+#[cfg(not(unix))]
+fn is_executable_metadata(_metadata: &fs::Metadata) -> bool {
+    true
+}
+
+/// Validates and applies the sidecar config inside one locked profile update,
+/// so a refusal returns before anything is mutated and the saved profile is
+/// left untouched (R2).
+fn apply_sidecar_config(
+    settings: &mut Settings,
+    command: &str,
+    args: &[String],
+    bundled_brain: bool,
+) -> Result<(), String> {
+    let (command, args) = validate_sidecar_config(command, args, bundled_brain)?;
+    settings.sidecar_command = command;
+    settings.sidecar_args = args;
+    Ok(())
+}
+
+/// R3 (RFC-0033 §4.2, §5): announce one successful sidecar save through the
+/// window event and let the `settings:changed` listener decide whether the
+/// spawn-read change needs a brain recycle. A validation refusal returns the
+/// error without emitting, so a refused save never announces an unapplied state.
+fn finish_sidecar_config_save(
+    result: Result<Settings, String>,
+    emit: impl FnOnce(&Settings),
+) -> Result<Settings, String> {
+    let saved = result?;
+    emit(&saved);
+    Ok(saved)
+}
+
 fn settings_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let dir = app
@@ -847,6 +979,38 @@ pub fn set_vault_path(app: tauri::AppHandle, path: Option<String>) -> Result<Set
     Ok(settings)
 }
 
+/// True when the packaged resource directory contains the frozen brain at
+/// `brain/brain`. Kept apart from the Tauri handle so a test can drive the
+/// packaged-layout seam directly (PR #335 finding 2).
+fn bundled_brain_in_resource_dir(resource_dir: Option<&Path>) -> bool {
+    resource_dir
+        .map(|dir| dir.join("brain").join("brain").is_file())
+        .unwrap_or(false)
+}
+
+/// R2 (RFC-0033 §4.2, §5): Settings → Models' validated Brain save. Refuses a
+/// bad command before the profile is written, keeps the typed spelling and
+/// cleaned arguments on success, emits the saved profile and returns it so the
+/// window adopts exactly what was stored.
+#[tauri::command]
+pub fn set_sidecar_config(
+    app: tauri::AppHandle,
+    command: String,
+    args: Vec<String>,
+) -> Result<Settings, String> {
+    use tauri::Manager;
+    let resource_dir = app.path().resource_dir().ok();
+    let bundled_brain = bundled_brain_in_resource_dir(resource_dir.as_deref());
+    let result = update(&app, |settings| {
+        apply_sidecar_config(settings, &command, &args, bundled_brain)
+            .map(|_| settings.clone())
+    })?;
+    finish_sidecar_config_save(result, |saved| {
+        use tauri::Emitter;
+        let _ = app.emit("settings:changed", saved);
+    })
+}
+
 /// Writes `stt.language` through the closed set, so a value Settings cannot
 /// serve never lands in the profile (PRD `transcribe-my-language` R1). Kept
 /// pure and named beside the command so a test can assert the stored spelling
@@ -886,7 +1050,14 @@ fn apply_settings(
     if previous.launch_at_login != next.launch_at_login {
         apply_login_item(next.launch_at_login)?;
     }
-    *current = next.clone();
+    // The sidecar command and arguments belong to the validated
+    // `set_sidecar_config` path; a whole-profile save keeps the stored pair so
+    // a stale or hand-built payload cannot write an unvalidated command
+    // (RFC-0033, PR #335 finding 1).
+    let mut applied = next.clone();
+    applied.sidecar_command = current.sidecar_command.clone();
+    applied.sidecar_args = current.sidecar_args.clone();
+    *current = applied;
     Ok(previous)
 }
 
@@ -904,10 +1075,14 @@ fn finish_settings_save(
 ) -> Result<Settings, String> {
     match result {
         Ok(outcome) => {
-            // Fold the saved profile into the live-context buffer before the
-            // command returns, so an off-list or window change purges held
-            // frames now rather than waiting for the next pump tick (R2, R3).
-            crate::live_context::sync_settings(settings);
+            if outcome.is_ok() {
+                // Fold the saved profile into the live-context buffer before the
+                // command returns, so an off-list or window change purges held
+                // frames now rather than waiting for the next pump tick (R2, R3).
+                // An apply error wrote nothing, so the buffer keeps the profile
+                // that is still on disk (PR #331 review finding 1).
+                crate::live_context::sync_settings(settings);
+            }
             outcome
         }
         Err(error) => {
@@ -936,22 +1111,27 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     // profile keeps the previous value so the switch does not turn back on by
     // itself when Settings is reopened.
     let mut applied_from: Option<bool> = None;
+    let mut saved_profile: Option<Settings> = None;
     let result = update(&app, |current| {
         let before = current.launch_at_login;
         let outcome = apply_settings(current, &settings, |enabled| {
             login_item::sync(enabled).map(|_| ())
         });
-        if outcome.is_ok() && before != settings.launch_at_login {
-            applied_from = Some(before);
+        if outcome.is_ok() {
+            if before != current.launch_at_login {
+                applied_from = Some(before);
+            }
+            saved_profile = Some(current.clone());
         }
         outcome
     });
-    let previous = finish_settings_save(result, applied_from, &settings, |enabled| {
+    let saved = saved_profile.unwrap_or_else(|| settings.clone());
+    let previous = finish_settings_save(result, applied_from, &saved, |enabled| {
         login_item::sync(enabled).map(|_| ())
     })?;
     use tauri::Emitter;
-    let _ = app.emit("settings:changed", &settings);
-    if placement_changed(&previous, &settings) {
+    let _ = app.emit("settings:changed", &saved);
+    if placement_changed(&previous, &saved) {
         // Async commands run off the main thread; reposition keeps its window
         // calls on the main thread as the sync command used to.
         let handle = app.clone();
@@ -964,7 +1144,7 @@ pub async fn set_settings(app: tauri::AppHandle, settings: Settings) -> Result<(
     // notice an insert's trim does. The scan runs off the IPC thread; a trim
     // failure is logged rather than failing a settings write that already saved.
     let previous_policy = previous.retention_policy();
-    let policy = settings.retention_policy();
+    let policy = saved.retention_policy();
     if previous_policy != policy {
         use tauri::Manager;
         match app.path().app_data_dir() {
@@ -2410,6 +2590,354 @@ mod tests {
         assert!(error.contains("absolute"), "got {error:?}");
     }
 
+    #[test]
+    fn generic_settings_save_preserves_the_validated_sidecar_config() {
+        let mut current = Settings::default();
+        apply_sidecar_config(&mut current, "python3", &default_sidecar_args(), true)
+            .expect("seed a validated sidecar config");
+        let mut next = current.clone();
+        next.theme = "night".to_string();
+        next.sidecar_command = "/missing/python".to_string();
+        next.sidecar_args = vec!["--bogus".to_string()];
+
+        apply_settings(&mut current, &next, |_| Ok(())).expect("unrelated save succeeds");
+
+        assert_eq!(current.theme, "night");
+        assert_eq!(
+            current.sidecar_command, "python3",
+            "set_settings must not overwrite the validated sidecar command"
+        );
+        assert_eq!(current.sidecar_args, default_sidecar_args());
+    }
+
+    #[test]
+    fn bundled_brain_layout_seam_detects_the_packaged_file() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(!bundled_brain_in_resource_dir(None));
+        assert!(!bundled_brain_in_resource_dir(Some(dir.path())));
+
+        let brain_dir = dir.path().join("brain");
+        fs::create_dir_all(&brain_dir).expect("create brain resource dir");
+        assert!(!bundled_brain_in_resource_dir(Some(dir.path())));
+
+        fs::create_dir_all(brain_dir.join("brain")).expect("directory named brain is not a file");
+        assert!(!bundled_brain_in_resource_dir(Some(dir.path())));
+
+        fs::remove_dir(brain_dir.join("brain")).expect("clear directory slot");
+        fs::write(brain_dir.join("brain"), b"frozen brain").expect("write brain file");
+        assert!(bundled_brain_in_resource_dir(Some(dir.path())));
+    }
+
+    #[cfg(unix)]
+    fn make_sidecar_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let mut permissions = fs::metadata(path)
+            .expect("executable metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        fs::set_permissions(path, permissions).expect("mark sidecar executable");
+    }
+
+    #[cfg(not(unix))]
+    fn make_sidecar_executable(_path: &Path) {}
+
+    /// R2 (RFC-0033 §4.2): `set_sidecar_config` validates before writing, so
+    /// every bad command is refused with a plain sentence naming the reason
+    /// and the path/name while the saved command and arguments stay untouched.
+    /// A valid absolute executable or a bare name on PATH is stored with the
+    /// typed spelling and cleaned arguments, and the exact default is accepted
+    /// when a bundled brain exists even without `python3` on PATH.
+    #[test]
+    fn sidecar_config_validation_refuses_bad_commands_and_keeps_saved_profile() {
+        let home = tempfile::tempdir().expect("tempdir");
+        let profile = home.path().join("settings.json");
+        update_path(&profile, |settings| {
+            settings.sidecar_command = "/opt/original/bin/python".to_string();
+            settings.sidecar_args =
+                vec!["-m".to_string(), "app.interfaces.sidecar".to_string()];
+        })
+        .expect("seed saved profile");
+        let saved_before = read_path(&profile);
+
+        let refused = |command: &str, args: &[String], expected: &str| {
+            let error = validate_sidecar_config(command, args, false)
+                .expect_err(&format!("{command:?} must be refused"));
+            assert!(
+                error.contains(expected),
+                "command {command:?}: expected {expected:?}, got {error:?}"
+            );
+        };
+
+        refused("   ", &[], "sidecar command is empty");
+        refused("", &[], "sidecar command is empty");
+        refused(".venv/bin/python", &[], "must be an absolute path");
+        refused("~/bin/python", &[], "must be an absolute path");
+
+        let missing = home.path().join("missing/python");
+        refused(&missing.display().to_string(), &[], "does not exist");
+
+        let directory = home.path().join("a-directory");
+        fs::create_dir_all(&directory).expect("create directory");
+        refused(&directory.display().to_string(), &[], "is not a file");
+
+        let not_executable = home.path().join("not-executable");
+        fs::write(&not_executable, b"#!/bin/sh\n").expect("write plain file");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut permissions = fs::metadata(&not_executable)
+                .expect("metadata")
+                .permissions();
+            permissions.set_mode(0o644);
+            fs::set_permissions(&not_executable, permissions).expect("chmod plain file");
+            refused(
+                &not_executable.display().to_string(),
+                &[],
+                "is not executable",
+            );
+        }
+
+        let empty_bin = home.path().join("empty-bin");
+        fs::create_dir_all(&empty_bin).expect("create empty bin");
+        let missing_bare = "ruoxi-sidecar-not-on-path";
+        let error = validate_sidecar_config_with_path(
+            missing_bare,
+            &[],
+            false,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect_err("a bare name not on PATH is refused");
+        assert!(
+            error.contains("not found on PATH"),
+            "got {error:?}"
+        );
+        assert!(
+            error.contains("use an absolute path"),
+            "the bare-name refusal must point at an absolute path, got {error:?}"
+        );
+        assert!(error.contains(missing_bare), "got {error:?}");
+
+        // The save seam must leave the saved profile byte-for-byte unchanged
+        // when validation refuses the command.
+        let refused_write = update_path(&profile, |settings| {
+            apply_sidecar_config(settings, "~/bin/python", &[], false)
+                .map(|_| settings.clone())
+        });
+        assert!(
+            refused_write
+                .expect("the locked update itself succeeds")
+                .is_err(),
+            "the update closure must propagate the refusal"
+        );
+        assert_eq!(
+            read_path(&profile),
+            saved_before,
+            "a refused save must leave the saved command and arguments unchanged"
+        );
+
+        // A bare name that is a real executable on PATH is accepted, keeps the
+        // typed spelling, trims each argument and drops empty tokens.
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).expect("create bin");
+        let bare_path = bin.join("ruoxi-test-python");
+        fs::write(&bare_path, b"#!/bin/sh\n").expect("write bare executable");
+        make_sidecar_executable(&bare_path);
+        let (stored_command, stored_args) = validate_sidecar_config_with_path(
+            "  ruoxi-test-python  ",
+            &[
+                " -m ".to_string(),
+                "".to_string(),
+                "   ".to_string(),
+                "  app.interfaces.sidecar  ".to_string(),
+                "--debug".to_string(),
+            ],
+            false,
+            Some(bin.as_os_str()),
+        )
+        .expect("a bare executable on PATH is accepted");
+        assert_eq!(stored_command, "ruoxi-test-python");
+        assert_eq!(
+            stored_args,
+            vec!["-m", "app.interfaces.sidecar", "--debug"]
+        );
+
+        // An absolute executable is accepted and stored through the same
+        // validate-before-update seam with the trimmed typed spelling.
+        let absolute = home.path().join("venv/bin/python");
+        fs::create_dir_all(absolute.parent().expect("parent")).expect("create venv");
+        fs::write(&absolute, b"#!/bin/sh\n").expect("write absolute executable");
+        make_sidecar_executable(&absolute);
+        let absolute_command = format!("  {}  ", absolute.display());
+        let saved = update_path(&profile, |settings| {
+            apply_sidecar_config(
+                settings,
+                &absolute_command,
+                &[
+                    " ".to_string(),
+                    "-m".to_string(),
+                    " app.interfaces.sidecar ".to_string(),
+                ],
+                false,
+            )
+            .map(|_| settings.clone())
+        })
+        .expect("the locked update itself succeeds")
+        .expect("an existing absolute executable is accepted");
+        assert_eq!(saved.sidecar_command, absolute.display().to_string());
+        assert_eq!(
+            saved.sidecar_args,
+            vec!["-m".to_string(), "app.interfaces.sidecar".to_string()]
+        );
+        assert_eq!(read_path(&profile), saved);
+
+        // The exact default stays savable on a Python-free Mac when a bundled
+        // brain file exists, but a non-default command still needs an
+        // executable and a missing bundled brain does not excuse the default.
+        let (default_command, default_args) = validate_sidecar_config_with_path(
+            " python3 ",
+            &[
+                "-m".to_string(),
+                "app.interfaces.sidecar".to_string(),
+            ],
+            true,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect("bundled brain accepts the exact default without python3 on PATH");
+        assert_eq!(default_command, "python3");
+        assert_eq!(default_args, default_sidecar_args());
+
+        let error = validate_sidecar_config_with_path(
+            "python3",
+            &default_sidecar_args(),
+            false,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect_err("without a bundled brain python3 must resolve on PATH");
+        assert!(error.contains("not found on PATH"), "got {error:?}");
+
+        let error = validate_sidecar_config_with_path(
+            "python3",
+            &["--debug".to_string()],
+            true,
+            Some(empty_bin.as_os_str()),
+        )
+        .expect_err("the bundled-brain exception covers only the exact default");
+        assert!(error.contains("not found on PATH"), "got {error:?}");
+    }
+
+    /// R3 (RFC-0033 §4.2, §5): a valid sidecar save that changes the command
+    /// or arguments emits `settings:changed` and the existing listener path
+    /// requests exactly one brain recycle; an unchanged save still emits the
+    /// saved state without recycling, and a refused save emits nothing and
+    /// leaves the profile untouched.
+    #[test]
+    fn sidecar_config_save_recycles_brain_only_on_change() {
+        let _epoch = crate::supervisor::lock_brain_epoch_test();
+        let home = tempfile::tempdir().expect("tempdir");
+        let profile = home.path().join("settings.json");
+        let bin = home.path().join("bin");
+        fs::create_dir_all(&bin).expect("create bin");
+        let first = bin.join("python-first");
+        let second = bin.join("python-second");
+        for executable in [&first, &second] {
+            fs::write(executable, b"#!/bin/sh\n").expect("write executable");
+            make_sidecar_executable(executable);
+        }
+
+        let seeded = update_path(&profile, |settings| {
+            settings.sidecar_command = first.display().to_string();
+            settings.sidecar_args = vec!["-m".to_string(), "app.interfaces.sidecar".to_string()];
+            settings.clone()
+        })
+        .expect("seed sidecar profile");
+        let baseline = std::sync::Mutex::new(seeded.clone());
+
+        let run_save = |command: &str, args: &[String], bundled_brain: bool| {
+            let mut emitted: Vec<Settings> = Vec::new();
+            let result = update_path(&profile, |settings| {
+                apply_sidecar_config(settings, command, args, bundled_brain)
+                    .map(|_| settings.clone())
+            })
+            .and_then(|inner| inner);
+            let result = finish_sidecar_config_save(result, |saved| emitted.push(saved.clone()));
+            (result, emitted)
+        };
+
+        let before = crate::supervisor::brain_epoch();
+
+        // Changing the arguments is a spawn-read change: one emit, one recycle.
+        let changed_args = vec![
+            "-m".to_string(),
+            "app.interfaces.sidecar".to_string(),
+            "--debug".to_string(),
+        ];
+        let (result, emitted) = run_save(&first.display().to_string(), &changed_args, false);
+        let saved = result.expect("a valid changed save succeeds");
+        assert_eq!(emitted.len(), 1, "a successful save emits settings:changed once");
+        assert_eq!(emitted[0], saved, "the emitted state is the saved profile");
+        let payload = serde_json::to_string(&emitted[0]).expect("serialize emitted payload");
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a changed sidecar config must request a brain recycle through the listener"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 1,
+            "a changed sidecar save requests exactly one brain recycle"
+        );
+
+        // Saving the same command and arguments again still emits the saved
+        // state, but requests no recycle.
+        let (result, emitted) = run_save(&first.display().to_string(), &changed_args, false);
+        let saved = result.expect("an unchanged save succeeds");
+        assert_eq!(emitted.len(), 1, "an unchanged save still emits the saved state");
+        assert_eq!(emitted[0], saved);
+        let payload = serde_json::to_string(&emitted[0]).expect("serialize emitted payload");
+        assert!(
+            !crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "an unchanged sidecar save must not request a recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 1,
+            "an unchanged sidecar save must not bump the brain epoch"
+        );
+
+        // A refused save emits nothing and leaves the profile byte-for-byte
+        // unchanged (so the recycle count does not move either).
+        let saved_before = fs::read(&profile).expect("read saved profile");
+        let (result, emitted) = run_save("~/bin/python", &changed_args, false);
+        let error = result.expect_err("a relative path is refused");
+        assert!(error.contains("absolute path"), "got {error:?}");
+        assert!(emitted.is_empty(), "a refused save must emit nothing");
+        assert_eq!(
+            fs::read(&profile).expect("read saved profile"),
+            saved_before,
+            "a refused save must leave the saved profile unchanged"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 1,
+            "a refused save must not request a recycle"
+        );
+
+        // Changing the command itself is also one emit and one recycle.
+        let (result, emitted) = run_save(&second.display().to_string(), &changed_args, false);
+        let saved = result.expect("a valid changed command succeeds");
+        assert_eq!(saved.sidecar_command, second.display().to_string());
+        assert_eq!(emitted.len(), 1, "a changed command save emits once");
+        let payload = serde_json::to_string(&emitted[0]).expect("serialize emitted payload");
+        assert!(
+            crate::supervisor::handle_settings_changed(&baseline, &payload),
+            "a changed command must request a brain recycle"
+        );
+        assert_eq!(
+            crate::supervisor::brain_epoch(),
+            before + 2,
+            "a changed command requests exactly one more brain recycle"
+        );
+    }
+
     /// PR #120 review, finding 3: the lost-update fix in that pull request
     /// covered the two rebuild commands, so a short writer — a voice or a rate
     /// save — could still read the profile, lose the race to a rebuild's write,
@@ -2699,6 +3227,125 @@ mod tests {
             crate::live_context::LiveMark::Waiting,
             "the saved off-list purges the shared buffer before the save returns"
         );
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&Settings::default());
+    }
+
+    /// PR #331 review finding 1: a save whose inner apply returned Err wrote
+    /// nothing, so it must not fold the rejected profile into the shared
+    /// live-context buffer and purge frames held under the persisted profile.
+    #[test]
+    fn finish_settings_save_leaves_live_context_alone_on_apply_error() {
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        crate::live_context::clear_shared();
+        let mut watching = Settings::default();
+        watching.live_context.enabled = true;
+        crate::live_context::sync_settings(&watching);
+        let window = crate::live_context::LiveWindow {
+            pid: 1,
+            app: "1Password".to_string(),
+            title: "Vault".to_string(),
+        };
+        let frame = crate::live_context::LiveFrame {
+            png: vec![0x89, b'P', b'N', b'G'],
+            w_px: 1,
+            h_px: 1,
+            at_ms: 0,
+        };
+        crate::live_context::admit_shared(&window, frame).expect("held before the rejected save");
+
+        let mut rejected = watching.clone();
+        rejected.live_context.off_list = vec!["1password".to_string()];
+        let error = finish_settings_save(
+            Ok(Err("login item com.ruoxi.shell: cannot write".to_string())),
+            None,
+            &rejected,
+            |_| panic!("a rejected apply has nothing to roll back"),
+        )
+        .expect_err("the apply error reaches the saver");
+        assert!(error.contains("cannot write"));
+        assert!(
+            matches!(
+                crate::live_context::shared_mark(),
+                crate::live_context::LiveMark::Watch { .. }
+            ),
+            "a rejected save must not purge frames held under the persisted profile"
+        );
+        let held = crate::live_context::ask_snapshot(true)
+            .expect("the held frame survives a rejected save");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0]["app"], "1Password");
+        assert_eq!(held[0]["title"], "Vault");
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&Settings::default());
+    }
+
+    /// PR #331 review finding 1's atomicity question: the login-item apply
+    /// runs inside `apply_settings` before `update_path` writes anything, so a
+    /// rejected apply leaves the profile on disk untouched, skips the rollback
+    /// branch, and keeps the live-context buffer on the persisted profile.
+    #[test]
+    fn a_failed_login_item_apply_writes_nothing_and_keeps_held_frames() {
+        let _guard = crate::ask::WATCH_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let home = tempfile::tempdir().expect("tempdir");
+        let path = home.path().join("settings.json");
+        let mut watching = Settings::default();
+        watching.live_context.enabled = true;
+        update_path(&path, |current| {
+            *current = watching.clone();
+        })
+        .expect("seed the persisted profile");
+
+        crate::live_context::clear_shared();
+        crate::live_context::sync_settings(&watching);
+        let window = crate::live_context::LiveWindow {
+            pid: 1,
+            app: "1Password".to_string(),
+            title: "Vault".to_string(),
+        };
+        let frame = crate::live_context::LiveFrame {
+            png: vec![0x89, b'P', b'N', b'G'],
+            w_px: 1,
+            h_px: 1,
+            at_ms: 0,
+        };
+        crate::live_context::admit_shared(&window, frame).expect("held before the rejected save");
+
+        let mut rejected = watching.clone();
+        rejected.launch_at_login = true;
+        rejected.live_context.off_list = vec!["1password".to_string()];
+        let mut applied_from: Option<bool> = None;
+        let result = update_path(&path, |current| {
+            let before = current.launch_at_login;
+            let outcome = apply_settings(current, &rejected, |_| {
+                Err("login item com.ruoxi.shell: cannot write".to_string())
+            });
+            if outcome.is_ok() && before != rejected.launch_at_login {
+                applied_from = Some(before);
+            }
+            outcome
+        });
+
+        assert_eq!(
+            read_path(&path),
+            watching,
+            "a rejected apply must leave settings.json untouched"
+        );
+        let error = finish_settings_save(result, applied_from, &rejected, |_| {
+            panic!("a rejected apply wrote nothing to roll back")
+        })
+        .expect_err("the apply error reaches the saver");
+        assert!(error.contains("cannot write"));
+        let held = crate::live_context::ask_snapshot(true)
+            .expect("the persisted profile's held frame survives the rejected save");
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0]["app"], "1Password");
 
         crate::live_context::clear_shared();
         crate::live_context::sync_settings(&Settings::default());

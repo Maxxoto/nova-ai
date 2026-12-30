@@ -19,6 +19,9 @@
  *   notice  → ui-meeting-notice.png — the meeting prompt and the running
  *             indicator, each in the dawn theme and in the night theme
  *             (`docs/prd/notice-a-meeting.md`, R7).
+ *   meeting-pill → ui-meeting-pill.png — the running meeting pill with a real
+ *             Meet title, elapsed clock and glyph Stop control, in the dawn
+ *             and night themes (`docs/prd/read-the-meeting-pill.md`, R3).
  *   timeline → ui-timeline.png — the timeline past its first page: the count
  *             line before and after the older rows are read, beside a day
  *             older than the newest thousand (`docs/prd/reach-the-older-captures.md`,
@@ -58,6 +61,13 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   brain-settings → ui-brain-settings.png — Settings → Models' Brain section
+ *             with the saved sidecar command and arguments fields and the Save
+ *             control in the dawn theme
+ *             (`docs/prd/configure-the-brain-sidecar.md`, R4). The browser has
+ *             no shell behind the window, so the group seeds the saved
+ *             `sidecar_command` and `sidecar_args` through the same invoke
+ *             boundary; the Brain rows are the shipping `SettingsWindow`.
  *   brain-running → ui-panel.png — the result panel keeping its answer with no
  *             resting banner beside Settings → Voice and answers with Answer
  *             length on `Normal`, in the dawn and night themes
@@ -172,7 +182,7 @@ const MEETING_AT_MS = MEETING_STARTED_MS + (14 * 60 + 5) * 1000;
    shot's viewport is the window the shell would raise, not a wider one that would
    leave the card stretched. */
 const PROMPT_SIZE = { width: 340, height: 148 };
-const PILL_SIZE = { width: 320, height: 52 };
+const PILL_SIZE = { width: 420, height: 52 };
 const PROMPT_TITLE = "Meet with Andi";
 const PROMPT_RULE = "Google Meet";
 
@@ -890,6 +900,65 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
   await page.waitForTimeout(400);
   try {
     return await section.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
+/** Settings → Models' Brain section with the saved `sidecar_command` and
+ *  `sidecar_args` drawn (`docs/prd/configure-the-brain-sidecar.md`, R4). In the
+ *  app the shell answers `get_settings`; in the browser there is no shell, so
+ *  the group seeds that saved sidecar config through the same
+ *  `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs. The Brain rows,
+ *  their help text and the Save control are the shipping `SettingsWindow`. */
+async function openBrain(browser, { baseUrl, command, args, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ command, args, theme }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              theme,
+              answer_length: "short",
+              sidecar_command: command,
+              sidecar_args: args,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { command, args, theme: colorScheme === "dark" ? "night" : "dawn" },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const brain = page.getByRole("group", { name: "Brain" });
+  await brain.waitFor({ state: "visible", timeout: 15_000 });
+  await page.getByLabel("Sidecar command").waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await brain.screenshot();
   } finally {
     await page.close();
   }
@@ -1697,6 +1766,36 @@ const GROUPS = {
     ];
   },
 
+  /** The running meeting pill as it ships (R3 of `docs/prd/read-the-meeting-pill.md`):
+   *  a real 29-character Google Meet title, elapsed clock and the glyph Stop
+   *  control at the shell's indicator window width, in the dawn and night
+   *  themes. The shortcut query carries the shell's accelerator so the shipping
+   *  `MeetingPill` formats it to `⌥⇧D`; the query only supplies what the window
+   *  would read. */
+  async "meeting-pill"(browser, baseUrl) {
+    const query = {
+      view: "meeting-indicator",
+      title: "Meet - r3b-new - Google Chrome",
+      shortcut: "Alt+Shift+D",
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    };
+
+    const pill = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query,
+        selector: ".meeting-indicator-shell",
+        colorScheme,
+        size: PILL_SIZE,
+        transparent: true,
+      });
+
+    const [dawn, night] = await Promise.all([pill("light"), pill("dark")]);
+
+    return [{ name: "ui-meeting-pill.png", png: composeRows([[dawn], [night]]) }];
+  },
+
   /** The paused state as it ships (R7 of `docs/prd/honour-the-pause-switch.md`):
    *  the panel's persistent `captures paused` chip and the skipped-context line
    *  of an ask sent without a capture, beside the one-line refusal note a
@@ -1839,6 +1938,22 @@ const GROUPS = {
     });
 
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
+  },
+
+  /** Settings → Models' Brain section with the saved sidecar command and
+   *  arguments, in the dawn theme (`docs/prd/configure-the-brain-sidecar.md`,
+   *  R4). The browser has no shell behind the window, so the save profile is
+   *  seeded through the invoke boundary; the Brain rows and Save control are
+   *  the shipping `SettingsWindow`. */
+  async "brain-settings"(browser, baseUrl) {
+    const brain = await openBrain(browser, {
+      baseUrl,
+      command: "/Users/maxxoto/.venv/bin/python",
+      args: ["-m", "app.interfaces.sidecar"],
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-brain-settings.png", png: compose({ top: [brain] }) }];
   },
 
   /** The result panel keeping its answer with no resting banner beside the
