@@ -19,17 +19,24 @@ n=0
 list="$(cd shell/src-tauri && cargo test --lib -- --list 2>/dev/null)" ||
   printf 'research-assistant northstar: cargo test --list failed, so none of the rust legs ran\n' >&2
 
-for t in \
-  search::tests::search_key_round_trips_through_the_keychain \
-  supervisor::tests::research_steps_reach_the_panel_and_abort_keeps_findings; do
-  if printf '%s\n' "$list" | grep -qx "$t: test" &&
-    out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null)" &&
-    printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
-    n=$((n + 1))
-  else
+rust_leg() {
+  local ok=1
+  for t in "$@"; do
+    if printf '%s\n' "$list" | grep -qx "$t: test" &&
+      out="$(cd shell/src-tauri && cargo test --lib --quiet "$t" 2>/dev/null)" &&
+      printf '%s\n' "$out" | grep -q 'test result: ok\. 1 passed; 0 failed'; then
+      continue
+    fi
     printf 'research-assistant northstar leg failed: %s\n' "$t" >&2
-  fi
-done
+    ok=0
+  done
+  [ "$ok" -eq 1 ] && n=$((n + 1))
+}
+
+rust_leg \
+  search::tests::search_key_round_trips_through_the_keychain \
+  search::tests::saving_or_clearing_a_search_key_recycles_the_brain
+rust_leg supervisor::tests::research_steps_reach_the_panel_and_abort_keeps_findings
 
 leg() {
   local want="$1"
