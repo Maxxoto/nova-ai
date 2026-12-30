@@ -190,6 +190,9 @@ build, so each names its own `cargo test` command above as well.
 - 2026-12-27 — measure job: measured `4` again; at target, made Settings re-read the
   Memory list after a failed clear too, so notes already marked before the sweep failed
   cannot stay on screen with their old capture refs, test-first (`6 passed`).
+- 2026-12-27 — northstar metric grew from four guarantees to five by counting the
+  Playwright UI spec as the fifth guarantee; the 2026-12-27 evidence keeps its original
+  4/4 record with an addendum for the 5/5 re-measurement.
 - 2026-12-30 — measure job: measured `5` again; at target, made a failed single-capture
   delete from the viewer close the dialog, re-read the store and say the delete may be
   incomplete instead of claiming nothing was removed, test-first (`9 passed`).

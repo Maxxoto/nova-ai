@@ -69,7 +69,7 @@ export default function CaptureViewer({
   onShow: (row: CaptureRow) => void;
   onClose: () => void;
   onDeleted: (row: CaptureRow) => void;
-  onDeleteFailed: (row: CaptureRow) => void;
+  onDeleteFailed: () => void;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -298,7 +298,7 @@ export default function CaptureViewer({
     }
     pending.then(
       () => onDeleted(row),
-      () => onDeleteFailed(row),
+      () => onDeleteFailed(),
     );
   };
 

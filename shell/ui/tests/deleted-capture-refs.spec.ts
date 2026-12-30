@@ -140,6 +140,9 @@ test("a sweep report with only capture ids counts them instead of falling back",
   await expect(page.locator("#privacy").getByRole("status")).toContainText(
     "Local store cleared — 2 captures · 1 note marked.",
   );
+  await expect(page.locator("#privacy").getByRole("status")).toContainText(
+    "Nothing left the machine at any point.",
+  );
   await expect(page.locator("#memory")).toContainText("[deleted-capture]");
 });
 
@@ -274,9 +277,9 @@ test("a failed single-capture delete says it may be incomplete and re-reads the 
         }
         if (cmd === "capture_original") return frame;
         if (cmd === "capture_delete") {
-          // forget_capture deletes the capture before opening the memory
-          // store, so a failed sweep leaves the row gone while the command
-          // rejects.
+          // capture_delete calls the internal forget_capture, which deletes
+          // the capture before opening the memory store, so a failed sweep
+          // leaves the row gone while the command rejects.
           deleted = true;
           throw new Error("memory store unavailable");
         }

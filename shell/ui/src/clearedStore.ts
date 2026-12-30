@@ -34,8 +34,9 @@ export function parseClearedStore(raw: unknown): ClearedStore | null {
   return { removedCaptures: captures, markedMemory: record.marked_memory };
 }
 
-/** The one sentence both delete surfaces print, matching the tray's wording
- *  (`forgotten_label`): how many captures went and how many notes were marked. */
+/** The notice both delete surfaces print, matching the tray's wording
+ *  (`forgotten_label`): how many captures went, how many notes were marked,
+ *  and the privacy assurance. */
 export function clearedStoreNotice(cleared: ClearedStore): string {
   const captures =
     cleared.removedCaptures === 1 ? "1 capture" : `${cleared.removedCaptures} captures`;
@@ -45,11 +46,12 @@ export function clearedStoreNotice(cleared: ClearedStore): string {
       : cleared.markedMemory === 1
         ? "1 note marked"
         : `${cleared.markedMemory} notes marked`;
-  return `Local store cleared — ${captures} · ${notes}.`;
+  return `Local store cleared — ${captures} · ${notes}. Nothing left the machine at any point.`;
 }
 
-/** Shown when the single-capture delete rejects. `forget_capture` deletes the
- *  row before sweeping memory refs, so a failure can leave the capture gone
- *  and its note unmarked — never claim "Nothing was removed". */
+/** Shown when the single-capture delete rejects. `capture_delete` calls the
+ *  internal `forget_capture`, which deletes the row before sweeping memory
+ *  refs, so a failure can leave the capture gone and its note unmarked — never
+ *  claim "Nothing was removed". */
 export const CAPTURE_DELETE_FAILED_NOTICE =
   "Could not delete that capture. The delete may be incomplete.";

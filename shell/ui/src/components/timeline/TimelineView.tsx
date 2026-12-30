@@ -481,11 +481,7 @@ export default function TimelineView({
     pending.then(
       (raw) => {
         const cleared = parseClearedStore(raw);
-        setNotice(
-          cleared
-            ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
-            : CLEAR_FALLBACK_NOTICE,
-        );
+        setNotice(cleared ? clearedStoreNotice(cleared) : CLEAR_FALLBACK_NOTICE);
         requestReload();
       },
       () => {
@@ -678,10 +674,11 @@ export default function TimelineView({
           onShow={setViewing}
           onClose={() => setViewing(null)}
           onDeleteFailed={() => {
-            /* forget_capture deletes the capture before sweeping memory refs,
-               so a rejection can mean the row is gone and the note is not
-               marked. Close the dialog, re-read the store and say what we
-               actually know instead of claiming nothing was removed. */
+            /* capture_delete calls the internal forget_capture, which deletes
+               the capture before sweeping memory refs, so a rejection can
+               mean the row is gone and the note is not marked. Close the
+               dialog, re-read the store and say what we actually know
+               instead of claiming nothing was removed. */
             setViewing(null);
             setNotice(CAPTURE_DELETE_FAILED_NOTICE);
             requestReload();
