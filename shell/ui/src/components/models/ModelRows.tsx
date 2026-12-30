@@ -411,6 +411,25 @@ export function useModelSetup() {
     );
   };
 
+  // A refused selection must not leave the picker showing a row the shell
+  // never stored: return to what the shell reports and say why.
+  const selectSttModel = (id: string) => {
+    setModelError((prev) => (prev?.id === id ? undefined : prev));
+    const pending = invokeTauriAsync("stt_select", { id });
+    if (!pending) return;
+    pending.then(
+      () => refreshStt(),
+      (error: unknown) => {
+        setSttChoice(null);
+        setModelError({
+          id,
+          message: `Couldn't select the model — ${failureReason(error, "the write was refused")}`,
+        });
+        refreshStt();
+      },
+    );
+  };
+
   useEffect(() => {
     refreshStt();
     refreshTtsModels();
@@ -446,7 +465,7 @@ export function useModelSetup() {
           refreshVoices();
           if (sttDlRef.current === p.id) {
             setSttDownload(null);
-            invokeTauriAsync("stt_select", { id: p.id });
+            selectSttModel(p.id);
           }
           if (pendingTtsSelectRef.current === p.id) {
             pendingTtsSelectRef.current = null;
@@ -523,9 +542,7 @@ export function useModelSetup() {
     const entry = sttModels.find((m) => m.id === id);
     if (!entry) return;
     setSttChoice(id);
-    if (entry.downloaded) {
-      invokeTauriAsync("stt_select", { id })?.then(refreshStt);
-    }
+    if (entry.downloaded) selectSttModel(id);
   };
 
   // The language the next transcript is taken in (PRD `transcribe-my-language`
