@@ -166,6 +166,288 @@ fn has_cjk(text: &str) -> bool {
     })
 }
 
+/// The answer reduced to what a voice should say.
+///
+/// Read aloud spoke the shell's bookkeeping. A live-context answer opens with
+/// its provenance (`Live context: Terminal — "make test", last 14 s.`, R2 of
+/// `live-companion`) and carries the citation ids RFC-0006's guard deliberately
+/// keeps (`[mem_01J8…]`, `[cap_2025…]`, R1 of `keep-tool-found-citations`).
+/// Both belong to the eye: the panel's context row states the same window and
+/// span one line above, and a voice reads the rest as a log file — "Live
+/// context … 14 s … bracket mem underscore …".
+///
+/// So the spoken phrase is the prose: provenance lines go, citation ids go,
+/// markdown that draws rather than speaks goes (fences, table pipes, bullets,
+/// emphasis), and what a voice stumbles over is written out instead — `14 s`
+/// is "14 seconds", `300 ms` is "300 milliseconds", `%` is "percent", `→` is
+/// "to".
+///
+/// Pure and total, so the two read-aloud paths (the `read_aloud` setting through
+/// [`speak_answer`] and the panel's button through `tts_speak_text`) speak the
+/// same words and a test can pin them without an engine, a model or a device.
+pub(crate) fn spoken_text(answer: &str) -> String {
+    let mut out = String::new();
+    let mut in_fence = false;
+    for raw in answer.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") || line.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || line.is_empty() || is_provenance(line) || is_rule(line) {
+            continue;
+        }
+        let body = strip_markers(line);
+        if is_table_rule(body)
+            // A line of nothing but step characters (`-`, `##`, `| _ |`) is
+            // drawing with no words behind it.
+            || body
+                .chars()
+                .all(|c| matches!(c, '-' | '*' | '+' | '>' | '#' | '|' | '_'))
+        {
+            continue;
+        }
+        let flat = tidy(&expand_units(&flatten_inline(body)));
+        if flat.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(&flat);
+    }
+    tidy(&out)
+}
+
+/// Lines that say where the answer came from rather than what it says. The
+/// live-context line is the one this fix exists for; `Sources:` and `Refs:` are
+/// the same fact in a research brief — a list of paths and links, unreadable
+/// aloud and already on screen.
+fn is_provenance(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    ["live context:", "sources:", "refs:"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+}
+
+/// A horizontal rule (`---`, `***`, `___`) — drawing, never speech.
+fn is_rule(line: &str) -> bool {
+    let marks = line.chars().filter(|c| !c.is_whitespace()).count();
+    marks >= 3
+        && line
+            .chars()
+            .all(|c| c.is_whitespace() || matches!(c, '-' | '*' | '_' | '─' | '—'))
+}
+
+/// A table's separator row (`|---|:--:|`) — drawing, never speech.
+fn is_table_rule(line: &str) -> bool {
+    line.contains('|')
+        && line
+            .chars()
+            .all(|c| matches!(c, '|' | '-' | ':' | '+' | ' '))
+}
+
+/// Drops the line's leading drawing: blockquote arrows, heading hashes and list
+/// bullets. The words behind them are the sentence.
+fn strip_markers(line: &str) -> &str {
+    let mut rest = line.trim_start();
+    loop {
+        let mut next = None;
+        for marker in ["> ", ">", "#", "- ", "* ", "+ "] {
+            if let Some(tail) = rest.strip_prefix(marker) {
+                next = Some(tail.trim_start());
+                break;
+            }
+        }
+        match next {
+            // A marker with nothing behind it is drawing alone: it reduces to
+            // nothing, not to its own character.
+            Some(tail) if tail.len() < rest.len() => rest = tail,
+            _ => return rest,
+        }
+    }
+}
+
+/// One line's inline markup flattened to words: images dropped, links reduced
+/// to their label, citation ids removed, bare URLs removed, emphasis unwrapped
+/// and the punctuation a voice cannot read written out. A table row keeps its
+/// cells as a comma-separated list; its `|---|` rule is dropped before this.
+fn flatten_inline(line: &str) -> String {
+    let line: String = if line.starts_with('|') {
+        line.trim_matches('|').replace('|', ", ")
+    } else {
+        line.to_string()
+    };
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '!' && chars.get(i + 1) == Some(&'[') {
+            i = match closing(&chars, i + 1, '[', ']') {
+                Some(close) => closing(&chars, close + 1, '(', ')').map_or(close + 1, |end| end + 1),
+                None => i + 1,
+            };
+            continue;
+        }
+        if starts_url(&chars, i) {
+            while i < chars.len() && !chars[i].is_whitespace() {
+                i += 1;
+            }
+            continue;
+        }
+        if c == '[' {
+            if let Some(close) = closing(&chars, i, '[', ']') {
+                let inner: String = chars[i + 1..close].iter().collect();
+                if is_citation(&inner) {
+                    i = close + 1;
+                    if chars.get(i) == Some(&' ') {
+                        i += 1;
+                    }
+                    continue;
+                }
+                let label = flatten_inline(&inner);
+                if chars.get(close + 1) == Some(&'(') {
+                    if let Some(end) = closing(&chars, close + 1, '(', ')') {
+                        out.push_str(&label);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+                out.push_str(&label);
+                i = close + 1;
+                continue;
+            }
+        }
+        match c {
+            '`' | '*' | '~' => {}
+            '—' | '–' | '•' | '·' => out.push_str(", "),
+            '→' => out.push_str(" to "),
+            '×' => out.push_str(" by "),
+            '%' => out.push_str(" percent"),
+            _ => out.push(c),
+        }
+        i += 1;
+    }
+    out
+}
+
+/// `[mem_…]`, `[cap_…]`, `[live:…]` — an id the answer keeps for the eye.
+fn is_citation(inner: &str) -> bool {
+    let inner = inner.trim();
+    ["mem_", "cap_", "live:"].iter().any(|prefix| {
+        inner.starts_with(prefix) && inner.len() > prefix.len()
+    })
+}
+
+fn closing(chars: &[char], from: usize, open: char, close: char) -> Option<usize> {
+    if chars.get(from) != Some(&open) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (offset, c) in chars[from..].iter().enumerate() {
+        if *c == open {
+            depth += 1;
+        } else if *c == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(from + offset);
+            }
+        }
+    }
+    None
+}
+
+fn starts_url(chars: &[char], at: usize) -> bool {
+    let head: String = chars[at..].iter().take(8).collect::<String>().to_ascii_lowercase();
+    head.starts_with("http://") || head.starts_with("https://") || head.starts_with("www.")
+}
+
+/// `14 s` reads as "14 seconds", `300ms` as "300 milliseconds". Only the
+/// abbreviations a spoken sentence should not carry literally are expanded, and
+/// only when the unit ends a word — `3 sections` keeps its `s`.
+fn expand_units(line: &str) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.' || chars[i] == ',') {
+            i += 1;
+        }
+        let number: String = chars[start..i].iter().collect();
+        out.push_str(&number);
+        let mut unit_at = i;
+        while chars.get(unit_at) == Some(&' ') {
+            unit_at += 1;
+        }
+        let head: String = chars[unit_at..]
+            .iter()
+            .take(3)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        let unit = if head.starts_with("ms") {
+            Some((2usize, "milliseconds"))
+        } else if head.starts_with("sec") {
+            Some((3usize, "seconds"))
+        } else if head.starts_with('s') {
+            Some((1usize, "second"))
+        } else {
+            None
+        };
+        let matched = unit.filter(|(len, _)| {
+            chars
+                .get(unit_at + len)
+                .map_or(true, |c| !c.is_alphanumeric() && *c != '_')
+        });
+        match matched {
+            Some((len, word)) => {
+                out.push(' ');
+                out.push_str(word);
+                if word == "second" && number != "1" {
+                    out.push('s');
+                }
+                i = unit_at + len;
+            }
+            // No unit after the number: the spaces the scan skipped are text.
+            None => {
+                while i < unit_at {
+                    out.push(chars[i]);
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Final pass: one space between words, no space before punctuation, no empty
+/// separators left by a dropped marker.
+fn tidy(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last_space = true;
+    for c in text.chars() {
+        if c.is_whitespace() {
+            if !last_space {
+                out.push(' ');
+                last_space = true;
+            }
+            continue;
+        }
+        if last_space && matches!(c, ',' | '.' | ';' | ':' | '!' | '?') && !out.is_empty() {
+            out.pop();
+        }
+        out.push(c);
+        last_space = false;
+    }
+    out.trim().trim_matches(',').trim().to_string()
+}
+
 static KOKORO: tokio::sync::OnceCell<kokoro_micro::TtsEngine> = tokio::sync::OnceCell::const_new();
 
 /// The provider the load line named (RFC-0014 §5). Read back before/after each
@@ -203,15 +485,24 @@ pub fn speak_text(app: &tauri::AppHandle, text: &str) {
     let voice = settings.tts.voice.clone();
     let rate = settings.tts.rate;
     let language = crate::tts_voice::TtsLanguage::from_setting(&settings.tts.language);
+    // The answer on screen carries the shell's own bookkeeping — the provenance
+    // line R2 of `live-companion` opens it with, the citation ids RFC-0006's
+    // guard keeps, markdown that draws rather than speaks. Read aloud says the
+    // prose; `spoken_text` is where that is decided, once for both callers.
+    let spoken = spoken_text(text);
+    if spoken.is_empty() {
+        eprintln!("ruoxi: read-aloud has no prose to speak — only its provenance");
+        return;
+    }
     // R7 (RFC-0014 §4.6): with only English voices enabled, Chinese text is
     // phonemized as English — the engine takes the phoneme language from the
     // voice. Say it once per answer instead of leaving a mangled read-aloud to
     // be reported as a bug in the engine.
-    if language == crate::tts_voice::TtsLanguage::En && has_cjk(text) {
+    if language == crate::tts_voice::TtsLanguage::En && has_cjk(&spoken) {
         eprintln!("ruoxi: tts reading CJK text with an English voice (no zh voice is enabled)");
     }
     let app = app.clone();
-    let phrase = text.to_string();
+    let phrase = spoken;
     stop_speaking();
     let generation = SPEAK_GEN.load(std::sync::atomic::Ordering::SeqCst);
     tauri::async_runtime::spawn(async move {
@@ -860,6 +1151,58 @@ mod tests {
                 "done"
             ]
         );
+    }
+
+    /// The defect this file's `spoken_text` was written for: the panel's Read
+    /// aloud spoke the shell's bookkeeping — the live-context provenance line
+    /// and the citation ids the guard keeps. Read against the answer the live
+    /// buffer and a memory hit actually produce, a voice has to say the prose
+    /// and nothing else.
+    #[test]
+    fn read_aloud_says_the_answer_and_not_its_provenance_or_its_ids() {
+        let answer = "Live context: Terminal — \"make test\", last 14 s.\n\n\
+                      The build failed because **cargo test** was never run \
+                      [mem_01J8ZF5Q2W9R3T4A], and [cap_20250923140200] is the \
+                      capture it came from.";
+        let spoken = spoken_text(answer);
+        assert_eq!(
+            spoken,
+            "The build failed because cargo test was never run, and is the capture it came from."
+        );
+        for gone in ["Live context", "14 s", "mem_", "cap_", "[", "]", "**"] {
+            assert!(!spoken.contains(gone), "{gone:?} is still spoken: {spoken:?}");
+        }
+    }
+
+    /// The second half of the same defect: what a voice stumbles over is written
+    /// out, and the drawing around it (headings, bullets, fences, table rules,
+    /// bare links) is not spoken at all. A unit that is part of a word is left
+    /// alone, so `sections` keeps its `s`.
+    #[test]
+    fn read_aloud_humanizes_units_and_drops_the_drawing() {
+        let answer = "# Build\n\n\
+                      - step 1: `pnpm build` → 300 ms\n\
+                      - the diff covers 14s of frames and 3 sections of the log\n\n\
+                      | window | seconds |\n|---|---|\n| Terminal | 14 |\n\n\
+                      ```json\n{\"key\": 1}\n```\n\n\
+                      See [the log](https://example.com/x) — it is 100% done.";
+        let spoken = spoken_text(answer);
+        assert_eq!(
+            spoken,
+            "Build step 1: pnpm build to 300 milliseconds the diff covers 14 seconds of frames and 3 sections of the log window, seconds Terminal, 14 See the log, it is 100 percent done."
+        );
+        for gone in ["#", "- ", "|", "```", "json", "https://", "—", "→", "%"] {
+            assert!(!spoken.contains(gone), "{gone:?} is still spoken: {spoken:?}");
+        }
+    }
+
+    /// A read-aloud of nothing but provenance has nothing to say: it must not
+    /// reach the engine as an empty phrase, and the caller says so in the log.
+    #[test]
+    fn an_answer_that_is_only_provenance_speaks_nothing() {
+        assert_eq!(spoken_text("Live context: Terminal, last 14 s."), "");
+        assert_eq!(spoken_text("Sources: rfc/0009-offline-mode.md"), "");
+        assert_eq!(spoken_text("   \n\n- \n"), "");
     }
 
     #[test]

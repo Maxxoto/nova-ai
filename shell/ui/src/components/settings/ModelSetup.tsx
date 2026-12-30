@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { FOCUS_RING, Row, Section, Tag } from "./primitives";
 import {
   gbValue,
@@ -19,9 +20,13 @@ import {
 export function ModelsSection({
   offline,
   onTurnOffOffline,
+  brain,
 }: {
   offline: boolean;
   onTurnOffOffline: () => void;
+  /** Settings → Models' Brain block, owned by the settings window so it shares
+   *  the same saved profile and rollback state as every other row. */
+  brain?: ReactNode;
 }) {
   const setup = useModelSetup();
   const ttsHelp = "Kokoro, running on this Mac.";
@@ -108,6 +113,12 @@ export function ModelsSection({
               Turn off offline
             </button>
           ) : null}
+        </div>
+      ) : null}
+
+      {brain ? (
+        <div className="flex flex-col border-t border-border pt-3.5">
+          {brain}
         </div>
       ) : null}
     </Section>
