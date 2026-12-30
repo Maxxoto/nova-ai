@@ -85,6 +85,8 @@ pub fn env_for_sidecar(settings: &crate::settings::Settings) -> Vec<(String, Str
     env
 }
 
+/// Fields injected here are mirrored by `settings::brain_recycle_needed`;
+/// add any new spawn-read field to both sites.
 fn env_from_parts(
     settings: &crate::settings::Settings,
     stored_key: Option<String>,
@@ -114,6 +116,30 @@ fn env_from_parts(
     env
 }
 
+/// Pure half of `llm_save_config`: writes the endpoint/models into a profile
+/// without emitting `settings:changed` or requesting a recycle (RFC-0025).
+pub(crate) fn apply_llm_config(
+    settings: &mut crate::settings::Settings,
+    base_url: &str,
+    model: &str,
+    vision_model: &str,
+    api_key_written: bool,
+) {
+    let had_key = settings.llm.api_key_set || api_key_written;
+    settings.llm = LlmSettings {
+        base_url: base_url.trim().to_string(),
+        model: model.trim().to_string(),
+        vision_model: vision_model.trim().to_string(),
+        api_key_set: had_key,
+    };
+}
+
+/// Pure half of `llm_clear_api_key`: clears the stored flag without emitting
+/// `settings:changed` or requesting a recycle (RFC-0025).
+pub(crate) fn apply_llm_key_cleared(settings: &mut crate::settings::Settings) {
+    settings.llm.api_key_set = false;
+}
+
 #[tauri::command]
 pub fn llm_save_config(
     app: tauri::AppHandle,
@@ -122,6 +148,11 @@ pub fn llm_save_config(
     vision_model: String,
     api_key: Option<String>,
 ) -> Result<LlmSettings, String> {
+    let api_key_written = api_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| !k.is_empty())
+        .is_some();
     if let Some(key) = api_key
         .as_deref()
         .map(str::trim)
@@ -130,17 +161,22 @@ pub fn llm_save_config(
         keychain_entry()?.set_password(key).map_err(|e| format!("keychain write failed: {e}"))?;
     }
     let saved = crate::settings::update(&app, |settings| {
-        let had_key = settings.llm.api_key_set
-            || api_key.as_deref().map(str::trim).filter(|k| !k.is_empty()).is_some();
-        settings.llm = LlmSettings {
-            base_url: base_url.trim().to_string(),
-            model: model.trim().to_string(),
-            vision_model: vision_model.trim().to_string(),
-            api_key_set: had_key,
-        };
-        settings.llm.clone()
+        apply_llm_config(
+            settings,
+            &base_url,
+            &model,
+            &vision_model,
+            api_key_written,
+        );
+        settings.clone()
     })?;
-    Ok(saved)
+    // The write is silent (no `settings:changed` event by design), so refresh
+    // the listener baseline or a later per-use save would look like a change.
+    crate::supervisor::sync_settings_baseline(
+        crate::supervisor::settings_baseline(),
+        &saved,
+    );
+    Ok(saved.llm)
 }
 
 #[tauri::command]
@@ -153,10 +189,14 @@ pub fn llm_clear_api_key(app: tauri::AppHandle) -> Result<LlmSettings, String> {
         })
         .map_err(|e| format!("keychain delete failed: {e}"))?;
     let cleared = crate::settings::update(&app, |settings| {
-        settings.llm.api_key_set = false;
-        settings.llm.clone()
+        apply_llm_key_cleared(settings);
+        settings.clone()
     })?;
-    Ok(cleared)
+    crate::supervisor::sync_settings_baseline(
+        crate::supervisor::settings_baseline(),
+        &cleared,
+    );
+    Ok(cleared.llm)
 }
 
 /// Round-trips `config.test` through the brain, which performs a 1-token
