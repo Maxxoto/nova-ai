@@ -13,10 +13,11 @@ pub mod capture;
 pub mod capture_gate;
 pub mod capture_note;
 pub mod capture_store;
+pub mod capture_text;
+pub mod clipboard;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
-pub mod insert;
 pub mod live_context;
 pub mod llm;
 pub mod login_item;
@@ -27,6 +28,7 @@ pub mod meeting_notice;
 pub mod meeting_recorder;
 pub mod meeting_session;
 pub mod meeting_audio;
+pub mod mcp;
 mod mixer;
 mod system_audio;
 pub mod models;
@@ -95,6 +97,7 @@ pub fn run() {
             watcher::open_guide_link,
             settings::set_settings,
             settings::set_vault_path,
+            settings::set_sidecar_config,
             settings::stt_save_language,
             settings::show_settings,
             settings::show_onboarding,
@@ -109,10 +112,7 @@ pub fn run() {
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
-            insert::insert_answer,
-            insert::undo_insertion,
-            insert::panel_write_affordance,
-            insert::copy_answer,
+            clipboard::copy_answer,
             memory::memory_save_semantic,
             memory::memory_list,
             memory::memory_archive,
@@ -188,6 +188,24 @@ pub fn run() {
             // live buffer and keeps the tray row truthful, for the life of the
             // process. Off until the person turns the switch on in Settings.
             live_context::spawn(app.handle().clone());
+            // RFC-0021 R3: existing captures get screen text once in the
+            // background, never blocking launch and never resurrecting a
+            // capture deleted while extraction ran.
+            {
+                let backfill_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    use tauri::Manager;
+                    let Ok(data_dir) = backfill_handle.path().app_data_dir() else {
+                        return;
+                    };
+                    let Ok(store) = capture_store::CaptureStore::open(&data_dir) else {
+                        return;
+                    };
+                    let _ = capture_text::backfill_missing(&store, &|bytes| {
+                        capture_text::extract_text(bytes)
+                    });
+                });
+            }
 
             // Apply the saved launch-at-login switch once, so a person who
             // turned it on in an earlier session still has an agent after an
@@ -360,10 +378,15 @@ pub fn run() {
                 meeting_notice::watch(app.handle().clone());
             }
 
-            // Settings changes recycle the brain: offline/model/key are read
-            // from the environment at spawn, so a flip must respawn to apply.
-            tauri::Listener::listen(app, "settings:changed", |_event| {
-                supervisor::request_brain_restart();
+            // Recycle the brain only when a setting changed what the sidecar
+            // reads at spawn (RFC-0025 §4.2); per-use preferences are saved
+            // and announced without interrupting the running assistant.
+            supervisor::seed_settings_baseline(settings::load(app.handle()));
+            tauri::Listener::listen(app, "settings:changed", |event| {
+                supervisor::handle_settings_changed(
+                    supervisor::settings_baseline(),
+                    event.payload(),
+                );
             });
 
             // The dismiss hotkey is a setting, so it registers here rather

@@ -765,8 +765,11 @@ mod tests {
             title: "Game".to_string(),
             minimized: false,
             focused: true,
+            x: 0,
+            y: 0,
             w: 1920,
             h: 1080,
+            layer: 0,
         };
         let capture = |_target: &WatchTarget| {
             taken.set(taken.get() + 1);

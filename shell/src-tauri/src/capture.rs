@@ -3,7 +3,7 @@
 //! (RFC-0003 §4.1–4.2). Geometry is captured at physical pixels; the store
 //! keeps logical dimensions plus scale factor.
 
-use crate::capture_store::{NewCapture, Scope, Selection};
+use crate::capture_store::{CaptureStore, InsertOutcome, NewCapture, Scope, Selection};
 
 #[derive(Debug)]
 pub enum CaptureError {
@@ -119,21 +119,18 @@ pub struct Captured {
     pub app: Option<String>,
     pub title: Option<String>,
     pub display_id: Option<u32>,
-    /// Stored image frame origin in CG global top-left logical points — the
-    /// reference the model's normalised coordinates map onto, with the boxed
-    /// selection stored beside it as the panel's "near" anchor. Set by each
-    /// capture path; `(0, 0)` means unknown and the panel falls back to
-    /// centred.
+    /// Logical top-left anchor for the panel's "near" placement. For monitor,
+    /// window and overlay frames this is the stored frame's CG global top-left
+    /// logical origin, with the boxed selection stored beside it as the anchor
+    /// offset; the system picker never reports its rect, so that path stores
+    /// the cursor at return time instead. `(0, 0)` means unknown and the panel
+    /// falls back to centred.
     pub origin_x: f64,
     pub origin_y: f64,
     /// The box the user dragged, when this path knew it. `None` for window and
     /// fullscreen captures and for the system picker, which never reports its
     /// rect; a region capture from the overlay always has it.
     pub selection: Option<Selection>,
-    /// The process id of the window behind this capture. Only the window path
-    /// knows it; region, fullscreen and the system picker leave it `None`
-    /// rather than guessing at insert time.
-    pub target_pid: Option<u32>,
 }
 
 pub struct WindowMeta {
@@ -142,30 +139,128 @@ pub struct WindowMeta {
     pub title: String,
     pub minimized: bool,
     pub focused: bool,
+    /// Window bounds in CG global top-left logical points: `x`/`y` from
+    /// `kCGWindowBounds`, matching the display and selection coordinate space.
+    pub x: i32,
+    pub y: i32,
     pub w: u32,
     pub h: u32,
+    /// macOS window layer (`kCGWindowLayer`): 0 is a normal application
+    /// window; higher layers are menu-bar extras, panels and OS overlays.
+    /// Only the macOS window list reads this; non-macOS builds have no window
+    /// list to offer.
+    pub layer: i32,
 }
 
 fn is_system_app(app: &str) -> bool {
     matches!(
         app,
-        "" | "Window Server" | "Dock" | "SystemUIServer" | "ControlCenter" | "WindowManager"
+        "" | "Window Server"
+            | "WindowServer"
+            | "Dock"
+            | "SystemUIServer"
+            | "ControlCenter"
+            | "Control Center"
+            | "Notification Center"
+            | "WindowManager"
     )
 }
 
+/// Minimum height in logical points of an eligible layer-0 candidate. A
+/// 32-point auxiliary title strip is not a content window; 64 points accepts
+/// every normal content window while skipping the strip QA issue #296 saw.
+/// `xcap::Window::height()` reads `kCGWindowBounds` in Quartz global display
+/// points, so this is a point threshold, not a backing-pixel one.
+const MIN_APP_WINDOW_HEIGHT: u32 = 64;
+
 /// Index of the frontmost capturable window: the focused one when it is not
 /// ours, else the first candidate in z-order. Minimized, zero-size, system,
-/// and own-process windows are never eligible.
+/// non-normal-layer, untitled, sub-64-point and own-process windows are never
+/// eligible.
+fn eligible_window(w: &WindowMeta, own_pid: u32) -> bool {
+    !w.minimized
+        && w.w > 0
+        && w.h >= MIN_APP_WINDOW_HEIGHT
+        && !w.title.trim().is_empty()
+        && w.pid != own_pid
+        && w.layer == 0
+        && !is_system_app(&w.app)
+}
+
 pub fn frontmost_candidate(windows: &[WindowMeta], own_pid: u32) -> Option<usize> {
-    let eligible = |w: &WindowMeta| {
-        !w.minimized && w.w > 0 && w.h > 0 && w.pid != own_pid && !is_system_app(&w.app)
-    };
     windows
         .iter()
         .enumerate()
-        .find(|(_, w)| w.focused && eligible(w))
-        .or_else(|| windows.iter().enumerate().find(|(_, w)| eligible(w)))
+        .find(|(_, w)| w.focused && eligible_window(w, own_pid))
+        .or_else(|| windows.iter().enumerate().find(|(_, w)| eligible_window(w, own_pid)))
         .map(|(i, _)| i)
+}
+
+fn context_of(window: &WindowMeta) -> (Option<String>, Option<String>) {
+    let app = window.app.trim();
+    let title = window.title.trim();
+    (
+        (!app.is_empty()).then(|| app.to_string()),
+        (!title.is_empty()).then(|| title.to_string()),
+    )
+}
+
+pub fn region_context_for(
+    windows: &[WindowMeta],
+    own_pid: u32,
+) -> (Option<String>, Option<String>) {
+    frontmost_candidate(windows, own_pid)
+        .map(|index| context_of(&windows[index]))
+        .unwrap_or((None, None))
+}
+
+/// The app and window title under a committed selection `rect` `(x, y, w, h)`
+/// in CG global top-left logical points: the frontmost eligible window whose
+/// bounds contain the box's centre, else the eligible window with the largest
+/// overlap. This names the background window the person actually boxed instead
+/// of whatever happened to be frontmost when the overlay opened.
+pub fn region_context_in_rect(
+    windows: &[WindowMeta],
+    own_pid: u32,
+    rect: (f64, f64, f64, f64),
+) -> (Option<String>, Option<String>) {
+    let (x, y, w, h) = rect;
+    if !(x.is_finite() && y.is_finite() && w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0
+    {
+        return (None, None);
+    }
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let mut centered: Option<usize> = None;
+    let mut overlapping: Option<(usize, f64)> = None;
+    for (index, window) in windows.iter().enumerate() {
+        if !eligible_window(window, own_pid) {
+            continue;
+        }
+        let left = f64::from(window.x);
+        let top = f64::from(window.y);
+        let right = left + f64::from(window.w);
+        let bottom = top + f64::from(window.h);
+        if centered.is_none() && cx >= left && cx < right && cy >= top && cy < bottom {
+            centered = Some(index);
+        }
+        let overlap_w = (x + w).min(right) - x.max(left);
+        let overlap_h = (y + h).min(bottom) - y.max(top);
+        let area = overlap_w.max(0.0) * overlap_h.max(0.0);
+        if area > 0.0 && overlapping.map_or(true, |(_, best)| area > best) {
+            overlapping = Some((index, area));
+        }
+    }
+    let index = centered.or(overlapping.map(|(index, _)| index));
+    index
+        .map(|index| context_of(&windows[index]))
+        .unwrap_or((None, None))
+}
+
+/// The app and window title beside a region capture, read from the screen as
+/// the picker opens: the timeline can then name and filter a region like a
+/// window capture, and the record no longer says the app was unknown.
+pub fn region_window_context(own_pid: u32) -> (Option<String>, Option<String>) {
+    region_context_for(&windows().unwrap_or_default(), own_pid)
 }
 
 pub fn encode_png(rgba: &[u8], width: u32, height: u32) -> Result<Vec<u8>, CaptureError> {
@@ -202,6 +297,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// The one save seam used by every live capture path (RFC-0021): extracts
+/// on-device screen text from the frame and stores it with the capture. An
+/// extraction that finds nothing or fails stores no text and never fails the
+/// capture.
+pub fn store_captured(
+    store: &CaptureStore,
+    captured: Captured,
+) -> crate::capture_store::Result<InsertOutcome> {
+    let text = crate::capture_text::extract_text(&captured.png);
+    let new = to_new_capture(captured);
+    store.insert_with_text(&new, text.as_deref())
+}
+
 pub fn to_new_capture(cap: Captured) -> NewCapture {
     NewCapture {
         scope: cap.scope,
@@ -219,7 +327,6 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
         ext: "png".to_string(),
         auto: false,
         selection: cap.selection,
-        target_pid: cap.target_pid,
     }
 }
 
@@ -227,20 +334,82 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
 mod mac {
     use super::{Admitted, Captured, CaptureError, WindowMeta};
     use crate::capture_store::Scope;
+    use std::collections::HashMap;
     use xcap::{Monitor, Window};
+
+    /// macOS window layer by `kCGWindowNumber`, read once per window list so
+    /// the picker never calls the window server per window. A layer we could
+    /// not read is left absent and treated as ineligible, never as layer 0.
+    fn window_layers() -> HashMap<u32, i32> {
+        use core_foundation::array::CFArray;
+        use core_foundation::base::{CFType, TCFType};
+        use core_foundation::dictionary::CFDictionary;
+        use core_foundation::number::CFNumber;
+        use core_foundation::string::CFString;
+        use core_graphics::window::{
+            CGWindowListCopyWindowInfo, kCGNullWindowID, kCGWindowListExcludeDesktopElements,
+            kCGWindowListOptionOnScreenOnly,
+        };
+
+        let mut layers = HashMap::new();
+        // The on-screen-only scope matches what the picker can actually see:
+        // an xcap window this snapshot misses (another Space, or one that
+        // appeared between the two calls) has no layer entry and stays at -1,
+        // which fails closed as ineligible rather than trusting a stale layer.
+        let array_ref = unsafe {
+            CGWindowListCopyWindowInfo(
+                kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+                kCGNullWindowID,
+            )
+        };
+        if array_ref.is_null() {
+            return layers;
+        }
+        // Typed from the start: every element is a window-info dictionary, so
+        // no per-item raw cast or unsafe wrap is needed.
+        let array: CFArray<CFDictionary<CFString, CFType>> =
+            unsafe { TCFType::wrap_under_create_rule(array_ref) };
+        let id_key = CFString::new("kCGWindowNumber");
+        let layer_key = CFString::new("kCGWindowLayer");
+        for dict in array.iter() {
+            let id = dict
+                .find(&id_key)
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_i32());
+            let layer = dict
+                .find(&layer_key)
+                .and_then(|value| value.downcast::<CFNumber>())
+                .and_then(|number| number.to_i32());
+            if let (Some(id), Some(layer)) = (id, layer) {
+                if id >= 0 {
+                    layers.insert(id as u32, layer);
+                }
+            }
+        }
+        layers
+    }
 
     /// One `xcap` window as the rules and the picker read it. A field the
     /// window server would not answer keeps the safe default: an unnamed window
-    /// is not a meeting and is not a capture target.
-    fn meta_of(window: &Window) -> WindowMeta {
+    /// is not a meeting and is not a capture target, and a window whose layer
+    /// could not be read is not a normal application window.
+    fn meta_of(window: &Window, layers: &HashMap<u32, i32>) -> WindowMeta {
+        let layer = window
+            .id()
+            .ok()
+            .and_then(|id| layers.get(&id).copied())
+            .unwrap_or(-1);
         WindowMeta {
             pid: window.pid().unwrap_or(0),
             app: window.app_name().unwrap_or_default(),
             title: window.title().unwrap_or_default(),
             minimized: window.is_minimized().unwrap_or(true),
             focused: window.is_focused().unwrap_or(false),
+            x: window.x().unwrap_or(0),
+            y: window.y().unwrap_or(0),
             w: window.width().unwrap_or(0),
             h: window.height().unwrap_or(0),
+            layer,
         }
     }
 
@@ -280,8 +449,6 @@ mod mac {
             origin_x: 0.0,
             origin_y: 0.0,
             selection: None,
-            // Only the window path learns a pid; it sets this after the encode.
-            target_pid: None,
         })
     }
 
@@ -315,7 +482,11 @@ mod mac {
 
     pub fn capture_window(_admitted: &Admitted, own_pid: u32) -> Result<Captured, CaptureError> {
         let windows = Window::all()?;
-        let metas: Vec<WindowMeta> = windows.iter().map(meta_of).collect();
+        let layers = window_layers();
+        let metas: Vec<WindowMeta> = windows
+            .iter()
+            .map(|window| meta_of(window, &layers))
+            .collect();
         let idx = super::frontmost_candidate(&metas, own_pid).ok_or(CaptureError::NoTarget)?;
         let window = &windows[idx];
         let image = window.capture_image()?;
@@ -336,9 +507,6 @@ mod mac {
         // origin, already logical top-left points.
         captured.origin_x = window.x().unwrap_or(0) as f64;
         captured.origin_y = window.y().unwrap_or(0) as f64;
-        // `xcap` reports 0 when it cannot read the pid; that is not an address,
-        // so the record says it does not know one instead of naming pid 0.
-        captured.target_pid = Some(metas[idx].pid).filter(|pid| *pid != 0);
         Ok(captured)
     }
 
@@ -348,6 +516,10 @@ mod mac {
             "ruoxi-region-{}.png",
             ulid::Ulid::generate()
         ));
+        // Snapshot the window before the picker takes focus, the same moment
+        // the overlay path reads the screen, so both region routes name the
+        // app the person came from even when focus changes during the pick.
+        let (app, title) = super::region_window_context(std::process::id());
         let status = Command::new("/usr/sbin/screencapture")
             .arg("-i")
             .arg("-x")
@@ -370,8 +542,8 @@ mod mac {
                 .as_ref()
                 .and_then(|m| m.scale_factor().ok())
                 .unwrap_or(1.0),
-            app: None,
-            title: None,
+            app,
+            title,
             display_id: monitor.and_then(|m| m.id().ok()),
             // The system picker never reports the rect it grabbed; the cursor
             // at return time (the drag's release point) is the nearest anchor
@@ -380,7 +552,6 @@ mod mac {
             origin_x: x as f64,
             origin_y: y as f64,
             selection: None,
-            target_pid: None,
         })
     }
 
@@ -389,7 +560,11 @@ mod mac {
     /// does, so a refusal is reported once by the caller, not every tick.
     pub fn windows() -> Result<Vec<WindowMeta>, CaptureError> {
         let windows = Window::all()?;
-        Ok(windows.iter().map(meta_of).collect())
+        let layers = window_layers();
+        Ok(windows
+            .iter()
+            .map(|window| meta_of(window, &layers))
+            .collect())
     }
 }
 
@@ -435,39 +610,58 @@ mod tests {
             title: format!("{app} window"),
             minimized,
             focused,
+            x: 0,
+            y: 0,
             w,
             h,
+            layer: 0,
         }
     }
 
     #[test]
-    fn a_window_capture_keeps_the_pid_it_came_from() {
-        fn captured(target_pid: Option<u32>, app: Option<&str>) -> Captured {
-            Captured {
-                scope: Scope::Window,
-                png: b"not really a png".to_vec(),
-                w_px: 40,
-                h_px: 30,
-                scale: 2.0,
-                app: app.map(|a| a.to_string()),
-                title: app.map(|a| format!("{a} window")),
-                display_id: Some(1),
-                origin_x: 0.0,
-                origin_y: 0.0,
-                selection: None,
-                target_pid,
-            }
-        }
+    fn region_context_names_the_frontmost_window_behind_our_own() {
+        let mut overlay = meta(1, "Ruoxi", false, true, 1512, 982);
+        overlay.title = "Ruoxi region".to_string();
+        let mut document = meta(20, "Preview", false, false, 900, 700);
+        document.title = "Oxidative phosphorylation".to_string();
 
-        // The window path is the one path that knows which application the
-        // capture came from, so it is the one that can carry an address.
-        let from_window = to_new_capture(captured(Some(4242), Some("Terminal")));
-        assert_eq!(from_window.target_pid, Some(4242));
-        assert_eq!(from_window.app.as_deref(), Some("Terminal"));
+        // Our overlay is focused and owns a normal window, but a region capture
+        // still names the work the person boxed from — never our own chrome.
+        assert_eq!(
+            region_context_for(&[overlay, document], 1),
+            (
+                Some("Preview".to_string()),
+                Some("Oxidative phosphorylation".to_string())
+            ),
+            "a region capture names the app and window behind the overlay"
+        );
+        assert_eq!(region_context_for(&[], 1), (None, None));
+    }
 
-        // A region or fullscreen frame has no single window behind it, and the
-        // record says so rather than naming the frontmost app at insert time.
-        assert_eq!(to_new_capture(captured(None, None)).target_pid, None);
+    #[test]
+    fn region_context_in_rect_names_the_window_boxed_over_a_background_one() {
+        let terminal = meta(10, "Terminal", false, true, 400, 400);
+        let mut preview = meta(20, "Preview", false, false, 900, 700);
+        preview.x = 500;
+        preview.y = 100;
+        preview.title = "Oxidative phosphorylation".to_string();
+
+        // A box that misses every eligible window names none rather than
+        // borrowing the frontmost app.
+        assert_eq!(
+            region_context_in_rect(std::slice::from_ref(&preview), 1, (0.0, 0.0, 50.0, 50.0)),
+            (None, None)
+        );
+        // Terminal is focused and first in z-order, but the person boxed the
+        // Preview window behind it: the committed rect decides, not focus.
+        assert_eq!(
+            region_context_in_rect(&[terminal, preview], 1, (620.0, 200.0, 120.0, 80.0)),
+            (
+                Some("Preview".to_string()),
+                Some("Oxidative phosphorylation".to_string())
+            ),
+            "a box over a background window names the window under the box"
+        );
     }
 
     #[test]
@@ -498,6 +692,101 @@ mod tests {
             meta(6, "Mail", false, false, 500, 500),
         ];
         assert_eq!(frontmost_candidate(&windows, 1), Some(4));
+    }
+
+    #[test]
+    fn overlay_windows_are_not_candidate_windows() {
+        let normal = |pid, app: &str, focused| WindowMeta {
+            layer: 0,
+            ..meta(pid, app, false, focused, 800, 600)
+        };
+        let overlay = |pid, app: &str, layer: i32, focused| WindowMeta {
+            layer,
+            ..meta(pid, app, false, focused, 1920, 1080)
+        };
+
+        // A Control Center menu-bar overlay sits above the focused TextEdit
+        // window in z-order but is not a normal application window.
+        let windows = vec![
+            overlay(10, "Control Center", 25, true),
+            overlay(11, "Notification Center", 25, false),
+            overlay(12, "Wallpaper", 1, false),
+            normal(20, "TextEdit", true),
+            overlay(13, "Dock", 20, false),
+        ];
+        assert_eq!(frontmost_candidate(&windows, 1), Some(3));
+
+        // With only OS chrome and overlays on screen there is no candidate at
+        // all, so the tray stays Waiting instead of naming OS chrome.
+        let overlays_only = vec![
+            overlay(30, "Control Center", 25, true),
+            overlay(31, "Notification Center", 25, false),
+            overlay(32, "Window Server", 0, true),
+            overlay(33, "ControlCenter", 25, true),
+            overlay(34, "Safari", 3, true),
+            // `meta_of` leaves the layer at -1 when the window server did
+            // not answer; an unread layer is never a normal window.
+            overlay(35, "Unknown", -1, true),
+        ];
+        assert_eq!(frontmost_candidate(&overlays_only, 1), None);
+    }
+
+    #[test]
+    fn auxiliary_layer0_windows_are_not_candidates() {
+        let window = |pid, title: &str, focused, h| WindowMeta {
+            pid,
+            app: "Orca".to_string(),
+            title: title.to_string(),
+            minimized: false,
+            focused,
+            x: 0,
+            y: 0,
+            w: 1512,
+            h,
+            layer: 0,
+        };
+
+        // QA #296: the app's untitled 1512x32 layer-0 strip sits ahead of its
+        // titled 1512x949 content window in z-order and must never win.
+        let windows = vec![
+            window(40, "", false, 32),
+            window(41, "Document", false, 949),
+        ];
+        assert_eq!(
+            frontmost_candidate(&windows, 1),
+            Some(1),
+            "an untitled layer-0 auxiliary strip is skipped for the content window"
+        );
+
+        // A list of only auxiliary windows — untitled, blank-titled or shorter
+        // than 64 points — yields no candidate rather than a blank strip.
+        let auxiliary_only = vec![
+            window(40, "", false, 32),
+            window(42, "Thin strip", true, 32),
+            window(43, "   ", false, 800),
+            window(44, "Short window", false, 63),
+        ];
+        assert_eq!(frontmost_candidate(&auxiliary_only, 1), None);
+
+        // 64 logical points is the inclusive boundary for a titled window.
+        let boundary = vec![window(45, "Panel", false, 64)];
+        assert_eq!(frontmost_candidate(&boundary, 1), Some(0));
+    }
+
+    #[test]
+    fn off_space_window_with_unread_layer_is_not_a_candidate() {
+        // window_layers() snapshots on-screen windows only, so a window on a
+        // hidden Space (or racing the snapshot) reads layer -1 and fails
+        // closed: it cannot win even when the window server calls it focused.
+        let off_space = WindowMeta {
+            layer: -1,
+            ..meta(50, "Notes", false, true, 900, 700)
+        };
+        let on_screen = WindowMeta {
+            layer: 0,
+            ..meta(51, "Safari", false, false, 800, 600)
+        };
+        assert_eq!(frontmost_candidate(&[off_space, on_screen], 1), Some(1));
     }
 
     #[test]

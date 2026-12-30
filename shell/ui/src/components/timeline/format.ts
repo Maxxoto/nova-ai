@@ -15,6 +15,8 @@ export type CaptureRow = {
   h_px: number;
   scale: number;
   bytes: number;
+  /** Short excerpt of recognized screen text around the match (`text` query only). */
+  text_match?: string | null;
 };
 
 export type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -58,6 +60,8 @@ export function normalizeCaptureRow(raw: unknown): CaptureRow | null {
     h_px: readNumber(raw, "h_px") ?? 0,
     scale: readNumber(raw, "scale") ?? 0,
     bytes: readNumber(raw, "bytes") ?? 0,
+    text_match:
+      typeof raw.text_match === "string" && raw.text_match.length > 0 ? raw.text_match : null,
   };
 }
 

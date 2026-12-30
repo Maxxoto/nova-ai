@@ -168,6 +168,13 @@ pub fn start_with(tap: TapFactory) -> Result<MeetingCapture, String> {
     start_with_app(tap, None)
 }
 
+/// Opens the default input device and the real system-audio tap without an app
+/// handle to notify, for probes and tests that drive a meeting without a
+/// running shell. The shell's own path is [`start_notifying`].
+pub fn start() -> Result<MeetingCapture, String> {
+    start_with(system_audio::start)
+}
+
 fn start_with_app(
     tap: TapFactory,
     app: Option<tauri::AppHandle>,
@@ -1023,8 +1030,11 @@ mod tests {
             title: "Meet - abc-defg-hij - Google Chrome".to_string(),
             minimized: false,
             focused: true,
+            x: 0,
+            y: 0,
             w: 1280,
             h: 800,
+            layer: 0,
         };
         // A meeting the person starts from the tray or the panel while its
         // window is open records under that window's rule, so the stop answers

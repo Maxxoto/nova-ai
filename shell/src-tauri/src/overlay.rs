@@ -423,14 +423,29 @@ fn commit(
         monitor.y().map(|v| v as f64).unwrap_or(0.0),
     );
 
+    // Hit-test the committed box against the windows on screen now that the
+    // overlay is gone, so a box over a background window or on another display
+    // names the window the person actually boxed rather than the window that
+    // happened to be focused when the overlay opened.
+    let (window_app, window_title) = crate::capture::region_context_in_rect(
+        &crate::capture::windows().unwrap_or_default(),
+        std::process::id(),
+        (
+            origin.0 + f64::from(sx) / target.scale,
+            origin.1 + f64::from(sy) / target.scale,
+            f64::from(sw) / target.scale,
+            f64::from(sh) / target.scale,
+        ),
+    );
+
     let captured = crate::capture::Captured {
         scope: crate::capture_store::Scope::Region,
         png,
         w_px,
         h_px,
         scale: target.scale as f32,
-        app: None,
-        title: None,
+        app: window_app,
+        title: window_title,
         display_id: Some(target.monitor_id),
         origin_x: origin.0,
         origin_y: origin.1,
@@ -445,7 +460,6 @@ fn commit(
         }),
         // The overlay boxes a rect out of a display frame; there is no single
         // window behind it, so it has no pid to address.
-        target_pid: None,
     };
 
     let data_dir = app
@@ -456,9 +470,8 @@ fn commit(
     // A region capture is an insert like any other: it trims to the retention
     // policy the person configured, read now rather than at app start.
     store.set_policy(crate::settings::load(app).retention_policy());
-    let crate::capture_store::InsertOutcome { record, trimmed, .. } = store
-        .insert(&crate::capture::to_new_capture(captured))
-        .map_err(|e| e.to_string())?;
+    let crate::capture_store::InsertOutcome { record, trimmed, .. } =
+        crate::capture::store_captured(&store, captured).map_err(|e| e.to_string())?;
     // A region capture trims like any other insert, so it raises the same
     // last-trim line the worker does: one report, one place to say it.
     crate::tray::note_trim(app, &trimmed);

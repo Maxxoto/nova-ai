@@ -391,7 +391,7 @@ pub fn human_duration(seconds: f64) -> String {
 /// note that does not is resolved through its directory. A vault whose
 /// `<day>.md` points into `~/Documents` would otherwise write outside the vault
 /// the person configured.
-fn daily_note(vault: &Path, day: &str) -> Result<PathBuf, String> {
+pub(crate) fn daily_note(vault: &Path, day: &str) -> Result<PathBuf, String> {
     let root = vault.canonicalize().map_err(|e| {
         format!(
             "the vault {} is not a directory that exists: {e}",
@@ -418,7 +418,7 @@ fn daily_note(vault: &Path, day: &str) -> Result<PathBuf, String> {
     };
     if !resolved.starts_with(&root) {
         return Err(format!(
-            "{} resolves outside the vault {}; refusing to write there",
+            "{} resolves outside the vault {}; refusing to access it",
             target.display(),
             root.display()
         ));

@@ -193,6 +193,7 @@ only removes the subcommand from the next build.
 | Read-only open mutates the store | Helper process creates dirs/indexes or buzzes FTS | Dedicated read-only openers tested against an empty and a populated root with no new files and unchanged bytes |
 | Path traversal through `date`/`title` or vault symlink | A crafted request reads outside the vault/data dir | Validate `date` as `YYYY-MM-DD`, reuse canonicalized vault containment from `meeting_note.rs`, resolve capture paths under the store root |
 | Store locked by the running app or a hot rollback journal | Tool call blocks or errors | Journal mode is SQLite's default DELETE (no WAL `-wal` replay); each read-only connection sets `busy_timeout(5s)` and maps any open/query failure to a tool error, never a write or hang |
+| An older store schema meets the read-only openers that deliberately skip migration | A tool call reports a SQL error such as `no such column` until the GUI app is opened once and migrates | Documented failure mode: the server never migrates on its own, and opening the app once updates the schema before the next tool call |
 | Large result sets flood the client | Slow or truncated context | Hard caps: capture limit ≤50, memory k ≤10, note limit ≤100, snippets 160 chars; no image bytes returned |
 | A local client reads data the user forgot exists | Privacy surprise | Read-only, stdio-only, spawned only by explicit client config; no port; offline by construction. `get_capture` deliberately returns `abs_path` so the configured client can open the screenshot file — an explicit grant, not an oversight |
 
@@ -240,3 +241,5 @@ action-item features, which can then appear as additional MCP tools without a ne
   `MemoryStore::search_read_only`, show the `memory` join and reindex that exclude archived
   notes, cite the journal-mode grep, and split absent settings from unreadable or invalid
   settings.
+- 2026-12-24 — third review pass: document that read-only openers skip migration, so an
+  older schema surfaces as a tool SQL error until the GUI app opens and migrates.
