@@ -62,7 +62,7 @@ are untouched, and a second clear still reports success.
 - **Metric:** Count of the feature's five guarantees that hold: the port resolves from the domain ports package, the adapter imports, a cleared thread reads back empty, other threads stay intact, and clearing twice succeeds
 - **Command:** `bash scripts/northstar/restore-memory-port.sh` → one number on stdout, exit 0 only at the target with pytest passing (the script holds the five exact node ids and fails closed on a red pytest or missing summary, so the PRD and dated evidence cannot drift)
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-27
+- **Last measured:** 5 — 2026-12-30
 
 ## 3. Requirements
 
@@ -132,3 +132,4 @@ are untouched, and a second clear still reports success.
 - 2026-12-22 — northstar measured again: 5/5 guarantees hold on the synced base; no dead path or friction found in the harness surface.
 - 2026-12-22 — review pass: moved the northstar command into `scripts/northstar/restore-memory-port.sh` so the PRD and both dated evidence files cite one script, and re-ran it under a plain shell and `bash -euo pipefail` to restore the reproducibility claim.
 - 2026-12-27 — northstar measured again: 5/5 guarantees hold; the audit found `get_longterm_memory` returned the JSON string `[]` for a user with no memories instead of `None`, fixed test-first (`test_longterm_memory_absent_for_unknown_user_is_none`) and recorded in the dated evidence.
+- 2026-12-30 — northstar measured again: 5/5 guarantees hold on the synced base; no dead path or friction found in the harness surface.
