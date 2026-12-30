@@ -30,6 +30,7 @@ from app.interfaces.sidecar.capture_image import (
     for_model_bytes as capture_image_for_model_bytes,
     resize_png as live_frame_for_model,
 )
+from app.interfaces.sidecar.humanizer import HUMANIZER_INSTRUCTIONS
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
     ScriptedLLMClient,
@@ -95,6 +96,20 @@ _ANSWER_LENGTH_LINES = {
         "in up to a short paragraph."
     ),
 }
+
+# What keeps an answer about the user's question instead of a tour of every
+# pixel in the screenshot, and keeps every claim on data the model actually has.
+_GROUNDING_LINE = (
+    "Answer the user's specific question; when a screenshot or frames are "
+    "attached, use them only as context for that question and do not describe "
+    "everything visible. Ground every claim in the attached images, the "
+    "conversation, saved context, or results from tools you actually called. "
+    "Never guess or invent details, steps, labels, APIs, or capabilities. If "
+    "answering needs live documentation or facts not in the provided context, "
+    "use the available tools to look them up before answering. If you still "
+    "do not know or cannot verify the answer, say plainly: \"I'm really sorry, "
+    "I don't know how to use it.\""
+)
 
 # The digest is the always-load layer of facts about the user, one fact per
 # line, and RFC-0007 §4.2 caps it at roughly 400 tokens (1600 characters).
@@ -742,7 +757,8 @@ class SidecarServer:
                 "inside it):",
                 f"- {cls._live_frame_label(frames)}, {span}, "
                 f"{len(frames)} frame(s) attached, newest at {newest}",
-                "Answer about what these frames show, in the user's language. "
+                "Use these frames as context for the user's question, in the "
+                "user's language. Do not describe everything in them. "
                 "Say which window you read and how many seconds of it you used.",
             ]
         )
@@ -803,8 +819,10 @@ class SidecarServer:
                 source += f" ({datetime.fromtimestamp(ts / 1000).strftime('%H:%M')})"
             lines.append(f"- Screenshot: {source}")
         lines.append(
-            "Answer about what the captures show, in the user's language. "
-            "Keep the first answer short and clear; give detail only when asked."
+            "Use these captures as context for the user's question, in the "
+            "user's language. Do not describe everything in them; mention only "
+            "what the question needs. Keep the first answer short and clear; "
+            "give detail only when asked."
         )
         return "\n".join(lines)
 
@@ -962,9 +980,15 @@ class SidecarServer:
             watched += 1
         system = (
             "You are Ruoxi, a zh/en study companion. "
-            "Answer in the user's language; when a screenshot is attached, "
-            "read it and answer about what matters in it."
+            "Answer in the user's language."
         )
+        if not rewrite:
+            system = system + "\n\n" + _GROUNDING_LINE
+        # The humanizer rules ride on every answer: the panel is where a person
+        # reads the prose, and github.com/blader/humanizer's patterns are what
+        # keep it from sounding like a chatbot (built-in skill, always loaded
+        # for the CLI through ``SkillsLoader`` as well).
+        system = system + "\n\n" + HUMANIZER_INSTRUCTIONS
         if watched:
             system = system + (
                 "\n\nThe attached images are the last few seconds of the window "

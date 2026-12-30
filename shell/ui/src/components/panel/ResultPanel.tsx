@@ -9,6 +9,7 @@ import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
+import { answerProse } from "./answerText";
 import type { CaptureInfo, NetState, PanelState, ResearchView, RestingPhase } from "./types";
 
 /** What the shell may offer for a finished answer — `insert::WriteAffordance`
@@ -190,7 +191,10 @@ export default function ResultPanel({
     readingRef.current = true;
     setReading(true);
     clearReadTimer();
-    const seconds = Math.min(120, Math.max(1.5, answer.length / 5.5 + 0.6));
+    /* The shell speaks the answer's prose (its `spoken_text`), not the
+       provenance line the context row already states, so the Reading state is
+       timed against the words that are actually read. */
+    const seconds = Math.min(120, Math.max(1.5, answerProse(answer).length / 5.5 + 0.6));
     readTimerRef.current = window.setTimeout(() => {
       readTimerRef.current = null;
       readingRef.current = false;
