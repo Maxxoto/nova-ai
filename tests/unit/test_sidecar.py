@@ -1319,6 +1319,31 @@ def test_capture_block_tolerates_sparse_records() -> None:
     assert "(" not in block.split("unknown app")[1].split("\n")[0], "no time when ts missing"
 
 
+def test_capture_block_explains_the_marked_selection_on_a_region_frame() -> None:
+    """A marked region frame is the whole display; the model must know the
+    outlined, undimmed box is the user's selection, not a dark part of the UI."""
+    from app.interfaces.sidecar.server import SidecarServer
+
+    marked = SidecarServer._capture_block(
+        [
+            {
+                "scope": "region",
+                "app": "Safari",
+                "window_title": "Krebs cycle — Wikipedia",
+                "selection": {"x": 120, "y": 90, "w": 640, "h": 480},
+            }
+        ]
+    )
+    assert "whole display" in marked
+    assert "outlined" in marked and "dimmed" in marked
+    assert "selection" in marked
+
+    # A region record without a selection (the system picker, or an older
+    # capture) stores no marked frame, so no marking claim is made for it.
+    unmarked = SidecarServer._capture_block([{"scope": "region", "app": "Safari"}])
+    assert "whole display" not in unmarked
+
+
 def _write_png(path: Path, width: int, height: int) -> None:
     """A real 8-bit RGBA PNG, written with the standard library only.
 
