@@ -18,6 +18,9 @@ export type MeetingState = {
   /** Which sides of the call are heard, in the shell's words (R3): "Microphone
    *  + call audio", or "Microphone only — allow Screen Recording". */
   sources: string;
+  /** The stop accelerator the shell registered, formatted for the keys a person
+   *  sees: a rebound dismiss hotkey is not hidden behind the default ⌥⇧D. */
+  shortcut: string;
 };
 
 /** Nothing is recording: what the panel shows before a meeting and after one. */
@@ -31,10 +34,34 @@ export const IDLE_MEETING: MeetingState = {
   transcript_chunks: 0,
   label: "Not recording",
   sources: "",
+  shortcut: "⌥⇧D",
 };
 
 /** The clock the shortcuts actually carry (`DISMISS_ACCELERATOR` = ⌥⇧D). */
 export const MEETING_STOP_KEY = "⌥⇧D";
+
+const SHORTCUT_MODIFIER_GLYPHS: Record<string, string> = {
+  alt: "⌥",
+  option: "⌥",
+  shift: "⇧",
+  ctrl: "⌃",
+  control: "⌃",
+  cmd: "⌘",
+  command: "⌘",
+  meta: "⌘",
+  super: "⌘",
+};
+
+/** A Tauri accelerator (`Alt+Shift+M`) as the keys a person reads (`⌥⇧M`). */
+export function formatMeetingStopKey(accelerator: unknown): string {
+  const raw = typeof accelerator === "string" ? accelerator.trim() : "";
+  const parts = raw
+    .split("+")
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (parts.length === 0) return MEETING_STOP_KEY;
+  return parts.map((part) => SHORTCUT_MODIFIER_GLYPHS[part.toLowerCase()] ?? part).join("");
+}
 
 function asNumber(raw: unknown, fallback: number): number {
   return typeof raw === "number" && Number.isFinite(raw) ? raw : fallback;
@@ -58,6 +85,7 @@ export function normalizeMeeting(raw: unknown): MeetingState {
     transcript_chunks: asNumber(record.transcript_chunks, 0),
     label: asText(record.label, IDLE_MEETING.label),
     sources: asText(record.sources, ""),
+    shortcut: formatMeetingStopKey(record.shortcut),
   };
 }
 

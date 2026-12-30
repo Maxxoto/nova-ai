@@ -133,8 +133,13 @@ class DrawOp(BaseModel):
         return self
 
     def to_payload(self) -> dict[str, object]:
-        """The JSON the shell receives: this shape's fields, and nothing else."""
-        return self.model_dump(mode="json", exclude_none=True)
+        """The JSON the shell receives: this shape's fields, and nothing else.
+
+        Only fields the model actually named are emitted: an omitted colour,
+        width or lifetime is the shell's cue to apply the person's configured
+        style, while an explicit choice (even ``red`` or 6000) survives it.
+        """
+        return self.model_dump(mode="json", exclude_none=True, exclude_unset=True)
 
 
 @dataclass(frozen=True)
@@ -157,9 +162,15 @@ def parse_draw_ops(answer: str) -> ParsedDraw:
     """
     ops: list[DrawOp] = []
     dropped = 0
-    prose = answer
-    for match in list(_FENCE.finditer(answer)):
-        prose = prose.replace(match.group(0), "")
+    spans: list[tuple[int, int]] = []
+    seen_blocks: set[str] = set()
+    for match in _FENCE.finditer(answer):
+        spans.append(match.span())
+        if match.group(1) in seen_blocks:
+            # The same block repeated carries no new drawing: parse it once
+            # instead of duplicating its ops (and its spoken labels).
+            continue
+        seen_blocks.add(match.group(1))
         try:
             body = json.loads(match.group(1))
         except (json.JSONDecodeError, TypeError):
@@ -176,6 +187,15 @@ def parse_draw_ops(answer: str) -> ParsedDraw:
                 ops.append(DrawOp.model_validate(item))
             except ValidationError:
                 dropped += 1
+    # Strip each matched block by its own span so the prose removal names the
+    # block that matched, never every copy of its text at once.
+    prose_parts: list[str] = []
+    cursor = 0
+    for start, end in spans:
+        prose_parts.append(answer[cursor:start])
+        cursor = end
+    prose_parts.append(answer[cursor:])
+    prose = "".join(prose_parts)
     # A truncated answer can end mid-block. The complete blocks are gone; a
     # remaining opening fence is a partial draw block, not prose, so strip it
     # and count it like any other refused block instead of printing raw JSON.
@@ -194,7 +214,7 @@ You may also answer by drawing. When the question is *where* or *which one*,
 keep your text short and add one fenced block at the end, containing only JSON:
 
 ```draw
-[{{"shape": "arrow", "start": [0.31, 0.42], "end": [0.55, 0.60], "color": "red", "width": "medium", "ttl_ms": 6000}}]
+[{{"shape": "arrow", "start": [0.31, 0.42], "end": [0.55, 0.60]}}]
 ```
 
 Shapes: {", ".join(SHAPES)}. Coordinates are normalised 0..1 against the
@@ -202,6 +222,8 @@ screenshot: [0, 0] is its top-left corner, [1, 1] the bottom-right — never
 pixels. line, arrow and rect take "start" and "end"; circle and spotlight take
 "center" and "radius"; label takes "at" and "text". "color" is one of
 {", ".join(COLORS)}; "width" is one of {", ".join(WIDTHS)}; "ttl_ms" is
-{MIN_TTL_MS}-{MAX_TTL_MS}. Emit at most {MAX_OPS} operations. Never emit SVG,
+{MIN_TTL_MS}-{MAX_TTL_MS}. Omit "color", "width" or "ttl_ms" to use the
+user's configured style; include one only when you deliberately choose it.
+Emit at most {MAX_OPS} operations. Never emit SVG,
 HTML, an image or a pixel rectangle: anything outside this vocabulary is
 dropped, and a drawing the user cannot trust is worse than none."""

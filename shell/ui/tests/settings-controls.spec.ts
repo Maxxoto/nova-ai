@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 /**
  * Refinement gate for the Settings window (LOOP.md *Refinement first*): every
@@ -100,7 +100,7 @@ test("the saved Launch at login switch is drawn in Settings and persists through
       .filter((call) => call.cmd === "set_settings")
       .map((call) => call.args?.settings ?? {}),
   );
-  expect(writes.length).toBeGreaterThan(0);
+  expect(writes.length).toBe(1);
   expect(writes[writes.length - 1].launch_at_login).toBe(false);
   expect(writes[writes.length - 1].theme).toBe("night");
   expect(writes[writes.length - 1].panel_open_as).toBe("panel");
@@ -315,7 +315,10 @@ test("the Speech to text language picker pins the language and restores it", asy
   await expect(picker).toHaveValue("id");
 
   await page.getByLabel("Speech to text model").selectOption("parakeet-tdt-0.6b");
+  await expect(page.getByRole("heading", { name: "Models", exact: true })).toBeVisible();
   await expect(page.getByText(/Parakeet 0\.6B cannot transcribe Indonesian/)).toBeVisible();
+  await expect(page.getByText(/Pick a Whisper model in Settings → Models/)).toBeVisible();
+  await expect(page.getByText(/Settings → Voice input/)).toHaveCount(0);
 
   await page.reload();
   await expect(page.getByLabel("Speech to text language")).toHaveValue("id");
@@ -357,7 +360,9 @@ test("a rejected language write puts the picker back and shows the reason", asyn
         if (cmd === "get_settings") return { ...state, stt: { ...state.stt } };
         if (cmd === "stt_catalog") return catalog.map((row) => ({ ...row }));
         if (cmd === "stt_save_language") {
-          throw new Error("settings.json is read-only");
+          // A `Result<(), String>` command rejects with a plain string, not an
+          // Error; match the real transport (review, PR #231 finding 4).
+          return Promise.reject("settings.json is read-only");
         }
         if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
         if (cmd === "list_displays") return [];
@@ -465,6 +470,151 @@ test("a fresh voice profile shows the default voice and can be tested", async ({
       .map((call) => call.args),
   );
   expect(synth[synth.length - 1]).toEqual({ text: "", voice: "af_heart" });
+});
+
+/**
+ * PR #233 review, finding 3: the picker fallback has to ask the shell for the
+ * language's default voice instead of assuming `kokoroVoices[0]`, which only
+ * matches while the catalogue's first entry is that default.
+ */
+test("the picker falls back to the shell's language default, not catalogue order", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "auto" },
+      tts: { voice: "", rate: 1, language: "id", backend: "metal", flash_attn: "on" },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const voices = [
+      { id: "af_bella", label: "Bella", group: "Female English", description: "Energetic and expressive delivery." },
+      { id: "af_heart", label: "Heart", group: "Female English", description: "Warm and natural — the default narration voice." },
+    ];
+    const models = [
+      {
+        id: "kokoro-onnx-fp32",
+        kind: "tts_model",
+        family: "kokoro",
+        name: "Kokoro 82M",
+        file: "kokoro-tiny.onnx",
+        size_bytes: 325_532_387,
+        zh: "",
+        note: "neural TTS",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "kokoro-voices",
+        kind: "tts_voices",
+        family: "kokoro",
+        name: "Kokoro voices v1.0",
+        file: "voices-v1.0.bin",
+        size_bytes: 28_200_000,
+        zh: "",
+        note: "54 voices",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, tts: { ...state.tts } };
+        if (cmd === "tts_model_catalog") return models.map((row) => ({ ...row }));
+        if (cmd === "tts_kokoro_voices") return voices.map((row) => ({ ...row }));
+        if (cmd === "tts_default_voice") return "af_heart";
+        if (cmd === "tts_flash") return { nodes: 0, not_used: null };
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Text to speech voice");
+  await expect(picker).toHaveValue("af_heart");
+});
+
+/**
+ * `kokoro-one-voice` measure audit: the voice picker updated itself before
+ * `tts_save_voice` answered, so a refused write left Settings showing a voice
+ * the shell never stored and reported nothing. It must roll back to the stored
+ * voice and show the shell's reason like the other Settings controls do.
+ */
+test("a rejected voice write puts the picker back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      theme: "dawn",
+      stt: { language: "auto" },
+      tts: { voice: "af_heart", rate: 1, language: "en", backend: "metal", flash_attn: "on" },
+      llm: null,
+      quota_gb: 5,
+      retention_days: null,
+    };
+    const voices = [
+      { id: "af_heart", label: "Heart", group: "Female English", description: "Warm and natural — the default narration voice." },
+      { id: "af_bella", label: "Bella", group: "Female English", description: "Energetic and expressive delivery." },
+    ];
+    const models = [
+      {
+        id: "kokoro-onnx-fp32",
+        kind: "tts_model",
+        family: "kokoro",
+        name: "Kokoro 82M",
+        file: "kokoro-tiny.onnx",
+        size_bytes: 325_532_387,
+        zh: "",
+        note: "neural TTS",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+      {
+        id: "kokoro-voices",
+        kind: "tts_voices",
+        family: "kokoro",
+        name: "Kokoro voices v1.0",
+        file: "voices-v1.0.bin",
+        size_bytes: 28_200_000,
+        zh: "",
+        note: "54 voices",
+        languages: [],
+        downloaded: true,
+        selected: true,
+      },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return { ...state, tts: { ...state.tts } };
+        if (cmd === "tts_model_catalog") return models.map((row) => ({ ...row }));
+        if (cmd === "tts_kokoro_voices") return voices.map((row) => ({ ...row }));
+        if (cmd === "tts_flash") return { nodes: 0, not_used: null };
+        if (cmd === "tts_save_voice") throw new Error("settings.json is read-only");
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const picker = page.getByLabel("Text to speech voice");
+  await expect(picker).toHaveValue("af_heart");
+  await picker.selectOption("af_bella");
+
+  await expect(page.getByRole("alert")).toContainText("settings.json is read-only");
+  await expect(picker).toHaveValue("af_heart");
 });
 
 /**
@@ -722,4 +872,684 @@ test("Live context settings turn it on, pick the window and save the off-list", 
   await expect(page.getByRole("switch", { name: "Live context" })).toHaveAttribute("aria-checked", "true");
   await expect(page.getByLabel("Live context window")).toHaveValue("120");
   await expect(page.getByLabel("Apps to never watch")).toHaveValue("1Password, Slack");
+});
+
+/**
+ * `honour-the-default-scope` measure audit: the switch that decides what an
+ * unboxed ask captures must save the value the shell reads on the next ask and
+ * restore it when Settings is reopened.
+ */
+test("the Default capture scope switch saves the scope and restores it", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("default-scope-state");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          default_scope: "window",
+          theme: "dawn",
+          panel_placement: "near",
+          panel_open_as: "mini",
+          ptt_hotkey: "F8",
+          dismiss_hotkey: "Alt+Shift+D",
+          quota_gb: 5,
+          retention_days: null,
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__scopeCalls = calls;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("default-scope-state", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const scope = page.getByRole("group", { name: "Default capture scope" });
+  await expect(scope.getByRole("button", { name: "Active window" })).toHaveAttribute("aria-pressed", "true");
+
+  await scope.getByRole("button", { name: "Whole screen" }).click();
+  await expect(scope.getByRole("button", { name: "Whole screen" })).toHaveAttribute("aria-pressed", "true");
+  const writes = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__scopeCalls as {
+      cmd: string;
+      args?: { settings?: Record<string, unknown> };
+    }[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => call.args?.settings?.default_scope),
+  );
+  expect(writes[writes.length - 1]).toBe("fullscreen");
+
+  await page.reload();
+  await expect(
+    page.getByRole("group", { name: "Default capture scope" }).getByRole("button", { name: "Whole screen" }),
+  ).toHaveAttribute("aria-pressed", "true");
+
+  await page.getByRole("group", { name: "Default capture scope" }).getByRole("button", { name: "Active window" }).click();
+  await expect(
+    page.getByRole("group", { name: "Default capture scope" }).getByRole("button", { name: "Active window" }),
+  ).toHaveAttribute("aria-pressed", "true");
+  const restored = await page.evaluate(() =>
+    ((window as unknown as Record<string, unknown>).__scopeCalls as {
+      cmd: string;
+      args?: { settings?: Record<string, unknown> };
+    }[])
+      .filter((call) => call.cmd === "set_settings")
+      .map((call) => call.args?.settings?.default_scope),
+  );
+  expect(restored[restored.length - 1]).toBe("window");
+  await page.reload();
+  await expect(
+    page.getByRole("group", { name: "Default capture scope" }).getByRole("button", { name: "Active window" }),
+  ).toHaveAttribute("aria-pressed", "true");
+});
+
+/**
+ * A rejected `set_settings` for the scope must not leave the switch claiming a
+ * scope the shell never stored: that would restore the exact defect the
+ * feature removed, a scope control that decides nothing.
+ */
+test("a rejected Default capture scope write puts the switch back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const state = {
+      offline: true,
+      default_scope: "window",
+      theme: "dawn",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (next.default_scope === "fullscreen") {
+            throw new Error("settings.json is read-only");
+          }
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const scope = page.getByRole("group", { name: "Default capture scope" });
+  await expect(scope.getByRole("button", { name: "Active window" })).toHaveAttribute("aria-pressed", "true");
+
+  await scope.getByRole("button", { name: "Whole screen" }).click();
+
+  await expect(scope.getByRole("button", { name: "Active window" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("alert")).toContainText("settings.json is read-only");
+});
+
+/**
+ * One parked `set_settings` write, with the test controlling when it fails, so
+ * race tests do not depend on wall-clock sleeps. Optionally rejects every write
+ * to a second value and serves a shell-confirmed payload from `set_vault_path`.
+ */
+type RaceField = "default_scope" | "launch_at_login";
+
+type ParkedWriteMock = {
+  state: Record<string, unknown>;
+  field: RaceField;
+  value: unknown;
+  error: string;
+  alwaysReject?: { field: RaceField; value: unknown; error: string };
+  vaultPayload?: Record<string, unknown>;
+};
+
+async function installParkedWriteMock(page: Page, options: ParkedWriteMock) {
+  await page.addInitScript((opts) => {
+    const settings = { ...opts.state };
+    let rejectParked: (() => void) | null = null;
+    let matchingWrites = 0;
+    const w = window as unknown as Record<string, unknown>;
+    w.__parkedWritePending = () => rejectParked !== null;
+    w.__rejectParkedWrite = () => {
+      rejectParked?.();
+      rejectParked = null;
+    };
+    w.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...settings };
+        if (cmd === "validate_hotkey" || cmd === "validate_dismiss_hotkey") return null;
+        if (cmd === "set_vault_path" && opts.vaultPayload) return { ...opts.vaultPayload };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (opts.alwaysReject && next[opts.alwaysReject.field] === opts.alwaysReject.value) {
+            throw new Error(opts.alwaysReject.error);
+          }
+          if (next[opts.field] === opts.value) {
+            matchingWrites += 1;
+            if (matchingWrites === 1) {
+              await new Promise<void>((_resolve, reject) => {
+                rejectParked = () => reject(new Error(opts.error));
+              });
+            }
+          }
+          Object.assign(settings, next);
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  }, options);
+}
+
+async function waitForParkedWrite(page: Page) {
+  await expect
+    .poll(() => page.evaluate(() => Boolean((window as unknown as Record<string, unknown>).__parkedWritePending?.())))
+    .toBe(true);
+}
+
+async function rejectParkedWrite(page: Page) {
+  await page.evaluate(async () => {
+    const reject = (window as unknown as Record<string, unknown>).__rejectParkedWrite as () => void;
+    reject();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+}
+
+const SCOPE_RACE_STATE = {
+  offline: true,
+  default_scope: "window",
+  theme: "dawn",
+  panel_placement: "near",
+  panel_open_as: "mini",
+  ptt_hotkey: "F8",
+  dismiss_hotkey: "Alt+Shift+D",
+  quota_gb: 5,
+  retention_days: null,
+};
+
+const LAUNCH_RACE_STATE = {
+  offline: true,
+  launch_at_login: true,
+  theme: "dawn",
+  answer_length: "short",
+  stt: { language: "auto" },
+  tts: { voice: "", rate: 1 },
+  llm: null,
+  quota_gb: 5,
+  retention_days: null,
+};
+
+/**
+ * Three clicks in flight: a late rejection of the first write must not undo a
+ * newer choice even when that newer choice targets the same scope, nor show a
+ * stale error over it.
+ */
+test("a late rejection of an earlier Default capture scope write cannot clobber a newer choice to the same scope", async ({ page }) => {
+  await installParkedWriteMock(page, {
+    state: SCOPE_RACE_STATE,
+    field: "default_scope",
+    value: "fullscreen",
+    error: "settings.json is read-only",
+  });
+  await page.goto("/?view=settings");
+
+  const scope = page.getByRole("group", { name: "Default capture scope" });
+  await expect(scope.getByRole("button", { name: "Active window" })).toHaveAttribute("aria-pressed", "true");
+
+  await scope.getByRole("button", { name: "Whole screen" }).click();
+  await waitForParkedWrite(page);
+  await scope.getByRole("button", { name: "Active window" }).click();
+  await scope.getByRole("button", { name: "Whole screen" }).click();
+  await expect(scope.getByRole("button", { name: "Whole screen" })).toHaveAttribute("aria-pressed", "true");
+
+  await rejectParkedWrite(page);
+  await expect(scope.getByRole("button", { name: "Whole screen" })).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn't change the default capture scope" }),
+  ).toHaveCount(0);
+});
+
+/**
+ * Two rejected scope writes in a row: the second rollback must restore the
+ * scope the shell actually persists, not the first click's optimistic value
+ * that never reached disk.
+ */
+test("two rejected Default capture scope writes restore the persisted scope", async ({ page }) => {
+  await installParkedWriteMock(page, {
+    state: SCOPE_RACE_STATE,
+    field: "default_scope",
+    value: "fullscreen",
+    error: "settings.json is read-only",
+    alwaysReject: {
+      field: "default_scope",
+      value: "window",
+      error: "settings.json is read-only",
+    },
+  });
+  await page.goto("/?view=settings");
+
+  const scope = page.getByRole("group", { name: "Default capture scope" });
+  await expect(scope.getByRole("button", { name: "Active window" })).toHaveAttribute("aria-pressed", "true");
+
+  await scope.getByRole("button", { name: "Whole screen" }).click();
+  await waitForParkedWrite(page);
+  await scope.getByRole("button", { name: "Active window" }).click();
+  // Wait for the second write's rejection before rejecting the first: the
+  // rollback must land on the persisted scope ("window"), not on the first
+  // click's optimistic "fullscreen" that never reached disk.
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn't change the default capture scope" }),
+  ).toHaveCount(1);
+  await expect(scope.getByRole("button", { name: "Active window" })).toHaveAttribute("aria-pressed", "true");
+  await rejectParkedWrite(page);
+  await expect(scope.getByRole("button", { name: "Active window" })).toHaveAttribute("aria-pressed", "true");
+});
+
+/**
+ * A vault save returns the full shell settings payload while a scope write is
+ * still pending: applying that payload must refresh the persisted-scope ref,
+ * so the later rejection restores the scope the shell reported, not a stale one.
+ */
+test("a vault save payload updates the persisted scope before a late rejection", async ({ page }) => {
+  await installParkedWriteMock(page, {
+    state: SCOPE_RACE_STATE,
+    field: "default_scope",
+    value: "fullscreen",
+    error: "settings.json is read-only",
+    vaultPayload: {
+      ...SCOPE_RACE_STATE,
+      default_scope: "fullscreen",
+      vault_path: "/tmp/notes-vault",
+    },
+  });
+  await page.goto("/?view=settings");
+
+  const scope = page.getByRole("group", { name: "Default capture scope" });
+  await scope.getByRole("button", { name: "Whole screen" }).click();
+  await waitForParkedWrite(page);
+
+  await page.getByLabel("Vault path").fill("/tmp/notes-vault");
+  await page.getByRole("button", { name: "Use this vault" }).click();
+  // The Clear button only renders once the shell-confirmed payload has been
+  // applied, so this gates on the save finishing before the rejection.
+  await expect(page.getByRole("button", { name: "Clear" })).toBeVisible();
+
+  await rejectParkedWrite(page);
+  await expect(scope.getByRole("button", { name: "Whole screen" })).toHaveAttribute("aria-pressed", "true");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn't change the default capture scope" }),
+  ).toHaveCount(0);
+});
+
+/**
+ * A hotkey save persists the full settings object, including the optimistic
+ * scope; once that write is confirmed the persisted ref must follow it so a
+ * later rejection of the scope write does not roll back to a stale value, and
+ * no stale error is shown when the shell already persisted that scope.
+ */
+const HOTKEY_RACE_CASES = [
+  {
+    label: "Push-to-talk hotkey",
+    recorderName: "Press the key you want to hold to talk. Modifiers optional. Escape cancels.",
+    key: "F9",
+  },
+  {
+    label: "Dismiss hotkey",
+    recorderName: "Press the key that should dismiss the panel. Modifiers optional. Escape cancels.",
+    key: "F10",
+  },
+] as const;
+
+for (const hotkeyCase of HOTKEY_RACE_CASES) {
+  test(`a confirmed ${hotkeyCase.label} write updates the persisted scope for a late rejection`, async ({ page }) => {
+    await installParkedWriteMock(page, {
+      state: SCOPE_RACE_STATE,
+      field: "default_scope",
+      value: "fullscreen",
+      error: "settings.json is read-only",
+    });
+    await page.goto("/?view=settings");
+
+    const scope = page.getByRole("group", { name: "Default capture scope" });
+    await scope.getByRole("button", { name: "Whole screen" }).click();
+    await waitForParkedWrite(page);
+
+    const row = page.getByText(hotkeyCase.label, { exact: true }).locator("..").locator("..");
+    await row.getByRole("button", { name: "Change" }).click();
+    const recorder = page.getByRole("group", { name: hotkeyCase.recorderName });
+    await recorder.press(hotkeyCase.key);
+    await recorder.getByRole("button", { name: "Use this" }).click();
+    await expect(recorder).toHaveCount(0);
+
+    await rejectParkedWrite(page);
+    await expect(scope.getByRole("button", { name: "Whole screen" })).toHaveAttribute("aria-pressed", "true");
+    await expect(
+      page.getByRole("alert").filter({ hasText: "Couldn't change the default capture scope" }),
+    ).toHaveCount(0);
+  });
+}
+
+/**
+ * Launch at login has the same optimistic write: a late rejection of the first
+ * toggle must not roll the switch back over a newer choice, nor show a stale
+ * error over it.
+ */
+test("a late rejection of an earlier Launch at login write cannot clobber a newer choice", async ({ page }) => {
+  await installParkedWriteMock(page, {
+    state: LAUNCH_RACE_STATE,
+    field: "launch_at_login",
+    value: false,
+    error: "com.ruoxi.shell login agent could not be removed",
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Launch at login" });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  await toggle.click();
+  await waitForParkedWrite(page);
+  await toggle.click();
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+
+  await rejectParkedWrite(page);
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn't change Launch at login" }),
+  ).toHaveCount(0);
+});
+
+/**
+ * Two rejected Launch at login writes in a row: the second rollback must
+ * restore the value the shell actually persisted ("on"), not the first
+ * click's optimistic "off" that never reached disk.
+ */
+test("two rejected Launch at login writes restore the persisted value", async ({ page }) => {
+  await installParkedWriteMock(page, {
+    state: LAUNCH_RACE_STATE,
+    field: "launch_at_login",
+    value: false,
+    error: "com.ruoxi.shell login agent could not be removed",
+    alwaysReject: {
+      field: "launch_at_login",
+      value: true,
+      error: "com.ruoxi.shell login agent could not be installed",
+    },
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Launch at login" });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  await toggle.click();
+  await waitForParkedWrite(page);
+  await toggle.click();
+  // Wait for the second write's rejection while the first is still pending:
+  // the rollback must land on the persisted "on", not the first click's "off".
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn't change Launch at login" }),
+  ).toHaveCount(1);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  await rejectParkedWrite(page);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+});
+
+/**
+ * R1 of `docs/prd/offer-the-meeting-summary-switch.md`: Settings → Meetings
+ * draws the existing `meeting_context_summary` rollback switch from the shell
+ * value, and an older settings.json with no such field reads as the shell's
+ * on default (`settings.rs`'s `default_true`).
+ */
+test("Meeting context summary shows the saved state and defaults on", async ({ page }) => {
+  await page.addInitScript(() => {
+    const build = () => {
+      const variant = window.localStorage.getItem("meeting-summary-state") ?? "true";
+      const state: Record<string, unknown> = {
+        offline: true,
+        theme: "dawn",
+        panel_open_as: "mini",
+        quota_gb: 5,
+        retention_days: null,
+      };
+      if (variant === "true") state.meeting_context_summary = true;
+      if (variant === "false") state.meeting_context_summary = false;
+      return state;
+    };
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "get_settings") return build();
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const label = "Meeting context summary";
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "true");
+
+  await page.evaluate(() => window.localStorage.setItem("meeting-summary-state", "absent"));
+  await page.reload();
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "true");
+
+  await page.evaluate(() => window.localStorage.setItem("meeting-summary-state", "false"));
+  await page.reload();
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "false");
+});
+
+/**
+ * Settings-view mock for the `Use for full screen` display picker. Seeds
+ * display 1 as the chosen display plus a second display, accepts `set_settings`
+ * writes unless the picked display matches `rejectDisplayId` (compared as
+ * strings so a string/number drift in the write path still hits the rejection
+ * branch), and answers the other Tauri commands Settings loads.
+ */
+async function installFullscreenPickerMock(page: Page, rejectDisplayId: number | string) {
+  await page.addInitScript((rejectId) => {
+    const state = {
+      offline: true,
+      default_scope: "fullscreen",
+      theme: "dawn",
+      panel_placement: "near",
+      panel_open_as: "mini",
+      ptt_hotkey: "F8",
+      dismiss_hotkey: "Alt+Shift+D",
+      quota_gb: 5,
+      retention_days: null,
+      fullscreen_display_id: 1,
+    };
+    const displays = [
+      { id: "1", name: "Built-in Display", width: 1512, height: 982, scale: 2, primary: true },
+      { id: "2", name: "Studio Display", width: 2560, height: 1440, scale: 2, primary: false },
+    ];
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          if (String(next.fullscreen_display_id) === String(rejectId)) {
+            throw new Error("settings.json is read-only");
+          }
+          Object.assign(state, next);
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return displays;
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  }, rejectDisplayId);
+}
+
+/**
+ * `honour-the-default-scope` measure audit (2026-12-24): the "Use for full
+ * screen" picker decides which display the "Whole screen" scope captures, and
+ * it shared the optimistic write that swallowed a rejected `set_settings`: the
+ * picked display stayed pressed while the shell kept the previous one and the
+ * person saw no reason. It must put the choice back and say why.
+ */
+test("a rejected Full-screen capture picker write puts the choice back and shows the reason", async ({ page }) => {
+  await installFullscreenPickerMock(page, 2);
+  await page.goto("/?view=settings");
+
+  const useButtons = page.getByRole("button", { name: "Use for full screen" });
+  await expect(useButtons).toHaveCount(2);
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
+
+  await useButtons.nth(1).click();
+
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "settings.json is read-only" })).toHaveCount(1);
+});
+
+/**
+ * `honour-the-default-scope` review (PR #281, finding 1): the rollback target
+ * must be the display the shell last confirmed, not the one loaded at start.
+ * Accept display 2, then reject display 1: the picker must come back to 2.
+ */
+test("a rejected picker write after a confirmed pick rolls back to the confirmed display", async ({ page }) => {
+  await installFullscreenPickerMock(page, 1);
+  await page.goto("/?view=settings");
+
+  const useButtons = page.getByRole("button", { name: "Use for full screen" });
+  await expect(useButtons).toHaveCount(2);
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "true");
+
+  await useButtons.nth(1).click();
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
+
+  // The mock resolves set_settings within a microtask, so display 2 is
+  // confirmed before the next click starts its write.
+  await useButtons.nth(0).click();
+
+  await expect(useButtons.nth(1)).toHaveAttribute("aria-pressed", "true");
+  await expect(useButtons.nth(0)).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "settings.json is read-only" })).toHaveCount(1);
+});
+
+/**
+ * R2 of `docs/prd/offer-the-meeting-summary-switch.md`: toggling the
+ * `Meeting context summary` switch sends the full settings through
+ * `set_settings`, re-reads the shell's saved state after the write succeeds,
+ * and restores the shell-confirmed value with the shell's refusal sentence
+ * when the write is rejected.
+ */
+test("Meeting context summary persists its toggle and rolls back a refused write", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("meeting-summary-write");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          panel_open_as: "mini",
+          quota_gb: 5,
+          retention_days: null,
+          stt: { language: "auto" },
+          meeting_context_summary: true,
+        };
+    const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
+    (window as unknown as Record<string, unknown>).__summaryCalls = calls;
+    (window as unknown as Record<string, unknown>).__refuseSummaryWrite = false;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        calls.push({ cmd, args });
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          if ((window as unknown as Record<string, unknown>).__refuseSummaryWrite) {
+            throw new Error("settings.json is read-only");
+          }
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("meeting-summary-write", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const label = "Meeting context summary";
+  const toggle = page.getByRole("switch", { name: label });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+
+  // A rejected write restores the shell-confirmed "on" and explains why.
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__refuseSummaryWrite = true;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't change Meeting context summary" })).toContainText(
+    "settings.json is read-only",
+  );
+
+  // A successful write sends the full settings and re-reads the saved state.
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__refuseSummaryWrite = false;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(
+    page.getByRole("alert").filter({ hasText: "Couldn't change Meeting context summary" }),
+  ).toHaveCount(0);
+
+  const calls = await page.evaluate(
+    () =>
+      (window as unknown as Record<string, unknown>).__summaryCalls as {
+        cmd: string;
+        args?: { settings?: Record<string, unknown> };
+      }[],
+  );
+  const writeIndex = calls.map((call) => call.cmd).lastIndexOf("set_settings");
+  expect(writeIndex).toBeGreaterThan(-1);
+  const written = calls[writeIndex].args?.settings ?? {};
+  expect(written.meeting_context_summary).toBe(false);
+  expect(written.theme).toBe("dawn");
+  expect(written.panel_open_as).toBe("mini");
+  expect(written.quota_gb).toBe(5);
+  expect(written.stt).toEqual({ language: "auto" });
+  expect(calls.slice(writeIndex + 1).some((call) => call.cmd === "get_settings")).toBe(true);
+
+  await page.reload();
+  await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "false");
 });
