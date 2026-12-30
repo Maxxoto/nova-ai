@@ -1282,6 +1282,7 @@ export default function SettingsWindow({
 
   /* Last values the shell reported as persisted, so a rollback after several
      optimistic clicks restores disk instead of an earlier unpersisted click. */
+  const persistedOffline = useRef(settings.offline);
   const persistedScope = useRef<CaptureScope>(settings.default_scope);
   const persistedLaunch = useRef(settings.launch_at_login);
   const persistedDisplay = useRef<number | null>(settings.fullscreen_display_id);
@@ -1289,6 +1290,7 @@ export default function SettingsWindow({
   /** Apply a profile the shell returned, so a later refused write restores the
    *  policy the shell actually holds. */
   const applyFromShell = (next: Settings) => {
+    persistedOffline.current = next.offline;
     persistedScope.current = next.default_scope;
     persistedLaunch.current = next.launch_at_login;
     persistedDisplay.current = next.fullscreen_display_id;
@@ -1308,6 +1310,7 @@ export default function SettingsWindow({
      list joined so an unrelated toggle never drops an unsaved edit. */
   const [offListDraft, setOffListDraft] = useState<string | null>(null);
   const [storeNote, setStoreNote] = useState<{ tone: "ok" | "error"; message: string } | null>(null);
+  const [offlineNote, setOfflineNote] = useState<string | null>(null);
   const [startupNote, setStartupNote] = useState<string | null>(null);
   const [scopeNote, setScopeNote] = useState<string | null>(null);
   const [displayNote, setDisplayNote] = useState<string | null>(null);
@@ -1315,6 +1318,7 @@ export default function SettingsWindow({
   /* Monotonic per-click tokens: a late rejection may only roll back when no
      later write has been issued, even if that later write chose the same
      value again. */
+  const offlineWriteSeq = useRef(0);
   const scopeWriteSeq = useRef(0);
   const launchWriteSeq = useRef(0);
   const displayWriteSeq = useRef(0);
@@ -1537,6 +1541,27 @@ export default function SettingsWindow({
       },
     });
     setOffListDraft(null);
+  };
+
+  /* Offline mode is a privacy promise ("nothing leaves this Mac"), so a
+     rejected write must put the switch back and show the shell's reason
+     rather than leaving it claiming network calls are blocked. */
+  const commitOffline = async (next: boolean) => {
+    if (next === settingsRef.current.offline) return;
+    const seq = ++offlineWriteSeq.current;
+    const nextSettings = { ...settingsRef.current, offline: next };
+    apply(nextSettings);
+    setOfflineNote(null);
+    const write = invokeTauriAsync("set_settings", { settings: nextSettings });
+    if (!write) return;
+    try {
+      await write;
+      persistedOffline.current = next;
+    } catch (error) {
+      if (offlineWriteSeq.current !== seq) return;
+      apply({ ...settingsRef.current, offline: persistedOffline.current });
+      setOfflineNote(`Couldn't change Offline mode — ${settingsErrorMessage(error)}`);
+    }
   };
 
   /* Launch at login also installs/removes the login agent inside the shell's
@@ -1785,10 +1810,15 @@ export default function SettingsWindow({
               <Toggle
                 label="Offline mode"
                 on={settings.offline}
-                onChange={(next) => setField({ offline: next })}
+                onChange={(next) => void commitOffline(next)}
               />
             }
           />
+          {offlineNote ? (
+            <p role="alert" className="mt-1 font-ui text-[12px] leading-[1.5] text-destructive">
+              {offlineNote}
+            </p>
+          ) : null}
           <Row
             label="Voice audio"
             help="Deleted about a minute after a session ends. There is no replay."
