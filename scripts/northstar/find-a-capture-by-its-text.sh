@@ -16,7 +16,6 @@ set -uo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
 
 northstar_slug="find-a-capture-by-its-text"
-northstar_exact=1
 
 root="$(git rev-parse --show-toplevel)" || {
   printf 'find-a-capture-by-its-text northstar: not inside a git checkout\n' >&2

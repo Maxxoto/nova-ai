@@ -571,7 +571,7 @@ fn frame_from_capture(
     at_ms: u64,
 ) -> (LiveWindow, LiveFrame) {
     let window = LiveWindow {
-        pid: captured.target_pid.unwrap_or(listed_window.pid),
+        pid: listed_window.pid,
         app: captured.app.unwrap_or(listed_window.app),
         title: captured.title.unwrap_or(listed_window.title),
     };
@@ -852,6 +852,8 @@ mod tests {
             title: title.to_string(),
             minimized: false,
             focused,
+            x: 0,
+            y: 0,
             w,
             h,
             layer: 0,
@@ -873,7 +875,6 @@ mod tests {
             origin_x: 0.0,
             origin_y: 0.0,
             selection: None,
-            target_pid: Some(41),
         };
 
         let outcome = pump_once(&mut live, 99, 5_000, || Ok(listed), || Ok(grabbed));
@@ -1165,6 +1166,8 @@ mod tests {
             title: title.to_string(),
             minimized: false,
             focused,
+            x: 0,
+            y: 0,
             w: 800,
             h: 600,
             layer: 0,
@@ -1185,7 +1188,6 @@ mod tests {
             origin_x: 0.0,
             origin_y: 0.0,
             selection: None,
-            target_pid: Some(8),
         };
 
         let outcome = pump_once(&mut live, 99, 5_000, || Ok(listed), || Ok(grabbed));
