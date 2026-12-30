@@ -12,7 +12,7 @@ depends: []
 # Write the answer safely
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — awaiting review
+- **Status:** Retired — the in-place write path was removed on 2026-12-30 (see `### History`); the PTT-chord and non-activating panel protections remain
 - **Refs:** QA issues #238, #239 and #240 ·
   `shell/src-tauri/src/ptt.rs:98`, `:118` (listen-only tap keeps the PTT chord) ·
   `shell/src-tauri/src/panel.rs:256`, `:296` (NSPanel-only mask on a plain `NSWindow`) ·
@@ -109,10 +109,10 @@ actions keep their contracts (RFC-0023).
 
 ## Northstar
 
-- **Metric:** Count of the feature's four shipped safety guarantees that hold: the configured PTT chord is consumed before the target app, clicking or dragging the panel never activates Ruoxi or changes focus, an insertion is confirmed by a changed target text snapshot or refused without recording, and the committed image shows the refusal beside the untouched target
+- **Metric:** Count of the retired feature's three guarantees that hold after the write path was removed: the configured PTT chord is still consumed before the target app, clicking or dragging the panel still never makes Ruoxi key or main, and the removed write path stays gone (no `insert.rs`, insert/undo commands or panel Insert/Undo callbacks)
 - **Command:** `bash scripts/northstar/write-the-answer-safely.sh` → one number on stdout, exit 0 only when the count equals the target
-- **Target:** 4
-- **Last measured:** 4 — 2026-12-24
+- **Target:** 3 (the two surviving protections hold and the removed write path stays gone)
+- **Last measured:** 3 — 2026-12-31
 
 ## 3. Requirements
 
@@ -174,3 +174,4 @@ above, and `shell/src-tauri` must compile and pass `cargo test --lib`; R4 names 
 - 2026-12-24 — Northstar measured at 4 of 4: the PTT chord consumption, panel non-activation, verified write refusal and committed refusal image guarantees all hold; the measurement command is `scripts/northstar/write-the-answer-safely.sh`, evidence in `docs/evidence/2026-12-24/write-the-answer-safely/northstar.md`.
 - 2026-12-24 — Review follow-up: the active PTT tap re-arms itself on `TapDisabledByTimeout`/`TapDisabledByUserInput` (covered by `ptt::tests::disabled_tap_events_are_recognised`) so a slow callback cannot silently restore the chord leak, and R3's wording now matches the fail-closed refusal when either the before or after read is unreadable.
 - 2026-12-30 — the write-in-place feature this PRD hardened was removed at the owner's request; the panel non-activation and PTT-chord consumption protections remain. The `scripts/northstar/write-the-answer-safely.sh` measurement was removed with the write path.
+- 2026-12-31 — measure job: the removed write path left the PRD queuing a measurement for four guarantees that no longer exist and a command that was deleted with #362, so the PRD is marked retired and its northstar counts the two surviving protections plus the write path staying gone (`scripts/northstar/write-the-answer-safely.sh` restored, measured `3` against the target `3`; evidence in `docs/evidence/2026-12-31/write-the-answer-safely/northstar.md`).
