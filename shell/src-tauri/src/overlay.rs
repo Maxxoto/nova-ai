@@ -5,10 +5,13 @@
 //! is never in the shot (drag → commit → overlay hides → capture).
 //!
 //! The display is resolved once in [`start`] and remembered in [`OverlayState`]
-//! so [`capture_region_commit`] crops exactly the viewport the user saw.
-//! Multi-monitor picking (F-14) is post-v0: the display under the cursor wins.
+//! so [`capture_region_commit`] marks the selection on exactly the display the
+//! user saw. Multi-monitor picking (F-14) is post-v0: the display under the
+//! cursor wins.
 
 use std::sync::Mutex;
+
+use crate::capture::Admitted;
 
 pub const OVERLAY_LABEL: &str = "overlay";
 
@@ -202,7 +205,7 @@ fn dim_channel(value: u8, base: f64) -> u8 {
 /// an existing overlay window. The target is stored before the window is shown
 /// so a commit racing the drag already finds it.
 #[cfg(target_os = "macos")]
-pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
+pub fn start(app: &tauri::AppHandle, _admitted: &Admitted) -> Result<(), String> {
     use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
     if let Some(win) = app.get_webview_window(OVERLAY_LABEL) {
@@ -272,7 +275,7 @@ pub fn start(app: &tauri::AppHandle) -> Result<(), String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn start(_app: &tauri::AppHandle) -> Result<(), String> {
+pub fn start(_app: &tauri::AppHandle, _admitted: &Admitted) -> Result<(), String> {
     Err("overlay: unsupported on this platform".to_string())
 }
 
@@ -285,9 +288,36 @@ pub fn overlay_cancel(app: tauri::AppHandle) {
     app.state::<OverlayState>().set(None);
 }
 
+/// What a refused region open or commit does besides returning the words: raise
+/// the one note carrying the refusal's words, and (for a commit) dismiss the
+/// overlay and forget the target so the next drag starts clean. The callbacks
+/// are values so a test observes all three without a window server
+/// (RFC-0017 §4.2, R2).
+fn on_refusal(
+    refusal: crate::capture::CaptureRefusal,
+    note: &dyn Fn(crate::capture::CaptureRefusal),
+    dismiss_overlay: &dyn Fn(),
+    clear_target: &dyn Fn(),
+) -> String {
+    note(refusal);
+    dismiss_overlay();
+    clear_target();
+    refusal.words().to_string()
+}
+
 #[tauri::command]
 pub fn start_region_capture(app: tauri::AppHandle) -> Result<(), String> {
-    start(&app)
+    // The box is opened at the gesture, so the switch is read here rather than
+    // when the window was built: a paused drag never begins (RFC-0017 §4.2).
+    match crate::capture::admit(&crate::settings::load(&app)) {
+        Ok(admitted) => start(&app, &admitted),
+        Err(refusal) => Err(on_refusal(
+            refusal,
+            &|r| crate::capture_note::show(&app, r),
+            &|| {},
+            &|| {},
+        )),
+    }
 }
 
 /// Commits a drag: the overlay is hidden first, then the display is captured at
@@ -304,10 +334,25 @@ pub async fn capture_region_commit(
 ) -> Result<(), String> {
     use tauri::Manager;
 
+    // The commit is the third gesture that takes a bitmap, and it is its own IPC
+    // rather than the worker's: a switch flipped mid-drag is read here, so the
+    // frame the person is drawing over is never grabbed (RFC-0017 §4.2).
+    let admitted = match crate::capture::admit(&crate::settings::load(&app)) {
+        Ok(admitted) => admitted,
+        Err(refusal) => {
+            return Err(on_refusal(
+                refusal,
+                &|r| crate::capture_note::show(&app, r),
+                &|| dismiss(&app),
+                &|| app.state::<OverlayState>().set(None),
+            ));
+        }
+    };
+
     dismiss(&app);
     tokio::time::sleep(std::time::Duration::from_millis(80)).await;
 
-    let result = commit(&app, x, y, w, h);
+    let result = commit(&app, &admitted, x, y, w, h);
     app.state::<OverlayState>().set(None);
     match result {
         Ok(()) => Ok(()),
@@ -331,7 +376,14 @@ pub async fn capture_region_commit(
 }
 
 #[cfg(target_os = "macos")]
-fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), String> {
+fn commit(
+    app: &tauri::AppHandle,
+    _admitted: &Admitted,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+) -> Result<(), String> {
     use tauri::Manager;
 
     let target = app
@@ -361,12 +413,29 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
         "ruoxi: region {sw}x{sh} at {sx},{sy} marked on the whole display {w_px}x{h_px}"
     );
 
-    // The selection is CSS px in the overlay viewport, and the overlay window
-    // sits at the monitor's CG origin sized to the monitor — so viewport
-    // coords shift directly into CG global logical points.
+    // The stored image is the whole display frame, so its origin in CG global
+    // logical points is the monitor's own origin; the selection rect (physical
+    // pixels inside that frame) is what the panel anchors beside, and what the
+    // context row names. Adding `x`/`y` here would count the selection twice
+    // once `CurrentCapture::cg_rect` offsets it by the selection.
     let origin = (
-        monitor.x().map(|v| v as f64).unwrap_or(0.0) + x,
-        monitor.y().map(|v| v as f64).unwrap_or(0.0) + y,
+        monitor.x().map(|v| v as f64).unwrap_or(0.0),
+        monitor.y().map(|v| v as f64).unwrap_or(0.0),
+    );
+
+    // Hit-test the committed box against the windows on screen now that the
+    // overlay is gone, so a box over a background window or on another display
+    // names the window the person actually boxed rather than the window that
+    // happened to be focused when the overlay opened.
+    let (window_app, window_title) = crate::capture::region_context_in_rect(
+        &crate::capture::windows().unwrap_or_default(),
+        std::process::id(),
+        (
+            origin.0 + f64::from(sx) / target.scale,
+            origin.1 + f64::from(sy) / target.scale,
+            f64::from(sw) / target.scale,
+            f64::from(sh) / target.scale,
+        ),
     );
 
     let captured = crate::capture::Captured {
@@ -375,8 +444,8 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
         w_px,
         h_px,
         scale: target.scale as f32,
-        app: None,
-        title: None,
+        app: window_app,
+        title: window_title,
         display_id: Some(target.monitor_id),
         origin_x: origin.0,
         origin_y: origin.1,
@@ -402,9 +471,8 @@ fn commit(app: &tauri::AppHandle, x: f64, y: f64, w: f64, h: f64) -> Result<(), 
     // A region capture is an insert like any other: it trims to the retention
     // policy the person configured, read now rather than at app start.
     store.set_policy(crate::settings::load(app).retention_policy());
-    let crate::capture_store::InsertOutcome { record, trimmed, .. } = store
-        .insert(&crate::capture::to_new_capture(captured))
-        .map_err(|e| e.to_string())?;
+    let crate::capture_store::InsertOutcome { record, trimmed, .. } =
+        crate::capture::store_captured(&store, captured).map_err(|e| e.to_string())?;
     // A region capture trims like any other insert, so it raises the same
     // last-trim line the worker does: one report, one place to say it.
     crate::tray::note_trim(app, &trimmed);
@@ -523,6 +591,39 @@ mod tests {
         assert!(dimmed[0] < 190, "the outside field is darker: {dimmed:?}");
         assert_eq!(dimmed[3], 255, "the frame stays opaque");
         assert_eq!(at(6, 15), dimmed, "just past the outline the field is dim");
+    }
+
+    #[test]
+    fn a_refused_region_raises_one_note_and_a_refused_commit_also_dismisses() {
+        use std::cell::Cell;
+        let refusal = crate::capture::CaptureRefusal::Paused;
+        let notes = Cell::new(0);
+        let dismissed = Cell::new(0);
+        let cleared = Cell::new(0);
+
+        let words = on_refusal(
+            refusal,
+            &|r| {
+                assert_eq!(r, refusal);
+                notes.set(notes.get() + 1);
+            },
+            &|| {},
+            &|| {},
+        );
+        assert_eq!(words, crate::capture::PAUSED_WORDS);
+        assert_eq!((notes.get(), dismissed.get(), cleared.get()), (1, 0, 0));
+
+        let words = on_refusal(
+            refusal,
+            &|r| {
+                assert_eq!(r, refusal);
+                notes.set(notes.get() + 1);
+            },
+            &|| dismissed.set(dismissed.get() + 1),
+            &|| cleared.set(cleared.get() + 1),
+        );
+        assert_eq!(words, crate::capture::PAUSED_WORDS);
+        assert_eq!((notes.get(), dismissed.get(), cleared.get()), (2, 1, 1));
     }
 
     #[test]

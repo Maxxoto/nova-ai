@@ -249,6 +249,16 @@ pub fn abort_active_turn(app: &tauri::AppHandle) -> bool {
     abort_turn_if_active(&app.state::<BrainLink>())
 }
 
+/// The panel event a terminal ask signal emits: an aborted ask returns to its
+/// ready-to-ask state instead of painting a model error and offering Retry.
+fn ask_terminal_event(signal: &AskSignal) -> Option<(&'static str, Value)> {
+    match signal {
+        AskSignal::Aborted => Some(("panel:ask_cancelled", json!({}))),
+        AskSignal::Failed(message) => Some(("panel:error", json!({ "message": message }))),
+        _ => None,
+    }
+}
+
 /// Queues the turn-generic `session.abort` when a turn is active. Split from
 /// `abort_active_turn` so a test can pin that Esc's abort reaches the link
 /// with only an ask active, without an AppHandle. Reads `turn_is_active()`
@@ -289,6 +299,101 @@ static BRAIN_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 /// Requests a brain respawn on the next pump tick.
 pub fn request_brain_restart() {
     BRAIN_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Shared last-announced profile the `settings:changed` listener and silent
+/// settings writers compare against (RFC-0025 §5).
+static SETTINGS_BASELINE: std::sync::OnceLock<std::sync::Mutex<settings::Settings>> =
+    std::sync::OnceLock::new();
+
+fn seed_settings_baseline_into(
+    cell: &std::sync::OnceLock<std::sync::Mutex<settings::Settings>>,
+    initial: settings::Settings,
+) -> bool {
+    cell.set(std::sync::Mutex::new(initial)).is_ok()
+}
+
+/// Seeds the baseline from the profile on disk before the listener registers,
+/// so app launch itself is not mistaken for a settings change.
+pub fn seed_settings_baseline(initial: settings::Settings) {
+    if !seed_settings_baseline_into(&SETTINGS_BASELINE, initial) {
+        eprintln!(
+            "ruoxi: settings baseline seeded more than once — keeping the existing profile"
+        );
+    }
+}
+
+/// The listener's and silent writers' shared baseline (RFC-0025 §5).
+pub fn settings_baseline() -> &'static std::sync::Mutex<settings::Settings> {
+    SETTINGS_BASELINE.get_or_init(|| {
+        eprintln!(
+            "ruoxi: settings baseline read before seed — starting from the default profile"
+        );
+        std::sync::Mutex::new(settings::Settings::default())
+    })
+}
+
+/// Compares an announced profile against the baseline, records it, and
+/// requests one recycle only when a spawn-read field changed (RFC-0025 §4.2).
+pub fn note_settings_change(
+    last: &std::sync::Mutex<settings::Settings>,
+    next: &settings::Settings,
+) -> bool {
+    let mut baseline = last.lock().unwrap_or_else(|e| e.into_inner());
+    let recycle = settings::brain_recycle_needed(&baseline, next);
+    *baseline = next.clone();
+    drop(baseline);
+    if recycle {
+        request_brain_restart();
+    }
+    recycle
+}
+
+/// Refreshes the baseline after a silent settings write (`llm_save_config`,
+/// `llm_clear_api_key`) without requesting a recycle (RFC-0025 §4.1, §4.2).
+pub fn sync_settings_baseline(
+    last: &std::sync::Mutex<settings::Settings>,
+    next: &settings::Settings,
+) {
+    let mut baseline = last.lock().unwrap_or_else(|e| e.into_inner());
+    *baseline = next.clone();
+}
+
+/// Applies one `settings:changed` payload the way the shell listener does
+/// (RFC-0025 §4.2): parse the complete emitted profile, compare it against the
+/// baseline, and recycle on a spawn-read change or an unreadable payload.
+pub fn handle_settings_changed(
+    last: &std::sync::Mutex<settings::Settings>,
+    payload: &str,
+) -> bool {
+    match serde_json::from_str::<settings::Settings>(payload) {
+        Ok(next) => note_settings_change(last, &next),
+        Err(error) => {
+            eprintln!(
+                "ruoxi: settings:changed payload unreadable ({error}) — recycling sidecar"
+            );
+            request_brain_restart();
+            true
+        }
+    }
+}
+
+/// Test seam for code that must prove it requested a recycle.
+#[cfg(test)]
+pub(crate) fn brain_epoch() -> u64 {
+    BRAIN_EPOCH.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Serialises tests that read or bump the process-global `BRAIN_EPOCH` so the
+/// parallel runner cannot turn a sibling test's recycle into a random flake.
+#[cfg(test)]
+static BRAIN_EPOCH_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) fn lock_brain_epoch_test() -> std::sync::MutexGuard<'static, ()> {
+    BRAIN_EPOCH_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
 }
 
 /// One sidecar generation: spawn, pump until it dies, then kill it.
@@ -518,15 +623,15 @@ async fn stream_ask(
                     log_episodic(app, params, &answer);
                     return true;
                 }
-                AskSignal::Aborted => {
-                    // An ask has no findings to keep: the panel shows the
-                    // interrupted answer as its error, as it always has.
-                    emit(app, "panel:error", serde_json::json!({ "message": "aborted by user" }));
-                    return true;
-                }
-                AskSignal::Failed(message) => {
-                    eprintln!("ruoxi: ask failed: {message}");
-                    emit(app, "panel:error", serde_json::json!({ "message": message }));
+                signal @ (AskSignal::Aborted | AskSignal::Failed(_)) => {
+                    if let AskSignal::Failed(message) = &signal {
+                        eprintln!("ruoxi: ask failed: {message}");
+                    }
+                    // The user stopped an ask: return to ready-to-ask instead of
+                    // claiming the model could not be reached.
+                    if let Some((event, payload)) = ask_terminal_event(&signal) {
+                        emit(app, event, payload);
+                    }
                     return true;
                 }
                 AskSignal::ResearchPlan(_) | AskSignal::Ignored => {}
@@ -1397,6 +1502,42 @@ mod tests {
             matches!(requests.try_recv(), Err(TryRecvError::Empty)),
             "abort queued only while a turn is live"
         );
+    }
+
+    #[test]
+    fn an_aborted_ask_sends_the_panel_back_not_the_error_banner() {
+        let line = r#"{"jsonrpc":"2.0","id":7,"error":{"code":-32000,"message":"aborted by user"}}"#;
+        let signal = classify_ask_line(line, 7);
+        assert_eq!(signal, AskSignal::Aborted);
+        assert_eq!(
+            ask_terminal_event(&signal),
+            Some(("panel:ask_cancelled", json!({})))
+        );
+        let failed = AskSignal::Failed("boom".to_string());
+        assert_eq!(
+            ask_terminal_event(&failed),
+            Some(("panel:error", json!({ "message": "boom" })))
+        );
+    }
+
+    #[test]
+    fn settings_baseline_seeds_once_and_keeps_the_first_profile() {
+        let cell = std::sync::OnceLock::new();
+        let mut first = settings::Settings::default();
+        first.answer_length = "normal".to_string();
+        assert!(seed_settings_baseline_into(&cell, first.clone()));
+        let mut second = settings::Settings::default();
+        second.answer_length = "short".to_string();
+        assert!(!seed_settings_baseline_into(&cell, second));
+        assert_eq!(*cell.get().unwrap().lock().unwrap(), first);
+    }
+
+    #[test]
+    fn settings_baseline_defaults_to_the_default_profile() {
+        let baseline = settings_baseline()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        assert_eq!(*baseline, settings::Settings::default());
     }
 
     #[test]
