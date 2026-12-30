@@ -1,6 +1,7 @@
 """The in-memory adapter imports, fills MemoryPort, and clears a thread it is asked to."""
 
 import inspect
+import json
 from pathlib import Path
 
 import pytest
@@ -120,7 +121,7 @@ async def test_longterm_memory_returns_stored_memories_string():
 
 @pytest.mark.parametrize("empty_result", ["[]", "null", "{}", "", "[ ]"])
 async def test_longterm_memory_empty_results_are_none(empty_result):
-    """Every empty shape the search tool can emit must read back None."""
+    """Each empty shape the adapter treats as no memories must read back None."""
     adapter, _ = build_adapter()
 
     class FakeSearch:
@@ -130,3 +131,22 @@ async def test_longterm_memory_empty_results_are_none(empty_result):
     adapter.search_memory_tool = FakeSearch()
 
     assert await adapter.get_longterm_memory("user-with-empty-memories") is None
+
+
+async def test_longterm_memory_accepts_structured_search_results():
+    """A list or object from the search tool must not be silently dropped."""
+    adapter, _ = build_adapter()
+
+    for structured in (
+        [{"kind": "profile", "text": "my address is Jakarta"}],
+        {"kind": "profile", "text": "my address is Jakarta"},
+    ):
+
+        class FakeSearch:
+            async def ainvoke(self, *args, **kwargs):
+                return structured
+
+        adapter.search_memory_tool = FakeSearch()
+        memory = await adapter.get_longterm_memory("user-with-structured-memories")
+        assert memory is not None
+        assert json.loads(memory) == structured
