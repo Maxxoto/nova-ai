@@ -9,6 +9,7 @@ import PanelHeader from "./PanelHeader";
 import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
+import { answerProse } from "./answerText";
 import type { CaptureInfo, NetState, PanelState, ResearchView, RestingPhase } from "./types";
 
 /** What the shell may offer for a finished answer — `insert::WriteAffordance`
@@ -75,6 +76,7 @@ export type ResultPanelProps = {
   net: NetState;
   inflight?: boolean;
   answer?: string;
+  errorMessage?: string | null;
   /** R5 of `docs/prd/live-companion.md`: the frames this answer was read
      from, named but not carried — a save records them as provenance. */
   liveRefs?: string[];
@@ -84,6 +86,8 @@ export type ResultPanelProps = {
   liveContextRow?: string;
   transcript?: string;
   capture?: CaptureInfo;
+  captureSkipped?: string | null;
+  paused?: boolean;
   hotkeyLabel?: string;
   reducedMotion?: boolean;
   /** R9: the meeting recording now, or nothing. The band hides when idle. */
@@ -114,10 +118,13 @@ export default function ResultPanel({
   net,
   inflight,
   answer,
+  errorMessage,
   liveRefs,
   liveContextRow,
   transcript,
   capture,
+  captureSkipped,
+  paused,
   hotkeyLabel,
   reducedMotion,
   meeting,
@@ -184,7 +191,10 @@ export default function ResultPanel({
     readingRef.current = true;
     setReading(true);
     clearReadTimer();
-    const seconds = Math.min(120, Math.max(1.5, answer.length / 5.5 + 0.6));
+    /* The shell speaks the answer's prose (its `spoken_text`), not the
+       provenance line the context row already states, so the Reading state is
+       timed against the words that are actually read. */
+    const seconds = Math.min(120, Math.max(1.5, answerProse(answer).length / 5.5 + 0.6));
     readTimerRef.current = window.setTimeout(() => {
       readTimerRef.current = null;
       readingRef.current = false;
@@ -399,11 +409,12 @@ export default function ResultPanel({
       onMouseDown={beginDragIfNotControl}
       data-state={canonical}
       data-phase={state}
+      data-error-message={errorMessage || undefined}
       className={`panel-surface w-[400px] max-w-full overflow-hidden rounded-[14px] border border-border shadow-e3${
         entering ? " is-entering" : ""
       }${leaving ? " is-leaving" : ""}${reducedMotion ? " reduced-motion" : ""}`}
     >
-      <PanelHeader state={state} net={net} inflight={inflight} onCollapse={onCollapse} />
+      <PanelHeader state={state} net={net} inflight={inflight} paused={paused} onCollapse={onCollapse} />
       {meeting ? <MeetingBanner meeting={meeting} now={meetingNow} onStop={onStopMeeting} /> : null}
       <div
         data-tauri-drag-region="deep"
@@ -420,8 +431,10 @@ export default function ResultPanel({
         <AnswerStream
           state={state}
           answer={answer}
+          errorMessage={errorMessage}
           transcript={transcript}
           capture={capture}
+          captureSkipped={captureSkipped}
           liveContextRow={liveContextRow}
           net={net}
           research={research}

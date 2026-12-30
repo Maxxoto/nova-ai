@@ -330,6 +330,42 @@ def test_abort_before_the_turn_starts_is_marked(tmp_path: Path, monkeypatch) -> 
     assert restarted._episodic_block() == ""
 
 
+def test_an_abort_before_the_turn_starts_after_a_finished_turn_is_marked(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R4: the early-abort marker must not be suppressed by the previous turn.
+
+    ``_turn_recorded`` is reset in ``_agent_answer``, which an ask aborted before
+    it starts never reaches. After one finished turn the flag stayed True, so
+    ``_record_abort`` returned early and the stopped second turn left no record
+    at all — the file still held only the first turn.
+    """
+    server = _server(tmp_path, monkeypatch)
+    first = asyncio.run(_ask(server, "my exam is on Friday", ["cap_a1"], "ans_1"))
+    assert first, "the finished turn must exist before the early abort is judged"
+
+    server._abort.set()
+    asyncio.run(
+        server._run_ask(
+            2,
+            "ans_2",
+            AskParams(transcript="show me my notes", capture_ids=["cap_c1"]),
+        )
+    )
+
+    stored = json.loads(
+        (tmp_path / "sessions" / "panel_desktop.json").read_text(encoding="utf-8")
+    )
+    messages = stored["messages"]
+    assert [m["role"] for m in messages] == ["user", "assistant", "user", "assistant"], (
+        f"the early abort after a finished turn left no marker: {messages}"
+    )
+    assert messages[2]["content"] == "show me my notes"
+    assert messages[2]["capture_ids"] == ["cap_c1"]
+    assert messages[3]["aborted"] is True
+    assert messages[3]["content"] == _ABORT_MARKER
+
+
 def test_a_stale_abort_flag_does_not_mark_the_next_ask(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -363,6 +399,9 @@ def test_a_stale_abort_flag_does_not_mark_the_next_ask(
         f"a stale abort flag marked a completed ask as aborted: {stored}"
     )
     assert stored["messages"][1].get("aborted") is not True
+    assert stored["messages"][1]["content"].strip(), (
+        "the stale abort flag left an empty assistant message"
+    )
     assert _ABORT_MARKER not in stored["messages"][1]["content"], (
         "the stale abort flag suppressed the answer even though no abort landed"
     )

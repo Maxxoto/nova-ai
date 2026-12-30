@@ -709,9 +709,10 @@ mod tests {
             screen_cg: (100.0, 100.0, 1440.0, 900.0),
             screen_ns: (100.0, 100.0, 1440.0, 900.0),
         };
-        // The capture is 100pt over, 100pt down, 200×300pt in CG top-left
-        // coordinates. Through the panel's flip its bottom edge is 400pt below
-        // the screen's CG top, so AppKit y is 500.
+        // The capture sits at the display's top-left corner (CG 100,100) and
+        // is 200×300pt. Its bottom edge is 300pt below the screen's CG top
+        // (the screen itself starts at CG y=100); through the panel's flip
+        // that edge lands at AppKit y 700.
         let capture_cg = (100.0, 100.0, 200.0, 300.0);
 
         let arrow = op(serde_json::json!({
@@ -961,7 +962,8 @@ mod tests {
             }
         );
 
-        // A token the model did choose is honoured as asked.
+        // A token the model did choose is honoured as asked — including an
+        // explicit default red, which the wire keeps distinct from omission.
         let chosen = DrawOp {
             color: Some("blue".to_string()),
             width: Some("thin".to_string()),
@@ -1004,6 +1006,16 @@ mod tests {
                 width_pt: 3.0,
                 ttl_ms: 6_000,
             }
+        );
+
+        let explicit_red = DrawOp {
+            color: Some("red".to_string()),
+            ..default_op.clone()
+        };
+        assert_eq!(
+            style.resolve(&explicit_red).color,
+            palette_color("red").unwrap(),
+            "an explicit red is the model's choice, not an omitted colour"
         );
 
         // A stale sidecar's unknown token is the configured style, not a
