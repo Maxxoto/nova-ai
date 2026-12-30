@@ -90,7 +90,9 @@ fetched one at a time — so a page costs one query, not one decode per row.
   it; each Rust leg requires `test result: ok. 1 passed; 0 failed` for the exact test name,
   and the four UI legs run `e2e/timeline.spec.ts` through the Playwright harness rather than
   grepping source, so a leg reads held only when the production build actually paged; the
-  workspace needs `shell/ui` dependencies installed (`pnpm --dir shell/ui install`), and a
+  workspace needs `shell/ui` dependencies installed (`pnpm --dir shell/ui install`) and the
+  Chromium binary fetched (`pnpm --dir shell/ui exec playwright install chromium` — package
+  installation does not download browsers), and a
   leg that fails is named on stderr, so a short count says which guarantee broke)
 - **Target:** 7
 - **Last measured:** 7 — 2026-12-23
@@ -196,3 +198,9 @@ group of `capture-design-screens.mjs` seeds one through the same
   that resolves after the store was cleared (new Playwright regression), the screenshot
   anchor is timezone-independent, and the northstar command runs the real Rust/Playwright
   tests instead of grepping source strings.
+- 2026-12-23 — answered nova-ruoxi's review on PR #234: reload's own `timeline_list` and
+  stats handlers now check the same generation as `loadOlder` (and a clear bumps it before
+  requesting the reload), older-page dedup/reveal reads the latest rows instead of the
+  press-time closure, the paged order has a `(ts DESC, capture_id DESC)` composite index with
+  a query-plan regression test, and the northstar prerequisites now name
+  `playwright install chromium` explicitly.

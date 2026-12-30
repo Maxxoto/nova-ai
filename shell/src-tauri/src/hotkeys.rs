@@ -7,6 +7,7 @@
 //! All pure and unit-tested; [`validate_hotkey`] is the thin command wrapper.
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureIntent {
@@ -21,7 +22,25 @@ pub const ALL_ACCELERATORS: [&str; 3] = ["Alt+Shift+R", "Alt+Shift+W", "Alt+Shif
 /// read-aloud instead, so it can never leave the panel unshown.
 pub const DISMISS_ACCELERATOR: &str = "Alt+Shift+D";
 
+/// The dismiss accelerator the shell registered at startup. Settings says a
+/// rebind applies on the next start, so the surfaces advertise the key that is
+/// live now rather than a saved value that does not work until a restart.
+static ACTIVE_DISMISS_HOTKEY: OnceLock<String> = OnceLock::new();
 
+/// Records the accelerator `lib::run` registered for the dismiss and
+/// meeting-stop shortcut. The first registration wins for the process.
+pub fn set_active_dismiss_hotkey(accel: &str) {
+    let _ = ACTIVE_DISMISS_HOTKEY.set(accel.to_string());
+}
+
+/// The shortcut the shell actually registered this session, falling back to
+/// the built-in default when no startup registration has recorded one.
+pub fn active_dismiss_hotkey() -> String {
+    ACTIVE_DISMISS_HOTKEY
+        .get()
+        .cloned()
+        .unwrap_or_else(|| DISMISS_ACCELERATOR.to_string())
+}
 
 pub fn accelerator(intent: CaptureIntent) -> &'static str {
     match intent {

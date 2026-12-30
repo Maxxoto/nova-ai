@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { invokeTauriAsync } from "../../tauri";
+import { invokeTauriAsync, listenTauri } from "../../tauri";
 import {
+  CAPTURE_DELETE_FAILED_NOTICE,
   CLEAR_FAILED_NOTICE,
   CLEAR_FALLBACK_NOTICE,
   clearedStoreNotice,
@@ -13,6 +14,7 @@ import {
   formatClock,
   formatDayLabel,
   formatDimensions,
+  formatInsertion,
   formatScope,
   groupByDay,
   localDayKey,
@@ -157,6 +159,7 @@ function CaptureCard({
 }) {
   const title = row.window_title?.trim() || row.app?.trim() || "Untitled capture";
   const scopeLine = `${formatScope(row.scope)}${row.app ? ` · ${row.app}` : ""}`;
+  const insertion = formatInsertion(row.inserted);
   return (
     <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-primary">
       <button
@@ -187,6 +190,15 @@ function CaptureCard({
         </div>
         <div className="flex flex-col gap-2 p-3">
           <span className="font-ui text-[13px] font-semibold leading-[1.4] text-foreground">{title}</span>
+          {row.text_match ? (
+            <span
+              data-text-match
+              title="Recognized screen text"
+              className="rounded-md bg-muted px-2 py-1 font-mono text-[11px] leading-[1.45] text-muted-foreground"
+            >
+              {row.text_match}
+            </span>
+          ) : null}
           <span className="flex items-center justify-between gap-2 font-mono text-[11px] leading-[1.4] text-muted-foreground">
             <span className="truncate">{row.capture_id}</span>
             <span className="flex-none tabular-nums">{formatClock(row.ts_ms)}</span>
@@ -195,6 +207,15 @@ function CaptureCard({
             <span className="truncate">{scopeLine}</span>
             <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
           </span>
+          {insertion ? (
+            <span
+              data-inserted="true"
+              title="Where the inserted answer went"
+              className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground"
+            >
+              {insertion}
+            </span>
+          ) : null}
         </div>
       </button>
     </article>
@@ -219,10 +240,21 @@ export default function TimelineView({
 }) {
   const isTauri = typeof window !== "undefined" && !!window.__TAURI_INTERNALS__?.invoke;
   const [mode, setMode] = useState<Mode>(demo ? "demo" : isTauri ? "loading" : "fallback");
-  const [rows, setRows] = useState<CaptureRow[]>(demo ? SAMPLE_ROWS : []);
+  /* Rows live in a ref as well as state: an older page that resolves after a
+     capture was inserted must dedup and reveal against the latest list, not the
+     rows captured when the press happened. */
+  const rowsRef = useRef<CaptureRow[]>(demo ? SAMPLE_ROWS : []);
+  const [rows, setRowsState] = useState<CaptureRow[]>(rowsRef.current);
+  const setRows = (next: CaptureRow[] | ((prev: CaptureRow[]) => CaptureRow[])) => {
+    const value = typeof next === "function" ? next(rowsRef.current) : next;
+    rowsRef.current = value;
+    setRowsState(value);
+  };
   const [stats, setStats] = useState<CaptureStats | null>(demo ? sampleStats(SAMPLE_ROWS) : null);
   const [reloadKey, setReloadKey] = useState(0);
   const [query, setQuery] = useState("");
+  const queryText = query.trim();
+  const trimmed = queryText.toLowerCase();
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [thumbs, setThumbs] = useState<Record<string, string>>({});
@@ -236,6 +268,10 @@ export default function TimelineView({
   /* Every reload starts a new generation; a page that was in flight when the
      store was cleared must not land on the fresh first page. */
   const generationRef = useRef(0);
+  const requestReload = () => {
+    generationRef.current += 1;
+    setReloadKey((key) => key + 1);
+  };
   /* The count came from the store, so a full first page that already holds
      every row needs no "load older" control — there is nothing to ask for. */
   const hasOlderOnDisk = stats === null ? true : stats.count > rows.length;
@@ -244,7 +280,8 @@ export default function TimelineView({
     if (demo) {
       setMode("demo");
       setRows(SAMPLE_ROWS);
-      setStats(sampleStats(SAMPLE_ROWS));
+      setPaging(false);
+      setExhausted(false);
       return;
     }
     if (!isTauri) {
@@ -252,46 +289,91 @@ export default function TimelineView({
       return;
     }
     let active = true;
-    generationRef.current += 1;
-    setMode("loading");
+    const generation = (generationRef.current += 1);
+    if (!queryText) setMode("loading");
     setPaging(false);
     setExhausted(false);
-    const list = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT } });
-    if (!list) {
-      setMode("fallback");
-      return;
+
+    const run = () => {
+      const filter: Record<string, unknown> = { limit: LOAD_LIMIT };
+      if (queryText) filter.text = queryText;
+      /* Rows and store stats are one refresh pass: both requests carry the
+         same generation, so a stale stats answer cannot overwrite a newer one
+         and a filter change does not drop its own rows page. */
+      const statsPending = invokeTauriAsync("capture_store_stats");
+      statsPending?.then(
+        (raw) => {
+          if (!active || generation !== generationRef.current) return;
+          setStats(normalizeCaptureStats(raw));
+        },
+        () => undefined,
+      );
+      const list = invokeTauriAsync("timeline_list", { filter });
+      if (!list) {
+        if (active && generation === generationRef.current) setMode("fallback");
+        return;
+      }
+      list.then(
+        (raw) => {
+          if (!active || generation !== generationRef.current) return;
+          const page = normalizeCaptureRows(raw);
+          setRows(page);
+          setExhausted(page.length < LOAD_LIMIT);
+          setMode("ready");
+        },
+        () => {
+          if (active && generation === generationRef.current) setMode("error");
+        },
+      );
+    };
+
+    let timer: number | undefined;
+    if (queryText) {
+      /* Debounce typing: a query is one request after the pause, and its
+         generation token keeps an older answer from replacing it. */
+      timer = window.setTimeout(run, 150);
+    } else {
+      run();
     }
-    list.then(
-      (raw) => {
-        if (!active) return;
-        const page = normalizeCaptureRows(raw);
-        setRows(page);
-        setExhausted(page.length < LOAD_LIMIT);
-        setMode("ready");
-      },
-      () => {
-        if (active) setMode("error");
-      },
-    );
-    invokeTauriAsync("capture_store_stats")?.then(
-      (raw) => {
-        if (active) setStats(normalizeCaptureStats(raw));
-      },
-      () => undefined,
-    );
     return () => {
       active = false;
+      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [demo, isTauri, reloadKey]);
+  }, [demo, isTauri, reloadKey, queryText]);
 
-  const trimmed = query.trim().toLowerCase();
+  /* The store changes while this window sits in the background — a capture
+     saved to the store adds a card and moves the count — so the rows and stats
+     re-read when the shell reports the window focused (`tauri://focus` follows
+     the OS window, including a title-bar click that never hands the webview
+     DOM focus) instead of keeping the snapshot from when it opened. */
+  useEffect(() => {
+    if (demo || !isTauri) return;
+    let cancelled = false;
+    let off: (() => void) | null = null;
+    void (async () => {
+      const unsubscribe = await listenTauri("tauri://focus", () => {
+        if (!cancelled) requestReload();
+      });
+      if (cancelled) unsubscribe();
+      else off = unsubscribe;
+    })();
+    return () => {
+      cancelled = true;
+      off?.();
+    };
+  }, [demo, isTauri]);
+
   const filtered = useMemo(() => {
     if (!trimmed) return rows;
+    /* The shell already applied the text filter across the whole store; only
+       the demo view filters its sample rows in the browser. */
+    if (!demo && isTauri) return rows;
     return rows.filter((row) => {
       const haystack = [
         row.capture_id,
         row.app ?? "",
         row.window_title ?? "",
+        row.text_match ?? "",
         row.scope,
         localDayKey(row.ts_ms),
         formatDayLabel(row.ts_ms),
@@ -300,7 +382,7 @@ export default function TimelineView({
         .toLowerCase();
       return haystack.includes(trimmed);
     });
-  }, [rows, trimmed]);
+  }, [rows, trimmed, demo, isTauri]);
 
   useEffect(() => {
     setShown(RENDER_STEP);
@@ -351,21 +433,28 @@ export default function TimelineView({
   const loadOlder = () => {
     if (paging || exhausted || !hasOlderOnDisk) return;
     const generation = generationRef.current;
-    const pending = invokeTauriAsync("timeline_list", { filter: { limit: LOAD_LIMIT, offset: rows.length } });
+    const filter: Record<string, unknown> = {
+      limit: LOAD_LIMIT,
+      offset: rowsRef.current.length,
+    };
+    if (queryText) filter.text = queryText;
+    const pending = invokeTauriAsync("timeline_list", { filter });
     if (!pending) return;
     setPaging(true);
     pending.then(
       (raw) => {
         if (generation !== generationRef.current) return;
         const older = normalizeCaptureRows(raw);
-        const seen = new Set(rows.map((row) => row.capture_id));
+        const current = rowsRef.current;
+        const seen = new Set(current.map((row) => row.capture_id));
         const fresh = older.filter((row) => !seen.has(row.capture_id));
         if (fresh.length > 0) {
-          setRows((prev) => [...prev, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms));
+          const next = [...current, ...fresh].sort((a, b) => b.ts_ms - a.ts_ms);
+          setRows(next);
           /* Reveal the page just read through to its last row, so a press on
              the count-row control does not hide the loaded captures behind a
              thousand "Show more" steps. */
-          setShown((n) => Math.max(n, rows.length + fresh.length));
+          setShown((n) => Math.max(n, next.length));
         }
         if (older.length < LOAD_LIMIT) setExhausted(true);
         setPaging(false);
@@ -392,19 +481,15 @@ export default function TimelineView({
     pending.then(
       (raw) => {
         const cleared = parseClearedStore(raw);
-        setNotice(
-          cleared
-            ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
-            : CLEAR_FALLBACK_NOTICE,
-        );
-        setReloadKey((key) => key + 1);
+        setNotice(cleared ? clearedStoreNotice(cleared) : CLEAR_FALLBACK_NOTICE);
+        requestReload();
       },
       () => {
         setNotice(CLEAR_FAILED_NOTICE);
         /* clear_local_store deletes the captures before opening the memory
            store, so a failure can already have removed them; re-read instead
            of leaving rows that are gone on screen. */
-        setReloadKey((key) => key + 1);
+        requestReload();
       },
     );
   };
@@ -459,7 +544,7 @@ export default function TimelineView({
             type="text"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Filter by app, window, capture id, or day…"
+            placeholder="Filter by app, window, capture id, day, or screen text…"
             aria-label="Filter captures"
             spellCheck={false}
             autoComplete="off"
@@ -472,7 +557,7 @@ export default function TimelineView({
           ) : null}
         </div>
         <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">
-          Filters your local timeline as you type. Asking Ruoxi about your memory arrives with memory search.
+          Searches app, window, capture id, day, and recognized screen text across your whole local store as you type.
         </p>
       </div>
 
@@ -488,7 +573,7 @@ export default function TimelineView({
       <div className="flex flex-col gap-6" role="region" aria-label="Capture timeline">
         {mode === "loading" ? (
           <p className="font-mono text-[11px] leading-[1.45] text-muted-foreground">Reading the local store…</p>
-        ) : rows.length === 0 ? (
+        ) : rows.length === 0 && !trimmed ? (
           <EmptyCard
             title="Nothing captured yet."
             body="Save something and it lands here — the timeline is the proof, not a sync log. Until then, there is nothing to show."
@@ -588,6 +673,16 @@ export default function TimelineView({
           day={viewingDay}
           onShow={setViewing}
           onClose={() => setViewing(null)}
+          onDeleteFailed={() => {
+            /* capture_delete calls the internal forget_capture, which deletes
+               the capture before sweeping memory refs, so a rejection can
+               mean the row is gone and the note is not marked. Close the
+               dialog, re-read the store and say what we actually know
+               instead of claiming nothing was removed. */
+            setViewing(null);
+            setNotice(CAPTURE_DELETE_FAILED_NOTICE);
+            requestReload();
+          }}
           onDeleted={(row) => {
             /* The viewer deleted the frame it was showing: drop that card so
                the list matches the store, and say what happened rather than
