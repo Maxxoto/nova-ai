@@ -61,6 +61,9 @@ const RESTING_WORDS: Record<RestingPhase, string> = {
 export default function PanelBanner(props: PanelBannerProps) {
   if (props.kind === "error") {
     const { capture, offline, onAction, message } = props;
+    /* Without a handler the control would look live and do nothing, the same
+       rule the degraded banner's Restart control follows. */
+    const live = onAction !== undefined;
     const sentence = message?.trim() || "Couldn’t reach the model. Your capture is safe locally.";
     const base = capture
       ? `Last attempt ${capture.time} · capture ${capture.id} kept on disk`
@@ -78,8 +81,9 @@ export default function PanelBanner(props: PanelBannerProps) {
           </span>
           <button
             type="button"
-            onClick={onAction}
-            className={`shrink-0 px-1 font-ui text-[11px] font-semibold text-destructive underline underline-offset-2 ${FOCUS_RING}`}
+            onClick={live ? onAction : undefined}
+            disabled={!live}
+            className={`shrink-0 px-1 font-ui text-[11px] font-semibold text-destructive underline underline-offset-2 disabled:cursor-default disabled:no-underline disabled:opacity-50 ${FOCUS_RING}`}
           >
             Retry
           </button>
