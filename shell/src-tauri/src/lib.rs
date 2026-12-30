@@ -10,7 +10,10 @@ pub mod annotations;
 pub mod ask;
 pub mod brain;
 pub mod capture;
+pub mod capture_gate;
+pub mod capture_note;
 pub mod capture_store;
+pub mod capture_text;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
@@ -25,6 +28,7 @@ pub mod meeting_notice;
 pub mod meeting_recorder;
 pub mod meeting_session;
 pub mod meeting_audio;
+pub mod mcp;
 mod mixer;
 mod system_audio;
 pub mod models;
@@ -44,6 +48,7 @@ pub mod tts_backend;
 pub mod tts_flash;
 pub mod tts_voice;
 pub mod voice;
+pub mod watcher;
 
 #[cfg(target_os = "macos")]
 pub mod ptt;
@@ -89,8 +94,10 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![
             settings::get_settings,
+            watcher::open_guide_link,
             settings::set_settings,
             settings::set_vault_path,
+            settings::set_sidecar_config,
             settings::stt_save_language,
             settings::show_settings,
             settings::show_onboarding,
@@ -127,6 +134,7 @@ pub fn run() {
             tts::tts_save_flash_attn,
             tts::tts_save_voice,
             tts::tts_save_language,
+            tts::tts_default_voice,
             tts::tts_flash,
             annotations::show_annotation_layer,
             tts::tts_save_rate,
@@ -147,6 +155,7 @@ pub fn run() {
             permissions::permissions_status,
             permissions::permissions_request,
             permissions::open_privacy_pane,
+            capture_note::capture_note_state,
             capture_store::capture_store_stats,
             capture_store::capture_delete_all,
             capture_store::capture_delete,
@@ -182,6 +191,24 @@ pub fn run() {
             // live buffer and keeps the tray row truthful, for the life of the
             // process. Off until the person turns the switch on in Settings.
             live_context::spawn(app.handle().clone());
+            // RFC-0021 R3: existing captures get screen text once in the
+            // background, never blocking launch and never resurrecting a
+            // capture deleted while extraction ran.
+            {
+                let backfill_handle = app.handle().clone();
+                std::thread::spawn(move || {
+                    use tauri::Manager;
+                    let Ok(data_dir) = backfill_handle.path().app_data_dir() else {
+                        return;
+                    };
+                    let Ok(store) = capture_store::CaptureStore::open(&data_dir) else {
+                        return;
+                    };
+                    let _ = capture_text::backfill_missing(&store, &|bytes| {
+                        capture_text::extract_text(bytes)
+                    });
+                });
+            }
 
             // Apply the saved launch-at-login switch once, so a person who
             // turned it on in an earlier session still has an agent after an
@@ -354,10 +381,15 @@ pub fn run() {
                 meeting_notice::watch(app.handle().clone());
             }
 
-            // Settings changes recycle the brain: offline/model/key are read
-            // from the environment at spawn, so a flip must respawn to apply.
-            tauri::Listener::listen(app, "settings:changed", |_event| {
-                supervisor::request_brain_restart();
+            // Recycle the brain only when a setting changed what the sidecar
+            // reads at spawn (RFC-0025 §4.2); per-use preferences are saved
+            // and announced without interrupting the running assistant.
+            supervisor::seed_settings_baseline(settings::load(app.handle()));
+            tauri::Listener::listen(app, "settings:changed", |event| {
+                supervisor::handle_settings_changed(
+                    supervisor::settings_baseline(),
+                    event.payload(),
+                );
             });
 
             // The dismiss hotkey is a setting, so it registers here rather
@@ -368,17 +400,19 @@ pub fn run() {
                 let dismiss = settings::load(app.handle()).dismiss_hotkey;
                 match dismiss.parse::<Shortcut>() {
                     Ok(shortcut) => {
-                        if let Err(e) =
-                            app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
+                        match app.global_shortcut().on_shortcut(shortcut, |app, s, event| {
                                 if event.state == ShortcutState::Pressed {
                                     // `on_shortcut` is registered for the one
                                     // configured dismiss shortcut (default ⌥⇧D)
                                     // and no other key, so this callback has no
                                     // second binding to tell `s` apart from.
-                                    if let Some(state) = crate::meeting_capture::dismiss_shortcut(
-                                        crate::capture_store::now_ms(),
-                                        |record| crate::meeting_capture::file_note(app, record),
-                                    ) {
+                                    if let Some(state) =
+                                        crate::meeting_capture::dismiss_shortcut_notified(
+                                            app,
+                                            crate::capture_store::now_ms(),
+                                            |record| crate::meeting_capture::file_note(app, record),
+                                        )
+                                    {
                                         eprintln!("ruoxi: hotkey {s} -> stop meeting");
                                         crate::meeting_notice::settle(
                                             app,
@@ -386,7 +420,6 @@ pub fn run() {
                                             &state.indicator,
                                         );
                                         crate::tray::refresh_meeting_line(app);
-                                        crate::meeting_capture::notify_state(app, &state);
                                     } else {
                                         eprintln!(
                                             "ruoxi: hotkey {s} -> dismiss panel and clear annotations"
@@ -399,7 +432,10 @@ pub fn run() {
                                 }
                             })
                         {
-                            eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}");
+                            Ok(()) => crate::hotkeys::set_active_dismiss_hotkey(&dismiss),
+                            Err(e) => {
+                                eprintln!("ruoxi: dismiss hotkey {dismiss:?} register failed: {e}")
+                            }
                         }
                     }
                     Err(e) => eprintln!("ruoxi: dismiss hotkey {dismiss:?} invalid: {e}"),
@@ -471,62 +507,81 @@ fn capture_worker(
         }
     };
     while let Ok(intent) = intents.recv() {
-        // The policy is read per intent, not once at start: a tighter cap saved
-        // in Settings has to bound the very next capture, and the store only
-        // trims through the policy it holds.
+        // The switch, the settings and the store's policy are read per intent,
+        // not once at start: a capture paused or a cap tightened a second ago
+        // has to bound this gesture, not the next launch.
         let current = settings::load(&handle);
-        store.set_policy(current.retention_policy());
-        let result = match intent {
-            hotkeys::CaptureIntent::Fullscreen => {
-                capture::capture_fullscreen(current.fullscreen_display_id)
-            }
-            hotkeys::CaptureIntent::Window => capture::capture_window(std::process::id()),
-            hotkeys::CaptureIntent::Region => match overlay::start(&handle) {
-                Ok(()) => continue,
-                Err(e) => {
-                    eprintln!("ruoxi: overlay start failed, using system picker: {e}");
-                    capture::capture_region_interactive()
+
+        // RFC-0017 R2: the worker's body is `capture_gate::handle_intent`, and
+        // these are the three doors it may open. A refused gesture reaches
+        // neither the bitmap nor the panel — the note is the only thing it
+        // raises.
+        let take_handle = handle.clone();
+        let take = |admitted: &capture::Admitted, intent: hotkeys::CaptureIntent| {
+            match intent {
+                hotkeys::CaptureIntent::Fullscreen => capture_gate::Taken::from_result(
+                    capture::capture_fullscreen(admitted, current.fullscreen_display_id),
+                ),
+                hotkeys::CaptureIntent::Window => capture_gate::Taken::from_result(
+                    capture::capture_window(admitted, std::process::id()),
+                ),
+                hotkeys::CaptureIntent::Region => {
+                    match overlay::start(&take_handle, admitted) {
+                        Ok(()) => capture_gate::Taken::OverlayOpened,
+                        Err(e) => {
+                            eprintln!("ruoxi: overlay start failed, using system picker: {e}");
+                            capture_gate::Taken::from_result(
+                                capture::capture_region_interactive(admitted),
+                            )
+                        }
+                    }
                 }
-            },
+            }
         };
-        // What the insert's trim removed, if anything: raised as the tray's
-        // last-trim line so a capture that cost the store older images says so.
+        let publish_handle = handle.clone();
+        let publish = |record: &capture_store::CaptureRecord, origin: (f64, f64)| {
+            // Scope the panel to this capture before the raise reads it (the
+            // raise is async; show-before-set raced the placement).
+            ask::set_current_capture(record, origin);
+            panel::show(&publish_handle);
+            emit_capture(&publish_handle, record, origin);
+        };
+        let note_handle = handle.clone();
+        let note = |refusal: capture::CaptureRefusal| {
+            capture_note::show(&note_handle, refusal);
+        };
+        let seams = capture_gate::Seams {
+            take: &take,
+            publish: &publish,
+            note: &note,
+        };
+
+        let outcome = capture_gate::handle_intent(&store, &current, intent, &seams);
         let mut trimmed = capture_store::Trimmed::default();
-        let message = match result {
-            Ok(cap) => {
-                // The capture's screen origin travels beside the record (the
-                // store schema has no x/y): CG top-left points for placement.
-                let origin = (cap.origin_x, cap.origin_y);
-                // A trim runs inside this insert and reports what it took; the
-                // report travels out to the tray's last-trim line below.
-                match store.insert(&capture::to_new_capture(cap)) {
-                    Ok(capture_store::InsertOutcome {
-                        record,
-                        created,
-                        trimmed: removed,
-                    }) => {
-                        trimmed = removed;
-                        // Scope the panel to this capture before the raise reads it
-                        // (the raise is async; show-before-set raced the placement).
-                        ask::set_current_capture(&record, origin);
-                        panel::show(&handle);
-                        emit_capture(&handle, &record, origin);
-                        format!(
-                            "Ruoxi — saved {} ({})",
-                            record.capture_id,
-                            if created { "new" } else { "duplicate" }
-                        )
-                    }
-                    Err(e) => {
-                        eprintln!("ruoxi: capture store error: {e}");
-                        format!("Ruoxi — capture store error: {e}")
-                    }
-                }
+        let message = match outcome {
+            capture_gate::GestureOutcome::Stored {
+                record,
+                created,
+                trimmed: removed,
+                ..
+            } => {
+                trimmed = removed;
+                format!(
+                    "Ruoxi — saved {} ({})",
+                    record.capture_id,
+                    if created { "new" } else { "duplicate" }
+                )
             }
-            Err(capture::CaptureError::Cancelled) => "Ruoxi — capture cancelled".to_string(),
-            Err(e) => {
-                eprintln!("ruoxi: capture failed: {e}");
-                format!("Ruoxi — capture failed: {e}")
+            // The region drag's own window is on screen; its commit owns the
+            // rest of that gesture.
+            capture_gate::GestureOutcome::OverlayOpened => continue,
+            // The note already said why, in the switch's words. The tray line
+            // is left as it was: a paused gesture costs the person nothing.
+            capture_gate::GestureOutcome::Refused(_) => continue,
+            capture_gate::GestureOutcome::Cancelled => "Ruoxi — capture cancelled".to_string(),
+            capture_gate::GestureOutcome::Failed(e) => {
+                eprintln!("ruoxi: {e}");
+                format!("Ruoxi — {e}")
             }
         };
         let app = handle.clone();
@@ -612,26 +667,46 @@ fn unboxed_ask_store(handle: &tauri::AppHandle) -> Option<capture_store::Capture
 fn unboxed_ask_for(handle: &tauri::AppHandle, transcript: &str) -> ask::UnboxedAsk {
     use tauri::Emitter;
     let current = settings::load(handle);
-    // The two capture hotkeys' own calls, chosen by the plan.
-    let source = |scope: capture_store::Scope| match scope {
-        capture_store::Scope::Fullscreen => {
-            capture::capture_fullscreen(current.fullscreen_display_id)
-        }
-        // The planner names these two; anything else is the window grab the
-        // capture worker would make.
-        _ => capture::capture_window(std::process::id()),
+    // RFC-0017: the switch gates the picture, not the question. The gate is
+    // read at the ask's own gesture, not at app start; `unboxed_ask` refuses
+    // the capture before this source is ever called.
+    let store = match capture::admit(&current) {
+        Ok(_) => unboxed_ask_store(handle),
+        Err(_) => None,
     };
-    let asked = ask::voiced_ask(
-        &current,
-        transcript,
-        &source,
-        unboxed_ask_store(handle).as_ref(),
-    );
-    if let Some(record) = &asked.capture {
+    // The two capture hotkeys' own calls, chosen by the plan.
+    let source = |scope: capture_store::Scope| {
+        let admitted =
+            capture::admit(&current).map_err(capture::CaptureError::from)?;
+        match scope {
+            capture_store::Scope::Fullscreen => {
+                capture::capture_fullscreen(&admitted, current.fullscreen_display_id)
+            }
+            // The planner names these two; anything else is the window grab the
+            // capture worker would make.
+            _ => capture::capture_window(&admitted, std::process::id()),
+        }
+    };
+    let asked = ask::voiced_ask(&current, transcript, &source, store.as_ref());
+    if let Some(refusal) = asked.skipped {
+        eprintln!("ruoxi: unboxed ask capture skipped — {}", refusal.words());
+        if let Err(e) = handle.emit(
+            "panel:capture_skipped",
+            serde_json::json!({ "reason": refusal.words() }),
+        ) {
+            eprintln!("ruoxi: panel:capture_skipped emit failed: {e}");
+        }
+    } else if let Some(record) = &asked.capture {
         // `emit_capture` would re-open the mic (`begin_ask_auto`); this ask
         // already has its recording, so only the row.
         if let Err(e) = handle.emit("panel:capture", ask::capture_event(record)) {
             eprintln!("ruoxi: panel:capture emit failed: {e}");
+        }
+    } else if ask::panel_capture_cleared(&asked) {
+        // A refused retake dropped the old capture; tell the panel so the stale
+        // context row and citation do not stay on an answer that had no image.
+        if let Err(e) = handle.emit("panel:capture_cleared", serde_json::json!({})) {
+            eprintln!("ruoxi: panel:capture_cleared emit failed: {e}");
         }
     }
     asked
@@ -667,7 +742,16 @@ fn run_ptt_transcription(handle: tauri::AppHandle, samples: Vec<f32>) {
             use tauri::Manager;
             let brain = handle.state::<brain::BrainLink>();
             let asked = unboxed_ask_for(&handle, &transcript);
-            let _ = brain.send("session.ask", asked.params);
+            if let Err(e) = brain.send("session.ask", asked.params) {
+                /* R4 of `bring-the-brain-back`: the panel must hear the link's
+                   own refusal and leave its transcribing state instead of
+                   being dropped in silence. */
+                eprintln!("ruoxi: ask send failed: {e}");
+                let (event, payload) = ask::refused_ask_event(&e);
+                if let Err(emit_err) = handle.emit(event, payload) {
+                    eprintln!("ruoxi: {event} emit failed: {emit_err}");
+                }
+            }
             panel::show(&handle);
         }
         Ok(_) => eprintln!("ruoxi: no speech detected"),

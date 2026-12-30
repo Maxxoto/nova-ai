@@ -12,7 +12,7 @@
 //! silence the other side would have been, so the recorder receives the
 //! microphone at the same rate and the note is not empty while it says why.
 
-use crate::mixer::TimelineMixer;
+use crate::mixer::{MixedBlock, TimelineMixer};
 use crate::voice::TARGET_RATE;
 
 /// One meeting's audio, whichever sides it can hear.
@@ -70,23 +70,41 @@ impl MeetingAudio {
 
     /// One block of mono microphone samples at the device rate; returns every
     /// mixed block the timeline can now hand the recorder.
-    pub fn push_microphone(&mut self, samples: &[f32]) -> Vec<f32> {
+    pub fn push_microphone_blocks(&mut self, samples: &[f32]) -> Vec<MixedBlock> {
         self.timeline.push_microphone(samples);
         if self.silent_system {
             let silence = vec![0.0f32; samples.len()];
             self.timeline.push_system_audio(&silence, 1);
         }
-        self.timeline.drain()
+        self.timeline.drain_mixed()
+    }
+
+    /// One block of mono microphone samples at the device rate; returns every
+    /// mixed block the timeline can now hand the recorder.
+    pub fn push_microphone(&mut self, samples: &[f32]) -> Vec<f32> {
+        self.push_microphone_blocks(samples)
+            .into_iter()
+            .flat_map(|block| block.samples)
+            .collect()
+    }
+
+    /// One block of system audio as it came off the stream: interleaved frames
+    /// at the tap's rate; returns every mixed block ready for the recorder.
+    pub fn push_system_blocks(&mut self, frames: &[f32], channels: usize) -> Vec<MixedBlock> {
+        if self.silent_system {
+            return Vec::new();
+        }
+        self.timeline.push_system_audio(frames, channels);
+        self.timeline.drain_mixed()
     }
 
     /// One block of system audio as it came off the stream: interleaved frames
     /// at the tap's rate; returns every mixed block ready for the recorder.
     pub fn push_system(&mut self, frames: &[f32], channels: usize) -> Vec<f32> {
-        if self.silent_system {
-            return Vec::new();
-        }
-        self.timeline.push_system_audio(frames, channels);
-        self.timeline.drain()
+        self.push_system_blocks(frames, channels)
+            .into_iter()
+            .flat_map(|block| block.samples)
+            .collect()
     }
 
     /// How many 16 kHz samples this timeline has emitted.
@@ -98,7 +116,15 @@ impl MeetingAudio {
     /// stops, so the seconds held back while the timeline waited for a side are
     /// transcribed instead of dropped.
     pub fn release(&mut self) -> Vec<f32> {
-        self.timeline.release()
+        self.release_blocks()
+            .into_iter()
+            .flat_map(|block| block.samples)
+            .collect()
+    }
+
+    /// The buffered tail with the energy each side carried.
+    pub fn release_blocks(&mut self) -> Vec<MixedBlock> {
+        self.timeline.release_mixed()
     }
 }
 

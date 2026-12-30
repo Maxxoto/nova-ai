@@ -29,19 +29,21 @@ user would. The prompt's **Not now** was remembered per rule until the meeting e
 (`SessionDeclines`), but pressing **Stop** on the pill (or the tray's **Stop Meeting**)
 was not. Because the call's window stays open after a stop, the watcher's next five-second
 poll matched the same window and showed *Record this meeting?* again — asking the user to
-record the meeting they had just explicitly stopped.
+record the meeting they had just explicitly stopped. The fix answers only the rule that
+was recording, so a second meeting window that opened during the recording is still offered.
 
-Closed test-first: `meeting_notice` now declines every rule whose meeting is still on
-screen when the watcher sees a recording stop (`decline_matches`), with the same expiry as
-a *Not now*: the hold is dropped once that meeting's window is gone, so a new meeting asks
-again. The new Rust test `stopping_a_meeting_does_not_ask_about_it_again` was red before
-the change (it calls `SessionDeclines::decline_matches`, which did not exist:
+Closed test-first: `meeting_notice` now records the rule that was recording across polls
+(`RecordingStop::observe`) so a stop answers only that rule — not every meeting window on
+screen — with the same expiry as a *Not now*: the hold is dropped once that meeting's window
+is gone, so a new meeting asks again. The Rust test
+`stopping_a_meeting_does_not_ask_about_it_again` drives that transition and was red before
+the change (it names `RecordingStop`, which did not exist:
 
 ```text
-error[E0599]: no method named `decline_matches` found for struct `SessionDeclines`
+error[E0433]: cannot find type `RecordingStop` in this scope
 ```
 
-) and passes after it:
+), and passes after it:
 
 ```text
 running 1 test
