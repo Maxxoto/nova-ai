@@ -120,6 +120,26 @@ def test_the_summariser_is_given_the_whole_transcript_in_order():
     assert prompt.index("The transcript stays") < prompt.index("Ruo writes the note")
 
 
+def test_summary_input_carries_source_labels():
+    """R2: the summary input keeps which side of the call each line came from."""
+    seen: list[str] = []
+
+    def summarise(prompt: str) -> MeetingDigest:
+        seen.append(prompt)
+        return digest()
+
+    labelled = [
+        replace(chunk, source=source)
+        for chunk, source in zip(transcript(), ("microphone", "call", "microphone"))
+    ]
+    MeetingNoteWriter(summarise).render(meta(), labelled)
+
+    assert len(seen) == 1
+    prompt = seen[0]
+    assert "[chunk 0 · 00:00] [source: microphone] We ship the vault row" in prompt
+    assert "[chunk 1 · 00:08] [source: call] The transcript stays" in prompt
+
+
 def test_a_citation_the_transcript_cannot_back_is_refused():
     """A line nobody said is a bug in the note, not something to write down."""
     unbacked = MeetingDigest(

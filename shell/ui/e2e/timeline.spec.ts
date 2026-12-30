@@ -50,10 +50,18 @@ function store(count: number): StubRow[] {
 async function openTimeline(
   page: Page,
   rows: StubRow[],
-  { failListAfter = 0 }: { failListAfter?: number } = {},
+  { failListAfter = 0, deferListCall = 0 }: { failListAfter?: number; deferListCall?: number } = {},
 ): Promise<void> {
   await page.addInitScript(
-    ({ rows, failListAfter }: { rows: StubRow[]; failListAfter: number }) => {
+    ({
+      rows,
+      failListAfter,
+      deferListCall,
+    }: {
+      rows: StubRow[];
+      failListAfter: number;
+      deferListCall: number;
+    }) => {
       const calls: StubCall[] = [];
       let listCalls = 0;
       (window as unknown as Record<string, unknown>).__STORE_CALLS__ = calls;
@@ -66,6 +74,13 @@ async function openTimeline(
             const filter = (args?.filter ?? {}) as { limit?: number; offset?: number };
             const limit = typeof filter.limit === "number" ? filter.limit : rows.length;
             const offset = typeof filter.offset === "number" ? filter.offset : 0;
+            if (deferListCall > 0 && listCalls === deferListCall) {
+              const deferred = rows.slice(offset, offset + limit);
+              return new Promise((resolve) => {
+                (window as unknown as Record<string, unknown>).__RESOLVE_DEFERRED_LIST__ = () =>
+                  resolve(deferred);
+              });
+            }
             return rows.slice(offset, offset + limit);
           }
           if (cmd === "capture_store_stats") {
@@ -74,6 +89,11 @@ async function openTimeline(
               bytes: rows.reduce((sum, row) => sum + row.bytes, 0),
               oldest_ms: rows.length > 0 ? rows[rows.length - 1].ts_ms : null,
             };
+          }
+          if (cmd === "capture_delete_all") {
+            const removed = rows.length;
+            rows.length = 0;
+            return { captures: { removed }, marked_memory: 0 };
           }
           if (cmd === "capture_delete") {
             const captureId = (args as { captureId?: string } | undefined)?.captureId;
@@ -88,7 +108,7 @@ async function openTimeline(
         },
       };
     },
-    { rows, failListAfter },
+    { rows, failListAfter, deferListCall },
   );
   await page.goto("/?view=timeline");
 }
@@ -159,6 +179,11 @@ test("says how many are left and loads them without walking the list", async ({ 
 
   await load.click();
 
+  // Every row the press just read is revealed, without walking "Show more"
+  // through the first page to reach it.
+  await expect(page.getByText("cap-1000", { exact: true })).toBeVisible();
+  await expect(page.getByText("cap-1009", { exact: true })).toBeVisible();
+
   // Every row is loaded now: the line says the count covers all of them, and
   // nothing is left to offer.
   await expect(page.getByText("Counts cover every one of your 1010 captures.")).toBeVisible();
@@ -213,6 +238,32 @@ test("keeps the older control usable when a page cannot be read", async ({ page 
   await expect(load).toBeEnabled();
   await expect(load).toHaveText("Load 10 older captures");
   expect((await timelineCalls(page)).length).toBe(2);
+});
+
+test("ignores an older page that lands after the store was cleared", async ({ page }) => {
+  const rows = store(PAGE + 10);
+  await openTimeline(page, rows, { deferListCall: 2 });
+  await expect(page.getByText("cap-0", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: "Load 10 older captures" }).click();
+  await expect(page.getByRole("button", { name: "Reading older captures…" })).toBeVisible();
+
+  await page.getByRole("button", { name: "Delete all captures…" }).click();
+  const confirm = page.locator('[data-confirm-delete="true"]');
+  await confirm.getByRole("textbox").fill("DELETE");
+  await confirm.getByRole("button", { name: "Delete all" }).click();
+
+  await expect(page.getByText("Nothing captured yet.")).toBeVisible();
+
+  // The page read before the clear resolves now; it must not refill the store
+  // that the user just emptied.
+  await page.evaluate(() => {
+    (
+      window as unknown as Record<string, unknown> & { __RESOLVE_DEFERRED_LIST__?: () => void }
+    ).__RESOLVE_DEFERRED_LIST__?.();
+  });
+  await expect(page.getByText("Nothing captured yet.")).toBeVisible();
+  await expect(page.getByText("cap-1000", { exact: true })).toHaveCount(0);
 });
 
 test("keeps the count line honest after deleting a capture in the viewer", async ({ page }) => {

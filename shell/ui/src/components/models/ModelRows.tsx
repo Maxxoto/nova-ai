@@ -151,7 +151,7 @@ export function languageRefusal(
   const names = pinnedLanguages(entry).map(languageLabel);
   const serves = names.join(" or ");
   const fallback = names[0] ?? "English";
-  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Voice input, or set the language to ${fallback}.`;
+  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Models, or set the language to ${fallback}.`;
 }
 
 export type PickerOption = { value: string; label: string; disabled?: boolean };
@@ -322,6 +322,7 @@ export function useModelSetup() {
 
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
+  const [sttRemoving, setSttRemoving] = useState(false);
   const pendingTtsSelectRef = useRef<string | null>(null);
   const pendingTtsCancelRef = useRef<string[]>([]);
   const rateTimerRef = useRef<number | null>(null);
@@ -467,8 +468,10 @@ export function useModelSetup() {
             return next;
           });
           if (sttDlRef.current === p?.id) {
+            // Keep the picked row: a failed 574 MB download should leave
+            // Download one click away instead of snapping back to the model
+            // that is already selected.
             setSttDownload(null);
-            setSttChoice(null);
           }
           if (pendingTtsSelectRef.current === p?.id) pendingTtsSelectRef.current = null;
           if (sttDlRef.current !== p?.id) setTtsRequested(false);
@@ -553,7 +556,10 @@ export function useModelSetup() {
     if (!id) return;
     setModelError(undefined);
     setSttDownload(id);
-    invokeTauriAsync("stt_download", { id })?.catch(() => setSttDownload(null));
+    invokeTauriAsync("stt_download", { id })?.catch((error: unknown) => {
+      setSttDownload(null);
+      setModelError(`Download failed — ${failureReason(error, "the shell refused the download")}`);
+    });
   };
 
   const cancelSttDownload = () => {
@@ -567,6 +573,36 @@ export function useModelSetup() {
       delete next[id];
       return next;
     });
+  };
+
+  // R3 recovery path: a corrupt model is refused by the engine while Settings
+  // still reports it On-Device, so the person could not recover without
+  // deleting the file by hand. `stt_delete` already removes the file and clears
+  // the saved selection; keeping the removed row picked leaves Download one
+  // click away, matching the failed-download state.
+  const removeSttModel = () => {
+    const id = sttChosen?.id;
+    if (!id) return;
+    setModelError(undefined);
+    setSttRemoving(true);
+    const pending = invokeTauriAsync("stt_delete", { id });
+    if (!pending) {
+      setSttRemoving(false);
+      return;
+    }
+    pending.then(
+      () => {
+        setSttRemoving(false);
+        setSttChoice(id);
+        refreshStt();
+      },
+      (error: unknown) => {
+        setSttRemoving(false);
+        setModelError(
+          `Couldn't remove the model — ${failureReason(error, "the delete was refused")}`,
+        );
+      },
+    );
   };
 
   const pickVoice = (picked: string) => {
@@ -849,6 +885,7 @@ export function useModelSetup() {
     rate,
     kokoroVoices,
     sttDlId,
+    sttRemoving,
     testState,
     testError,
     voiceError,
@@ -881,6 +918,7 @@ export function useModelSetup() {
     pickSttModel,
     startSttDownload,
     cancelSttDownload,
+    removeSttModel,
     pickVoice,
     downloadKokoro,
     cancelKokoroDownload,
@@ -922,6 +960,7 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
   const {
     sttModels,
     sttDlId,
+    sttRemoving,
     sttPct,
     sttChosen,
     sttChosenMissing,
@@ -933,6 +972,7 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
     pickSttLanguage,
     cancelSttDownload,
     startSttDownload,
+    removeSttModel,
     pickSttModel,
   } = setup;
 
@@ -980,6 +1020,16 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
                     ) : (
                       <Tag>Not Installed · {gbValue(sttChosen.size_bytes)} GB</Tag>
                     )
+                  ) : null}
+                  {sttChosen?.downloaded ? (
+                    <button
+                      type="button"
+                      onClick={removeSttModel}
+                      disabled={sttRemoving}
+                      className={CHANGE_BUTTON}
+                    >
+                      {sttRemoving ? "Removing…" : "Remove"}
+                    </button>
                   ) : null}
                   {sttChosenMissing ? (
                     <button type="button" onClick={startSttDownload} className={CHANGE_BUTTON}>
@@ -1330,8 +1380,8 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
             ) : null}
           </div>
           <span className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
-            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY at startup, so
-            nothing has to be exported in a shell. Saved keys apply on the next start.
+            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY — saving or clearing it
+            recycles the brain at its next quiet point, so nothing needs a shell export or an app restart.
           </span>
         </div>
       ) : null}
