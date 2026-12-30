@@ -30,6 +30,7 @@ from app.interfaces.sidecar.capture_image import (
     for_model_bytes as capture_image_for_model_bytes,
     resize_png as live_frame_for_model,
 )
+from app.interfaces.sidecar.humanizer import HUMANIZER_INSTRUCTIONS
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
     ScriptedLLMClient,
@@ -965,6 +966,11 @@ class SidecarServer:
             "Answer in the user's language; when a screenshot is attached, "
             "read it and answer about what matters in it."
         )
+        # The humanizer rules ride on every answer: the panel is where a person
+        # reads the prose, and github.com/blader/humanizer's patterns are what
+        # keep it from sounding like a chatbot (built-in skill, always loaded
+        # for the CLI through ``SkillsLoader`` as well).
+        system = system + "\n\n" + HUMANIZER_INSTRUCTIONS
         if watched:
             system = system + (
                 "\n\nThe attached images are the last few seconds of the window "
