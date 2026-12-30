@@ -151,7 +151,7 @@ export function languageRefusal(
   const names = pinnedLanguages(entry).map(languageLabel);
   const serves = names.join(" or ");
   const fallback = names[0] ?? "English";
-  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Voice input, or set the language to ${fallback}.`;
+  return `${entry.name} cannot transcribe ${languageLabel(language)}: it serves ${serves} only. Pick a Whisper model in Settings → Models, or set the language to ${fallback}.`;
 }
 
 export type PickerOption = { value: string; label: string; disabled?: boolean };
@@ -286,6 +286,7 @@ export function useModelSetup() {
   const [ttsBundleBytes, setTtsBundleBytes] = useState(0);
 
   const [voice, setVoice] = useState("");
+  const [defaultVoice, setDefaultVoice] = useState("");
   const [rate, setRate] = useState(1);
   const [kokoroVoices, setKokoroVoices] = useState<KokoroVoice[]>([]);
   const [ttsLanguage, setTtsLanguage] = useState("en");
@@ -299,6 +300,7 @@ export function useModelSetup() {
   const [ttsRequested, setTtsRequested] = useState(false);
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
+  const [voiceError, setVoiceError] = useState<string>();
   const [modelError, setModelError] = useState<string>();
 
   const [llm, setLlm] = useState<LlmConfig | null>(null);
@@ -320,6 +322,7 @@ export function useModelSetup() {
 
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
+  const [sttRemoving, setSttRemoving] = useState(false);
   const pendingTtsSelectRef = useRef<string | null>(null);
   const pendingTtsCancelRef = useRef<string[]>([]);
   const rateTimerRef = useRef<number | null>(null);
@@ -353,7 +356,7 @@ export function useModelSetup() {
       () => setTtsFlash(null),
     );
   };
-  const refreshLlm = () => {
+  const refreshSettings = () => {
     invokeTauriAsync("get_settings")?.then(
       (raw) => {
         const settings = raw as {
@@ -377,6 +380,14 @@ export function useModelSetup() {
           setTtsLanguage("en");
           setTtsBackend(settings.tts.backend === "cpu" ? "cpu" : "metal");
           setFlashAttn(settings.tts.flash_attn === "off" ? "off" : "on");
+          // The shell owns the language default (`default_voice`); asking for
+          // it keeps the picker and the engine speaking the same voice.
+          invokeTauriAsync("tts_default_voice", { language: settings.tts.language ?? "en" })?.then(
+            (raw) => {
+              if (typeof raw === "string" && raw) setDefaultVoice(raw);
+            },
+            () => undefined,
+          );
         }
         const llmConfig = settings?.llm ?? null;
         setLlm(llmConfig);
@@ -404,7 +415,7 @@ export function useModelSetup() {
     refreshStt();
     refreshTtsModels();
     refreshVoices();
-    refreshLlm();
+    refreshSettings();
     invokeTauriAsync("tts_bundle_bytes")?.then(
       (raw) => setTtsBundleBytes(typeof raw === "number" ? raw : 0),
       () => undefined,
@@ -457,8 +468,10 @@ export function useModelSetup() {
             return next;
           });
           if (sttDlRef.current === p?.id) {
+            // Keep the picked row: a failed 574 MB download should leave
+            // Download one click away instead of snapping back to the model
+            // that is already selected.
             setSttDownload(null);
-            setSttChoice(null);
           }
           if (pendingTtsSelectRef.current === p?.id) pendingTtsSelectRef.current = null;
           if (sttDlRef.current !== p?.id) setTtsRequested(false);
@@ -485,9 +498,10 @@ export function useModelSetup() {
   const ttsVoicesEntry = ttsModels.find((m) => m.kind === "tts_voices");
   const kokoroReady = Boolean(kokoroModelEntry?.downloaded && ttsVoicesEntry?.downloaded);
   // A fresh profile stores `tts.voice = ""` and the shell speaks the language
-  // default (`af_heart`, first in the catalogue). Show that effective voice in
-  // the picker and let Test use it instead of waiting for a manual pick.
-  const effectiveVoice = voice || (kokoroVoices[0]?.id ?? "");
+  // default. Show that effective voice in the picker and let Test use it
+  // instead of waiting for a manual pick; the catalogue's first entry is only
+  // the older-shell fallback, not the authority on what speaks.
+  const effectiveVoice = voice || defaultVoice || (kokoroVoices[0]?.id ?? "");
   const ttsDownloading = ttsRequested || ttsModels.some((m) => progress[m.id] !== undefined);
   const ttsActiveIds = ttsModels.filter((m) => progress[m.id] !== undefined).map((m) => m.id);
   const ttsPct =
@@ -522,7 +536,7 @@ export function useModelSetup() {
     invokeTauriAsync("stt_save_language", { language: next })?.then(
       () => {
         setSttLanguageError(undefined);
-        refreshLlm();
+        refreshSettings();
       },
       (error: unknown) => {
         const reason =
@@ -532,7 +546,7 @@ export function useModelSetup() {
               ? error.message.trim()
               : "the write was refused";
         setSttLanguageError(`Couldn't change the speech to text language — ${reason}`);
-        refreshLlm();
+        refreshSettings();
       },
     );
   };
@@ -542,7 +556,10 @@ export function useModelSetup() {
     if (!id) return;
     setModelError(undefined);
     setSttDownload(id);
-    invokeTauriAsync("stt_download", { id })?.catch(() => setSttDownload(null));
+    invokeTauriAsync("stt_download", { id })?.catch((error: unknown) => {
+      setSttDownload(null);
+      setModelError(`Download failed — ${failureReason(error, "the shell refused the download")}`);
+    });
   };
 
   const cancelSttDownload = () => {
@@ -558,10 +575,49 @@ export function useModelSetup() {
     });
   };
 
+  // R3 recovery path: a corrupt model is refused by the engine while Settings
+  // still reports it On-Device, so the person could not recover without
+  // deleting the file by hand. `stt_delete` already removes the file and clears
+  // the saved selection; keeping the removed row picked leaves Download one
+  // click away, matching the failed-download state.
+  const removeSttModel = () => {
+    const id = sttChosen?.id;
+    if (!id) return;
+    setModelError(undefined);
+    setSttRemoving(true);
+    const pending = invokeTauriAsync("stt_delete", { id });
+    if (!pending) {
+      setSttRemoving(false);
+      return;
+    }
+    pending.then(
+      () => {
+        setSttRemoving(false);
+        setSttChoice(id);
+        refreshStt();
+      },
+      (error: unknown) => {
+        setSttRemoving(false);
+        setModelError(
+          `Couldn't remove the model — ${failureReason(error, "the delete was refused")}`,
+        );
+      },
+    );
+  };
+
   const pickVoice = (picked: string) => {
     setVoice(picked);
     setTestError(undefined);
-    invokeTauriAsync("tts_save_voice", { voice: picked });
+    setVoiceError(undefined);
+    invokeTauriAsync("tts_save_voice", { voice: picked })?.then(
+      () => undefined,
+      (error: unknown) => {
+        setVoiceError(
+          `Couldn't change the voice — ${failureReason(error, "the write was refused")}`,
+        );
+        refreshSettings();
+      },
+    );
   };
 
   // R7: the language row resets the voice to that language's default, in the
@@ -570,7 +626,7 @@ export function useModelSetup() {
   const pickLanguage = (picked: string) => {
     setTtsLanguage(picked === "en" ? "en" : "en");
     invokeTauriAsync("tts_save_language", { language: picked })?.then(
-      () => refreshLlm(),
+      () => refreshSettings(),
       () => undefined,
     );
   };
@@ -579,8 +635,8 @@ export function useModelSetup() {
     const next = picked === "cpu" ? "cpu" : "metal";
     setTtsBackend(next);
     invokeTauriAsync("tts_save_backend", { backend: next })?.then(
-      () => refreshLlm(),
-      () => refreshLlm(),
+      () => refreshSettings(),
+      () => refreshSettings(),
     );
   };
 
@@ -588,8 +644,8 @@ export function useModelSetup() {
     const next = on ? "on" : "off";
     setFlashAttn(next);
     invokeTauriAsync("tts_save_flash_attn", { flashAttn: next })?.then(
-      () => refreshLlm(),
-      () => refreshLlm(),
+      () => refreshSettings(),
+      () => refreshSettings(),
     );
   };
 
@@ -829,8 +885,10 @@ export function useModelSetup() {
     rate,
     kokoroVoices,
     sttDlId,
+    sttRemoving,
     testState,
     testError,
+    voiceError,
     modelError,
     llm,
     llmOpen,
@@ -860,6 +918,7 @@ export function useModelSetup() {
     pickSttModel,
     startSttDownload,
     cancelSttDownload,
+    removeSttModel,
     pickVoice,
     downloadKokoro,
     cancelKokoroDownload,
@@ -901,6 +960,7 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
   const {
     sttModels,
     sttDlId,
+    sttRemoving,
     sttPct,
     sttChosen,
     sttChosenMissing,
@@ -912,6 +972,7 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
     pickSttLanguage,
     cancelSttDownload,
     startSttDownload,
+    removeSttModel,
     pickSttModel,
   } = setup;
 
@@ -960,6 +1021,16 @@ export function SttRow({ setup }: { setup: ModelSetup }) {
                       <Tag>Not Installed · {gbValue(sttChosen.size_bytes)} GB</Tag>
                     )
                   ) : null}
+                  {sttChosen?.downloaded ? (
+                    <button
+                      type="button"
+                      onClick={removeSttModel}
+                      disabled={sttRemoving}
+                      className={CHANGE_BUTTON}
+                    >
+                      {sttRemoving ? "Removing…" : "Remove"}
+                    </button>
+                  ) : null}
                   {sttChosenMissing ? (
                     <button type="button" onClick={startSttDownload} className={CHANGE_BUTTON}>
                       Download
@@ -1004,6 +1075,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     voiceValue,
     voiceGroups,
     voiceLine,
+    voiceError,
     cancelKokoroDownload,
     downloadKokoro,
     pickVoice,
@@ -1012,63 +1084,70 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
   } = setup;
 
   return (
-    <Row
-      label="Text to speech"
-      help={
-        <>
-          {help} {voiceLine}
-        </>
-      }
-      side={
-        <>
-          {ttsModels.length > 0 ? (
-            ttsDownloading ? (
-              <DownloadProgress
-                pct={ttsPct}
-                label="Downloading voice model"
-                onCancel={cancelKokoroDownload}
+    <>
+      <Row
+        label="Text to speech"
+        help={
+          <>
+            {help} {voiceLine}
+          </>
+        }
+        side={
+          <>
+            {ttsModels.length > 0 ? (
+              ttsDownloading ? (
+                <DownloadProgress
+                  pct={ttsPct}
+                  label="Downloading voice model"
+                  onCancel={cancelKokoroDownload}
+                />
+              ) : (
+                <>
+                  {!kokoroReady ? (
+                    <Tag>Not Installed · {gbValue(ttsBundleBytes)} GB</Tag>
+                  ) : (
+                    <Tag tone="ok">On-Device</Tag>
+                  )}
+                  {!kokoroReady ? (
+                    <button type="button" onClick={downloadKokoro} className={CHANGE_BUTTON}>
+                      Download
+                    </button>
+                  ) : null}
+                </>
+              )
+            ) : null}
+            {voiceGroups.length > 0 ? (
+              <Picker
+                ariaLabel="Text to speech voice"
+                value={voiceValue}
+                onChange={pickVoice}
+                disabled={ttsDownloading}
+                groups={voiceGroups}
               />
             ) : (
-              <>
-                {!kokoroReady ? (
-                  <Tag>Not Installed · {gbValue(ttsBundleBytes)} GB</Tag>
-                ) : (
-                  <Tag tone="ok">On-Device</Tag>
-                )}
-                {!kokoroReady ? (
-                  <button type="button" onClick={downloadKokoro} className={CHANGE_BUTTON}>
-                    Download
-                  </button>
-                ) : null}
-              </>
-            )
-          ) : null}
-          {voiceGroups.length > 0 ? (
-            <Picker
-              ariaLabel="Text to speech voice"
-              value={voiceValue}
-              onChange={pickVoice}
-              disabled={ttsDownloading}
-              groups={voiceGroups}
-            />
-          ) : (
-            <span className="font-ui text-[12px] text-muted-foreground">
-              Available in the desktop app.
-            </span>
-          )}
-          {voiceValue ? (
-            <button
-              type="button"
-              onClick={testVoice}
-              disabled={testState === "testing"}
-              className={GHOST_BUTTON_SM}
-            >
-              {testState === "testing" ? "Testing…" : "Test"}
-            </button>
-          ) : null}
-        </>
-      }
-    />
+              <span className="font-ui text-[12px] text-muted-foreground">
+                Available in the desktop app.
+              </span>
+            )}
+            {voiceValue ? (
+              <button
+                type="button"
+                onClick={testVoice}
+                disabled={testState === "testing"}
+                className={GHOST_BUTTON_SM}
+              >
+                {testState === "testing" ? "Testing…" : "Test"}
+              </button>
+            ) : null}
+          </>
+        }
+      />
+      {voiceError ? (
+        <p className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive" role="alert">
+          {voiceError}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -1301,8 +1380,8 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
             ) : null}
           </div>
           <span className="font-ui text-[12px] leading-[1.5] text-muted-foreground">
-            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY at startup, so
-            nothing has to be exported in a shell. Saved keys apply on the next start.
+            Brave Search issues a free key. It reaches the brain as BRAVE_API_KEY — saving or clearing it
+            recycles the brain at its next quiet point, so nothing needs a shell export or an app restart.
           </span>
         </div>
       ) : null}

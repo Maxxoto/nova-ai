@@ -1,6 +1,13 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { DANGER_BUTTON, FOCUS_RING, GHOST_BUTTON_SM } from "./styles";
+
+function isVisibleFocusable(node: HTMLElement): boolean {
+  if (typeof node.checkVisibility === "function") {
+    return node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+  }
+  return node.offsetParent !== null;
+}
 
 /**
  * The type-DELETE confirmation every delete surface uses.
@@ -27,11 +34,39 @@ export default function ConfirmDelete({
   const [typed, setTyped] = useState("");
   const inputId = useId();
   const titleId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const canDelete = typed === "DELETE";
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") onCancel();
+      if (event.key === "Escape") {
+        onCancel();
+        return;
+      }
+      if (event.key !== "Tab") return;
+      const root = dialogRef.current;
+      if (!root) return;
+      const focusables = Array.from(
+        root.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter(isVisibleFocusable);
+      if (focusables.length === 0) {
+        event.preventDefault();
+        root.focus();
+        return;
+      }
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      const index = active ? focusables.indexOf(active) : -1;
+      if (event.shiftKey) {
+        if (index <= 0) {
+          event.preventDefault();
+          focusables[focusables.length - 1]?.focus();
+        }
+      } else if (index === -1 || index === focusables.length - 1) {
+        event.preventDefault();
+        focusables[0]?.focus();
+      }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -41,11 +76,13 @@ export default function ConfirmDelete({
     <div className="fixed inset-0 z-50 grid place-items-center p-6">
       <div aria-hidden="true" className="absolute inset-0 bg-foreground/40" onClick={onCancel} />
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         data-confirm-delete="true"
-        className="relative w-[440px] max-w-full rounded-lg border border-border bg-card p-6 shadow-e3"
+        tabIndex={-1}
+        className="relative w-[440px] max-w-full rounded-lg border border-border bg-card p-6 shadow-e3 focus:outline-none"
       >
         <h3 id={titleId} className="font-ui text-[17px] font-semibold leading-[1.3] text-foreground">
           {title}

@@ -384,6 +384,60 @@ def test_digest_marks_what_it_dropped() -> None:
     assert "\n\n[digest truncated" in got, "the marker is not one of the facts"
 
 
+def test_digest_marker_counts_only_dropped_facts() -> None:
+    """A real digest has headings and blank lines; only `- ` lines are facts."""
+    import asyncio
+
+    # Scenario 1: every fact fits; only trailing blank lines cross the cap.
+    fact = "- 2026-12-01 — " + "x" * (1599 - len("- 2026-12-01 — "))
+    assert len(fact) == 1599
+    only_blanks_over_cap = fact + "\n\n"
+    assert len(only_blanks_over_cap) == 1601
+    got = asyncio.run(_server_with_digest(only_blanks_over_cap)._memory_digest())
+    assert "truncated" not in got, (
+        "no fact was dropped, so no truncation marker may claim one: " + repr(got[-120:])
+    )
+    assert got.strip() == fact, "the whole fact survives"
+
+    # Scenario 2: the dropped tail has blank/heading lines around two facts.
+    prefix = "# Memory digest (generated — do not edit)\n\n## semantic\n\n"
+    first = "- 2026-11-30 — " + "x" * (1600 - len(prefix) - len("- 2026-11-30 — "))
+    body = prefix + first
+    assert len(body) == 1600, "the boundary lands right after the whole first fact"
+    friday = "- 2026-12-02 — User ships on Fridays."
+    monday = "- 2026-12-03 — User runs on Mondays."
+    digest = body + "\n\n## procedural\n\n" + friday + "\n" + monday + "\n\n"
+
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+    assert friday not in got and monday not in got
+    assert "[digest truncated: 2 more fact line(s) did not fit]" in got, (
+        "the marker must count the two dropped facts, not the blank lines or `##` heading: "
+        + repr(got[-160:])
+    )
+    assert got.split("\n\n[digest truncated", 1)[0] == body
+
+    # Scenario 3: the cap lands on a blank separator while a later fact drops;
+    # the kept block must not end on that blank line before the marker.
+    fact_one = "- 2026-12-04 — " + "y" * (1598 - len("- 2026-12-04 — "))
+    # 1598 plus the separator newline is 1599, still under the 1600 cap, so the
+    # blank separator lands in `kept` and the post-loop strip is what removes it.
+    late = "- 2026-12-05 — User walks on Tuesdays."
+    digest = fact_one + "\n\n" + late
+    assert len(digest) > 1600
+    got = asyncio.run(_server_with_digest(digest)._memory_digest())
+    assert late not in got
+    assert got == (
+        fact_one + "\n\n[digest truncated: 1 more fact line(s) did not fit]"
+    )
+
+    # Scenario 4: one line longer than the cap is kept whole and no marker may
+    # claim it was dropped, even though the loop never breaks.
+    overlong = "- 2026-12-06 — " + "z" * 1600
+    got = asyncio.run(_server_with_digest(overlong)._memory_digest())
+    assert got == overlong
+    assert "truncated" not in got
+
+
 def test_strip_bogus_citations_keeps_valid_ids() -> None:
     from app.interfaces.sidecar.server import SidecarServer
 
@@ -818,6 +872,9 @@ def test_stream_matches_answer(tmp_path: Path) -> None:
         streamed = "".join(tokens)
         answer = str(final["result"]["answer"])
         assert "[mem_FAKE]" not in answer, "the guard still removes an invented id"
+        assert "[mem_FAKE]" not in streamed, (
+            "the panel must never watch a marker the final answer drops"
+        )
         assert streamed.rstrip() == answer, (
             f"streamed {streamed!r} != answer {answer!r}"
         )
@@ -871,6 +928,121 @@ def test_invented_citation_is_stripped(tmp_path: Path) -> None:
         answer = str(final["result"]["answer"])
         assert "[mem_FAKE]" not in answer, "an id no lookup returned must be removed"
         assert "[mem_COLD]" in answer, "the id the tool returned must survive"
+    finally:
+        sidecar.close()
+
+
+def test_invented_citation_removal_leaves_clean_prose(tmp_path: Path) -> None:
+    """Removing a fabricated citation must not leave a space before punctuation.
+
+    A user reads the cleaned answer in the panel; stripping `[mem_FAKE]` from
+    "... ATP [mem_FAKE]." must produce "... ATP." rather than "... ATP .".
+    """
+    script = _script_file(tmp_path, [
+        {"content": "Krebs makes ATP [mem_FAKE].", "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do I know about krebs", "capture_ids": []},
+        })
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.search":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"id": "mem_WARM", "kind": "semantic", "snippet": "krebs",
+                     "score": 0.9, "source_refs": []}
+                ]})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert final is not None
+        assert final["result"]["answer"] == "Krebs makes ATP."
+    finally:
+        sidecar.close()
+
+
+def test_invented_citation_removal_preserves_unrelated_text(tmp_path: Path) -> None:
+    """Only the marker and its own gap go; the rest of the answer is untouched.
+
+    A single fabricated citation used to run global whitespace regexes over the
+    whole answer, collapsing code indentation, stripping markdown hard breaks
+    and squeezing double spaces in prose. A marker at the start of a line also
+    left a leading space, and one before a closing bracket left a space inside.
+    """
+    answer = (
+        "Krebs makes ATP [mem_FAKE].\n"
+        "    if x:\n"
+        "        return 1\n"
+        "(ATP [mem_FAKE])\n"
+        "ATP [mem_FAKE] .\n"
+        "(ATP [mem_FAKE] )\n"
+        "a [mem_FAKE] b\n"
+        "[mem_FAKE] Krebs\n"
+        "    [mem_FAKE] indented\n"
+        "    [mem_FAKE]   \n"
+        "hard break  \n"
+        "next\n"
+        "keep  two  spaces"
+    )
+    script = _script_file(tmp_path, [
+        {"content": answer, "tool_calls": []},
+    ])
+    sidecar = SidecarProcess(
+        {
+            "RUOXI_LLM_MOCK": "",
+            "RUOXI_LLM_SCRIPT": script,
+            "RUOXI_LLM_BASE_URL": "http://127.0.0.1:9",
+            "RUOXI_LLM_API_KEY": "sk-test",
+        }
+    )
+    try:
+        sidecar.request(1, "ping")
+        sidecar.send({
+            "jsonrpc": "2.0", "id": 2, "method": "session.ask",
+            "params": {"transcript": "what do I know about krebs", "capture_ids": []},
+        })
+        final = None
+        for _ in range(300):
+            msg = sidecar.read_msg()
+            if msg.get("method") == "memory.search":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": [
+                    {"id": "mem_WARM", "kind": "semantic", "snippet": "krebs",
+                     "score": 0.9, "source_refs": []}
+                ]})
+            elif msg.get("method") == "memory.digest":
+                sidecar.send({"jsonrpc": "2.0", "id": msg["id"], "result": {"digest": ""}})
+            if msg.get("id") == 2:
+                final = msg
+                break
+        assert final is not None
+        assert final["result"]["answer"] == (
+            "Krebs makes ATP.\n"
+            "    if x:\n"
+            "        return 1\n"
+            "(ATP)\n"
+            "ATP.\n"
+            "(ATP)\n"
+            "a b\n"
+            "Krebs\n"
+            "    indented\n"
+            "\n"
+            "hard break  \n"
+            "next\n"
+            "keep  two  spaces"
+        )
     finally:
         sidecar.close()
 
@@ -1250,6 +1422,88 @@ def test_capture_image_is_downscaled_for_the_model(tmp_path: Path) -> None:
     assert large.read_bytes() == stored, "the ask never rewrote the capture"
 
 
+def test_watch_frames_travel_inline_to_the_model(tmp_path: Path) -> None:
+    """R3: a coach ask answers from the watch buffer, oldest frame first.
+
+    A watched frame never reaches the capture store, so the shell cannot hand
+    over an id — it sends the PNG bytes inline. Asserted on the bytes
+    ``_build_messages`` attaches: each frame comes back unscaled when it is
+    already inside the budget, a frame over the budget is resampled like a
+    stored capture, and a frame that is not base64 is dropped instead of
+    failing the ask.
+    """
+    import asyncio
+    import base64
+
+    from app.interfaces.sidecar import capture_image
+    from app.interfaces.sidecar.envelopes import AskParams, WatchFrame
+    from app.interfaces.sidecar.server import SidecarServer
+
+    first = tmp_path / "frame-0.png"
+    second = tmp_path / "frame-1.png"
+    huge = tmp_path / "frame-2.png"
+    _write_png(first, 64, 64)
+    _write_png(second, 80, 40)
+    _write_png(huge, 3024, 1964)
+
+    def frame(path: Path, at_ms: int) -> WatchFrame:
+        return WatchFrame(
+            png_b64=base64.b64encode(path.read_bytes()).decode("ascii"),
+            w_px=1,
+            h_px=1,
+            at_ms=at_ms,
+        )
+
+    server = SidecarServer.__new__(SidecarServer)
+    server._turns = []
+
+    async def lookup(capture_id: str) -> dict[str, object]:
+        raise AssertionError("a watched ask must not look a capture up")
+
+    async def digest() -> str:
+        return ""
+
+    server._lookup_capture_record = lookup  # type: ignore[method-assign]
+    server._memory_digest = digest  # type: ignore[method-assign]
+    params = AskParams(
+        transcript="what just happened?",
+        frames=[
+            frame(first, 0),
+            frame(second, 2000),
+            WatchFrame(png_b64="not base64 !!", at_ms=4000),
+            frame(huge, 6000),
+        ],
+    )
+    messages = asyncio.run(server._build_messages(params))
+    attached = [
+        part
+        for part in messages[1]["content"]  # type: ignore[index]
+        if part.get("type") == "image_url"
+    ]
+    assert len(attached) == 3, "every decodable frame travels and the junk one does not"
+
+    payloads = [
+        base64.b64decode(str(part["image_url"]["url"]).split(",", 1)[1])
+        for part in attached
+    ]
+    assert payloads[0] == first.read_bytes(), "oldest frame first, unchanged"
+    assert payloads[1] == second.read_bytes(), "and the next one after it"
+    oversized = capture_image.png_dimensions(payloads[2])
+    assert oversized is not None
+    assert max(oversized) <= capture_image.MAX_EDGE_PX, (
+        f"a watched frame is held to the same vision budget, got {oversized}"
+    )
+
+    prompt = str(messages[0]["content"])
+    assert "watching" in prompt, "the model is told the frames are a watched window"
+    assert first.read_bytes() and huge.read_bytes(), "the frames on disk are untouched"
+
+    plain = asyncio.run(server._build_messages(AskParams(transcript="what is this")))
+    assert not [
+        part for part in plain[1]["content"] if part.get("type") == "image_url"  # type: ignore[index]
+    ], "an ask with no frames attaches no image, as before"
+
+
 def test_reflect_distils_facts_from_scripted_llm(tmp_path: Path) -> None:
     import tempfile
 
@@ -1419,6 +1673,44 @@ def _ask_prompt(answer_length: str | None) -> str:
         kwargs["answer_length"] = answer_length
     messages = asyncio.run(_prompt_only_server()._build_messages(AskParams(**kwargs)))
     return str(messages[0]["content"])
+
+
+def test_answers_are_grounded_in_the_question_not_every_visible_detail() -> None:
+    """The prompt asks for the answer to the user's question, from data only.
+
+    A screenshot is context, not a checklist: the old base sentence told the
+    model to answer about "what matters in it", which turned every ask into a
+    tour of everything visible and invited guesses about how to use the app.
+    The grounding line must require the user's question, forbid invention, use
+    live tools when the context is incomplete, and say the unknown answer.
+    """
+    for length in ("short", "normal"):
+        system = _ask_prompt(length)
+        assert "Answer the user's specific question" in system, system
+        assert "do not describe everything visible" in system, system
+        assert "Never guess or invent" in system, system
+        assert "use the available tools to look them up" in system, system
+        assert 'I\'m really sorry, I don\'t know how to use it.' in system, system
+        assert "answer about what matters in it" not in system, system
+
+
+def test_capture_and_live_blocks_use_images_as_context_for_the_question() -> None:
+    """Both image blocks say the image serves the question, not the reverse."""
+    from app.interfaces.sidecar.envelopes import LiveFrame
+    from app.interfaces.sidecar.server import SidecarServer
+
+    captures = SidecarServer._capture_block(
+        [{"scope": "window", "app": "Safari", "window_title": "MiniMax"}]
+    )
+    assert "Use these captures as context for the user's question" in captures
+    assert "Do not describe everything in them" in captures
+
+    live = SidecarServer._live_context_block(
+        [LiveFrame(app="Safari", title="MiniMax", at_ms=1000)]
+    )
+    assert "Use these frames as context for the user's question" in live
+    assert "Do not describe everything in them" in live
+    assert "Say which window you read and how many seconds of it you used." in live
 
 
 def test_draw_ops_prompt_requires_an_attached_image(tmp_path: Path) -> None:
