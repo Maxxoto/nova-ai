@@ -47,3 +47,9 @@ export function clearedStoreNotice(cleared: ClearedStore): string {
         : `${cleared.markedMemory} notes marked`;
   return `Local store cleared — ${captures} · ${notes}.`;
 }
+
+/** Shown when the single-capture delete rejects. `forget_capture` deletes the
+ *  row before sweeping memory refs, so a failure can leave the capture gone
+ *  and its note unmarked — never claim "Nothing was removed". */
+export const CAPTURE_DELETE_FAILED_NOTICE =
+  "Could not delete that capture. The delete may be incomplete.";
