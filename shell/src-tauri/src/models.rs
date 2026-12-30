@@ -625,9 +625,11 @@ pub fn stt_select(app: tauri::AppHandle, id: String) -> Result<(), String> {
     settings::update(&app, |settings| settings.stt.model = id)
 }
 
+/// Removes one downloadable artifact (STT or TTS — shared like the downloader)
+/// and clears any saved selection that named it.
 #[tauri::command]
 pub fn stt_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let model = catalog_entry(&id).ok_or_else(|| format!("unknown model: {id}"))?;
+    let model = any_entry(&id).ok_or_else(|| format!("unknown model: {id}"))?;
     let dir = models_dir(&app)?;
     let path = dir.join(model.file);
     if path.is_file() {

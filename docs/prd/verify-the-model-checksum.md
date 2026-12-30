@@ -188,7 +188,7 @@ satisfied.
   stderr, and stops with one `--list` report (including cargo's stderr) when the
   list itself fails)
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-23
+- **Last measured:** 5 — 2026-12-31
 
 ## 3. Requirements
 
@@ -340,3 +340,13 @@ that gate already.
   keeps the removed row picked so Download is one click away; covered by
   `shell/ui/tests/model-download-error.spec.ts` and recorded in
   `docs/evidence/2026-12-23/verify-the-model-checksum/northstar.md`.
+- 2026-12-31 — measure: re-measured 5/5 with
+  `bash scripts/northstar/verify-the-model-checksum.sh`. Auditing the R4
+  recovery path found the same dead end the speech row had: a corrupt Kokoro
+  model or voicepack was refused while Settings still showed the bundle
+  On-Device with no way to delete either file, and the shared delete command
+  only resolved speech rows. The voice row now exposes Remove, wired to
+  `stt_delete` for the model and its voicepack, with the command resolving any
+  downloadable row like the downloader; covered by
+  `shell/ui/tests/model-download-error.spec.ts` and recorded in
+  `docs/evidence/2026-12-31/verify-the-model-checksum/northstar.md`.

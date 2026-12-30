@@ -323,6 +323,7 @@ export function useModelSetup() {
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
   const [sttRemoving, setSttRemoving] = useState(false);
+  const [ttsRemoving, setTtsRemoving] = useState(false);
   const pendingTtsSelectRef = useRef<string | null>(null);
   const pendingTtsCancelRef = useRef<string[]>([]);
   const rateTimerRef = useRef<number | null>(null);
@@ -598,6 +599,37 @@ export function useModelSetup() {
       },
       (error: unknown) => {
         setSttRemoving(false);
+        setModelError(
+          `Couldn't remove the model — ${failureReason(error, "the delete was refused")}`,
+        );
+      },
+    );
+  };
+
+  // R4 recovery path: a corrupt Kokoro model or voicepack is refused by the
+  // engine while Settings still reports the bundle On-Device, so Remove clears
+  // both files through the shell's shared delete command and leaves Download
+  // one click away.
+  const removeKokoroModel = () => {
+    const ids = ttsModels.map((m) => m.id);
+    if (ids.length === 0) return;
+    setModelError(undefined);
+    setTtsRemoving(true);
+    const pendings = ids.map((id) => invokeTauriAsync("stt_delete", { id }));
+    if (pendings.some((pending) => !pending)) {
+      setTtsRemoving(false);
+      return;
+    }
+    Promise.all(pendings as Promise<unknown>[]).then(
+      () => {
+        setTtsRemoving(false);
+        refreshTtsModels();
+        refreshVoices();
+      },
+      (error: unknown) => {
+        setTtsRemoving(false);
+        refreshTtsModels();
+        refreshVoices();
         setModelError(
           `Couldn't remove the model — ${failureReason(error, "the delete was refused")}`,
         );
@@ -886,6 +918,7 @@ export function useModelSetup() {
     kokoroVoices,
     sttDlId,
     sttRemoving,
+    ttsRemoving,
     testState,
     testError,
     voiceError,
@@ -919,6 +952,7 @@ export function useModelSetup() {
     startSttDownload,
     cancelSttDownload,
     removeSttModel,
+    removeKokoroModel,
     pickVoice,
     downloadKokoro,
     cancelKokoroDownload,
@@ -1071,6 +1105,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     ttsDownloading,
     ttsPct,
     kokoroReady,
+    ttsRemoving,
     ttsBundleBytes,
     voiceValue,
     voiceGroups,
@@ -1078,6 +1113,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     voiceError,
     cancelKokoroDownload,
     downloadKokoro,
+    removeKokoroModel,
     pickVoice,
     testVoice,
     testState,
@@ -1108,6 +1144,16 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
                   ) : (
                     <Tag tone="ok">On-Device</Tag>
                   )}
+                  {kokoroReady ? (
+                    <button
+                      type="button"
+                      onClick={removeKokoroModel}
+                      disabled={ttsRemoving}
+                      className={CHANGE_BUTTON}
+                    >
+                      {ttsRemoving ? "Removing…" : "Remove"}
+                    </button>
+                  ) : null}
                   {!kokoroReady ? (
                     <button type="button" onClick={downloadKokoro} className={CHANGE_BUTTON}>
                       Download
