@@ -92,9 +92,10 @@ fallback.
 
 ## 4. Visual
 
-- [ ] R7 — The PRD shall show the panel in an active live-conversation state with its stop control.
+- [x] R7 — The PRD shall show the panel in an active live-conversation state with its stop control.
   - Serves: a visible change nobody can review in a screenshot
   - Gate: `test -s docs/evidence/2026-12-31/live-conversation/ui-live-conversation.png` → exit 0
+  - Evidence: `docs/evidence/2026-12-31/live-conversation/R7.md`
 
 ![The result panel in an active live conversation state](docs/evidence/2026-12-31/live-conversation/ui-live-conversation.png)
 
@@ -129,3 +130,7 @@ fallback.
   connection in the worker, client, shell and panel, turning offline on stops an active
   session, and the panel shows the explicit live-session state with its visible Stop
   control; the offline gate passes.
+- 2026-12-31 — Verified R7: the panel in an active live-conversation state with its visible
+  Stop control is captured in both themes at
+  `docs/evidence/2026-12-31/live-conversation/ui-live-conversation.png` by the new
+  `live-conversation` capture group, and the image gate passes.
