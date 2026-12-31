@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::capture_store::{
-    CaptureRecord, CaptureStore, InsertionRecord, Scope, Selection, TimelineFilter,
+    CaptureRecord, CaptureStore, Scope, Selection, TimelineFilter,
 };
 
 pub const TIMELINE_LABEL: &str = "timeline";
@@ -56,10 +56,6 @@ pub struct TimelineRow {
     pub bytes: u64,
     /// `retention == "pinned"`: the captures the trim is told to spare.
     pub pinned: bool,
-    /// Where an answer written from this capture went (R8): the captured app
-    /// and the path that carried the text. Absent until a ⌘⏎ lands, which is
-    /// how a row can say where its answer went without inventing one.
-    pub inserted: Option<InsertionRecord>,
     /// A short excerpt of the recognized screen text around the `text` match
     /// (RFC-0021), present only when the query matched `ocr_text`; metadata-only
     /// matches and queries without `text` leave it absent.
@@ -205,7 +201,6 @@ pub fn row_from_record_for_text(
         scale: record.scale,
         bytes,
         pinned: record.is_pinned(),
-        inserted: record.insertion.clone(),
         text_match,
     }
 }
@@ -605,8 +600,6 @@ mod tests {
             retention: "default".to_string(),
             auto: false,
             selection: None,
-            target_pid: None,
-            insertion: None,
             ocr_text: None,
         }
     }
@@ -836,7 +829,6 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
-                target_pid: None,
             })
             .expect("insert");
 
@@ -895,7 +887,6 @@ mod tests {
                 ext: "png".to_string(),
                 auto: false,
                 selection: Some(Selection { x: 5, y: 5, w: 10, h: 8 }),
-                target_pid: None,
             })
             .expect("insert");
 

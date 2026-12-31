@@ -30,6 +30,7 @@ from app.interfaces.sidecar.capture_image import (
     for_model_bytes as capture_image_for_model_bytes,
     resize_png as live_frame_for_model,
 )
+from app.interfaces.sidecar.humanizer import HUMANIZER_INSTRUCTIONS
 from app.interfaces.sidecar.llm_clients import (
     ResilientLLMClient,
     ScriptedLLMClient,
@@ -95,6 +96,20 @@ _ANSWER_LENGTH_LINES = {
         "in up to a short paragraph."
     ),
 }
+
+# What keeps an answer about the user's question instead of a tour of every
+# pixel in the screenshot, and keeps every claim on data the model actually has.
+_GROUNDING_LINE = (
+    "Answer the user's specific question; when a screenshot or frames are "
+    "attached, use them only as context for that question and do not describe "
+    "everything visible. Ground every claim in the attached images, the "
+    "conversation, saved context, or results from tools you actually called. "
+    "Never guess or invent details, steps, labels, APIs, or capabilities. If "
+    "answering needs live documentation or facts not in the provided context, "
+    "use the available tools to look them up before answering. If you still "
+    "do not know or cannot verify the answer, say plainly: \"I'm really sorry, "
+    "I don't know how to use it.\""
+)
 
 # The digest is the always-load layer of facts about the user, one fact per
 # line, and RFC-0007 §4.2 caps it at roughly 400 tokens (1600 characters).
@@ -742,7 +757,8 @@ class SidecarServer:
                 "inside it):",
                 f"- {cls._live_frame_label(frames)}, {span}, "
                 f"{len(frames)} frame(s) attached, newest at {newest}",
-                "Answer about what these frames show, in the user's language. "
+                "Use these frames as context for the user's question, in the "
+                "user's language. Do not describe everything in them. "
                 "Say which window you read and how many seconds of it you used.",
             ]
         )
@@ -803,8 +819,10 @@ class SidecarServer:
                 source += f" ({datetime.fromtimestamp(ts / 1000).strftime('%H:%M')})"
             lines.append(f"- Screenshot: {source}")
         lines.append(
-            "Answer about what the captures show, in the user's language. "
-            "Keep the first answer short and clear; give detail only when asked."
+            "Use these captures as context for the user's question, in the "
+            "user's language. Do not describe everything in them; mention only "
+            "what the question needs. Keep the first answer short and clear; "
+            "give detail only when asked."
         )
         return "\n".join(lines)
 
@@ -823,18 +841,17 @@ class SidecarServer:
         """
         if not self._turns:
             return ""
-        turns = list(self._turns)
         kept: list[str] = []
         used = 0
         dropped = 0
-        for turn in reversed(turns):
+        for turn in reversed(self._turns):
             entry = f"User: {turn['q']}\nRuoxi: {turn['a']}"
             cost = len(entry) + 1  # the newline that joins it to the block
             if kept and used + cost > _EPISODIC_CAP_CHARS:
                 # A turn that does not fit ends the window: older turns are
                 # dropped whole too, so the model never reads two non-adjacent
                 # turns as if they were neighbours.
-                dropped = len(turns) - len(kept)
+                dropped = len(self._turns) - len(kept)
                 break
             kept.append(entry)
             used += cost
@@ -892,20 +909,6 @@ class SidecarServer:
         self, params: AskParams, memory_hits: list[dict[str, object]] | None = None
     ) -> list[dict[str, object]]:
         content: list[dict[str, object]] = [{"type": "text", "text": params.transcript}]
-        # A rewrite ask carries the text the shell read from the user's
-        # selection: the model has to see it to answer with its replacement.
-        rewrite = bool(params.selection and params.selection.strip())
-        if rewrite:
-            content.append(
-                {
-                    "type": "text",
-                    "text": (
-                        "The user selected this text in the app they are looking at. "
-                        "Answer with the replacement text only, ready to be written "
-                        "over the selection:\n\n" + params.selection
-                    ),
-                }
-            )
         live = self._ask_live_frames(params)
         found_image = False
         records: list[dict[str, object]] = []
@@ -962,9 +965,14 @@ class SidecarServer:
             watched += 1
         system = (
             "You are Ruoxi, a zh/en study companion. "
-            "Answer in the user's language; when a screenshot is attached, "
-            "read it and answer about what matters in it."
+            "Answer in the user's language."
         )
+        system = system + "\n\n" + _GROUNDING_LINE
+        # The humanizer rules ride on every answer: the panel is where a person
+        # reads the prose, and github.com/blader/humanizer's patterns are what
+        # keep it from sounding like a chatbot (built-in skill, always loaded
+        # for the CLI through ``SkillsLoader`` as well).
+        system = system + "\n\n" + HUMANIZER_INSTRUCTIONS
         if watched:
             system = system + (
                 "\n\nThe attached images are the last few seconds of the window "
@@ -976,10 +984,9 @@ class SidecarServer:
         # to call the companion "concise" while the switch went unread, so the
         # model read two claims and obeyed the fixed one.
         system = system + "\n\n" + _ANSWER_LENGTH_LINES[params.length]
-        # The drawing channel is advertised only when an image is attached, and
-        # never for a rewrite: a rewrite is text written back over a selection,
-        # and draw ops without a capture have no screen to point at.
-        if not rewrite and found_image:
+        # The drawing channel is advertised only when an image is attached:
+        # draw ops without a capture have no screen to point at.
+        if found_image:
             system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
@@ -1257,6 +1264,9 @@ class SidecarServer:
     async def _run_ask(
         self, request_id: int, answer_id: str, params: AskParams
     ) -> None:
+        # One turn records once: reset here, before any path can abort, because
+        # an ask stopped before `_agent_answer` runs never reaches its reset.
+        self._turn_recorded = False
         try:
             if self._abort.is_set():
                 # Esc beat the task: the turn was requested and stopped, so the

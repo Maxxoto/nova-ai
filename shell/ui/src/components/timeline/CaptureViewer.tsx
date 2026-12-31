@@ -3,7 +3,14 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from "react";
 import { invokeTauriAsync } from "../../tauri";
 import ConfirmDelete from "./ConfirmDelete";
 import { DANGER_BUTTON, GHOST_BUTTON_SM, SECONDARY_BUTTON } from "./styles";
-import { formatBytes, formatClock, formatDayLabel, formatDimensions, formatScope, stepWithin } from "./format";
+import {
+  formatBytes,
+  formatClock,
+  formatDayLabel,
+  formatDimensions,
+  formatScope,
+  stepWithin,
+} from "./format";
 import type { CaptureRow } from "./format";
 
 /**
@@ -54,12 +61,14 @@ export default function CaptureViewer({
   onShow,
   onClose,
   onDeleted,
+  onDeleteFailed,
 }: {
   row: CaptureRow;
   day: CaptureRow[];
   onShow: (row: CaptureRow) => void;
   onClose: () => void;
   onDeleted: (row: CaptureRow) => void;
+  onDeleteFailed: () => void;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -288,7 +297,7 @@ export default function CaptureViewer({
     }
     pending.then(
       () => onDeleted(row),
-      () => setNote("Could not delete that capture. Nothing was removed."),
+      () => onDeleteFailed(),
     );
   };
 

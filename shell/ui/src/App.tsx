@@ -310,7 +310,16 @@ export default function App() {
   const [panelState, setPanelState] = useState<PanelState>("thinking");
   const [panelNet, setPanelNet] = useState<NetState>("local_only");
   const [panelVisible, setPanelVisible] = useState(true);
-  const [liveState, setLiveState] = useState<PanelState>("idle");
+  const [liveState, setLiveStateRaw] = useState<PanelState>("idle");
+  /* RFC-0031: the shell's refusal sentence carried from `panel:error` into
+     the error banner; null falls back to the generic model-error copy. */
+  const [liveErrorMessage, setLiveErrorMessage] = useState<string | null>(null);
+  /* Every transition out of the error state drops the carried refusal, so a
+     later ask can never inherit an earlier model's sentence. */
+  const setLiveState = (next: PanelState, message: string | null = null) => {
+    setLiveErrorMessage(next === "error" ? message : null);
+    setLiveStateRaw(next);
+  };
   const [liveAnswer, setLiveAnswer] = useState("");
   const liveAnswerRef = useRef("");
   liveAnswerRef.current = liveAnswer;
@@ -666,7 +675,10 @@ export default function App() {
              `brain offline` message; prose that only contains it is a model
              error and keeps the model's banner. */
           else if (isLinkRefusal(p?.message)) leaveOnLinkRefusal();
-          else setLiveState("error");
+          else {
+            const message = typeof p?.message === "string" ? p.message.trim() : "";
+            setLiveState("error", message || null);
+          }
         }),
       );
       /* R2 of `bring-the-brain-back`: the link announces itself, so the panel
@@ -864,6 +876,7 @@ export default function App() {
           net={isTauri ? liveNet : panelViewNet}
           inflight={isInflight(isTauri ? liveState : panelViewState)}
           answer={isTauri ? liveAnswer : panelViewResearch.brief ? DEMO_RESEARCH_BRIEF : DEMO_ANSWER}
+          errorMessage={isTauri ? liveErrorMessage : null}
           liveRefs={isTauri ? liveRefs : undefined}
           liveContextRow={isTauri ? liveContextRow : panelViewLiveContextRow}
           transcript={isTauri ? liveTranscript : DEMO_TRANSCRIPT}
@@ -897,35 +910,14 @@ export default function App() {
               : undefined
           }
           onRetry={isTauri ? retryAsk : undefined}
-          onInsert={
-            isTauri
-              ? (text) => {
-                  /* The shell addresses the write from the capture it holds. A
-                     refusal rejects with `{ reason, message }` (R3–R7), which
-                     the panel shows; the promise is returned so it can. */
-                  return invokeTauriAsync("insert_answer", { text }) ?? undefined;
-                }
-              : undefined
-          }
           onCopy={
             isTauri
               ? (text) => {
-                  /* R7: the primary action when Accessibility is not granted.
-                     The shell owns the pasteboard, so the answer lands there
+                  /* The shell owns the pasteboard, so the answer lands there
                      even if the webview has no clipboard permission. The
-                     promise is returned so a failed write shows in the panel
+                     promise is returned so a failed copy shows in the panel
                      instead of claiming "Copied". */
                   return invokeTauriAsync("copy_answer", { text }) ?? undefined;
-                }
-              : undefined
-          }
-          onUndo={
-            isTauri
-              ? () => {
-                  /* Undo puts back what the last insertion replaced, over the
-                     span the shell recorded when it wrote. Nothing to undo is
-                     a refusal like any other, shown in the panel. */
-                  return invokeTauriAsync("undo_insertion") ?? undefined;
                 }
               : undefined
           }

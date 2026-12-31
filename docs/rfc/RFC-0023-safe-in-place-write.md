@@ -254,3 +254,4 @@ the product. It should land before any new work builds on the insertion record o
 ## 11. Changelog
 
 - 2026-12-24 — RFC written with the PRD proposal for QA issues #238, #239 and #240.
+- 2026-12-30 — the write-in-place feature was removed at the owner's request; this RFC is kept as historical record.

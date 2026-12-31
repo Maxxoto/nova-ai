@@ -19,6 +19,9 @@
  *   notice  → ui-meeting-notice.png — the meeting prompt and the running
  *             indicator, each in the dawn theme and in the night theme
  *             (`docs/prd/notice-a-meeting.md`, R7).
+ *   meeting-pill → ui-meeting-pill.png — the running meeting pill with a real
+ *             Meet title, elapsed clock and glyph Stop control, in the dawn
+ *             and night themes (`docs/prd/read-the-meeting-pill.md`, R3).
  *   timeline → ui-timeline.png — the timeline past its first page: the count
  *             line before and after the older rows are read, beside a day
  *             older than the newest thousand (`docs/prd/reach-the-older-captures.md`,
@@ -58,6 +61,13 @@
  *             R4). The browser has no shell behind the window, so the group
  *             seeds the saved `answer_length` through the same invoke boundary;
  *             the section and its words are the shipping `SettingsWindow`.
+ *   brain-settings → ui-brain-settings.png — Settings → Models' Brain section
+ *             with the saved sidecar command and arguments fields and the Save
+ *             control in the dawn theme
+ *             (`docs/prd/configure-the-brain-sidecar.md`, R4). The browser has
+ *             no shell behind the window, so the group seeds the saved
+ *             `sidecar_command` and `sidecar_args` through the same invoke
+ *             boundary; the Brain rows are the shipping `SettingsWindow`.
  *   brain-running → ui-panel.png — the result panel keeping its answer with no
  *             resting banner beside Settings → Voice and answers with Answer
  *             length on `Normal`, in the dawn and night themes
@@ -133,19 +143,22 @@
  *             browser has no shell behind the window, so the group seeds
  *             `get_settings` through the same invoke boundary; the vault row,
  *             the switch and its help line are the shipping `SettingsWindow`.
- *   safe-insert → ui-safe-insert.png — the result panel after clicking Insert
- *             when the write is refused with `TextUnchanged`, beside a real
- *             screenshot of the captured app's untouched target text
  *             (`docs/prd/write-the-answer-safely.md`, R4). The browser has no
  *             shell, so the group drives the shipping `ResultPanel` through the
  *             same event/invoke boundary the e2e harness uses and takes the
  *             target window shot through `--target-shot <png>`.
+ *   panel-error → ui-panel-error.png — the panel error banner carrying the
+ *             shell's own corrupt-model refusal sentence, with the capture-safe
+ *             detail line and Retry (`docs/prd/show-the-panel-refusal.md`, R4).
+ *             The browser has no shell, so the group drives the shipping
+ *             `App`/`ResultPanel` through the same event/invoke boundary the
+ *             e2e harness uses and emits `panel:capture` then `panel:error`.
  *
  * The tiles are composed into one PNG with `@resvg/resvg-js` (already a dev
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
  * at a fixed instant so the capture does not race the wall clock.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { Resvg } from "@resvg/resvg-js";
@@ -166,7 +179,7 @@ const MEETING_AT_MS = MEETING_STARTED_MS + (14 * 60 + 5) * 1000;
    shot's viewport is the window the shell would raise, not a wider one that would
    leave the card stretched. */
 const PROMPT_SIZE = { width: 340, height: 148 };
-const PILL_SIZE = { width: 320, height: 52 };
+const PILL_SIZE = { width: 420, height: 52 };
 const PROMPT_TITLE = "Meet with Andi";
 const PROMPT_RULE = "Google Meet";
 
@@ -888,6 +901,65 @@ async function openVoice(browser, { baseUrl, answerLength, colorScheme }) {
   }
 }
 
+/** Settings → Models' Brain section with the saved `sidecar_command` and
+ *  `sidecar_args` drawn (`docs/prd/configure-the-brain-sidecar.md`, R4). In the
+ *  app the shell answers `get_settings`; in the browser there is no shell, so
+ *  the group seeds that saved sidecar config through the same
+ *  `__TAURI_INTERNALS__.invoke` boundary the e2e harness stubs. The Brain rows,
+ *  their help text and the Save control are the shipping `SettingsWindow`. */
+async function openBrain(browser, { baseUrl, command, args, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: SETTINGS_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(
+    ({ command, args, theme }) => {
+      window.__TAURI_INTERNALS__ = {
+        invoke: async (cmd) => {
+          if (cmd === "get_settings") {
+            return {
+              offline: true,
+              theme,
+              answer_length: "short",
+              sidecar_command: command,
+              sidecar_args: args,
+              stt: { language: "auto" },
+              tts: { voice: "", rate: 1 },
+              llm: null,
+            };
+          }
+          if (cmd === "stt_catalog") return [];
+          if (cmd === "tts_model_catalog") return [];
+          if (cmd === "tts_kokoro_voices") return [];
+          if (cmd === "tts_bundle_bytes") return 0;
+          if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+          if (cmd === "list_displays") return [];
+          if (cmd === "permissions_status") {
+            return { screen_recording: true, microphone: "granted", accessibility: true };
+          }
+          return null;
+        },
+      };
+    },
+    { command, args, theme: colorScheme === "dark" ? "night" : "dawn" },
+  );
+  const response = await page.goto(url(baseUrl, { view: "settings" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  const brain = page.getByRole("group", { name: "Brain" });
+  await brain.waitFor({ state: "visible", timeout: 15_000 });
+  await page.getByLabel("Sidecar command").waitFor({ state: "visible", timeout: 15_000 });
+  await page.waitForTimeout(400);
+  try {
+    return await brain.screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 /** Settings → Startup with the saved `launch_at_login` switch drawn
  *  (`docs/prd/launch-at-login.md`, the Settings gap the refinement pass closes).
  *  In the app the shell answers `get_settings` and applies `set_settings`
@@ -1241,123 +1313,82 @@ async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
   }
 }
 
-/** The shell's own sentence for a refused `TextUnchanged` write
- *  (`InsertRefusal::message` in `shell/src-tauri/src/insert.rs`). */
-const SAFE_INSERT_REFUSAL_TAIL =
-  "Nothing was recorded — copy the answer and paste it yourself.";
-const SAFE_INSERT_REFUSAL =
-  `Ruoxi could not confirm the accessibility write into the app that was captured (pid 44098): its text did not change. ${SAFE_INSERT_REFUSAL_TAIL}`;
+/** The panel error banner showing the shell's own refusal sentence
+ *  (`docs/prd/show-the-panel-refusal.md`, R4). The browser has no shell, so the
+ *  shipping `App` is driven through the same event/invoke boundary the e2e
+ *  harness stubs: `panel:capture` sets the capture line and `panel:error`
+ *  carries the refusal `voice.rs`/`ask.rs` emit for a corrupt or missing model. */
+const PANEL_REFUSAL_SENTENCE = "no voice model downloaded — Settings → Models";
 
-/** Fail the capture if the hard-coded fixture sentence drifts from the
- *  shell's own refusal template. */
-function assertRefusalMatchesShell() {
-  const source = readFileSync(
-    new URL("../../src-tauri/src/insert.rs", import.meta.url),
-    "utf8",
-  );
-  for (const phrase of [
-    "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change.",
-    SAFE_INSERT_REFUSAL_TAIL,
-  ]) {
-    if (!source.includes(phrase)) {
-      throw new Error(`capture: insert.rs refusal wording drifted from '${phrase}'`);
-    }
-  }
-}
-
-/** The result panel after clicking Insert when the shell refuses the write as
- *  `TextUnchanged` (`docs/prd/write-the-answer-safely.md`, R4). A browser has
- *  no shell, so the group stands in at the same invoke/event boundary the e2e
- *  harness stubs: the shipping `App` listens for `panel:capture`/`panel:complete`,
- *  the shipping `ResultPanel` asks for its write affordance and clicks Insert,
- *  and `insert_answer` rejects with the shell's refusal sentence. */
-async function openSafeInsert(browser, { baseUrl, colorScheme }) {
-  assertRefusalMatchesShell();
+async function openPanelError(browser, { baseUrl, colorScheme }) {
   const page = await browser.newPage({
     viewport: PANEL_SIZE,
     deviceScaleFactor: 2,
     colorScheme,
     reducedMotion: "reduce",
   });
-  await page.addInitScript(
-    (refusal) => {
-      const scope = window;
-      const callbacks = new Map();
-      const listeners = new Map();
-      let nextCallback = 1;
-      scope.__LISTENERS__ = listeners;
-      scope.__EMIT__ = (event, payload) => {
-        for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
-      };
-      scope.__TAURI_INTERNALS__ = {
-        transformCallback: (cb) => {
-          const id = nextCallback;
-          nextCallback += 1;
-          callbacks.set(id, cb);
-          return id;
-        },
-        invoke: async (cmd, args) => {
-          if (cmd === "plugin:event|listen") {
-            const event = String(args?.event ?? "");
-            const handler = Number(args?.handler ?? 0);
-            listeners.set(event, [...(listeners.get(event) ?? []), handler]);
-            return handler;
-          }
-          if (cmd === "plugin:event|unlisten") return null;
-          if (cmd === "get_settings") {
-            return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
-          }
-          if (cmd === "meeting_indicator") return null;
-          if (cmd === "panel_write_affordance") {
-            return {
-              primary: "insert",
-              label: "Insert",
-              trust: "Accessibility ready",
-              missing_permission: null,
-            };
-          }
-          if (cmd === "insert_answer") {
-            throw { reason: "text_unchanged", message: refusal };
-          }
-          return null;
-        },
-      };
-    },
-    SAFE_INSERT_REFUSAL,
-  );
+  await page.addInitScript(() => {
+    const callbacks = new Map();
+    const listeners = new Map();
+    let nextCallback = 1;
+    window.__LISTENERS__ = listeners;
+    window.__EMIT__ = (event, payload) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+    };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (cb) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd, args) => {
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+          return handler;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "get_settings") {
+          return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
+        }
+        return null;
+      },
+    };
+  });
   const response = await page.goto(url(baseUrl, { view: "panel" }), { waitUntil: "networkidle" });
   if (!response || !response.ok()) {
     throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
   }
   await page.waitForFunction(() => {
     const listeners = window.__LISTENERS__;
-    return listeners instanceof Map && (listeners.get("panel:complete") ?? []).length > 0;
+    return (
+      listeners instanceof Map &&
+      (listeners.get("panel:capture") ?? []).length > 0 &&
+      (listeners.get("panel:error") ?? []).length > 0
+    );
   });
-  await page.evaluate(() => {
-    const emit = window.__EMIT__;
-    emit("panel:capture", {
-      id: "cap_20251224085500",
-      time: "08:55",
+  await page.evaluate((sentence) => {
+    window.__EMIT__("panel:capture", {
+      id: "cap-refuse",
+      time: "09:41",
       scope: "window",
-      width: 800,
-      height: 600,
-      at_ms: 1766547300000,
+      width: 1440,
+      height: 900,
     });
-    emit("panel:complete", {
-      answer:
-        "Here's what the capture shows: the text field still reads NOPASTE-BEFORE. Ruoxi's rewrite was refused, so the line you were editing is untouched.",
-    });
-  });
+    window.__EMIT__("panel:error", { message: sentence });
+  }, PANEL_REFUSAL_SENTENCE);
   const surface = page.locator(".panel-surface").first();
   await surface.waitFor({ state: "visible", timeout: 15_000 });
-  const insert = surface.getByRole("button", { name: "Insert" });
-  await insert.waitFor({ state: "visible", timeout: 15_000 });
-  await insert.click();
-  const notice = surface.locator(".panel-write-notice");
-  await notice.waitFor({ state: "visible", timeout: 15_000 });
-  const words = (await notice.textContent()) ?? "";
-  if (!words.includes("could not confirm the accessibility write")) {
-    throw new Error(`capture: refusal notice did not render (got '${words}')`);
+  const banner = surface.locator(".panel-error-banner");
+  await banner.waitFor({ state: "visible", timeout: 15_000 });
+  const headline = (await banner.locator('[role="status"] span.flex-1').textContent()) ?? "";
+  if (headline !== PANEL_REFUSAL_SENTENCE) {
+    throw new Error(`capture: refusal sentence did not paint verbatim (got '${headline}')`);
+  }
+  if (!(await banner.getByRole("button", { name: "Retry" }).isVisible())) {
+    throw new Error("capture: error banner has no Retry control");
   }
   await page.waitForTimeout(400);
   try {
@@ -1554,6 +1585,36 @@ const GROUPS = {
     ];
   },
 
+  /** The running meeting pill as it ships (R3 of `docs/prd/read-the-meeting-pill.md`):
+   *  a real 29-character Google Meet title, elapsed clock and the glyph Stop
+   *  control at the shell's indicator window width, in the dawn and night
+   *  themes. The shortcut query carries the shell's accelerator so the shipping
+   *  `MeetingPill` formats it to `⌥⇧D`; the query only supplies what the window
+   *  would read. */
+  async "meeting-pill"(browser, baseUrl) {
+    const query = {
+      view: "meeting-indicator",
+      title: "Meet - r3b-new - Google Chrome",
+      shortcut: "Alt+Shift+D",
+      meeting_started: String(MEETING_STARTED_MS),
+      meeting_at: String(MEETING_AT_MS),
+    };
+
+    const pill = (colorScheme) =>
+      shot(browser, {
+        baseUrl,
+        query,
+        selector: ".meeting-indicator-shell",
+        colorScheme,
+        size: PILL_SIZE,
+        transparent: true,
+      });
+
+    const [dawn, night] = await Promise.all([pill("light"), pill("dark")]);
+
+    return [{ name: "ui-meeting-pill.png", png: composeRows([[dawn], [night]]) }];
+  },
+
   /** The paused state as it ships (R7 of `docs/prd/honour-the-pause-switch.md`):
    *  the panel's persistent `captures paused` chip and the skipped-context line
    *  of an ask sent without a capture, beside the one-line refusal note a
@@ -1698,6 +1759,22 @@ const GROUPS = {
     return [{ name: "ui-answer-length.png", png: compose({ top: [voice] }) }];
   },
 
+  /** Settings → Models' Brain section with the saved sidecar command and
+   *  arguments, in the dawn theme (`docs/prd/configure-the-brain-sidecar.md`,
+   *  R4). The browser has no shell behind the window, so the save profile is
+   *  seeded through the invoke boundary; the Brain rows and Save control are
+   *  the shipping `SettingsWindow`. */
+  async "brain-settings"(browser, baseUrl) {
+    const brain = await openBrain(browser, {
+      baseUrl,
+      command: "/Users/maxxoto/.venv/bin/python",
+      args: ["-m", "app.interfaces.sidecar"],
+      colorScheme: "light",
+    });
+
+    return [{ name: "ui-brain-settings.png", png: compose({ top: [brain] }) }];
+  },
+
   /** The result panel keeping its answer with no resting banner beside the
    *  Answer length control set to `Normal` (`docs/prd/keep-the-brain-running-on-setting-changes.md`,
    *  R3), in the dawn and night themes. The browser has no shell listener to
@@ -1756,27 +1833,14 @@ const GROUPS = {
     return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
   },
 
-  /** The result panel after clicking Insert when the shell refuses the write
-   *  as `TextUnchanged`, beside a real screenshot of the captured app's
-   *  untouched target text (`docs/prd/write-the-answer-safely.md`, R4). The
-   *  browser has no shell, so `openSafeInsert` drives the shipping panel
-   *  through the Tauri event/invoke boundary; `--target-shot` is the real
-   *  window capture of the captured app left unchanged. */
-  async "safe-insert"(browser, baseUrl, args) {
-    if (!args.targetShot) {
-      process.stderr.write(
-        "capture: --only safe-insert needs --target-shot <png> (the captured app's untouched window)\n",
-      );
-      process.exit(2);
-    }
-    const targetShot = readFileSync(resolve(args.targetShot));
-    const [dawn, night] = await Promise.all([
-      openSafeInsert(browser, { baseUrl, colorScheme: "light" }),
-      openSafeInsert(browser, { baseUrl, colorScheme: "dark" }),
-    ]);
-    return [
-      { name: "ui-safe-insert.png", png: composeRows([[targetShot, dawn], [night]]) },
-    ];
+  /** The panel error banner carrying the shell's corrupt-model refusal sentence,
+   *  with the capture-safe detail line and Retry
+   *  (`docs/prd/show-the-panel-refusal.md`, R4). The browser has no shell, so
+   *  `openPanelError` drives the shipping panel through the Tauri event/invoke
+   *  boundary. */
+  async "panel-error"(browser, baseUrl) {
+    const png = await openPanelError(browser, { baseUrl, colorScheme: "light" });
+    return [{ name: "ui-panel-error.png", png }];
   },
 
   /** The result panel's context row for both values of the Default capture
