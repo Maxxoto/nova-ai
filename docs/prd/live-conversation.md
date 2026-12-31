@@ -81,9 +81,10 @@ fallback.
 - [x] R4 — When the agent answers a live turn, it shall use the existing sidecar brain for tools, memory, capture context and citation guard, and shall keep multi-turn context across the session.
   - Serves: "the live agent must not become a second brain with missing citations."
   - Gate: `uv run pytest -q tests/unit/test_live_brain_bridge.py` → `1 passed`
-- [ ] R5 — When the user speaks while Ruoxi is speaking, playback shall stop within 200 ms, queued and late Resemble audio chunks shall be discarded, and the active turn shall be aborted.
+- [x] R5 — When the user speaks while Ruoxi is speaking, playback shall stop within 200 ms, queued and late Resemble audio chunks shall be discarded, and the active turn shall be aborted.
   - Serves: "a live assistant must be interruptible without hearing stale audio."
   - Gate: `uv run pytest -q tests/unit/test_live_barge_in.py` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-31/live-conversation/R5.md`
 - [ ] R6 — While offline mode is on, live conversation shall not open a LiveKit or Resemble connection, and the panel shall show an explicit live-session state with a visible stop control.
   - Serves: "cloud voice must never silently run in offline mode."
   - Gate: `uv run pytest -q tests/unit/test_live_voice_config.py -k offline` → `1 passed`
@@ -119,3 +120,7 @@ fallback.
   LiveKit LLM adapter, so live turns run through its tools, memory, capture lookup and
   citation guard and keep multi-turn context across the session; the brain-bridge gate
   passes.
+- 2026-12-31 — Verified R5: a barge-in controller stops playback within the 200 ms budget
+  without waiting for the sidecar abort, clears the queued audio and gates late Resemble
+  TTS chunks by turn generation, and sends `session.abort` so the active turn ends
+  aborted; the barge-in gate passes.

@@ -52,6 +52,7 @@ uv run pytest -q tests/unit/test_live_voice_config.py
 - R4: bridge existing brain tools, memory, capture context and citations to
   the agent. Done (`scripts/live_brain.py`).
 - R5: barge-in stops playback, discards late Resemble chunks and aborts the turn.
+  Done (`scripts/live_barge_in.py`, wired in `agent.py`).
 - R6/R7: offline gate, explicit start/stop UI and screenshot evidence.
 
 Documentation:

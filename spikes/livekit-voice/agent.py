@@ -25,6 +25,11 @@ from config import LiveVoiceConfig, load
 # spike and the app worker share the one path to the Rust Whisper/Parakeet
 # bridge (R3 of docs/prd/live-conversation.md).
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from live_barge_in import (  # noqa: E402
+    BargeInController,
+    GatedTts,
+    install_barge_in,
+)
 from live_brain import SidecarBrainClient, build_live_llm  # noqa: E402
 from live_stt import build_live_stt  # noqa: E402
 
@@ -70,14 +75,18 @@ async def entrypoint(ctx: JobContext) -> None:
     add_shutdown = getattr(ctx, "add_shutdown_callback", None)
     if callable(add_shutdown):
         add_shutdown(brain.aclose)
+    # R5: a barge-in while Ruoxi speaks stops playback within 200 ms, drops
+    # queued and late TTS chunks, and aborts the active sidecar turn.
+    barge_in = BargeInController(abort_turn=brain.abort)
     session = AgentSession(
         vad=silero.VAD.load(),
         # R3: endpointed turns go through the local Rust Whisper/Parakeet
         # bridge, never a cloud STT provider.
         stt=build_live_stt(),
         llm=build_live_llm(brain),
-        tts=_tts(config),
+        tts=GatedTts(_tts(config), barge_in),
     )
+    install_barge_in(session, barge_in)
     try:
         await session.start(room=ctx.room, agent=RuoxiSmokeAgent(config.smoke_phrase))
         await session.say(config.smoke_phrase)
