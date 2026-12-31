@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invokeTauriAsync, listenTauri } from "../../tauri";
 import {
+  CAPTURE_DELETE_FAILED_NOTICE,
   CLEAR_FAILED_NOTICE,
   CLEAR_FALLBACK_NOTICE,
   clearedStoreNotice,
@@ -469,11 +470,7 @@ export default function TimelineView({
     pending.then(
       (raw) => {
         const cleared = parseClearedStore(raw);
-        setNotice(
-          cleared
-            ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
-            : CLEAR_FALLBACK_NOTICE,
-        );
+        setNotice(cleared ? clearedStoreNotice(cleared) : CLEAR_FALLBACK_NOTICE);
         requestReload();
       },
       () => {
@@ -665,6 +662,16 @@ export default function TimelineView({
           day={viewingDay}
           onShow={setViewing}
           onClose={() => setViewing(null)}
+          onDeleteFailed={() => {
+            /* capture_delete calls the internal forget_capture, which deletes
+               the capture before sweeping memory refs, so a rejection can
+               mean the row is gone and the note is not marked. Close the
+               dialog, re-read the store and say what we actually know
+               instead of claiming nothing was removed. */
+            setViewing(null);
+            setNotice(CAPTURE_DELETE_FAILED_NOTICE);
+            requestReload();
+          }}
           onDeleted={(row) => {
             /* The viewer deleted the frame it was showing: drop that card so
                the list matches the store, and say what happened rather than

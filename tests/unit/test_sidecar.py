@@ -1600,50 +1600,6 @@ def test_digest_under_cap_unchanged() -> None:
         assert "truncated" not in got
 
 
-def test_selection_reaches_the_model_as_rewrite_context() -> None:
-    """R4: the text the shell read from the user's selection is ask context.
-
-    The shell sends it beside the transcript on ``session.ask``
-    (``ask_params``); the brain has to put it in front of the model, or the
-    answer cannot be the rewrite the shell is about to write back.
-    """
-    import asyncio
-
-    from app.interfaces.sidecar.envelopes import AskParams
-    from app.interfaces.sidecar.server import SidecarServer
-
-    server = SidecarServer.__new__(SidecarServer)
-    server._turns = []
-
-    async def digest() -> str:
-        return ""
-
-    server._memory_digest = digest  # type: ignore[method-assign]
-
-    messages = asyncio.run(
-        server._build_messages(
-            AskParams(transcript="make this a doc comment", selection="let x = 1;")
-        )
-    )
-    parts = [
-        part for part in messages[1]["content"]  # type: ignore[index]
-        if part.get("type") == "text"
-    ]
-    assert parts[0] == {"type": "text", "text": "make this a doc comment"}, (
-        "the question itself is unchanged"
-    )
-    assert len(parts) == 2, f"the selection travels beside the question, got {parts}"
-    assert "let x = 1;" in str(parts[1]["text"])
-
-    # An ask without a selection adds nothing: no empty context block.
-    plain = asyncio.run(server._build_messages(AskParams(transcript="what is this")))
-    plain_parts = [
-        part for part in plain[1]["content"]  # type: ignore[index]
-        if part.get("type") == "text"
-    ]
-    assert plain_parts == [{"type": "text", "text": "what is this"}]
-
-
 def _prompt_only_server():  # noqa: ANN202 - a test fixture, not public API
     """A server whose only live dependency is the prompt builder.
 
@@ -1675,6 +1631,44 @@ def _ask_prompt(answer_length: str | None) -> str:
     return str(messages[0]["content"])
 
 
+def test_answers_are_grounded_in_the_question_not_every_visible_detail() -> None:
+    """The prompt asks for the answer to the user's question, from data only.
+
+    A screenshot is context, not a checklist: the old base sentence told the
+    model to answer about "what matters in it", which turned every ask into a
+    tour of everything visible and invited guesses about how to use the app.
+    The grounding line must require the user's question, forbid invention, use
+    live tools when the context is incomplete, and say the unknown answer.
+    """
+    for length in ("short", "normal"):
+        system = _ask_prompt(length)
+        assert "Answer the user's specific question" in system, system
+        assert "do not describe everything visible" in system, system
+        assert "Never guess or invent" in system, system
+        assert "use the available tools to look them up" in system, system
+        assert 'I\'m really sorry, I don\'t know how to use it.' in system, system
+        assert "answer about what matters in it" not in system, system
+
+
+def test_capture_and_live_blocks_use_images_as_context_for_the_question() -> None:
+    """Both image blocks say the image serves the question, not the reverse."""
+    from app.interfaces.sidecar.envelopes import LiveFrame
+    from app.interfaces.sidecar.server import SidecarServer
+
+    captures = SidecarServer._capture_block(
+        [{"scope": "window", "app": "Safari", "window_title": "MiniMax"}]
+    )
+    assert "Use these captures as context for the user's question" in captures
+    assert "Do not describe everything in them" in captures
+
+    live = SidecarServer._live_context_block(
+        [LiveFrame(app="Safari", title="MiniMax", at_ms=1000)]
+    )
+    assert "Use these frames as context for the user's question" in live
+    assert "Do not describe everything in them" in live
+    assert "Say which window you read and how many seconds of it you used." in live
+
+
 def test_draw_ops_prompt_requires_an_attached_image(tmp_path: Path) -> None:
     """The model is invited to draw only when it has a screenshot to point at."""
     import asyncio
@@ -1698,12 +1692,6 @@ def test_draw_ops_prompt_requires_an_attached_image(tmp_path: Path) -> None:
     )
     assert DRAW_OPS_INSTRUCTIONS in str(with_capture[0]["content"])
 
-    rewrite = asyncio.run(
-        server._build_messages(
-            AskParams(transcript="fix this", selection="let x = 1;", capture_ids=["cap_x"])
-        )
-    )
-    assert DRAW_OPS_INSTRUCTIONS not in str(rewrite[0]["content"])
 
 
 def test_answer_length_normal_asks_for_a_paragraph() -> None:

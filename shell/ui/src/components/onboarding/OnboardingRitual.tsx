@@ -43,6 +43,9 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
   const [pttHotkey, setPttHotkey] = useState(PTT_KEY_LABEL);
 
   const settingsRef = useRef<SettingsRecord | null>(null);
+  /** Last values the shell actually confirmed persisted, so a refusal after
+   *  several optimistic clicks restores disk rather than an earlier click. */
+  const persistedPreferences = useRef<PreferenceValues>(DEFAULT_PREFERENCES);
   const preferenceWrites = useRef<Record<PreferenceField, number>>({
     offline: 0,
     launch_at_login: 0,
@@ -84,11 +87,13 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
         if (!active || !raw || typeof raw !== "object") return;
         const record = raw as SettingsRecord;
         settingsRef.current = record;
-        setPreferences({
+        const loaded: PreferenceValues = {
           offline: boolField(record, "offline", DEFAULT_PREFERENCES.offline),
           launch_at_login: boolField(record, "launch_at_login", DEFAULT_PREFERENCES.launch_at_login),
           read_aloud: boolField(record, "read_aloud", DEFAULT_PREFERENCES.read_aloud),
-        });
+        };
+        persistedPreferences.current = loaded;
+        setPreferences(loaded);
         const hotkey = typeof record.ptt_hotkey === "string" ? record.ptt_hotkey.trim() : "";
         setPttHotkey(hotkey.length > 0 ? hotkey : PTT_KEY_LABEL);
       },
@@ -124,8 +129,6 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
 
   const handleToggle = (field: PreferenceField, next: boolean) => {
     const current = settingsRef.current;
-    const previous =
-      current && typeof current[field] === "boolean" ? (current[field] as boolean) : preferences[field];
     setPreferences((prev) => ({ ...prev, [field]: next }));
     setPreferenceError(null);
     if (!current) return;
@@ -134,20 +137,27 @@ export default function OnboardingRitual({ initialStep, reducedMotion }: Onboard
     const generation = (preferenceWrites.current[field] += 1);
     const write = invokeTauriAsync("set_settings", { settings: updated });
     if (!write) return;
-    write.catch((error) => {
-      if (preferenceWrites.current[field] !== generation) return;
-      setPreferences((prev) => ({ ...prev, [field]: previous }));
-      if (settingsRef.current) settingsRef.current = { ...settingsRef.current, [field]: previous };
-      setPreferenceError(
-        `Couldn't save that preference — ${
-          typeof error === "string" && error.trim()
-            ? error.trim()
-            : error instanceof Error && error.message.trim()
-              ? error.message.trim()
-              : "the shell refused the change."
-        }`,
-      );
-    });
+    write
+      .then(() => {
+        // Deliberately no generation check: a superseded write that still
+        // succeeded changed disk, so its value is the one to roll back to.
+        persistedPreferences.current = { ...persistedPreferences.current, [field]: next };
+      })
+      .catch((error) => {
+        if (preferenceWrites.current[field] !== generation) return;
+        const persisted = persistedPreferences.current[field];
+        setPreferences((prev) => ({ ...prev, [field]: persisted }));
+        if (settingsRef.current) settingsRef.current = { ...settingsRef.current, [field]: persisted };
+        setPreferenceError(
+          `Couldn't save that preference — ${
+            typeof error === "string" && error.trim()
+              ? error.trim()
+              : error instanceof Error && error.message.trim()
+                ? error.message.trim()
+                : "the shell refused the change."
+          }`,
+        );
+      });
   };
 
   const handleContinue = () => {
