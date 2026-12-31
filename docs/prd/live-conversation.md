@@ -66,9 +66,10 @@ fallback.
 
 ## 3. Requirements
 
-- [ ] R1 — When live conversation starts, the configuration shall require `LIVEKIT_URL` (`ws://` or `wss://`), LiveKit credentials, `RESEMBLE_API_KEY`, and `RESEMBLE_VOICE_UUID`, and shall refuse to start while offline mode is on.
+- [x] R1 — When live conversation starts, the configuration shall require `LIVEKIT_URL` (`ws://` or `wss://`), LiveKit credentials, `RESEMBLE_API_KEY`, and `RESEMBLE_VOICE_UUID`, and shall refuse to start while offline mode is on.
   - Serves: "no cloud credentials or offline gate exist for live turns."
   - Gate: `uv run pytest -q tests/unit/test_live_voice_config.py` → `6 passed`
+  - Evidence: `docs/evidence/2026-12-31/live-conversation/R1.md`
 - [ ] R2 — When a live session starts, the Tauri client shall join the configured LiveKit room, publish microphone audio, play the agent track, and keep audio alive while the panel is collapsed or minimized.
   - Serves: "a live session needs two-way audio without breaking the panel."
   - Gate: `cd shell/ui && pnpm exec playwright test tests/live-conversation.spec.ts` → `1 passed`
@@ -104,3 +105,5 @@ fallback.
 ## 6. History
 
 - 2026-12-31 — PRD written with RFC-0034 and the Phase 0 `spikes/livekit-voice/` scaffold.
+- 2026-12-31 — Verified R1: the LiveKit/Resemble config guardrails and offline refusal pass
+  the six-test gate.
