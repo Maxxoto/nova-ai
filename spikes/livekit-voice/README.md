@@ -12,7 +12,7 @@ not the shipping path: PTT, capture and meetings stay untouched.
    accepts only `ws://` or `wss://` LiveKit URLs, and refuses offline mode.
 
 The local STT adapter (R3) is `scripts/live_stt.py`; the existing Ruoxi brain
-bridge (R4) is still an explicit TODO in `agent.py`.
+bridge (R4) is `scripts/live_brain.py` and is wired into `agent.py`.
 
 ## Requirements
 
@@ -49,7 +49,8 @@ uv run pytest -q tests/unit/test_live_voice_config.py
   track, and survives panel minimize.
 - R3: custom LiveKit STT adapter (`scripts/live_stt.py`) calls the existing
   local Rust Whisper/Parakeet path; no cloud STT. Done.
-- R4: bridge existing brain tools, memory and citations to the agent.
+- R4: bridge existing brain tools, memory, capture context and citations to
+  the agent. Done (`scripts/live_brain.py`).
 - R5: barge-in stops playback, discards late Resemble chunks and aborts the turn.
 - R6/R7: offline gate, explicit start/stop UI and screenshot evidence.
 

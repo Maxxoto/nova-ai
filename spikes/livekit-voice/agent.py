@@ -4,8 +4,9 @@ This scaffold proves two pieces first:
 - a LiveKit Agents Python worker joins a room;
 - Resemble AI streams TTS audio into the room through the official plugin.
 
-Local STT and the existing Ruoxi brain bridge are added in R3/R4 of
-``docs/prd/live-conversation.md``. Do not treat this spike as the product path.
+Local STT (R3) and the existing Ruoxi brain bridge (R4) live in
+``scripts/live_stt.py`` and ``scripts/live_brain.py``. Do not treat this spike
+as the product path.
 """
 
 from __future__ import annotations
@@ -24,19 +25,21 @@ from config import LiveVoiceConfig, load
 # spike and the app worker share the one path to the Rust Whisper/Parakeet
 # bridge (R3 of docs/prd/live-conversation.md).
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from live_brain import SidecarBrainClient, build_live_llm  # noqa: E402
 from live_stt import build_live_stt  # noqa: E402
 
 LOGGER = logging.getLogger("ruoxi.live.spike")
 
 
 class RuoxiSmokeAgent(Agent):
-    """Phase 0 agent: says the configured smoke phrase with the Resemble voice."""
+    """Live voice agent: the sidecar brain owns tools, memory and citations."""
 
     def __init__(self, phrase: str) -> None:
         super().__init__(
             instructions=(
-                "You are Ruoxi's live voice spike. Keep replies short. "
-                "The parking-lot brain bridge owns tools and citations later."
+                "You are Ruoxi in a live voice conversation. Keep replies short. "
+                "The existing sidecar brain owns tools, memory, capture context "
+                "and citation guard; never invent citations."
             )
         )
         self.phrase = phrase
@@ -60,17 +63,26 @@ async def entrypoint(ctx: JobContext) -> None:
     LOGGER.info("live spike starting: %s", config.public_summary())
 
     await ctx.connect()
+    # R4: one persistent sidecar process across the live session, so every
+    # spoken turn runs through the existing brain (tools, memory, capture
+    # context, citation guard) and keeps the multi-turn thread.
+    brain = SidecarBrainClient()
+    add_shutdown = getattr(ctx, "add_shutdown_callback", None)
+    if callable(add_shutdown):
+        add_shutdown(brain.aclose)
     session = AgentSession(
         vad=silero.VAD.load(),
         # R3: endpointed turns go through the local Rust Whisper/Parakeet
         # bridge, never a cloud STT provider.
         stt=build_live_stt(),
+        llm=build_live_llm(brain),
         tts=_tts(config),
-        # R4: add the LLM adapter/tool bridge that calls the existing sidecar
-        # brain services (memory, capture lookup, citation guard).
     )
-    await session.start(room=ctx.room, agent=RuoxiSmokeAgent(config.smoke_phrase))
-    await session.say(config.smoke_phrase)
+    try:
+        await session.start(room=ctx.room, agent=RuoxiSmokeAgent(config.smoke_phrase))
+        await session.say(config.smoke_phrase)
+    finally:
+        await brain.aclose()
 
 
 if __name__ == "__main__":

@@ -78,7 +78,7 @@ fallback.
   - Serves: "live turns must keep local STT and the offline/mic privacy promise."
   - Gate: `uv run pytest -q tests/unit/test_live_stt_bridge.py` → `1 passed`
   - Evidence: `docs/evidence/2026-12-31/live-conversation/R3.md`
-- [ ] R4 — When the agent answers a live turn, it shall use the existing sidecar brain for tools, memory, capture context and citation guard, and shall keep multi-turn context across the session.
+- [x] R4 — When the agent answers a live turn, it shall use the existing sidecar brain for tools, memory, capture context and citation guard, and shall keep multi-turn context across the session.
   - Serves: "the live agent must not become a second brain with missing citations."
   - Gate: `uv run pytest -q tests/unit/test_live_brain_bridge.py` → `1 passed`
 - [ ] R5 — When the user speaks while Ruoxi is speaking, playback shall stop within 200 ms, queued and late Resemble audio chunks shall be discarded, and the active turn shall be aborted.
@@ -115,3 +115,7 @@ fallback.
 - 2026-12-31 — Verified R3: the LiveKit STT adapter resamples endpointed room audio to
   16 kHz mono and transcribes through the local Rust Whisper/Parakeet bridge, with no
   cloud STT provider, network call or cloud credential reaching the bridge.
+- 2026-12-31 — Verified R4: a persistent sidecar bridge exposes the existing brain as a
+  LiveKit LLM adapter, so live turns run through its tools, memory, capture lookup and
+  citation guard and keep multi-turn context across the session; the brain-bridge gate
+  passes.
