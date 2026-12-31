@@ -14,10 +14,10 @@ pub mod capture_gate;
 pub mod capture_note;
 pub mod capture_store;
 pub mod capture_text;
+pub mod clipboard;
 pub mod memory;
 pub mod displays;
 pub mod hotkeys;
-pub mod insert;
 pub mod live_context;
 pub mod llm;
 pub mod login_item;
@@ -97,6 +97,7 @@ pub fn run() {
             watcher::open_guide_link,
             settings::set_settings,
             settings::set_vault_path,
+            settings::set_sidecar_config,
             settings::stt_save_language,
             settings::show_settings,
             settings::show_onboarding,
@@ -111,10 +112,7 @@ pub fn run() {
             ask::voice_ask_start,
             ask::voice_ask_stop,
             ask::voice_ask_cancel,
-            insert::insert_answer,
-            insert::undo_insertion,
-            insert::panel_write_affordance,
-            insert::copy_answer,
+            clipboard::copy_answer,
             memory::memory_save_semantic,
             memory::memory_list,
             memory::memory_archive,

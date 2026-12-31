@@ -1421,16 +1421,9 @@ mod tests {
     }
 
     #[test]
-    fn panel_click_never_activates_or_steals_focus() {
-        use crate::ask::CurrentCapture;
-        use crate::insert::{
-            insert_text_with, AxFailure, AxWriter, ClipboardPaste, ClipboardSnapshot, FocusAnchor,
-            FocusState, InsertRefusal, SecureInput, Selection,
-        };
-        use std::sync::Mutex;
-
-        // 1. The window policy: a true non-activating panel that refuses key
-        // and main and accepts the first click without activating Ruoxi.
+    fn panel_style_never_activates_or_steals_focus() {
+        // The window policy: a true non-activating panel that refuses key and
+        // main and accepts the first click without activating Ruoxi.
         let policy = panel_style_policy();
         assert!(policy.nonactivating, "the panel style mask is non-activating");
         assert!(
@@ -1466,138 +1459,5 @@ mod tests {
                 );
             }
         }
-
-        // 2. The click path with secure event input on: because the panel
-        // never activates the focus stays in the captured app and its secure
-        // field keeps the keyboard, so the write returns SecureInput and
-        // touches neither the target nor the clipboard nor the focus.
-        const CAPTURED: u32 = 9001;
-
-        struct NoWriter {
-            writes: Mutex<usize>,
-        }
-        impl AxWriter for NoWriter {
-            fn write_focused_text(&self, _pid: u32, _text: &str) -> Result<(), AxFailure> {
-                *self.writes.lock().expect("writes") += 1;
-                Ok(())
-            }
-            fn read_focused_text(&self, _pid: u32) -> Result<Option<String>, AxFailure> {
-                Ok(None)
-            }
-            fn read_selection(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
-                Ok(None)
-            }
-            fn select_range(&self, _pid: u32, _l: i64, _n: i64) -> Result<(), AxFailure> {
-                Ok(())
-            }
-            fn read_target_range(&self, _pid: u32) -> Result<Option<Selection>, AxFailure> {
-                Ok(None)
-            }
-        }
-
-        struct NoClipboard {
-            pastes: Mutex<usize>,
-        }
-        impl ClipboardPaste for NoClipboard {
-            fn snapshot(&self) -> ClipboardSnapshot {
-                ClipboardSnapshot::default()
-            }
-            fn put(&self, _text: &str) -> Result<(), String> {
-                Ok(())
-            }
-            fn paste(&self, _pid: u32) -> Result<(), String> {
-                *self.pastes.lock().expect("pastes") += 1;
-                Ok(())
-            }
-            fn restore(&self, _previous: ClipboardSnapshot) -> Result<(), String> {
-                Ok(())
-            }
-        }
-
-        struct SecureOn;
-        impl SecureInput for SecureOn {
-            fn is_enabled(&self) -> bool {
-                true
-            }
-        }
-
-        struct HeldFocus {
-            state: Mutex<Option<FocusState>>,
-            restores: Mutex<usize>,
-        }
-        impl FocusAnchor for HeldFocus {
-            fn focus_state(&self) -> Option<FocusState> {
-                *self.state.lock().expect("state")
-            }
-            fn restore_focus(&self, _state: &FocusState) -> Result<(), String> {
-                *self.restores.lock().expect("restores") += 1;
-                Ok(())
-            }
-        }
-
-        let capture = CurrentCapture {
-            id: "cap-1".to_string(),
-            scope: "window".to_string(),
-            width: 1440,
-            height: 900,
-            origin_x: 0.0,
-            origin_y: 0.0,
-            scale: 2.0,
-            display_id: "1".to_string(),
-            target_pid: Some(CAPTURED),
-            selection: None,
-            held_by_user: false,
-        };
-        let writer = NoWriter {
-            writes: Mutex::new(0),
-        };
-        let clipboard = NoClipboard {
-            pastes: Mutex::new(0),
-        };
-        let focus = HeldFocus {
-            state: Mutex::new(Some(FocusState {
-                app: CAPTURED,
-                focus_owner: CAPTURED,
-            })),
-            restores: Mutex::new(0),
-        };
-
-        match insert_text_with(
-            &writer,
-            &clipboard,
-            &SecureOn,
-            &focus,
-            Some(capture),
-            "the answer",
-        ) {
-            Err(InsertRefusal::SecureInput { capture_id, pid }) => {
-                assert_eq!(capture_id, "cap-1");
-                assert_eq!(pid, CAPTURED);
-            }
-            other => panic!("expected the SecureInput refusal, got {other:?}"),
-        }
-        assert_eq!(
-            *writer.writes.lock().expect("writes"),
-            0,
-            "a click on the panel writes nothing into a password field"
-        );
-        assert_eq!(
-            *clipboard.pastes.lock().expect("pastes"),
-            0,
-            "the clipboard fallback is never borrowed"
-        );
-        assert_eq!(
-            *focus.restores.lock().expect("restores"),
-            0,
-            "the focus never moved, so nothing needed putting back"
-        );
-        assert_eq!(
-            *focus.state.lock().expect("state"),
-            Some(FocusState {
-                app: CAPTURED,
-                focus_owner: CAPTURED,
-            }),
-            "the captured app stays frontmost with its field focused"
-        );
     }
 }
