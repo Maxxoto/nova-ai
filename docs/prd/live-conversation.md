@@ -85,9 +85,10 @@ fallback.
   - Serves: "a live assistant must be interruptible without hearing stale audio."
   - Gate: `uv run pytest -q tests/unit/test_live_barge_in.py` → `1 passed`
   - Evidence: `docs/evidence/2026-12-31/live-conversation/R5.md`
-- [ ] R6 — While offline mode is on, live conversation shall not open a LiveKit or Resemble connection, and the panel shall show an explicit live-session state with a visible stop control.
+- [x] R6 — While offline mode is on, live conversation shall not open a LiveKit or Resemble connection, and the panel shall show an explicit live-session state with a visible stop control.
   - Serves: "cloud voice must never silently run in offline mode."
   - Gate: `uv run pytest -q tests/unit/test_live_voice_config.py -k offline` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-31/live-conversation/R6.md`
 
 ## 4. Visual
 
@@ -124,3 +125,7 @@ fallback.
   without waiting for the sidecar abort, clears the queued audio and gates late Resemble
   TTS chunks by turn generation, and sends `session.abort` so the active turn ends
   aborted; the barge-in gate passes.
+- 2026-12-31 — Verified R6: offline mode is refused before any LiveKit or Resemble
+  connection in the worker, client, shell and panel, turning offline on stops an active
+  session, and the panel shows the explicit live-session state with its visible Stop
+  control; the offline gate passes.

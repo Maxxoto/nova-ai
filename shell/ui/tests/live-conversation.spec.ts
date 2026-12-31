@@ -19,10 +19,19 @@ async function openPanelAsShell(page: Page): Promise<void> {
       room: "ruoxi-live",
       error: "",
     };
+    let settings: { offline: boolean; ptt_hotkey: string; pause_captures: boolean } = {
+      offline: false,
+      ptt_hotkey: "Alt+Shift+V",
+      pause_captures: false,
+    };
     let nextCallback = 1;
 
     scope.__CALLS__ = calls;
     scope.__LISTENERS__ = listeners;
+    scope.__SET_SETTINGS__ = (next: { offline?: boolean; pause_captures?: boolean }) => {
+      settings = { ...settings, ...next };
+      scope.__EMIT__("settings:changed", settings);
+    };
     scope.__EMIT__ = (event: string, payload: unknown) => {
       if (event === "live:state" && payload && typeof payload === "object") {
         const next = payload as { state?: string; room?: string; error?: string };
@@ -62,11 +71,7 @@ async function openPanelAsShell(page: Page): Promise<void> {
           return Promise.resolve({ ...live });
         }
         if (cmd === "get_settings") {
-          return Promise.resolve({
-            offline: false,
-            ptt_hotkey: "Alt+Shift+V",
-            pause_captures: false,
-          });
+          return Promise.resolve({ ...settings });
         }
         return Promise.resolve(null);
       },
@@ -131,4 +136,18 @@ test("starting a live conversation reaches the shell and survives collapsing the
   await page.getByRole("button", { name: "Stop live conversation" }).click();
   await expect.poll(async () => (await callsOf(page, "live_conversation_stop")).length).toBe(1);
   await expect(page.getByRole("button", { name: "Start live conversation" })).toBeVisible();
+
+  // R6: switching offline mode on refuses Start before any shell command can
+  // open a LiveKit or Resemble connection, and the panel says why.
+  await page.evaluate(() => {
+    const setSettings = (window as unknown as Record<string, unknown>).__SET_SETTINGS__ as (
+      next: { offline?: boolean },
+    ) => void;
+    setSettings({ offline: true });
+  });
+  await page.getByRole("button", { name: "Start live conversation" }).click();
+  await expect(page.locator('[data-live-state="error"]')).toContainText(
+    "live conversation is disabled in offline mode",
+  );
+  expect((await callsOf(page, "live_conversation_start")).length).toBe(1);
 });

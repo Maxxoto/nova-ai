@@ -676,9 +676,43 @@ fn start_session(
 pub fn live_conversation_start(app: tauri::AppHandle) -> Result<Value, String> {
     let settings = crate::settings::load(&app);
     let env: HashMap<String, String> = std::env::vars().collect();
-    let config = LiveConfig::from_env(&env, settings.offline)?;
+    let config = match LiveConfig::from_env(&env, settings.offline) {
+        Ok(config) => config,
+        Err(error) => {
+            // Record and announce the refusal so a panel reopened after an
+            // offline attempt still shows the explicit error state.
+            set_current_state(LiveState::Error, Some(&active_room()), Some(error.clone()));
+            emit_state(Some(&app), LiveState::Error, Some(error.clone()));
+            return Err(error);
+        }
+    };
     let spec = resolve_client_spec(&env);
     start_session(&app, &config, spec, settings.offline)
+}
+
+/// Whether a settings change to offline mode must end the running session.
+/// Only an active (connecting/live) session can open a cloud connection.
+pub fn should_stop_for_offline(state: LiveState, offline: bool) -> bool {
+    offline && matches!(state, LiveState::Connecting | LiveState::Live)
+}
+
+/// Ends a live session the moment offline mode is switched on, so the LiveKit
+/// and Resemble cloud connections do not keep running while offline.
+pub fn enforce_offline(app: &tauri::AppHandle, offline: bool) -> bool {
+    if !should_stop_for_offline(current_state(), offline) {
+        return false;
+    }
+    let room = active_room();
+    let handle = session_slot()
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(handle) = handle {
+        handle.stop();
+    }
+    set_current_state(LiveState::Stopped, Some(&room), None);
+    emit_state(Some(app), LiveState::Stopped, None);
+    true
 }
 
 /// Ends the live conversation and kills the room client. Idempotent: a stop
@@ -748,6 +782,16 @@ mod tests {
         let error = LiveConfig::from_env(&broken, true).unwrap_err();
         assert!(error.contains("offline"), "{error}");
         assert!(!error.contains("example.livekit.cloud"), "{error}");
+    }
+
+    #[test]
+    fn offline_transition_stops_only_an_active_session() {
+        assert!(should_stop_for_offline(LiveState::Connecting, true));
+        assert!(should_stop_for_offline(LiveState::Live, true));
+        assert!(!should_stop_for_offline(LiveState::Idle, true));
+        assert!(!should_stop_for_offline(LiveState::Stopped, true));
+        assert!(!should_stop_for_offline(LiveState::Error, true));
+        assert!(!should_stop_for_offline(LiveState::Live, false));
     }
 
     #[test]

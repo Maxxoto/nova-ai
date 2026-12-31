@@ -386,11 +386,15 @@ pub fn run() {
             // reads at spawn (RFC-0025 §4.2); per-use preferences are saved
             // and announced without interrupting the running assistant.
             supervisor::seed_settings_baseline(settings::load(app.handle()));
-            tauri::Listener::listen(app, "settings:changed", |event| {
+            let live_settings_app = app.handle().clone();
+            tauri::Listener::listen(app, "settings:changed", move |event| {
                 supervisor::handle_settings_changed(
                     supervisor::settings_baseline(),
                     event.payload(),
                 );
+                if let Ok(next) = serde_json::from_str::<settings::Settings>(event.payload()) {
+                    crate::live_conversation::enforce_offline(&live_settings_app, next.offline);
+                }
             });
 
             // The dismiss hotkey is a setting, so it registers here rather

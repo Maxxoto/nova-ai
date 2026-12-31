@@ -64,11 +64,20 @@ class LiveClientConfig:
     sample_rate: int = SAMPLE_RATE
 
 
+OFFLINE_VALUES = {"1", "true", "yes", "on"}
+
+
+def offline_requested(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the environment carries the shell's offline flag."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    return source.get("RUOXI_OFFLINE", "").strip().lower() in OFFLINE_VALUES
+
+
 def load_config(env: Mapping[str, str] | None = None, *, offline: bool = False) -> LiveClientConfig:
     """Validate the live-session environment, refusing offline mode first."""
-    if offline:
-        raise LiveClientError("live conversation is disabled in offline mode")
     source: Mapping[str, str] = os.environ if env is None else env
+    if offline or offline_requested(source):
+        raise LiveClientError("live conversation is disabled in offline mode")
     missing = [name for name in REQUIRED if not source.get(name, "").strip()]
     if missing:
         raise LiveClientError("missing required environment variable(s): " + ", ".join(missing))
@@ -247,9 +256,8 @@ async def run(
 
 def main(argv: list[str] | None = None) -> int:  # pragma: no cover - process entry
     del argv
-    offline = os.environ.get("RUOXI_OFFLINE", "0").strip().lower() in {"1", "true", "yes", "on"}
     try:
-        config = load_config(os.environ, offline=offline)
+        config = load_config(os.environ)
         return asyncio.run(run(config))
     except LiveClientError as exc:
         _emit(sys.stderr.buffer, "error", error=str(exc))

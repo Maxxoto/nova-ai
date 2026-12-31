@@ -41,6 +41,13 @@ def test_live_voice_config_loads_required_values() -> None:
 def test_live_voice_config_refuses_offline_mode() -> None:
     with pytest.raises(live_voice_config.ConfigError, match="offline"):
         live_voice_config.load(env(), offline=True)
+    # The shell passes RUOXI_OFFLINE; a caller that forgets the explicit flag
+    # still refuses before reading or validating any credential.
+    for value in ("1", "true", "yes", "on"):
+        with pytest.raises(live_voice_config.ConfigError, match="offline"):
+            live_voice_config.load(env(RUOXI_OFFLINE=value))
+    with pytest.raises(live_voice_config.ConfigError, match="offline"):
+        live_voice_config.load({"RUOXI_OFFLINE": "true"})
 
 
 def test_live_voice_config_names_missing_variable() -> None:

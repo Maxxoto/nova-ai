@@ -12,7 +12,6 @@ as the product path.
 from __future__ import annotations
 
 import logging
-import os
 import sys
 from pathlib import Path
 
@@ -63,8 +62,9 @@ def _tts(config: LiveVoiceConfig) -> resemble.TTS:
 
 
 async def entrypoint(ctx: JobContext) -> None:
-    offline = os.environ.get("RUOXI_OFFLINE", "0") == "1"
-    config = load(offline=offline)
+    # `load()` refuses offline mode itself (explicit flag and RUOXI_OFFLINE)
+    # before `ctx.connect()` can open any LiveKit connection.
+    config = load()
     LOGGER.info("live spike starting: %s", config.public_summary())
 
     await ctx.connect()

@@ -62,6 +62,8 @@ def test_token_carries_the_room_and_join_grant() -> None:
     assert signature and "lk-secret" not in token
     with __import__("pytest").raises(live_client.LiveClientError, match="offline"):
         live_client.load_config(env(), offline=True)
+    with __import__("pytest").raises(live_client.LiveClientError, match="offline"):
+        live_client.load_config(env(RUOXI_OFFLINE="true"))
     with __import__("pytest").raises(live_client.LiveClientError, match="LIVEKIT_URL"):
         live_client.load_config(env(LIVEKIT_URL="https://not-websocket"), offline=False)
 

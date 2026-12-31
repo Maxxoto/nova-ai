@@ -358,6 +358,7 @@ export default function App() {
   const [liveCaptureSkipped, setLiveCaptureSkipped] = useState<string | null>(null);
   const [liveResearch, setLiveResearch] = useState<ResearchView | null>(null);
   const [liveNet, setLiveNet] = useState<NetState>("local_only");
+  const [liveOffline, setLiveOffline] = useState(true);
   const [livePaused, setLivePaused] = useState(false);
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
@@ -743,6 +744,7 @@ export default function App() {
             raw && typeof raw === "object"
               ? (raw as { offline?: unknown; ptt_hotkey?: unknown; pause_captures?: unknown })
               : {};
+          setLiveOffline(Boolean(record.offline));
           setLiveNet(netFromOffline(Boolean(record.offline)));
           setHotkeyLabel(formatHotkey(record.ptt_hotkey));
           setLivePaused(Boolean(record.pause_captures));
@@ -751,6 +753,7 @@ export default function App() {
       );
       track(
         await listenTauri<{ offline?: boolean; pause_captures?: boolean }>("settings:changed", (s) => {
+          setLiveOffline(Boolean(s?.offline));
           setLiveNet(netFromOffline(Boolean(s?.offline)));
           setLivePaused(Boolean(s?.pause_captures));
         }),
@@ -836,6 +839,13 @@ export default function App() {
      room; a refusal (offline mode, missing credentials) is the panel's alert,
      never a silent no-op. Collapsing or hiding never calls stop. */
   const startLive = () => {
+    /* R6: offline mode refuses before any command can spawn the cloud room
+       client or the Resemble-backed agent. The shell enforces this too. */
+    if (liveOffline) {
+      setLiveSession("error");
+      setLiveSessionError("live conversation is disabled in offline mode");
+      return;
+    }
     setLiveSession("connecting");
     setLiveSessionError(null);
     const pending = invokeTauriAsync("live_conversation_start");
