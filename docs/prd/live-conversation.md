@@ -74,9 +74,10 @@ fallback.
   - Serves: "a live session needs two-way audio without breaking the panel."
   - Gate: `cd shell/ui && pnpm exec playwright test tests/live-conversation.spec.ts` → `1 passed`
   - Evidence: `docs/evidence/2026-12-31/live-conversation/R2.md`
-- [ ] R3 — When the user ends a spoken turn, the agent shall transcribe it through the existing local Whisper/Parakeet path using a LiveKit STT adapter, and shall not send microphone audio to any cloud STT provider.
+- [x] R3 — When the user ends a spoken turn, the agent shall transcribe it through the existing local Whisper/Parakeet path using a LiveKit STT adapter, and shall not send microphone audio to any cloud STT provider.
   - Serves: "live turns must keep local STT and the offline/mic privacy promise."
   - Gate: `uv run pytest -q tests/unit/test_live_stt_bridge.py` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-31/live-conversation/R3.md`
 - [ ] R4 — When the agent answers a live turn, it shall use the existing sidecar brain for tools, memory, capture context and citation guard, and shall keep multi-turn context across the session.
   - Serves: "the live agent must not become a second brain with missing citations."
   - Gate: `uv run pytest -q tests/unit/test_live_brain_bridge.py` → `1 passed`
@@ -111,3 +112,6 @@ fallback.
 - 2026-12-31 — Verified R2: the shell's live-session lifecycle spawns the room client,
   pipes microphone audio (48 kHz PCM16) to it and plays the agent track, while the panel
   starts/stops it and collapse never ends it; the Playwright gate passes.
+- 2026-12-31 — Verified R3: the LiveKit STT adapter resamples endpointed room audio to
+  16 kHz mono and transcribes through the local Rust Whisper/Parakeet bridge, with no
+  cloud STT provider, network call or cloud credential reaching the bridge.

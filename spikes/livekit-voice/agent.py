@@ -12,11 +12,19 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
+from pathlib import Path
 
 from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli
 from livekit.plugins import resemble, silero
 
 from config import LiveVoiceConfig, load
+
+# The shipping local STT adapter lives beside the other repo scripts so the
+# spike and the app worker share the one path to the Rust Whisper/Parakeet
+# bridge (R3 of docs/prd/live-conversation.md).
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
+from live_stt import build_live_stt  # noqa: E402
 
 LOGGER = logging.getLogger("ruoxi.live.spike")
 
@@ -54,9 +62,10 @@ async def entrypoint(ctx: JobContext) -> None:
     await ctx.connect()
     session = AgentSession(
         vad=silero.VAD.load(),
+        # R3: endpointed turns go through the local Rust Whisper/Parakeet
+        # bridge, never a cloud STT provider.
+        stt=build_live_stt(),
         tts=_tts(config),
-        # R3: replace with a custom STT adapter that calls the existing local
-        # Whisper/Parakeet path so no microphone audio goes to a cloud STT.
         # R4: add the LLM adapter/tool bridge that calls the existing sidecar
         # brain services (memory, capture lookup, citation guard).
     )
