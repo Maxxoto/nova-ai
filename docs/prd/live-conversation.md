@@ -70,9 +70,10 @@ fallback.
   - Serves: "no cloud credentials or offline gate exist for live turns."
   - Gate: `uv run pytest -q tests/unit/test_live_voice_config.py` → `6 passed`
   - Evidence: `docs/evidence/2026-12-31/live-conversation/R1.md`
-- [ ] R2 — When a live session starts, the Tauri client shall join the configured LiveKit room, publish microphone audio, play the agent track, and keep audio alive while the panel is collapsed or minimized.
+- [x] R2 — When a live session starts, the Tauri client shall join the configured LiveKit room, publish microphone audio, play the agent track, and keep audio alive while the panel is collapsed or minimized.
   - Serves: "a live session needs two-way audio without breaking the panel."
   - Gate: `cd shell/ui && pnpm exec playwright test tests/live-conversation.spec.ts` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-31/live-conversation/R2.md`
 - [ ] R3 — When the user ends a spoken turn, the agent shall transcribe it through the existing local Whisper/Parakeet path using a LiveKit STT adapter, and shall not send microphone audio to any cloud STT provider.
   - Serves: "live turns must keep local STT and the offline/mic privacy promise."
   - Gate: `uv run pytest -q tests/unit/test_live_stt_bridge.py` → `1 passed`
@@ -107,3 +108,6 @@ fallback.
 - 2026-12-31 — PRD written with RFC-0034 and the Phase 0 `spikes/livekit-voice/` scaffold.
 - 2026-12-31 — Verified R1: the LiveKit/Resemble config guardrails and offline refusal pass
   the six-test gate.
+- 2026-12-31 — Verified R2: the shell's live-session lifecycle spawns the room client,
+  pipes microphone audio (48 kHz PCM16) to it and plays the agent track, while the panel
+  starts/stops it and collapse never ends it; the Playwright gate passes.

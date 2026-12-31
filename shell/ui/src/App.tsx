@@ -18,8 +18,8 @@ import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import { PAUSED_WORDS } from "./components/panel/paused";
 import ResultPanel from "./components/panel/ResultPanel";
-import { isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
-import type { CaptureInfo, CaptureScope, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
+import { isLiveSessionState, isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
+import type { CaptureInfo, CaptureScope, LiveSessionState, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
 import SettingsWindow from "./components/settings/SettingsWindow";
 import StateSet from "./components/StateSet";
@@ -71,6 +71,29 @@ type ErrorPayload = { message: string };
 type ResearchPlanPayload = { questions?: string[] };
 type ToolStepPayload = { step?: number; of?: number; tool?: string };
 type AbortedPayload = { answer?: string };
+type LiveStatePayload = { state?: unknown; room?: unknown; error?: unknown };
+
+/** R2 of `docs/prd/live-conversation.md`: adopt the shell's `live:state`
+ *  payload (`{ state, room, error }`) with a conservative fallback. */
+function parseLiveSession(raw: unknown): { state: LiveSessionState; error: string | null } {
+  const record = raw && typeof raw === "object" ? (raw as LiveStatePayload) : {};
+  const state =
+    typeof record.state === "string" && isLiveSessionState(record.state) ? record.state : null;
+  const error =
+    typeof record.error === "string" && record.error.trim().length > 0
+      ? record.error.trim()
+      : null;
+  return { state: state ?? "idle", error };
+}
+
+function liveRefusal(error: unknown): string {
+  if (typeof error === "string" && error.trim()) return error.trim();
+  if (error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
+    const message = (error as { message: string }).message.trim();
+    if (message) return message;
+  }
+  return "Ruoxi could not start the live conversation.";
+}
 
 function formatHHMM(atMs: number): string {
   const d = new Date(atMs);
@@ -338,6 +361,15 @@ export default function App() {
   const [livePaused, setLivePaused] = useState(false);
   const [hotkeyLabel, setHotkeyLabel] = useState("⌥⇧V");
   const [liveMeeting, setLiveMeeting] = useState<MeetingState>(IDLE_MEETING);
+  /* R2 of `docs/prd/live-conversation.md`: the shell owns the live session and
+     reports it as `live:state`; collapsing the panel leaves it running. */
+  const [liveSession, setLiveSession] = useState<LiveSessionState>("idle");
+  const [liveSessionError, setLiveSessionError] = useState<string | null>(null);
+  const adoptLiveSession = (raw: unknown) => {
+    const next = parseLiveSession(raw);
+    setLiveSession(next.state);
+    setLiveSessionError(next.error);
+  };
   /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
      (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
      the banner shows over an answer instead of taking its place. */
@@ -690,6 +722,20 @@ export default function App() {
         }),
       );
       track(await listenTauri("panel:ready", () => setLiveResting(null)));
+      /* R2: the shell's live session outlives this webview, so the panel both
+         listens for transitions and asks for the current state on mount. */
+      track(
+        await listenTauri<LiveStatePayload>("live:state", (payload) => {
+          adoptLiveSession(payload);
+        }),
+      );
+      const pendingLive = invokeTauriAsync("live_conversation_state");
+      pendingLive?.then(
+        (raw) => {
+          if (!cancelled && raw !== null && raw !== undefined) adoptLiveSession(raw);
+        },
+        () => undefined,
+      );
       const pendingSettings = invokeTauriAsync("get_settings");
       pendingSettings?.then(
         (raw) => {
@@ -786,6 +832,33 @@ export default function App() {
     });
   };
 
+  /* R2: the live session controls. Start asks the shell to join the configured
+     room; a refusal (offline mode, missing credentials) is the panel's alert,
+     never a silent no-op. Collapsing or hiding never calls stop. */
+  const startLive = () => {
+    setLiveSession("connecting");
+    setLiveSessionError(null);
+    const pending = invokeTauriAsync("live_conversation_start");
+    pending?.then(
+      (raw) => adoptLiveSession(raw),
+      (error) => {
+        setLiveSession("error");
+        setLiveSessionError(liveRefusal(error));
+      },
+    );
+  };
+
+  const stopLive = () => {
+    const pending = invokeTauriAsync("live_conversation_stop");
+    pending?.then(
+      (raw) => adoptLiveSession(raw),
+      (error) => {
+        setLiveSession("error");
+        setLiveSessionError(liveRefusal(error));
+      },
+    );
+  };
+
   /* R9: the panel's stop control, the same stop ⌥⇧D performs. The answer is the
      state after the stop, so the band redraws from the shell, not from a guess. */
   const stopMeeting = () => {
@@ -854,6 +927,7 @@ export default function App() {
         <MiniMark
           state={isTauri ? liveState : panelViewState}
           paused={isTauri ? livePaused : panelViewPaused}
+          live={isTauri ? liveSession : undefined}
           onOpen={() => setPanelMode("panel")}
           reducedMotion={reducedMotion}
         />
@@ -888,6 +962,10 @@ export default function App() {
           meeting={isTauri ? liveMeeting : panelViewMeeting}
           meetingNow={isTauri ? undefined : panelViewMeetingNow}
           resting={isTauri ? liveResting : panelViewResting}
+          liveState={isTauri ? liveSession : undefined}
+          liveError={isTauri ? liveSessionError : null}
+          onLiveStart={isTauri ? startLive : undefined}
+          onLiveStop={isTauri ? stopLive : undefined}
           /* R2: the click asks the shell for a fresh budget. `invokeTauri` is
              the shell boundary itself, so the dev harness records the same
              command the app sends instead of a stand-in. */

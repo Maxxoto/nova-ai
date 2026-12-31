@@ -87,3 +87,20 @@ export type ResearchStep = { step: number; of: number; tool: string };
     panel only renders it (`docs/prd/research-assistant.md` R6). `aborted` is the
     job stopped by Esc, whose findings stay on screen. */
 export type ResearchView = { plan: string[]; step: ResearchStep | null; aborted: boolean };
+
+/** R2 of `docs/prd/live-conversation.md`: the shell's live-session state.
+ *  The session itself lives in the shell process, so collapsing or hiding the
+ *  panel never changes it. */
+export type LiveSessionState = "idle" | "connecting" | "live" | "stopped" | "error";
+
+export const LIVE_SESSION_STATES: LiveSessionState[] = [
+  "idle",
+  "connecting",
+  "live",
+  "stopped",
+  "error",
+];
+
+export function isLiveSessionState(v: string | null): v is LiveSessionState {
+  return v !== null && (LIVE_SESSION_STATES as string[]).includes(v);
+}

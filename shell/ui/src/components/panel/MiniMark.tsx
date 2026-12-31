@@ -1,7 +1,7 @@
 import { FOCUS_RING } from "../settings/primitives";
 import { invokeTauriAsync } from "../../tauri";
 import { PAUSED_CHIP } from "./paused";
-import { canonicalStateOf, type PanelState } from "./types";
+import { canonicalStateOf, type LiveSessionState, type PanelState } from "./types";
 
 /**
  * The mark's word per capture phase (design `LABEL`, lower-cased). The canonical
@@ -25,18 +25,22 @@ const WORD: Record<PanelState, string> = {
 export default function MiniMark({
   state,
   paused = false,
+  live = "idle",
   onOpen,
   reducedMotion = false,
 }: {
   state: PanelState;
   paused?: boolean;
+  /** R2: the collapsed mark still shows that the shell's live session runs. */
+  live?: LiveSessionState;
   onOpen: () => void;
   reducedMotion?: boolean;
 }) {
   const canonical = canonicalStateOf(state);
   /* The mini disc cannot hold a chip at 44 px, so the pause takes the state
      line and the tooltip — the same words the panel header shows. */
-  const word = paused ? PAUSED_CHIP : WORD[state];
+  const liveWord = live === "live" || live === "connecting" ? "live" : null;
+  const word = liveWord ?? (paused ? PAUSED_CHIP : WORD[state]);
   const answered = canonical === "answered";
   const title = `Ruoxi · ${word}${answered ? " — open to read" : ""}`;
 
@@ -52,6 +56,7 @@ export default function MiniMark({
       data-phase={state}
       data-state-line={word}
       data-paused={paused ? "true" : "false"}
+      data-live={liveWord ? "true" : "false"}
       data-icon="circle"
       data-tauri-drag-region
       onMouseDown={() => {

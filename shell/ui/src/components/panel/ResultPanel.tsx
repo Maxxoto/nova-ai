@@ -10,7 +10,14 @@ import ReadAloudButton from "./ReadAloudButton";
 import SaveMemoryButton from "./SaveMemoryButton";
 import { canonicalStateOf } from "./types";
 import { answerProse } from "./answerText";
-import type { CaptureInfo, NetState, PanelState, ResearchView, RestingPhase } from "./types";
+import type {
+  CaptureInfo,
+  LiveSessionState,
+  NetState,
+  PanelState,
+  ResearchView,
+  RestingPhase,
+} from "./types";
 
 /** The shell rejects a refused command with `{ reason, message }`. Keep the
  *  shell's sentence verbatim; only fall back when the rejection carries no
@@ -97,6 +104,12 @@ export type ResultPanelProps = {
   onPttStart?: () => void;
   onPttStop?: () => void;
   onPttCancel?: () => void;
+  /** R2: the shell's live conversation state; the controls start and stop the
+   *  shell session, which keeps running when the panel collapses. */
+  liveState?: LiveSessionState;
+  liveError?: string | null;
+  onLiveStart?: () => void;
+  onLiveStop?: () => void;
 };
 
 export default function ResultPanel({
@@ -127,6 +140,10 @@ export default function ResultPanel({
   onPttStart,
   onPttStop,
   onPttCancel,
+  liveState = "idle",
+  liveError,
+  onLiveStart,
+  onLiveStop,
 }: ResultPanelProps) {
   const [reading, setReading] = useState(false);
   const [entering, setEntering] = useState(true);
@@ -328,6 +345,52 @@ export default function ResultPanel({
     >
       <PanelHeader state={state} net={net} inflight={inflight} paused={paused} onCollapse={onCollapse} />
       {meeting ? <MeetingBanner meeting={meeting} now={meetingNow} onStop={onStopMeeting} /> : null}
+      {onLiveStart ? (
+        <div
+          data-live-state={liveState}
+          className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2"
+        >
+          <div className="flex min-w-0 flex-col">
+            <span
+              role={liveState === "error" ? "alert" : "status"}
+              aria-live="polite"
+              className="font-ui text-[12px] font-medium leading-[1.4] text-foreground"
+            >
+              {liveState === "live"
+                ? "Live conversation is active"
+                : liveState === "connecting"
+                  ? "Connecting live conversation…"
+                  : liveState === "error"
+                    ? "Live conversation could not start"
+                    : "Live conversation is off"}
+            </span>
+            {liveState === "error" && liveError ? (
+              <span className="font-ui text-[11px] leading-[1.4] text-destructive">{liveError}</span>
+            ) : null}
+          </div>
+          {liveState === "live" || liveState === "connecting" ? (
+            <button
+              type="button"
+              onClick={onLiveStop}
+              title="Stop live conversation"
+              aria-label="Stop live conversation"
+              className={`flex-none rounded-pill border border-border bg-card px-2.5 py-1 font-ui text-[11px] font-semibold text-foreground transition-colors hover:bg-muted ${FOCUS_RING}`}
+            >
+              Stop live
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onLiveStart}
+              title="Start live conversation"
+              aria-label="Start live conversation"
+              className={`flex-none rounded-pill border border-border bg-card px-2.5 py-1 font-ui text-[11px] font-semibold text-foreground transition-colors hover:bg-muted ${FOCUS_RING}`}
+            >
+              Start live
+            </button>
+          )}
+        </div>
+      ) : null}
       <div
         data-tauri-drag-region="deep"
         onMouseDown={beginDragIfNotControl}

@@ -19,6 +19,7 @@ pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod live_context;
+pub mod live_conversation;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;
@@ -172,7 +173,10 @@ pub fn run() {
             meeting_notice::meeting_indicator_state,
             meeting_notice::meeting_indicator_stop,
             meeting_capture::meeting_start,
-            meeting_capture::meeting_stop
+            meeting_capture::meeting_stop,
+            live_conversation::live_conversation_start,
+            live_conversation::live_conversation_stop,
+            live_conversation::live_conversation_state
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
