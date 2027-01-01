@@ -150,3 +150,31 @@ async def test_longterm_memory_accepts_structured_search_results():
         memory = await adapter.get_longterm_memory("user-with-structured-memories")
         assert memory is not None
         assert json.loads(memory) == structured
+
+
+async def test_store_long_term_memory_persists_metadata():
+    """Metadata passed to store_long_term_memory must be stored, not silently dropped."""
+    adapter, _ = build_adapter()
+    metadata = {"source": "panel", "conversation": "thread-1"}
+
+    assert (
+        await adapter.store_long_term_memory(
+            "user-with-metadata", "prefers brief answers", metadata=metadata
+        )
+        is True
+    )
+
+    items = adapter.lt_memory.search(("memories", "user-with-metadata"))
+    assert len(items) == 1
+    assert items[0].value == {
+        "content": "prefers brief answers",
+        "metadata": metadata,
+    }
+
+    memory = await adapter.get_longterm_memory("user-with-metadata")
+    assert memory is not None
+    stored = json.loads(memory)
+    assert stored[0]["value"] == {
+        "content": "prefers brief answers",
+        "metadata": metadata,
+    }

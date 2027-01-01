@@ -62,7 +62,7 @@ are untouched, and a second clear still reports success.
 - **Metric:** Count of the feature's thirteen pinned guarantees that hold: five memory-port and thread-clearing checks (port resolves, adapter imports, cleared thread reads back empty, other threads stay intact, clearing twice succeeds) and eight long-term-memory checks (unknown user returns `None`, stored memories return trimmed, five empty-result cases return `None`, and structured search results are preserved)
 - **Command:** `bash scripts/northstar/restore-memory-port.sh` → one number on stdout, exit 0 only at the target with pytest passing (the script selects the thirteen tests by node id, with one selector covering the five parametrised empty-result cases, and fails closed on a red pytest or missing summary, so the PRD and dated evidence name the same script)
 - **Target:** 13
-- **Last measured:** 13 — 2026-12-30
+- **Last measured:** 13 — 2027-01-02
 
 ## 3. Requirements
 
@@ -135,3 +135,4 @@ are untouched, and a second clear still reports success.
 - 2026-12-30 — northstar measured again: 5/5 guarantees hold on the synced base; no dead path or friction found in the harness surface.
 - 2026-12-30 — review answered: the northstar now pins all twelve memory-port, thread-clearing and long-term-memory tests (target raised from 5 to 12), the command wording cites one shared script without claiming drift is impossible, and the stored-memory result is documented as returned trimmed.
 - 2026-12-30 — review answered again: structured list/object search results are JSON-encoded instead of dropped (pinned by `test_longterm_memory_accepts_structured_search_results`, target raised from 12 to 13), the empty-result wording enumerates the four JSON shapes instead of claiming every shape, and the northstar selects the five parametrised cases with one bare test prefix.
+- 2027-01-02 — northstar measured again: 13/13 guarantees hold; the audit found `store_long_term_memory` accepted `metadata` but silently dropped it while returning `True`, fixed test-first (`test_store_long_term_memory_persists_metadata`) so the metadata is stored in the user's memory namespace and read back.
