@@ -143,9 +143,6 @@
  *             browser has no shell behind the window, so the group seeds
  *             `get_settings` through the same invoke boundary; the vault row,
  *             the switch and its help line are the shipping `SettingsWindow`.
- *   safe-insert → ui-safe-insert.png — the result panel after clicking Insert
- *             when the write is refused with `TextUnchanged`, beside a real
- *             screenshot of the captured app's untouched target text
  *             (`docs/prd/write-the-answer-safely.md`, R4). The browser has no
  *             shell, so the group drives the shipping `ResultPanel` through the
  *             same event/invoke boundary the e2e harness uses and takes the
@@ -161,7 +158,7 @@
  * dependency) so the PRD embeds a single image, and the panel's clock is frozen
  * at a fixed instant so the capture does not race the wall clock.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 import { Resvg } from "@resvg/resvg-js";
@@ -372,7 +369,6 @@ async function openTimeline(browser, { baseUrl, rows, colorScheme = "light", siz
             h_px: row.h_px,
             scale: row.scale,
             bytes: row.bytes,
-            ...(row.inserted ? { inserted: row.inserted } : {}),
           };
           return text_match ? { ...base, text_match } : base;
         });
@@ -1317,132 +1313,6 @@ async function openVoiceCatalogue(browser, { baseUrl, colorScheme }) {
   }
 }
 
-/** The shell's own sentence for a refused `TextUnchanged` write
- *  (`InsertRefusal::message` in `shell/src-tauri/src/insert.rs`). */
-const SAFE_INSERT_REFUSAL_TAIL =
-  "Nothing was recorded — copy the answer and paste it yourself.";
-const SAFE_INSERT_REFUSAL =
-  `Ruoxi could not confirm the accessibility write into the app that was captured (pid 44098): its text did not change. ${SAFE_INSERT_REFUSAL_TAIL}`;
-
-/** Fail the capture if the hard-coded fixture sentence drifts from the
- *  shell's own refusal template. */
-function assertRefusalMatchesShell() {
-  const source = readFileSync(
-    new URL("../../src-tauri/src/insert.rs", import.meta.url),
-    "utf8",
-  );
-  for (const phrase of [
-    "Ruoxi could not confirm the {} write into the app that was captured (pid {pid}): its text did not change.",
-    SAFE_INSERT_REFUSAL_TAIL,
-  ]) {
-    if (!source.includes(phrase)) {
-      throw new Error(`capture: insert.rs refusal wording drifted from '${phrase}'`);
-    }
-  }
-}
-
-/** The result panel after clicking Insert when the shell refuses the write as
- *  `TextUnchanged` (`docs/prd/write-the-answer-safely.md`, R4). A browser has
- *  no shell, so the group stands in at the same invoke/event boundary the e2e
- *  harness stubs: the shipping `App` listens for `panel:capture`/`panel:complete`,
- *  the shipping `ResultPanel` asks for its write affordance and clicks Insert,
- *  and `insert_answer` rejects with the shell's refusal sentence. */
-async function openSafeInsert(browser, { baseUrl, colorScheme }) {
-  assertRefusalMatchesShell();
-  const page = await browser.newPage({
-    viewport: PANEL_SIZE,
-    deviceScaleFactor: 2,
-    colorScheme,
-    reducedMotion: "reduce",
-  });
-  await page.addInitScript(
-    (refusal) => {
-      const scope = window;
-      const callbacks = new Map();
-      const listeners = new Map();
-      let nextCallback = 1;
-      scope.__LISTENERS__ = listeners;
-      scope.__EMIT__ = (event, payload) => {
-        for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
-      };
-      scope.__TAURI_INTERNALS__ = {
-        transformCallback: (cb) => {
-          const id = nextCallback;
-          nextCallback += 1;
-          callbacks.set(id, cb);
-          return id;
-        },
-        invoke: async (cmd, args) => {
-          if (cmd === "plugin:event|listen") {
-            const event = String(args?.event ?? "");
-            const handler = Number(args?.handler ?? 0);
-            listeners.set(event, [...(listeners.get(event) ?? []), handler]);
-            return handler;
-          }
-          if (cmd === "plugin:event|unlisten") return null;
-          if (cmd === "get_settings") {
-            return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
-          }
-          if (cmd === "meeting_indicator") return null;
-          if (cmd === "panel_write_affordance") {
-            return {
-              primary: "insert",
-              label: "Insert",
-              trust: "Accessibility ready",
-              missing_permission: null,
-            };
-          }
-          if (cmd === "insert_answer") {
-            throw { reason: "text_unchanged", message: refusal };
-          }
-          return null;
-        },
-      };
-    },
-    SAFE_INSERT_REFUSAL,
-  );
-  const response = await page.goto(url(baseUrl, { view: "panel" }), { waitUntil: "networkidle" });
-  if (!response || !response.ok()) {
-    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
-  }
-  await page.waitForFunction(() => {
-    const listeners = window.__LISTENERS__;
-    return listeners instanceof Map && (listeners.get("panel:complete") ?? []).length > 0;
-  });
-  await page.evaluate(() => {
-    const emit = window.__EMIT__;
-    emit("panel:capture", {
-      id: "cap_20251224085500",
-      time: "08:55",
-      scope: "window",
-      width: 800,
-      height: 600,
-      at_ms: 1766547300000,
-    });
-    emit("panel:complete", {
-      answer:
-        "Here's what the capture shows: the text field still reads NOPASTE-BEFORE. Ruoxi's rewrite was refused, so the line you were editing is untouched.",
-    });
-  });
-  const surface = page.locator(".panel-surface").first();
-  await surface.waitFor({ state: "visible", timeout: 15_000 });
-  const insert = surface.getByRole("button", { name: "Insert" });
-  await insert.waitFor({ state: "visible", timeout: 15_000 });
-  await insert.click();
-  const notice = surface.locator(".panel-write-notice");
-  await notice.waitFor({ state: "visible", timeout: 15_000 });
-  const words = (await notice.textContent()) ?? "";
-  if (!words.includes("could not confirm the accessibility write")) {
-    throw new Error(`capture: refusal notice did not render (got '${words}')`);
-  }
-  await page.waitForTimeout(400);
-  try {
-    return await surface.screenshot();
-  } finally {
-    await page.close();
-  }
-}
-
 /** The panel error banner showing the shell's own refusal sentence
  *  (`docs/prd/show-the-panel-refusal.md`, R4). The browser has no shell, so the
  *  shipping `App` is driven through the same event/invoke boundary the e2e
@@ -1623,57 +1493,6 @@ const GROUPS = {
       captureStoreViews(browser, { baseUrl, colorScheme: "dark" }),
     ]);
     return [{ name: "ui-store-views.png", png: composeRows([[dawn], [night]]) }];
-  },
-
-  /** The timeline card for a capture whose answer was inserted, in the dawn
-   *  and night themes: the one card carries the recorded target and path from
-   *  `inserted`, and the untouched capture beside it carries no such line
-   *  (`docs/prd/write-the-answer-in-place.md`, R8 refinement). The browser has
-   *  no Rust store, so the rows come through the same invoke boundary the e2e
-   *  harness stubs; the timeline and its card are the shipping components. */
-  async "timeline-insertion"(browser, baseUrl) {
-    const rows = [
-      {
-        capture_id: "cap-inserted-answer",
-        ts_ms: new Date(2026, 11, 24, 12, 0, 0).getTime(),
-        scope: "window",
-        app: "Google Chrome",
-        window_title: "Weekly review",
-        w_px: 1440,
-        h_px: 900,
-        scale: 2,
-        bytes: 284_620,
-        inserted: { target_app: "Google Chrome", method: "accessibility" },
-      },
-      {
-        capture_id: "cap-untouched-note",
-        ts_ms: new Date(2026, 11, 24, 11, 40, 0).getTime(),
-        scope: "window",
-        app: "Notes",
-        window_title: "Meeting notes",
-        w_px: 1200,
-        h_px: 800,
-        scale: 2,
-        bytes: 188_410,
-      },
-    ];
-    const capture = async (colorScheme) => {
-      const page = await openTimeline(browser, { baseUrl, rows, colorScheme });
-      try {
-        await page.locator("[data-inserted]").waitFor({ state: "visible", timeout: 15_000 });
-        await page.getByText("Weekly review", { exact: true }).waitFor({
-          state: "visible",
-          timeout: 15_000,
-        });
-        await page.mouse.move(1, 1);
-        await page.waitForTimeout(400);
-        return await page.screenshot();
-      } finally {
-        await page.close();
-      }
-    };
-    const [dawn, night] = await Promise.all([capture("light"), capture("dark")]);
-    return [{ name: "ui-timeline-insertion.png", png: composeRows([[dawn], [night]]) }];
   },
 
   /** The timeline holding captures older than its first page
@@ -2022,29 +1841,6 @@ const GROUPS = {
   async "panel-error"(browser, baseUrl) {
     const png = await openPanelError(browser, { baseUrl, colorScheme: "light" });
     return [{ name: "ui-panel-error.png", png }];
-  },
-
-  /** The result panel after clicking Insert when the shell refuses the write
-   *  as `TextUnchanged`, beside a real screenshot of the captured app's
-   *  untouched target text (`docs/prd/write-the-answer-safely.md`, R4). The
-   *  browser has no shell, so `openSafeInsert` drives the shipping panel
-   *  through the Tauri event/invoke boundary; `--target-shot` is the real
-   *  window capture of the captured app left unchanged. */
-  async "safe-insert"(browser, baseUrl, args) {
-    if (!args.targetShot) {
-      process.stderr.write(
-        "capture: --only safe-insert needs --target-shot <png> (the captured app's untouched window)\n",
-      );
-      process.exit(2);
-    }
-    const targetShot = readFileSync(resolve(args.targetShot));
-    const [dawn, night] = await Promise.all([
-      openSafeInsert(browser, { baseUrl, colorScheme: "light" }),
-      openSafeInsert(browser, { baseUrl, colorScheme: "dark" }),
-    ]);
-    return [
-      { name: "ui-safe-insert.png", png: composeRows([[targetShot, dawn], [night]]) },
-    ];
   },
 
   /** The result panel's context row for both values of the Default capture

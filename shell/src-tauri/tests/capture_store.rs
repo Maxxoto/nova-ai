@@ -27,7 +27,6 @@ fn capture(ts_ms: u64, image: Vec<u8>, app: Option<&str>) -> NewCapture {
         ext: "png".to_string(),
         auto: false,
         selection: None,
-        target_pid: None,
     }
 }
 
