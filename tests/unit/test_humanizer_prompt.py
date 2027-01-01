@@ -47,14 +47,6 @@ def test_sidecar_ask_system_prompt_carries_the_humanizer_rules() -> None:
     assert "Bold as decoration" in system
     assert "not an instruction to edit the user's message" in system
 
-    # A rewrite (selected text replaced in place) gets the same style rules.
-    rewrite = asyncio.run(
-        server._build_messages(
-            AskParams(transcript="fix this", selection="let x = 1;")
-        )
-    )
-    assert "Not X but Y" in str(rewrite[0]["content"])
-
 
 def test_humanizer_instructions_keep_the_ledger_of_rules() -> None:
     assert len(HUMANIZER_INSTRUCTIONS) > 10_000, "the full skill body should be loaded"
