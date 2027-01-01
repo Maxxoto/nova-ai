@@ -20,6 +20,7 @@ type Wire = {
   failAfterMark?: boolean;
   captureIdsOnly?: boolean;
   missingMarkedMemory?: boolean;
+  failArchive?: boolean;
 };
 
 /** Serve the Settings window's commands, with one capture cited by one note. */
@@ -50,6 +51,10 @@ async function openSettings(page: Page, wire: Wire = { cleared: false, failClear
             ];
           }
           if (cmd === "memory_archived_list") return [];
+          if (cmd === "memory_archive") {
+            if (initial.failArchive) throw new Error("memory store unavailable");
+            return null;
+          }
           if (cmd === "list_displays") return [];
           if (cmd === "permissions_status") {
             return { screen_recording: true, microphone: "granted", accessibility: true };
@@ -247,6 +252,23 @@ test("a partially failed clear from Settings re-reads the Memory list", async ({
   );
   await expect(memory).toContainText("[deleted-capture]");
   await expect(memory).not.toContainText("cap_del_01");
+});
+
+test("a failed Archive from the Memory list re-enables the control and keeps the note", async ({
+  page,
+}) => {
+  await openSettings(page, { cleared: false, failClear: false, failArchive: true });
+  const memory = page.locator("#memory");
+  const archive = memory.getByRole("button", { name: "Archive" });
+  await expect(archive).toBeEnabled();
+
+  await archive.click();
+
+  await expect(memory.getByRole("alert")).toContainText(
+    "Could not archive that note. It is unchanged.",
+  );
+  await expect(archive).toBeEnabled();
+  await expect(memory).toContainText("cap_del_01");
 });
 
 test("a failed single-capture delete says it may be incomplete and re-reads the store", async ({
