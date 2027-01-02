@@ -497,6 +497,7 @@ export function useModelSetup() {
     ttsModels.find((m) => m.kind === "tts_model" && m.selected) ??
     ttsModels.find((m) => m.kind === "tts_model" && m.downloaded);
   const ttsVoicesEntry = ttsModels.find((m) => m.kind === "tts_voices");
+  const ttsAnyDownloaded = ttsModels.some((m) => m.downloaded);
   const kokoroReady = Boolean(kokoroModelEntry?.downloaded && ttsVoicesEntry?.downloaded);
   // A fresh profile stores `tts.voice = ""` and the shell speaks the language
   // default. Show that effective voice in the picker and let Test use it
@@ -611,7 +612,7 @@ export function useModelSetup() {
   // both files through the shell's shared delete command and leaves Download
   // one click away.
   const removeKokoroModel = () => {
-    const ids = ttsModels.map((m) => m.id);
+    const ids = ttsModels.filter((m) => m.family === "kokoro").map((m) => m.id);
     if (ids.length === 0) return;
     setModelError(undefined);
     setTtsRemoving(true);
@@ -620,21 +621,19 @@ export function useModelSetup() {
       setTtsRemoving(false);
       return;
     }
-    Promise.all(pendings as Promise<unknown>[]).then(
-      () => {
-        setTtsRemoving(false);
-        refreshTtsModels();
-        refreshVoices();
-      },
-      (error: unknown) => {
-        setTtsRemoving(false);
-        refreshTtsModels();
-        refreshVoices();
+    Promise.allSettled(pendings as Promise<unknown>[]).then((results) => {
+      setTtsRemoving(false);
+      refreshTtsModels();
+      refreshVoices();
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (rejected) {
         setModelError(
-          `Couldn't remove the model — ${failureReason(error, "the delete was refused")}`,
+          `Couldn't remove the model — ${failureReason(rejected.reason, "the delete was refused")}`,
         );
-      },
-    );
+      }
+    });
   };
 
   const pickVoice = (picked: string) => {
@@ -946,6 +945,7 @@ export function useModelSetup() {
     pickSttLanguage,
     sttPct,
     kokoroReady,
+    ttsAnyDownloaded,
     ttsDownloading,
     ttsPct,
     pickSttModel,
@@ -1105,6 +1105,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     ttsDownloading,
     ttsPct,
     kokoroReady,
+    ttsAnyDownloaded,
     ttsRemoving,
     ttsBundleBytes,
     voiceValue,
@@ -1140,11 +1141,15 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
               ) : (
                 <>
                   {!kokoroReady ? (
-                    <Tag>Not Installed · {gbValue(ttsBundleBytes)} GB</Tag>
+                    <Tag>
+                      {ttsAnyDownloaded
+                        ? "Incomplete"
+                        : `Not Installed · ${gbValue(ttsBundleBytes)} GB`}
+                    </Tag>
                   ) : (
                     <Tag tone="ok">On-Device</Tag>
                   )}
-                  {kokoroReady ? (
+                  {ttsAnyDownloaded ? (
                     <button
                       type="button"
                       onClick={removeKokoroModel}

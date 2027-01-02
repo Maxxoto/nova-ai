@@ -121,7 +121,14 @@ async function openModels(
         if (cmd === "stt_delete") {
           const refusal = (window as unknown as Record<string, unknown>)
             .__STT_DELETE_REFUSAL__;
-          if (typeof refusal === "string") throw refusal;
+          const refusalId = (window as unknown as Record<string, unknown>)
+            .__STT_DELETE_REFUSAL_ID__;
+          if (
+            typeof refusal === "string" &&
+            (typeof refusalId !== "string" || refusalId === String(args?.id ?? ""))
+          ) {
+            throw refusal;
+          }
           const row = models.find((model) => model.id === String(args?.id ?? ""));
           if (row) {
             row.downloaded = false;
@@ -408,4 +415,32 @@ test("a refused voice bundle removal says why and keeps the Remove action", asyn
     "Couldn't remove the model — the file is in use",
   );
   await expect(row.getByRole("button", { name: "Remove" })).toBeVisible();
+});
+
+test("a partially removed voice bundle keeps Remove available for the leftover file", async ({
+  page,
+}) => {
+  await openModels(page, { ttsInstalled: true });
+  await page.evaluate(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    scope.__STT_DELETE_REFUSAL__ = "the file is in use";
+    scope.__STT_DELETE_REFUSAL_ID__ = "kokoro-voices";
+  });
+
+  const row = ttsRow(page);
+  await row.getByRole("button", { name: "Remove" }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn't remove the model — the file is in use",
+  );
+  await expect(row.getByText("Incomplete")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Remove" })).toBeVisible();
+
+  await page.evaluate(() => {
+    delete (window as unknown as Record<string, unknown>).__STT_DELETE_REFUSAL__;
+    delete (window as unknown as Record<string, unknown>).__STT_DELETE_REFUSAL_ID__;
+  });
+  await row.getByRole("button", { name: "Remove" }).click();
+  await expect(row.getByText(/Not Installed/)).toBeVisible();
+  await expect(row.getByRole("button", { name: "Download" })).toBeVisible();
 });
