@@ -77,6 +77,13 @@
  *             group seeds the saved `answer_length` through the same invoke
  *             boundary; the panel, its answer and the switch are the shipping
  *             components.
+ *   live-conversation → ui-live-conversation.png — the result panel in an
+ *             active live-conversation state with its visible `Stop live`
+ *             control, in the dawn and night themes
+ *             (`docs/prd/live-conversation.md`, R7). The browser has no shell,
+ *             so the group stubs the `live:state` / `live_conversation_*`
+ *             invoke boundary the e2e harness stubs and starts a session; the
+ *             panel and its live-state row are the shipping `ResultPanel`.
  *   live-context → ui-live-context.png — the panel answering from the live
  *             buffer: its context row naming the window and the seconds used
  *             (`Terminal — last 40 s`) in place of the capture chip, in the
@@ -1398,6 +1405,92 @@ async function openPanelError(browser, { baseUrl, colorScheme }) {
   }
 }
 
+/** The panel in an active live conversation (`docs/prd/live-conversation.md`,
+ *  R7): the explicit `Live conversation is active` row with its visible Stop
+ *  control and the answer the live session just produced. The browser has no
+ *  shell, so the `live:state` / `live_conversation_*` invoke boundary the e2e
+ *  harness stubs reports a running session; the panel and its row are the
+ *  shipping `ResultPanel`. */
+async function openLiveConversation(browser, { baseUrl, colorScheme }) {
+  const page = await browser.newPage({
+    viewport: PANEL_SIZE,
+    deviceScaleFactor: 2,
+    colorScheme,
+    reducedMotion: "reduce",
+  });
+  await page.addInitScript(() => {
+    const callbacks = new Map();
+    const listeners = new Map();
+    const live = { state: "idle", room: "ruoxi-live", error: "" };
+    let nextCallback = 1;
+    window.__LISTENERS__ = listeners;
+    window.__EMIT__ = (event, payload) => {
+      for (const id of listeners.get(event) ?? []) callbacks.get(id)?.({ event, payload });
+    };
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: (cb) => {
+        const id = nextCallback;
+        nextCallback += 1;
+        callbacks.set(id, cb);
+        return id;
+      },
+      invoke: async (cmd, args) => {
+        if (cmd === "plugin:event|listen") {
+          const event = String(args?.event ?? "");
+          const handler = Number(args?.handler ?? 0);
+          listeners.set(event, [...(listeners.get(event) ?? []), handler]);
+          return handler;
+        }
+        if (cmd === "plugin:event|unlisten") return null;
+        if (cmd === "live_conversation_state") return { ...live };
+        if (cmd === "live_conversation_start") {
+          live.state = "connecting";
+          live.error = "";
+          return { ...live };
+        }
+        if (cmd === "live_conversation_stop") {
+          live.state = "stopped";
+          live.error = "";
+          return { ...live };
+        }
+        if (cmd === "get_settings") {
+          return { offline: false, ptt_hotkey: "Alt+Shift+V", pause_captures: false };
+        }
+        return null;
+      },
+    };
+  });
+  const response = await page.goto(url(baseUrl, { view: "panel" }), { waitUntil: "networkidle" });
+  if (!response || !response.ok()) {
+    throw new Error(`capture: ${page.url()} answered ${response ? response.status() : "nothing"}`);
+  }
+  await page.waitForFunction(() => {
+    const listeners = window.__LISTENERS__;
+    return listeners instanceof Map && (listeners.get("live:state") ?? []).length > 0;
+  });
+  await page.getByRole("button", { name: "Start live conversation" }).click();
+  await page.evaluate(() => {
+    window.__EMIT__("live:state", { state: "live", room: "ruoxi-live", error: "" });
+    window.__EMIT__("panel:complete", {
+      answer:
+        "Your meeting with Andi starts at 14:00 — I have the notes from the last one ready.",
+      live_source: { context_row: "Terminal — last 40 s", refs: ["live:terminal"] },
+    });
+  });
+  await page
+    .getByText("Live conversation is active", { exact: true })
+    .waitFor({ state: "visible", timeout: 15_000 });
+  if (!(await page.getByRole("button", { name: "Stop live conversation" }).isVisible())) {
+    throw new Error("capture: active live conversation has no Stop control");
+  }
+  await page.waitForTimeout(400);
+  try {
+    return await page.locator(".panel-surface").first().screenshot();
+  } finally {
+    await page.close();
+  }
+}
+
 const GROUPS = {
   async meeting(browser, baseUrl) {
     /* The theme is the page's own `prefers-color-scheme` branch — the same one
@@ -1831,6 +1924,22 @@ const GROUPS = {
     const [dawn, night] = await Promise.all([panel("light"), panel("dark")]);
 
     return [{ name: "ui-live-context.png", png: compose({ top: [dawn, night] }) }];
+  },
+
+  /** The panel in an active live conversation (`docs/prd/live-conversation.md`,
+   *  R7): the explicit `Live conversation is active` row with its visible Stop
+   *  control, in the dawn theme above its night-theme twin. */
+  async "live-conversation"(browser, baseUrl) {
+    const [dawn, night] = await Promise.all([
+      openLiveConversation(browser, { baseUrl, colorScheme: "light" }),
+      openLiveConversation(browser, { baseUrl, colorScheme: "dark" }),
+    ]);
+    return [
+      {
+        name: "ui-live-conversation.png",
+        png: compose({ top: [dawn], bottom: night }),
+      },
+    ];
   },
 
   /** The panel error banner carrying the shell's corrupt-model refusal sentence,

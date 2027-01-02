@@ -54,12 +54,25 @@ class LiveVoiceConfig:
         }
 
 
+OFFLINE_VALUES = ("1", "true", "yes", "on")
+
+
+def offline_requested(env: Mapping[str, str] | None = None) -> bool:
+    """Whether the environment carries the shell's offline flag."""
+    source: Mapping[str, str] = os.environ if env is None else env
+    return source.get("RUOXI_OFFLINE", "").strip().lower() in OFFLINE_VALUES
+
+
 def load(env: Mapping[str, str] | None = None, *, offline: bool = False) -> LiveVoiceConfig:
-    """Read and validate live-voice settings from `env` (or `os.environ`)."""
-    if offline:
+    """Read and validate live-voice settings from `env` (or `os.environ`).
+
+    Offline mode is refused before any credential is read or validated: both an
+    explicit `offline=True` and `RUOXI_OFFLINE` in the environment block it.
+    """
+    source: Mapping[str, str] = os.environ if env is None else env
+    if offline or offline_requested(source):
         raise ConfigError("live conversation is disabled in offline mode")
 
-    source: Mapping[str, str] = os.environ if env is None else env
     missing = [name for name in REQUIRED if not source.get(name, "").strip()]
     if missing:
         raise ConfigError("missing required environment variable(s): " + ", ".join(missing))

@@ -19,6 +19,7 @@ pub mod memory;
 pub mod displays;
 pub mod hotkeys;
 pub mod live_context;
+pub mod live_conversation;
 pub mod llm;
 pub mod login_item;
 pub mod meeting;
@@ -172,7 +173,10 @@ pub fn run() {
             meeting_notice::meeting_indicator_state,
             meeting_notice::meeting_indicator_stop,
             meeting_capture::meeting_start,
-            meeting_capture::meeting_stop
+            meeting_capture::meeting_stop,
+            live_conversation::live_conversation_start,
+            live_conversation::live_conversation_stop,
+            live_conversation::live_conversation_state
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
@@ -382,11 +386,15 @@ pub fn run() {
             // reads at spawn (RFC-0025 §4.2); per-use preferences are saved
             // and announced without interrupting the running assistant.
             supervisor::seed_settings_baseline(settings::load(app.handle()));
-            tauri::Listener::listen(app, "settings:changed", |event| {
+            let live_settings_app = app.handle().clone();
+            tauri::Listener::listen(app, "settings:changed", move |event| {
                 supervisor::handle_settings_changed(
                     supervisor::settings_baseline(),
                     event.payload(),
                 );
+                if let Ok(next) = serde_json::from_str::<settings::Settings>(event.payload()) {
+                    crate::live_conversation::enforce_offline(&live_settings_app, next.offline);
+                }
             });
 
             // The dismiss hotkey is a setting, so it registers here rather

@@ -103,6 +103,7 @@ body {
 @keyframes pulse-ring { 0% { transform:scale(1); opacity:.5 } 100% { transform:scale(1.35); opacity:0 } }
 @keyframes orbit { to { transform:rotate(360deg) } }
 @keyframes wave { 0%,100% { transform:scaleY(.45) } 50% { transform:scaleY(1) } }
+@keyframes live-wave-pulse { 0%,100% { transform:scaleY(.86) } 50% { transform:scaleY(1) } }
 @keyframes fade-in { from { opacity:0 } to { opacity:1 } }
 @keyframes mini-in { from { opacity:0; transform:scale(.68) } to { opacity:1; transform:none } }
 @keyframes mini-out { to { opacity:0; transform:scale(.72) } }
@@ -703,6 +704,31 @@ html.panel-view #root {
   border-radius: 2px;
   background: hsl(var(--border-strong));
   transform: scaleY(0.62);
+}
+
+/* Live conversation mic waveform (LiveVoiceWave): bars grow with the shell's
+   live:level mic RMS and pulse subtly while the session is live. */
+.live-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  flex: none;
+  padding: 0 1px;
+}
+.live-wave-bar {
+  display: block;
+  width: 2.5px;
+  min-height: 3px;
+  border-radius: 9999px;
+  background: hsl(var(--live));
+  opacity: .48;
+  transform-origin: center;
+  transition: height 90ms linear, opacity 120ms linear;
+}
+.live-wave.is-active .live-wave-bar {
+  opacity: 1;
+  animation: live-wave-pulse .9s var(--ease-standard) infinite;
 }
 .ptt-label {
   white-space: nowrap;

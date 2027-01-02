@@ -711,7 +711,7 @@ pub(crate) fn model_digest_refusal(label: &str, expected: &str, actual: &str) ->
 /// half-written by a killed process, or dropped in by hand through RFC-0004
 /// §4.3's import path passes `is_file()` and reaches whisper, where the only
 /// symptom is a failed or invented transcript.
-pub(crate) fn resolve_model_path_in(
+pub fn resolve_model_path_in(
     models_dir: &std::path::Path,
     selected: &str,
 ) -> Result<std::path::PathBuf, String> {
