@@ -34,7 +34,7 @@ feature's own pinned gate:
 2. `tests/unit/test_live_client.py` (3 passed), the shell's
    `session_starts_the_client_and_reports_live_until_stopped` and
    `panel_hide_and_collapse_never_stop_the_live_session` tests, and the Playwright spec.
-3. `tests/unit/test_live_stt_bridge.py` (1 passed).
+3. `tests/unit/test_live_stt_bridge.py` (2 passed).
 4. `tests/unit/test_live_brain_bridge.py` (1 passed).
 5. `tests/unit/test_live_barge_in.py` (2 passed).
 6. The Playwright live-conversation spec and the non-empty PRD-linked screenshot

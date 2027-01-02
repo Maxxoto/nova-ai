@@ -35,22 +35,31 @@ from typing import Any, Mapping, Sequence
 TARGET_RATE = 16_000
 FRAME_MS = 20
 
-#: Cloud credentials the local STT bridge never needs. The live session hands
-#: its environment to the helper, so drop them before running the bridge.
-_CLOUD_CREDENTIALS = frozenset(
+#: The only environment variables the local bridge needs. An allowlist keeps
+#: every cloud credential (known vendor or not) out of the subprocess.
+_BRIDGE_ENV_ALLOWLIST = frozenset(
     {
-        "LIVEKIT_API_KEY",
-        "LIVEKIT_API_SECRET",
-        "RESEMBLE_API_KEY",
-        "RESEMBLE_VOICE_UUID",
-        "OPENAI_API_KEY",
-        "DEEPGRAM_API_KEY",
-        "ELEVENLABS_API_KEY",
-        "ASSEMBLYAI_API_KEY",
-        "GOOGLE_API_KEY",
-        "AZURE_SPEECH_KEY",
-        "AWS_ACCESS_KEY_ID",
-        "AWS_SECRET_ACCESS_KEY",
+        "PATH",
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "XDG_CACHE_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "DYLD_LIBRARY_PATH",
+        "LD_LIBRARY_PATH",
+        "RUOXI_SETTINGS_PATH",
+        "RUOXI_APP_DATA_DIR",
+        "RUOXI_MODELS_DIR",
+        "RUOXI_LIVE_STT_BRIDGE",
     }
 )
 
@@ -116,9 +125,8 @@ class LocalSttBridge:
         """Transcribe 16 kHz mono PCM16 audio through the local bridge."""
         if not pcm_16k_mono:
             return ""
-        env = dict(os.environ if self.env is None else self.env)
-        for name in _CLOUD_CREDENTIALS:
-            env.pop(name, None)
+        source = os.environ if self.env is None else self.env
+        env = {name: value for name, value in source.items() if name in _BRIDGE_ENV_ALLOWLIST}
         command = self._command()
         try:
             completed = subprocess.run(
