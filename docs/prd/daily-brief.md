@@ -111,7 +111,7 @@ key and the egress decision stay where every other call keeps them.
 ## Northstar
 
 - **Metric:** Count of the retired brief's three surfaces confirmed absent from the shipping app: the Rust brief module and its tray line and card window, the React brief card and capture view, and the sidecar `session.brief` method
-- **Command:** `bash scripts/verify-northstar-daily-brief.sh` → one number on stdout, exit 0 only at the target (the script anchors to the repo root and fails closed on missing tracked paths or git errors; the tray/panel leg matches daily-brief names plus a bare quoted `"Brief"` menu label so the separate research-assistant brief does not trip it)
+- **Command:** `bash scripts/verify-northstar-daily-brief.sh` → one number on stdout, exit 0 only at the target (the script anchors to the repo root and fails closed on missing tracked paths or git errors; the tray/panel and React legs match daily-brief names and a UI `brief/` directory so the separate research-assistant brief does not trip them)
 - **Target:** 3 (the retirement stays complete — none of the three removed brief surfaces is back)
 - **Last measured:** 3 — 2026-12-30
 
@@ -284,3 +284,4 @@ corrects the comment in the same change.
 - 2026-12-23 — review follow-up: extracted the inline guard into `scripts/verify-northstar-daily-brief.sh`, scoped the tray/panel leg to daily-brief names, and wired the guard into the repository gate via `tests/unit/test_northstar_daily_brief.py`; re-ran the command at the new head (`3`, exit `0`).
 - 2026-12-23 — review follow-up 2: the tray/panel leg also catches a bare quoted `"Brief"` menu label (closing the scoped-pattern residual hole), and the guard tests now exercise the panel leg, the bare label, and the React and sidecar catch directions; re-ran the command (`3`, exit `0`).
 - 2026-12-30 — measure job: re-ran the northstar command on this Mac and measured `3` against the target `3`; the retirement remains complete. At target, the user-visible path audit found no dead brief control or surface to fix (remaining `brief` matches belong to the separate research-assistant result brief). Evidence: `docs/evidence/2026-12-30/daily-brief/northstar.md`.
+- 2027-01-02 — review follow-up: narrowed the tray/panel and React legs to daily-brief names so a quoted research-assistant brief label or component cannot trip them, the React filename check now catches any tracked file under a `brief/` directory, the sidecar tests leg excludes this guard's own test file, and the tests cover both directions; re-ran the command (`3`, exit `0`).
