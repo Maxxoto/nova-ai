@@ -131,7 +131,7 @@ def parse_agent_packet(raw: Any, *, topic: str | None = None) -> tuple[str, dict
     Returns ``None`` for another topic, malformed bytes, or an event the shell
     would refuse, so untrusted room data cannot reach the stderr protocol.
     """
-    if topic is not None and topic and topic != DATA_TOPIC:
+    if topic is not None and topic != DATA_TOPIC:
         return None
     if isinstance(raw, (bytes, bytearray)):
         try:

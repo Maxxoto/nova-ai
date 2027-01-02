@@ -1850,14 +1850,17 @@ html.capture-note-view #root {
   .mini-live-ring,
   .mini-live-bars i,
   .panel-live-pill .live-dot,
-  .thinking-dots i {
+  .thinking-dots i,
+  .live-conversation .live-wave-bar,
+  .live-listening-bars i {
     animation: none !important;
   }
 }
 .reduced-motion .live-conversation .live-wave-bar,
 .reduced-motion .mini-live-ring,
 .reduced-motion .mini-live-bars i,
-.reduced-motion .thinking-dots i {
+.reduced-motion .thinking-dots i,
+.reduced-motion .live-listening-bars i {
   animation: none !important;
 }
 .live-listening-bars {

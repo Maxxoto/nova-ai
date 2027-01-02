@@ -71,6 +71,7 @@ def test_room_packets_are_validated_before_reaching_the_stderr_protocol() -> Non
         {"type": "phase", "phase": "speaking"}, topic="ruoxi.live"
     ) == ("LIVE_PHASE", {"phase": "speaking"})
     assert live_events.parse_agent_packet(raw, topic="other") is None
+    assert live_events.parse_agent_packet(raw, topic="") is None
     assert live_events.parse_agent_packet(b"not json", topic="ruoxi.live") is None
     assert live_events.parse_agent_packet(
         {"type": "turn", "role": "system", "text": "nope"}, topic="ruoxi.live"

@@ -31,6 +31,7 @@ import { invokeTauri, invokeTauriAsync, listenTauri } from "./tauri";
 import type { TauriUnlisten } from "./tauri";
 
 const SHIPPED_IDLE = IDLE_CONCEPTS[1]; /* board record — the tray's resting mark is the v4 capture frame */
+const MAX_LIVE_TURNS = 200;
 
 /** The refusal `BrainLink::send` returns before it queues anything while the
  *  link is down (`shell/src-tauri/src/brain.rs:52-58`). A rejection carrying it
@@ -394,8 +395,7 @@ export default function App() {
     if (next.state !== "live") setLiveMicLevel(0);
     if (next.state === "connecting") setLivePhase("listening");
     if (next.state === "stopped") {
-      setLiveEndedAt(Date.now());
-      setLiveEndedDismissed(false);
+      setLiveEndedAt((prev) => prev ?? Date.now());
     }
   };
   /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
@@ -789,7 +789,10 @@ export default function App() {
             at,
             citations,
           };
-          setLiveTurns((prev) => [...prev, turn]);
+          setLiveTurns((prev) => {
+            const next = [...prev, turn];
+            return next.length > MAX_LIVE_TURNS ? next.slice(-MAX_LIVE_TURNS) : next;
+          });
           // The agent normally sends an explicit phase; these are the safe
           // fallbacks if a turn arrives first.
           setLivePhase(role === "user" ? "thinking" : "speaking");

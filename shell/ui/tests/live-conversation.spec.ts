@@ -220,3 +220,46 @@ test("starting a live conversation reaches the shell and survives collapsing the
   );
   expect((await callsOf(page, "live_conversation_start")).length).toBe(1);
 });
+
+test("a repeated stopped state does not resurrect the dismissed ended summary", async ({ page }) => {
+  await openPanelAsShell(page);
+  await page.waitForFunction(() => {
+    const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
+      | Map<string, number[]>
+      | undefined;
+    return (listeners?.get("live:state") ?? []).length > 0;
+  });
+  await page.getByRole("button", { name: "Start live conversation" }).click();
+  await emitLiveState(page, "live");
+  await emitLiveState(page, "stopped");
+  await expect(page.locator("[data-live-ended]")).toBeVisible();
+  await page.getByRole("button", { name: "Last capture answer" }).click();
+  await expect(page.locator("[data-live-ended]")).toHaveCount(0);
+  await emitLiveState(page, "stopped");
+  await expect(page.locator("[data-live-ended]")).toHaveCount(0);
+});
+
+test("the live transcript keeps only the most recent 200 turns", async ({ page }) => {
+  await openPanelAsShell(page);
+  await page.waitForFunction(() => {
+    const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
+      | Map<string, number[]>
+      | undefined;
+    return (listeners?.get("live:state") ?? []).length > 0;
+  });
+  await page.getByRole("button", { name: "Start live conversation" }).click();
+  await emitLiveState(page, "live");
+  await page.evaluate(() => {
+    const emit = (window as unknown as Record<string, unknown>).__EMIT__ as (
+      event: string,
+      payload: unknown,
+    ) => void;
+    for (let index = 1; index <= 205; index += 1) {
+      emit("live:turn", { role: "user", text: `turn ${index}`, at: index });
+    }
+  });
+  const turns = page.locator("[data-live-turn]");
+  await expect(turns).toHaveCount(200);
+  await expect(page.locator(".live-turn-text").first()).toHaveText("turn 6");
+  await expect(page.locator(".live-turn-text").last()).toHaveText("turn 205");
+});
