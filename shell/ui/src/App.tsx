@@ -72,6 +72,7 @@ type ResearchPlanPayload = { questions?: string[] };
 type ToolStepPayload = { step?: number; of?: number; tool?: string };
 type AbortedPayload = { answer?: string };
 type LiveStatePayload = { state?: unknown; room?: unknown; error?: unknown };
+type LiveLevelPayload = { mic?: unknown };
 
 /** R2 of `docs/prd/live-conversation.md`: adopt the shell's `live:state`
  *  payload (`{ state, room, error }`) with a conservative fallback. */
@@ -366,10 +367,12 @@ export default function App() {
      reports it as `live:state`; collapsing the panel leaves it running. */
   const [liveSession, setLiveSession] = useState<LiveSessionState>("idle");
   const [liveSessionError, setLiveSessionError] = useState<string | null>(null);
+  const [liveMicLevel, setLiveMicLevel] = useState(0);
   const adoptLiveSession = (raw: unknown) => {
     const next = parseLiveSession(raw);
     setLiveSession(next.state);
     setLiveSessionError(next.error);
+    if (next.state !== "live") setLiveMicLevel(0);
   };
   /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
      (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
@@ -730,6 +733,15 @@ export default function App() {
           adoptLiveSession(payload);
         }),
       );
+      track(
+        await listenTauri<LiveLevelPayload>("live:level", (payload) => {
+          const mic =
+            typeof payload?.mic === "number" && Number.isFinite(payload.mic)
+              ? Math.max(0, Math.min(1, payload.mic))
+              : 0;
+          setLiveMicLevel(mic);
+        }),
+      );
       const pendingLive = invokeTauriAsync("live_conversation_state");
       pendingLive?.then(
         (raw) => {
@@ -974,6 +986,7 @@ export default function App() {
           resting={isTauri ? liveResting : panelViewResting}
           liveState={isTauri ? liveSession : undefined}
           liveError={isTauri ? liveSessionError : null}
+          liveMicLevel={isTauri ? liveMicLevel : undefined}
           onLiveStart={isTauri ? startLive : undefined}
           onLiveStop={isTauri ? stopLive : undefined}
           /* R2: the click asks the shell for a fresh budget. `invokeTauri` is

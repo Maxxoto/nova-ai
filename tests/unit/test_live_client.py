@@ -147,6 +147,15 @@ def fake_rtc_module():
     )
 
 
+def test_audio_level_maps_silence_and_speech() -> None:
+    assert live_client.audio_level(b"\x00\x00" * 960) == 0.0
+    assert live_client.audio_level(b"") == 0.0
+    loud = (20000).to_bytes(2, "little", signed=True) * 960
+    assert live_client.audio_level(loud) > 0.9
+    quiet = (500).to_bytes(2, "little", signed=True) * 960
+    assert 0.0 < live_client.audio_level(quiet) < live_client.audio_level(loud)
+
+
 def test_run_joins_publishes_microphone_and_plays_agent_audio() -> None:
     config = live_client.load_config(env(), offline=False)
     mic = (b"\x10\x00\x20\x00" * (FRAME_BYTES // 4)) + b"\x30\x00"
@@ -168,9 +177,17 @@ def test_run_joins_publishes_microphone_and_plays_agent_audio() -> None:
     source = room.published[0][0].source
     assert source.frames == [mic[:FRAME_BYTES]]
     assert stdout.getvalue() == b"\x02\x00" * (FRAME_BYTES // 2)
-    lines = [line for line in stderr.getvalue().decode().splitlines() if line.startswith("LIVE_STATE ")]
+    output = stderr.getvalue().decode()
+    lines = [line for line in output.splitlines() if line.startswith("LIVE_STATE ")]
     states = [json.loads(line[len("LIVE_STATE "):])["state"] for line in lines]
     assert states == ["connecting", "live", "stopped"]
-    assert "lk-secret" not in stderr.getvalue().decode()
-    assert "resemble-secret" not in stderr.getvalue().decode()
+    levels = [
+        json.loads(line[len("LIVE_LEVEL "):])["mic"]
+        for line in output.splitlines()
+        if line.startswith("LIVE_LEVEL ")
+    ]
+    assert len(levels) == 1
+    assert 0.0 < levels[0] <= 1.0
+    assert "lk-secret" not in output
+    assert "resemble-secret" not in output
     assert room.disconnected is True

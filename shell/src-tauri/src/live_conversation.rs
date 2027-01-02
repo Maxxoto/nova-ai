@@ -12,7 +12,8 @@
 //! explicit `live_conversation_stop` (or an unexpected client exit) ends it.
 //! State crosses to the panel as `live:state` with
 //! `{ "state": "idle"|"connecting"|"live"|"stopped"|"error", "room": "…",
-//! "error": "…" }`. Secrets never appear in events or errors.
+//! "error": "…" }`, and the microphone input level crosses as `live:level`
+//! with `{ "mic": 0.0..1.0 }`. Secrets never appear in events or errors.
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -32,6 +33,9 @@ pub const SAMPLE_RATE: u32 = 48_000;
 
 /// The client event the panel listens for (pinned here for R2).
 pub const EVENT: &str = "live:state";
+
+/// The microphone-level event the panel's live waveform listens for.
+pub const LEVEL_EVENT: &str = "live:level";
 
 pub const REQUIRED: [&str; 5] = [
     "LIVEKIT_URL",
@@ -321,6 +325,10 @@ fn emit_state(app: Option<&tauri::AppHandle>, state: LiveState, error: Option<St
 
 type StateSink = Arc<dyn Fn(LiveState, Option<String>) + Send + Sync>;
 
+/// Receives clamped microphone input levels (0.0..=1.0) parsed from
+/// `LIVE_LEVEL {"mic": …}` client lines.
+type LevelSink = Arc<dyn Fn(f32) + Send + Sync>;
+
 enum AudioMode {
     /// Real microphone and output device (the shipping path).
     Devices,
@@ -382,6 +390,7 @@ fn spawn_client(
     offline: bool,
     audio: AudioMode,
     on_state: StateSink,
+    on_level: LevelSink,
 ) -> Result<SessionHandle, String> {
     let mut command = Command::new(&spec.program);
     command
@@ -403,10 +412,12 @@ fn spawn_client(
     let stop = Arc::new(AtomicBool::new(false));
     let mut threads: Vec<JoinHandle<()>> = Vec::new();
 
-    // State lines from the client: `LIVE_STATE {"state":"live"}`.
+    // State and level lines from the client:
+    // `LIVE_STATE {"state":"live"}` and `LIVE_LEVEL {"mic":0.42}`.
     {
         let stop = Arc::clone(&stop);
         let on_state = Arc::clone(&on_state);
+        let on_level = Arc::clone(&on_level);
         let reader = std::thread::Builder::new()
             .name("live-client-state".into())
             .spawn(move || {
@@ -425,6 +436,12 @@ fn spawn_client(
                                 .map(str::to_string);
                             if let Some(state) = state {
                                 on_state(state, error);
+                            }
+                        }
+                    } else if let Some(rest) = line.strip_prefix("LIVE_LEVEL ") {
+                        if let Ok(payload) = serde_json::from_str::<Value>(rest.trim()) {
+                            if let Some(mic) = payload.get("mic").and_then(Value::as_f64) {
+                                on_level(mic.clamp(0.0, 1.0) as f32);
                             }
                         }
                     }
@@ -656,7 +673,11 @@ fn start_session(
         set_current_state(state, Some(&room), error.clone());
         emit_state(Some(&app_sink), state, error);
     });
-    match spawn_client(config, spec, offline, AudioMode::Devices, on_state) {
+    let app_level = app.clone();
+    let on_level: LevelSink = Arc::new(move |mic| {
+        let _ = app_level.emit(LEVEL_EVENT, json!({ "mic": mic }));
+    });
+    match spawn_client(config, spec, offline, AudioMode::Devices, on_state, on_level) {
         Ok(handle) => {
             *slot = Some(handle);
             Ok(state_payload(current_state(), Some(&config.room), None))
@@ -823,6 +844,7 @@ mod tests {
     #[test]
     fn state_payload_pins_the_event_the_panel_listens_for() {
         assert_eq!(EVENT, "live:state");
+        assert_eq!(LEVEL_EVENT, "live:level");
         let live = state_payload(LiveState::Live, Some("ruoxi-live"), None);
         assert_eq!(live["state"], "live");
         assert_eq!(live["room"], "ruoxi-live");
@@ -848,14 +870,38 @@ mod tests {
         let sink: StateSink = Arc::new(move |state, error| {
             let _ = tx.send((state, error));
         });
-        let mut handle =
-            spawn_client(&config, spec, false, AudioMode::Silent, sink).expect("stub client");
+        let levels: LevelSink = Arc::new(|_| {});
+        let mut handle = spawn_client(&config, spec, false, AudioMode::Silent, sink, levels)
+            .expect("stub client");
         let observed = rx
             .recv_timeout(Duration::from_secs(3))
             .expect("client reported live");
         assert_eq!(observed.0, LiveState::Live);
         assert!(handle.is_running());
         handle.stop();
+    }
+
+    #[test]
+    fn mic_level_lines_reach_the_level_sink_and_clamp() {
+        let config = LiveConfig::from_env(&env(), false).unwrap();
+        let spec = ClientSpec {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "printf 'LIVE_LEVEL {\"mic\":0.42}\\nLIVE_LEVEL {\"mic\":2.0}\\nLIVE_STATE {\"state\":\"live\"}\\n' >&2; cat >/dev/null".into(),
+            ],
+        };
+        let states: StateSink = Arc::new(|_, _| {});
+        let (tx, rx) = mpsc::channel();
+        let levels: LevelSink = Arc::new(move |mic| {
+            let _ = tx.send(mic);
+        });
+        let _handle = spawn_client(&config, spec, false, AudioMode::Silent, states, levels)
+            .expect("stub client");
+        let first = rx.recv_timeout(Duration::from_secs(3)).expect("first level");
+        let second = rx.recv_timeout(Duration::from_secs(3)).expect("second level");
+        assert!((first - 0.42).abs() < 0.001);
+        assert!((second - 1.0).abs() < 0.001);
     }
 
     #[test]
@@ -866,7 +912,8 @@ mod tests {
             args: Vec::new(),
         };
         let sink: StateSink = Arc::new(|_, _| {});
-        let error = spawn_client(&config, spec, false, AudioMode::Silent, sink)
+        let levels: LevelSink = Arc::new(|_| {});
+        let error = spawn_client(&config, spec, false, AudioMode::Silent, sink, levels)
             .err()
             .expect("missing program must fail");
         assert!(error.contains("live client failed to start"), "{error}");

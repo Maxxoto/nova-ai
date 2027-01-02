@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import { invokeTauriAsync } from "../../tauri";
 import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
+import LiveVoiceWave from "./LiveVoiceWave";
 import MeetingBanner from "./MeetingBanner";
 import PanelBanner from "./PanelBanner";
 import type { MeetingState } from "./meeting";
@@ -108,6 +109,8 @@ export type ResultPanelProps = {
    *  shell session, which keeps running when the panel collapses. */
   liveState?: LiveSessionState;
   liveError?: string | null;
+  /** Live microphone input level for the waveform, 0..1. */
+  liveMicLevel?: number;
   onLiveStart?: () => void;
   onLiveStop?: () => void;
 };
@@ -142,6 +145,7 @@ export default function ResultPanel({
   onPttCancel,
   liveState = "idle",
   liveError,
+  liveMicLevel = 0,
   onLiveStart,
   onLiveStop,
 }: ResultPanelProps) {
@@ -350,22 +354,27 @@ export default function ResultPanel({
           data-live-state={liveState}
           className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2"
         >
-          <div className="flex min-w-0 flex-col">
-            <span
-              role={liveState === "error" ? "alert" : "status"}
-              aria-live="polite"
-              className="font-ui text-[12px] font-medium leading-[1.4] text-foreground"
-            >
-              {liveState === "live"
-                ? "Live conversation is active"
-                : liveState === "connecting"
-                  ? "Connecting live conversation…"
-                  : liveState === "error"
-                    ? "Live conversation could not start"
-                    : "Live conversation is off"}
-            </span>
-            {liveState === "error" && liveError ? (
-              <span className="font-ui text-[11px] leading-[1.4] text-destructive">{liveError}</span>
+          <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 flex-col">
+              <span
+                role={liveState === "error" ? "alert" : "status"}
+                aria-live="polite"
+                className="font-ui text-[12px] font-medium leading-[1.4] text-foreground"
+              >
+                {liveState === "live"
+                  ? "Live conversation is active"
+                  : liveState === "connecting"
+                    ? "Connecting live conversation…"
+                    : liveState === "error"
+                      ? "Live conversation could not start"
+                      : "Live conversation is off"}
+              </span>
+              {liveState === "error" && liveError ? (
+                <span className="font-ui text-[11px] leading-[1.4] text-destructive">{liveError}</span>
+              ) : null}
+            </div>
+            {liveState === "live" || liveState === "connecting" ? (
+              <LiveVoiceWave level={liveMicLevel} active={liveState === "live"} />
             ) : null}
           </div>
           {liveState === "live" || liveState === "connecting" ? (

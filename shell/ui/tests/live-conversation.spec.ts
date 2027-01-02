@@ -100,6 +100,16 @@ async function emitLiveState(page: Page, state: string): Promise<void> {
   }, state);
 }
 
+async function emitLiveLevel(page: Page, mic: number): Promise<void> {
+  await page.evaluate((value) => {
+    const emit = (window as unknown as Record<string, unknown>).__EMIT__ as (
+      event: string,
+      payload: unknown,
+    ) => void;
+    emit("live:level", { mic: value });
+  }, mic);
+}
+
 test("starting a live conversation reaches the shell and survives collapsing the panel", async ({ page }) => {
   await openPanelAsShell(page);
   await page.waitForFunction(() => {
@@ -121,6 +131,22 @@ test("starting a live conversation reaches the shell and survives collapsing the
   const stop = page.getByRole("button", { name: "Stop live conversation" });
   await expect(stop).toBeVisible();
 
+  // The live microphone waveform appears in the band and grows with the
+  // shell's live:level mic input, so the person sees their voice is reaching
+  // Ruoxi before any transcript arrives.
+  const wave = page.locator("[data-live-wave]");
+  await expect(wave).toBeVisible();
+  await expect(wave).toHaveAttribute("data-active", "true");
+  await expect(wave).toHaveAttribute("data-mic-level", "0.00");
+  const bars = wave.locator(".live-wave-bar");
+  await expect(bars).toHaveCount(5);
+  await emitLiveLevel(page, 0.8);
+  await expect(wave).toHaveAttribute("data-mic-level", "0.80");
+  const heights = await bars.evaluateAll((els) =>
+    els.map((el) => parseFloat((el as HTMLElement).style.height)),
+  );
+  expect(Math.max(...heights)).toBeGreaterThan(10);
+
   // Collapse to the 44px mini mark: the shell session stays alive and the
   // panel sends no stop command while the panel is out of the way.
   await page.getByRole("button", { name: "Collapse to mini" }).click();
@@ -136,6 +162,7 @@ test("starting a live conversation reaches the shell and survives collapsing the
   await page.getByRole("button", { name: "Stop live conversation" }).click();
   await expect.poll(async () => (await callsOf(page, "live_conversation_stop")).length).toBe(1);
   await expect(page.getByRole("button", { name: "Start live conversation" })).toBeVisible();
+  await expect(page.locator("[data-live-wave]")).toHaveCount(0);
 
   // R6: switching offline mode on refuses Start before any shell command can
   // open a LiveKit or Resemble connection, and the panel says why.

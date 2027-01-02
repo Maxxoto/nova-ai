@@ -10,7 +10,8 @@ Transport contract with the shell:
 - stdin: raw PCM16 little-endian, 48 kHz, mono microphone frames
 - stdout: raw PCM16 little-endian, 48 kHz, mono agent audio frames
 - stderr: `LIVE_STATE <json>` lines (`{"state": "live"}` / `{"state": "error",
-  "error": "..."}`), never credentials
+  "error": "..."}`) and throttled `LIVE_LEVEL <json>` lines
+  (`{"mic": 0.0..1.0}`), never credentials
 
 The LiveKit Python packages named in ``spikes/livekit-voice/requirements.txt``
 (``livekit-agents[resemble]`` brings ``livekit.rtc``) provide the room, track
@@ -21,11 +22,13 @@ a traceback.
 
 from __future__ import annotations
 
+import array
 import asyncio
 import base64
 import hashlib
 import hmac
 import json
+import math
 import os
 import sys
 import time
@@ -36,6 +39,8 @@ SAMPLE_RATE = 48_000
 FRAME_MS = 20
 FRAME_SAMPLES = SAMPLE_RATE * FRAME_MS // 1000
 FRAME_BYTES = FRAME_SAMPLES * 2  # mono PCM16
+LEVEL_INTERVAL = 0.08  # seconds between mic-level events (~12.5 Hz)
+LEVEL_FULL_SCALE = 0.2  # RMS fraction of full scale mapped to level 1.0
 
 REQUIRED = (
     "LIVEKIT_URL",
@@ -152,6 +157,29 @@ def _emit(stderr: BinaryIO, state: str, **extra: Any) -> None:
     stderr.flush()
 
 
+def audio_level(chunk: bytes) -> float:
+    """Perceptual 0..1 RMS level of one PCM16 mono chunk for the mic waveform."""
+    usable = chunk[: len(chunk) - (len(chunk) % 2)]
+    if not usable:
+        return 0.0
+    samples = array.array("h")
+    samples.frombytes(usable)
+    if sys.byteorder != "little":
+        samples.byteswap()
+    if not samples:
+        return 0.0
+    mean_square = sum(float(sample) * sample for sample in samples) / len(samples)
+    rms = math.sqrt(mean_square) / 32768.0
+    return max(0.0, min(1.0, math.sqrt(rms / LEVEL_FULL_SCALE)))
+
+
+def _emit_level(stderr: BinaryIO, mic: float) -> None:
+    payload = {"mic": round(max(0.0, min(1.0, mic)), 3)}
+    line = "LIVE_LEVEL " + json.dumps(payload, separators=(",", ":")) + "\n"
+    stderr.write(line.encode("utf-8"))
+    stderr.flush()
+
+
 def _load_rtc():
     try:
         from livekit import rtc  # type: ignore
@@ -221,7 +249,10 @@ async def run(
             pass
         return 1
 
+    last_level_at = float("-inf")
+
     async def pump_microphone() -> None:
+        nonlocal last_level_at
         while True:
             chunk = await asyncio.to_thread(stdin.read, FRAME_BYTES)
             if not chunk:
@@ -233,6 +264,10 @@ async def run(
             frame = module.AudioFrame.create(config.sample_rate, 1, len(chunk) // 2)
             write_sample(frame, chunk)
             await source.capture_frame(frame)
+            now = time.monotonic()
+            if now - last_level_at >= LEVEL_INTERVAL:
+                last_level_at = now
+                _emit_level(stderr, audio_level(chunk))
 
     try:
         await pump_microphone()
