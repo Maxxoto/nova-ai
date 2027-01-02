@@ -83,6 +83,14 @@ async function openModels(page: Page): Promise<void> {
           if (typeof refusal === "string") throw refusal;
           return null;
         }
+        if (cmd === "stt_select") {
+          const refusal = (window as unknown as Record<string, unknown>)
+            .__STT_SELECT_REFUSAL__;
+          if (typeof refusal === "string") throw refusal;
+          const picked = String(args?.id ?? "");
+          for (const row of models) row.selected = row.id === picked;
+          return null;
+        }
         if (cmd === "stt_delete") {
           const refusal = (window as unknown as Record<string, unknown>)
             .__STT_DELETE_REFUSAL__;
@@ -202,6 +210,55 @@ test("cancelling a download is not reported as a failure", async ({ page }) => {
 
   await expect(page.getByRole("progressbar")).toHaveCount(0);
   await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+
+test("a success on one model does not clear another model's failure", async ({ page }) => {
+  await openModels(page);
+
+  const picker = page.getByLabel("Speech to text model");
+  await picker.selectOption("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        ((window as unknown as Record<string, unknown>).__CALLS__ as Call[]).some(
+          (call) =>
+            call.cmd === "stt_download" && call.args?.id === "whisper-large-v3-turbo-q5",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  await emit(page, "model:error", {
+    id: "whisper-large-v3-turbo-q5",
+    message: "network unreachable",
+  });
+  await expect(page.getByRole("alert")).toContainText("network unreachable");
+
+  await emit(page, "model:done", { id: "whisper-base-q5" });
+  await expect(page.getByRole("alert")).toContainText("network unreachable");
+
+  await emit(page, "model:done", { id: "whisper-large-v3-turbo-q5" });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a refused model selection shows why and returns to the stored row", async ({ page }) => {
+  await openModels(page);
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__STT_SELECT_REFUSAL__ =
+      "the settings file is read-only";
+  });
+
+  const picker = page.getByLabel("Speech to text model");
+  await picker.selectOption("whisper-large-v3-turbo-q5");
+  await page.getByRole("button", { name: "Download" }).click();
+  await emit(page, "model:done", { id: "whisper-large-v3-turbo-q5" });
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn't select the model — the settings file is read-only",
+  );
+  await expect(picker).toHaveValue("whisper-base-q5");
 });
 
 test("a measured RAM cost does not imply a slow CPU claim", async ({ page }) => {

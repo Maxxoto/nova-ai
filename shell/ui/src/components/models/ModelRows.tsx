@@ -301,7 +301,7 @@ export function useModelSetup() {
   const [testState, setTestState] = useState<"idle" | "testing">("idle");
   const [testError, setTestError] = useState<string>();
   const [voiceError, setVoiceError] = useState<string>();
-  const [modelError, setModelError] = useState<string>();
+  const [modelError, setModelError] = useState<{ id: string; message: string }>();
 
   const [llm, setLlm] = useState<LlmConfig | null>(null);
   const [llmOpen, setLlmOpen] = useState(false);
@@ -411,6 +411,25 @@ export function useModelSetup() {
     );
   };
 
+  // A refused selection must not leave the picker showing a row the shell
+  // never stored: return to what the shell reports and say why.
+  const selectSttModel = (id: string) => {
+    setModelError((prev) => (prev?.id === id ? undefined : prev));
+    const pending = invokeTauriAsync("stt_select", { id });
+    if (!pending) return;
+    pending.then(
+      () => refreshStt(),
+      (error: unknown) => {
+        setSttChoice(null);
+        setModelError({
+          id,
+          message: `Couldn't select the model — ${failureReason(error, "the write was refused")}`,
+        });
+        refreshStt();
+      },
+    );
+  };
+
   useEffect(() => {
     refreshStt();
     refreshTtsModels();
@@ -435,7 +454,7 @@ export function useModelSetup() {
       );
       track(
         await listenTauri<{ id: string }>("model:done", (p) => {
-          setModelError(undefined);
+          setModelError((prev) => (prev?.id === p.id ? undefined : prev));
           setProgress((prev) => {
             const next = { ...prev };
             delete next[p.id];
@@ -446,7 +465,7 @@ export function useModelSetup() {
           refreshVoices();
           if (sttDlRef.current === p.id) {
             setSttDownload(null);
-            invokeTauriAsync("stt_select", { id: p.id });
+            selectSttModel(p.id);
           }
           if (pendingTtsSelectRef.current === p.id) {
             pendingTtsSelectRef.current = null;
@@ -460,7 +479,10 @@ export function useModelSetup() {
           // A cancel ends the download thread with `model:error` "cancelled";
           // the person asked for it, so it is not a failure to report.
           if ((message ?? "").toLowerCase() !== "cancelled") {
-            setModelError(message ? `Download failed — ${message}` : "The model download failed.");
+            setModelError({
+              id: p?.id ?? "",
+              message: message ? `Download failed — ${message}` : "The model download failed.",
+            });
           }
           setProgress((prev) => {
             const next = { ...prev };
@@ -520,9 +542,7 @@ export function useModelSetup() {
     const entry = sttModels.find((m) => m.id === id);
     if (!entry) return;
     setSttChoice(id);
-    if (entry.downloaded) {
-      invokeTauriAsync("stt_select", { id })?.then(refreshStt);
-    }
+    if (entry.downloaded) selectSttModel(id);
   };
 
   // The language the next transcript is taken in (PRD `transcribe-my-language`
@@ -554,11 +574,14 @@ export function useModelSetup() {
   const startSttDownload = () => {
     const id = sttChosen?.id;
     if (!id) return;
-    setModelError(undefined);
+    setModelError((prev) => (prev?.id === id ? undefined : prev));
     setSttDownload(id);
     invokeTauriAsync("stt_download", { id })?.catch((error: unknown) => {
       setSttDownload(null);
-      setModelError(`Download failed — ${failureReason(error, "the shell refused the download")}`);
+      setModelError({
+        id,
+        message: `Download failed — ${failureReason(error, "the shell refused the download")}`,
+      });
     });
   };
 
@@ -583,7 +606,7 @@ export function useModelSetup() {
   const removeSttModel = () => {
     const id = sttChosen?.id;
     if (!id) return;
-    setModelError(undefined);
+    setModelError((prev) => (prev?.id === id ? undefined : prev));
     setSttRemoving(true);
     const pending = invokeTauriAsync("stt_delete", { id });
     if (!pending) {
@@ -598,9 +621,10 @@ export function useModelSetup() {
       },
       (error: unknown) => {
         setSttRemoving(false);
-        setModelError(
-          `Couldn't remove the model — ${failureReason(error, "the delete was refused")}`,
-        );
+        setModelError({
+          id,
+          message: `Couldn't remove the model — ${failureReason(error, "the delete was refused")}`,
+        });
       },
     );
   };
@@ -651,7 +675,9 @@ export function useModelSetup() {
 
   const downloadKokoro = () => {
     setTtsRequested(true);
-    setModelError(undefined);
+    setModelError((prev) =>
+      prev && ttsModels.some((m) => m.id === prev.id) ? undefined : prev,
+    );
     const voicePackIds = ttsModels.filter((m) => m.kind === "tts_voices").map((m) => m.id);
     invokeTauriAsync("tts_download_kokoro")?.then(
       (raw) => {
@@ -890,7 +916,7 @@ export function useModelSetup() {
     testState,
     testError,
     voiceError,
-    modelError,
+    modelError: modelError?.message,
     llm,
     llmOpen,
     setLlmOpen,
