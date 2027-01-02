@@ -2,6 +2,7 @@
 
 import json
 import logging
+import uuid
 from typing import List, Dict, Any, Optional
 
 from langchain_core.stores import BaseStore
@@ -119,6 +120,16 @@ class InMemoryMemoryAdapter(MemoryPort):
             logger.info(
                 f"Stored long-term memory for user {user_id}: {content[:50]}..."
             )
+            if metadata is not None:
+                # LangMem's manage tool schema accepts only content, so it would
+                # silently drop the caller's metadata; write it to the same user
+                # namespace with the metadata attached.
+                await self.lt_memory.aput(
+                    ("memories", user_id),
+                    key=str(uuid.uuid4()),
+                    value={"content": content, "metadata": metadata},
+                )
+                return True
             result = await self.manage_memory_tool.ainvoke(
                 {
                     "action": "create",

@@ -14,7 +14,6 @@ import {
   formatClock,
   formatDayLabel,
   formatDimensions,
-  formatInsertion,
   formatScope,
   groupByDay,
   localDayKey,
@@ -159,7 +158,6 @@ function CaptureCard({
 }) {
   const title = row.window_title?.trim() || row.app?.trim() || "Untitled capture";
   const scopeLine = `${formatScope(row.scope)}${row.app ? ` · ${row.app}` : ""}`;
-  const insertion = formatInsertion(row.inserted);
   return (
     <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-primary">
       <button
@@ -207,15 +205,6 @@ function CaptureCard({
             <span className="truncate">{scopeLine}</span>
             <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
           </span>
-          {insertion ? (
-            <span
-              data-inserted="true"
-              title="Where the inserted answer went"
-              className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground"
-            >
-              {insertion}
-            </span>
-          ) : null}
         </div>
       </button>
     </article>
@@ -701,8 +690,14 @@ export default function TimelineView({
                     oldest_ms: prev.oldest_ms,
                   },
             );
+            /* The confirmation is one refresh pass like any other: if a
+               focus or filter change starts a newer pass before this answer
+               lands, the newer store count wins instead of flipping back. */
+            const deleteGeneration = generationRef.current;
             invokeTauriAsync("capture_store_stats")?.then(
-              (raw) => setStats(normalizeCaptureStats(raw)),
+              (raw) => {
+                if (deleteGeneration === generationRef.current) setStats(normalizeCaptureStats(raw));
+              },
               () => undefined,
             );
             setNotice("Capture deleted from this Mac. Nothing left the machine.");

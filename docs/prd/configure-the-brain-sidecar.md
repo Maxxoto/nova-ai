@@ -65,7 +65,7 @@ arguments actually changed (RFC-0033).
 - **Metric:** Count of the four shipped guarantees that hold: the Settings Brain rows render saved command/arguments and save or refuse honestly, invalid commands are refused with the saved profile unchanged, a changed valid config requests one brain recycle while an unchanged one requests none, and the shipping Settings evidence image exists
 - **Command:** `bash scripts/northstar/configure-the-brain-sidecar.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 4
-- **Last measured:** not yet measured
+- **Last measured:** 4 — 2026-12-31
 
 ## 3. Requirements
 
@@ -139,3 +139,4 @@ as well.
 - 2026-12-27 — R2 implemented: the shell validates the sidecar command before writing (blank, relative/`~/`, missing, directory, non-executable and not-on-`PATH` refusals keep the saved profile), accepts absolute/bare executables and the bundled-brain default, and registers `set_sidecar_config`; gated by the new Rust validator test.
 - 2026-12-27 — R3 implemented: `set_sidecar_config` announces a successful save through one seam that emits `settings:changed` once and nothing on refusal; the listener recycles the brain once when command or arguments changed and none when unchanged or refused; gated by the new Rust save/recycle test.
 - 2026-12-27 — R4 implemented: the `brain-settings` capture group renders the shipping Settings window's Brain section with the saved sidecar command and arguments in the dawn theme; the evidence image is committed beside the R4 evidence file.
+- 2026-12-31 — Northstar measured at `4` against target `4` after adding the missing `scripts/northstar/configure-the-brain-sidecar.sh` command; a valid Save brain now shows a cleared-on-edit saved status instead of silent success (test-first).

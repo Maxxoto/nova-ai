@@ -184,3 +184,10 @@ test("falls back to the generic sentence", async ({ page }) => {
     await expect(banner).toContainText("Last attempt 09:42 · capture cap-blank kept on disk");
   }
 });
+
+test("disables Retry when the panel has no shell handler", async ({ page }) => {
+  await page.goto("/?view=panel&state=error");
+  const banner = page.locator(".panel-error-banner");
+  await expect(banner).toBeVisible();
+  await expect(banner.getByRole("button", { name: "Retry" })).toBeDisabled();
+});
