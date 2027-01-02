@@ -20,6 +20,7 @@ type Wire = {
   failAfterMark?: boolean;
   captureIdsOnly?: boolean;
   missingMarkedMemory?: boolean;
+  failArchive?: boolean;
 };
 
 /** Serve the Settings window's commands, with one capture cited by one note. */
@@ -50,6 +51,10 @@ async function openSettings(page: Page, wire: Wire = { cleared: false, failClear
             ];
           }
           if (cmd === "memory_archived_list") return [];
+          if (cmd === "memory_archive") {
+            if (initial.failArchive) throw new Error("memory store unavailable");
+            return null;
+          }
           if (cmd === "list_displays") return [];
           if (cmd === "permissions_status") {
             return { screen_recording: true, microphone: "granted", accessibility: true };
@@ -139,6 +144,9 @@ test("a sweep report with only capture ids counts them instead of falling back",
 
   await expect(page.locator("#privacy").getByRole("status")).toContainText(
     "Local store cleared — 2 captures · 1 note marked.",
+  );
+  await expect(page.locator("#privacy").getByRole("status")).toContainText(
+    "Nothing left the machine at any point.",
   );
   await expect(page.locator("#memory")).toContainText("[deleted-capture]");
 });
@@ -244,4 +252,76 @@ test("a partially failed clear from Settings re-reads the Memory list", async ({
   );
   await expect(memory).toContainText("[deleted-capture]");
   await expect(memory).not.toContainText("cap_del_01");
+});
+
+test("a failed Archive from the Memory list re-enables the control and keeps the note", async ({
+  page,
+}) => {
+  await openSettings(page, { cleared: false, failClear: false, failArchive: true });
+  const memory = page.locator("#memory");
+  const archive = memory.getByRole("button", { name: "Archive" });
+  await expect(archive).toBeEnabled();
+
+  await archive.click();
+
+  await expect(memory.getByRole("alert")).toContainText(
+    "Could not archive that note. It is unchanged.",
+  );
+  await expect(archive).toBeEnabled();
+  await expect(memory).toContainText("cap_del_01");
+});
+
+test("a failed single-capture delete says it may be incomplete and re-reads the store", async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const row = {
+      capture_id: "cap_del_01",
+      ts_ms: 1_758_211_353_000,
+      scope: "region",
+      app: "Preview",
+      window_title: "A window",
+      w_px: 800,
+      h_px: 600,
+      scale: 2,
+      bytes: 120_000,
+    };
+    const frame =
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAT0lEQVR42u3PQQkAAAgEsOtjLcvaygi+hcEKLNXzWgQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQELgu1vIE8fBGekwAAAABJRU5ErkJggg==";
+    let deleted = false;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => {
+        if (cmd === "timeline_list") return deleted ? [] : [row];
+        if (cmd === "capture_store_stats") {
+          return deleted
+            ? { count: 0, bytes: 0, oldest_ms: null }
+            : { count: 1, bytes: row.bytes, oldest_ms: row.ts_ms };
+        }
+        if (cmd === "capture_original") return frame;
+        if (cmd === "capture_delete") {
+          // capture_delete calls the internal forget_capture, which deletes
+          // the capture before opening the memory store, so a failed sweep
+          // leaves the row gone while the command rejects.
+          deleted = true;
+          throw new Error("memory store unavailable");
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=timeline");
+  const card = page.locator('[data-capture-id="cap_del_01"]').first();
+  await expect(card).toBeVisible();
+  await card.click();
+
+  const dialog = page.getByRole("dialog", { name: "A window" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Delete capture" }).click();
+  const confirm = page.getByRole("dialog", { name: "Delete this capture?" });
+  await confirm.getByLabel("Confirmation").fill("DELETE");
+  await confirm.getByRole("button", { name: "Delete capture" }).click();
+
+  await expect(page.getByRole("status")).toContainText("The delete may be incomplete.");
+  await expect(page.getByText("cap_del_01", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "A window" })).toBeHidden();
 });

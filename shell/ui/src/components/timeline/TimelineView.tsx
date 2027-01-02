@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { invokeTauriAsync, listenTauri } from "../../tauri";
 import {
+  CAPTURE_DELETE_FAILED_NOTICE,
   CLEAR_FAILED_NOTICE,
   CLEAR_FALLBACK_NOTICE,
   clearedStoreNotice,
@@ -13,7 +14,6 @@ import {
   formatClock,
   formatDayLabel,
   formatDimensions,
-  formatInsertion,
   formatScope,
   groupByDay,
   localDayKey,
@@ -158,7 +158,6 @@ function CaptureCard({
 }) {
   const title = row.window_title?.trim() || row.app?.trim() || "Untitled capture";
   const scopeLine = `${formatScope(row.scope)}${row.app ? ` · ${row.app}` : ""}`;
-  const insertion = formatInsertion(row.inserted);
   return (
     <article className="flex flex-col overflow-hidden rounded-lg border border-border bg-card transition-colors duration-[120ms] ease-[cubic-bezier(.4,0,.2,1)] hover:border-primary">
       <button
@@ -206,15 +205,6 @@ function CaptureCard({
             <span className="truncate">{scopeLine}</span>
             <span className="flex-none tabular-nums">{formatDimensions(row)}</span>
           </span>
-          {insertion ? (
-            <span
-              data-inserted="true"
-              title="Where the inserted answer went"
-              className="truncate font-mono text-[11px] leading-[1.4] text-muted-foreground"
-            >
-              {insertion}
-            </span>
-          ) : null}
         </div>
       </button>
     </article>
@@ -480,11 +470,7 @@ export default function TimelineView({
     pending.then(
       (raw) => {
         const cleared = parseClearedStore(raw);
-        setNotice(
-          cleared
-            ? `${clearedStoreNotice(cleared)} Nothing left the machine at any point.`
-            : CLEAR_FALLBACK_NOTICE,
-        );
+        setNotice(cleared ? clearedStoreNotice(cleared) : CLEAR_FALLBACK_NOTICE);
         requestReload();
       },
       () => {
@@ -676,6 +662,16 @@ export default function TimelineView({
           day={viewingDay}
           onShow={setViewing}
           onClose={() => setViewing(null)}
+          onDeleteFailed={() => {
+            /* capture_delete calls the internal forget_capture, which deletes
+               the capture before sweeping memory refs, so a rejection can
+               mean the row is gone and the note is not marked. Close the
+               dialog, re-read the store and say what we actually know
+               instead of claiming nothing was removed. */
+            setViewing(null);
+            setNotice(CAPTURE_DELETE_FAILED_NOTICE);
+            requestReload();
+          }}
           onDeleted={(row) => {
             /* The viewer deleted the frame it was showing: drop that card so
                the list matches the store, and say what happened rather than
@@ -694,8 +690,14 @@ export default function TimelineView({
                     oldest_ms: prev.oldest_ms,
                   },
             );
+            /* The confirmation is one refresh pass like any other: if a
+               focus or filter change starts a newer pass before this answer
+               lands, the newer store count wins instead of flipping back. */
+            const deleteGeneration = generationRef.current;
             invokeTauriAsync("capture_store_stats")?.then(
-              (raw) => setStats(normalizeCaptureStats(raw)),
+              (raw) => {
+                if (deleteGeneration === generationRef.current) setStats(normalizeCaptureStats(raw));
+              },
               () => undefined,
             );
             setNotice("Capture deleted from this Mac. Nothing left the machine.");

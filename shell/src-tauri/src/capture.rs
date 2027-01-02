@@ -131,10 +131,6 @@ pub struct Captured {
     /// fullscreen captures and for the system picker, which never reports its
     /// rect; a region capture from the overlay always has it.
     pub selection: Option<Selection>,
-    /// The process id of the window behind this capture. Only the window path
-    /// knows it; region, fullscreen and the system picker leave it `None`
-    /// rather than guessing at insert time.
-    pub target_pid: Option<u32>,
 }
 
 pub struct WindowMeta {
@@ -331,7 +327,6 @@ pub fn to_new_capture(cap: Captured) -> NewCapture {
         ext: "png".to_string(),
         auto: false,
         selection: cap.selection,
-        target_pid: cap.target_pid,
     }
 }
 
@@ -454,8 +449,6 @@ mod mac {
             origin_x: 0.0,
             origin_y: 0.0,
             selection: None,
-            // Only the window path learns a pid; it sets this after the encode.
-            target_pid: None,
         })
     }
 
@@ -514,9 +507,6 @@ mod mac {
         // origin, already logical top-left points.
         captured.origin_x = window.x().unwrap_or(0) as f64;
         captured.origin_y = window.y().unwrap_or(0) as f64;
-        // `xcap` reports 0 when it cannot read the pid; that is not an address,
-        // so the record says it does not know one instead of naming pid 0.
-        captured.target_pid = Some(metas[idx].pid).filter(|pid| *pid != 0);
         Ok(captured)
     }
 
@@ -562,7 +552,6 @@ mod mac {
             origin_x: x as f64,
             origin_y: y as f64,
             selection: None,
-            target_pid: None,
         })
     }
 
@@ -627,36 +616,6 @@ mod tests {
             h,
             layer: 0,
         }
-    }
-
-    #[test]
-    fn a_window_capture_keeps_the_pid_it_came_from() {
-        fn captured(target_pid: Option<u32>, app: Option<&str>) -> Captured {
-            Captured {
-                scope: Scope::Window,
-                png: b"not really a png".to_vec(),
-                w_px: 40,
-                h_px: 30,
-                scale: 2.0,
-                app: app.map(|a| a.to_string()),
-                title: app.map(|a| format!("{a} window")),
-                display_id: Some(1),
-                origin_x: 0.0,
-                origin_y: 0.0,
-                selection: None,
-                target_pid,
-            }
-        }
-
-        // The window path is the one path that knows which application the
-        // capture came from, so it is the one that can carry an address.
-        let from_window = to_new_capture(captured(Some(4242), Some("Terminal")));
-        assert_eq!(from_window.target_pid, Some(4242));
-        assert_eq!(from_window.app.as_deref(), Some("Terminal"));
-
-        // A region or fullscreen frame has no single window behind it, and the
-        // record says so rather than naming the frontmost app at insert time.
-        assert_eq!(to_new_capture(captured(None, None)).target_pid, None);
     }
 
     #[test]

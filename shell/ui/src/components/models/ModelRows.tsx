@@ -745,6 +745,7 @@ export function useModelSetup() {
   };
 
   const saveSearchKey = () => {
+    if (!searchKey.trim()) return;
     setSearchSaving(true);
     setSearchError(undefined);
     const pending = invokeTauriAsync("search_save_key", { key: searchKey });
@@ -1368,7 +1369,7 @@ export function SearchRow({ setup }: { setup: ModelSetup }) {
             <button
               type="button"
               onClick={saveSearchKey}
-              disabled={searchSaving}
+              disabled={searchSaving || !searchKey.trim()}
               className={PRIMARY_BUTTON_SM}
             >
               {searchSaving ? "Saving…" : "Save"}

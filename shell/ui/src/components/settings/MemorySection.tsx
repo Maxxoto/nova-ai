@@ -77,6 +77,7 @@ export default function MemorySection({ refreshKey = 0 }: { refreshKey?: number 
   const [archived, setArchived] = useState<MemoryRow[]>([]);
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
+  const [actionNote, setActionNote] = useState<string | null>(null);
   /* Every refresh starts a new generation; an earlier in-flight list read
      must not overwrite the answer a later focus refresh asked for. */
   const refreshGeneration = useRef(0);
@@ -118,16 +119,28 @@ export default function MemorySection({ refreshKey = 0 }: { refreshKey?: number 
 
   const archive = async (id: string) => {
     setBusy(id);
-    await invokeTauriAsync("memory_archive", { id });
-    setBusy(null);
-    refresh(query);
+    setActionNote(null);
+    try {
+      await invokeTauriAsync("memory_archive", { id });
+      refresh(query);
+    } catch {
+      setActionNote("Could not archive that note. It is unchanged.");
+    } finally {
+      setBusy(null);
+    }
   };
 
   const restore = async (id: string) => {
     setBusy(id);
-    await invokeTauriAsync("memory_restore", { id });
-    setBusy(null);
-    refresh(query);
+    setActionNote(null);
+    try {
+      await invokeTauriAsync("memory_restore", { id });
+      refresh(query);
+    } catch {
+      setActionNote("Could not restore that note. It is unchanged.");
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
@@ -149,6 +162,11 @@ export default function MemorySection({ refreshKey = 0 }: { refreshKey?: number 
             className={`min-w-0 flex-1 border-0 bg-transparent font-mono text-[13px] text-foreground placeholder:text-muted-foreground ${FOCUS_RING}`}
           />
         </div>
+        {actionNote ? (
+          <p role="alert" className="px-1 font-ui text-[12px] leading-[1.5] text-destructive">
+            {actionNote}
+          </p>
+        ) : null}
         {rows === null ? (
           <p className="px-1 py-2 font-ui text-[12px] text-muted-foreground">Reading memory…</p>
         ) : (

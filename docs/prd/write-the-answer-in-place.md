@@ -270,3 +270,4 @@ runs `cd shell/ui && pnpm build`.
   when the shell rejects `copy_answer`; the panel shows the refusal sentence in its alert and only
   confirms after the pasteboard write resolves, proven by `shell/ui/tests/panel-write.spec.ts`
   (1 failed before, 5 passed after).
+- 2026-12-30 — feature removed at the owner's request: the panel's Insert action, the write-in-place/undo commands, captured-pid plumbing, selection rewrite context, insertion records and timeline display are gone. The panel now offers only a compact Copy icon.

@@ -813,6 +813,22 @@ class SidecarServer:
             source = f"{scope} of {app}"
             if title:
                 source += f' — "{title}"'
+            # A marked region frame stores the whole display with the
+            # dragged box outlined and everything else dimmed (RFC-0003 §4.5).
+            # Without this sentence the model can read the dim wash as part of
+            # the UI instead of the user's selection.
+            selection = record.get("selection")
+            if (
+                isinstance(selection, dict)
+                and isinstance(selection.get("w"), (int, float))
+                and isinstance(selection.get("h"), (int, float))
+                and selection["w"] > 0
+                and selection["h"] > 0
+            ):
+                source += (
+                    " — whole display with the user's selection outlined "
+                    "and the rest dimmed"
+                )
             ts = record.get("ts")
             if isinstance(ts, (int, float)) and ts > 0:
                 from datetime import datetime
@@ -842,18 +858,17 @@ class SidecarServer:
         """
         if not self._turns:
             return ""
-        turns = list(self._turns)
         kept: list[str] = []
         used = 0
         dropped = 0
-        for turn in reversed(turns):
+        for turn in reversed(self._turns):
             entry = f"User: {turn['q']}\nRuoxi: {turn['a']}"
             cost = len(entry) + 1  # the newline that joins it to the block
             if kept and used + cost > _EPISODIC_CAP_CHARS:
                 # A turn that does not fit ends the window: older turns are
                 # dropped whole too, so the model never reads two non-adjacent
                 # turns as if they were neighbours.
-                dropped = len(turns) - len(kept)
+                dropped = len(self._turns) - len(kept)
                 break
             kept.append(entry)
             used += cost
@@ -911,20 +926,6 @@ class SidecarServer:
         self, params: AskParams, memory_hits: list[dict[str, object]] | None = None
     ) -> list[dict[str, object]]:
         content: list[dict[str, object]] = [{"type": "text", "text": params.transcript}]
-        # A rewrite ask carries the text the shell read from the user's
-        # selection: the model has to see it to answer with its replacement.
-        rewrite = bool(params.selection and params.selection.strip())
-        if rewrite:
-            content.append(
-                {
-                    "type": "text",
-                    "text": (
-                        "The user selected this text in the app they are looking at. "
-                        "Answer with the replacement text only, ready to be written "
-                        "over the selection:\n\n" + params.selection
-                    ),
-                }
-            )
         live = self._ask_live_frames(params)
         found_image = False
         records: list[dict[str, object]] = []
@@ -983,8 +984,7 @@ class SidecarServer:
             "You are Ruoxi, a zh/en study companion. "
             "Answer in the user's language."
         )
-        if not rewrite:
-            system = system + "\n\n" + _GROUNDING_LINE
+        system = system + "\n\n" + _GROUNDING_LINE
         # The humanizer rules ride on every answer: the panel is where a person
         # reads the prose, and github.com/blader/humanizer's patterns are what
         # keep it from sounding like a chatbot (built-in skill, always loaded
@@ -1001,10 +1001,9 @@ class SidecarServer:
         # to call the companion "concise" while the switch went unread, so the
         # model read two claims and obeyed the fixed one.
         system = system + "\n\n" + _ANSWER_LENGTH_LINES[params.length]
-        # The drawing channel is advertised only when an image is attached, and
-        # never for a rewrite: a rewrite is text written back over a selection,
-        # and draw ops without a capture have no screen to point at.
-        if not rewrite and found_image:
+        # The drawing channel is advertised only when an image is attached:
+        # draw ops without a capture have no screen to point at.
+        if found_image:
             system = system + "\n\n" + DRAW_OPS_INSTRUCTIONS
         capture_block = self._capture_block(records)
         if capture_block:
@@ -1282,6 +1281,9 @@ class SidecarServer:
     async def _run_ask(
         self, request_id: int, answer_id: str, params: AskParams
     ) -> None:
+        # One turn records once: reset here, before any path can abort, because
+        # an ask stopped before `_agent_answer` runs never reaches its reset.
+        self._turn_recorded = False
         try:
             if self._abort.is_set():
                 # Esc beat the task: the turn was requested and stopped, so the
