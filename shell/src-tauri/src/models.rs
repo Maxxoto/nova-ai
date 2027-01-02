@@ -625,15 +625,22 @@ pub fn stt_select(app: tauri::AppHandle, id: String) -> Result<(), String> {
     settings::update(&app, |settings| settings.stt.model = id)
 }
 
-#[tauri::command]
-pub fn stt_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
-    let model = catalog_entry(&id).ok_or_else(|| format!("unknown model: {id}"))?;
-    let dir = models_dir(&app)?;
-    let path = dir.join(model.file);
+/// Removes one downloadable artifact (STT or TTS — shared like the downloader)
+/// and clears any saved selection that named it.
+fn remove_entry_file(dir: &std::path::Path, model: &SttModel) -> Result<(), String> {
+    let path = dir.join(&model.file);
     if path.is_file() {
         std::fs::remove_file(&path).map_err(|e| format!("delete model: {e}"))?;
         let _ = std::fs::remove_file(path.with_extension("sha256"));
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn stt_delete(app: tauri::AppHandle, id: String) -> Result<(), String> {
+    let model = any_entry(&id).ok_or_else(|| format!("unknown model: {id}"))?;
+    let dir = models_dir(&app)?;
+    remove_entry_file(&dir, model)?;
     settings::update(&app, |settings| {
         if settings.stt.model == id {
             settings.stt.model = String::new();
@@ -655,6 +662,22 @@ pub fn tts_model_select(app: tauri::AppHandle, id: String) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deleting_a_tts_entry_removes_its_file_and_sidecar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let model = any_entry(KOKORO_VOICES_ID)
+            .expect("the voicepack row resolves through the shared catalog lookup");
+        let path = dir.path().join(&model.file);
+        let sidecar = path.with_extension("sha256");
+        std::fs::write(&path, b"voicepack bytes").expect("write the voicepack");
+        std::fs::write(&sidecar, b"digest").expect("write its digest sidecar");
+
+        remove_entry_file(dir.path(), model).expect("delete the TTS artifact");
+
+        assert!(!path.exists(), "the voicepack file is removed");
+        assert!(!sidecar.exists(), "its digest sidecar is removed with it");
+    }
 
     #[test]
     fn ids_are_unique_across_stt_and_tts_catalogs() {

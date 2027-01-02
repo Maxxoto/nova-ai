@@ -10,8 +10,11 @@ import { expect, test, type Page } from "@playwright/test";
 
 type Call = { cmd: string; args?: Record<string, unknown> };
 
-async function openModels(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+async function openModels(
+  page: Page,
+  options: { ttsInstalled?: boolean } = {},
+): Promise<void> {
+  await page.addInitScript((ttsInstalled: boolean) => {
     const scope = window as unknown as Record<string, unknown>;
     const calls: Call[] = [];
     const callbacks = new Map<number, (ev: { event: string; payload: unknown }) => void>();
@@ -57,6 +60,37 @@ async function openModels(page: Page): Promise<void> {
       },
     ];
 
+    const ttsModels = ttsInstalled
+      ? [
+          {
+            id: "kokoro-onnx-fp32",
+            kind: "tts_model",
+            family: "kokoro",
+            name: "Kokoro 82M",
+            file: "kokoro-tiny.onnx",
+            size_bytes: 325_532_387,
+            zh: "",
+            note: "neural TTS",
+            languages: [],
+            downloaded: true,
+            selected: true,
+          },
+          {
+            id: "kokoro-voices",
+            kind: "tts_voices",
+            family: "kokoro",
+            name: "Kokoro voicepacks",
+            file: "voices-v1.0.bin",
+            size_bytes: 28_214_398,
+            zh: "",
+            note: "54 voices",
+            languages: [],
+            downloaded: true,
+            selected: false,
+          },
+        ]
+      : [];
+
     scope.__TAURI_INTERNALS__ = {
       transformCallback: (cb: (ev: { event: string; payload: unknown }) => void) => {
         const id = nextCallback;
@@ -74,7 +108,8 @@ async function openModels(page: Page): Promise<void> {
         }
         if (cmd === "get_settings") return { stt: { language: "auto" }, tts: { voice: "", rate: 1 } };
         if (cmd === "stt_catalog") return models;
-        if (cmd === "tts_model_catalog" || cmd === "tts_kokoro_voices") return [];
+        if (cmd === "tts_model_catalog") return ttsModels.map((row) => ({ ...row }));
+        if (cmd === "tts_kokoro_voices") return [];
         if (cmd === "tts_bundle_bytes") return 0;
         if (cmd === "tts_flash") return null;
         if (cmd === "stt_download") {
@@ -86,11 +121,23 @@ async function openModels(page: Page): Promise<void> {
         if (cmd === "stt_delete") {
           const refusal = (window as unknown as Record<string, unknown>)
             .__STT_DELETE_REFUSAL__;
-          if (typeof refusal === "string") throw refusal;
+          const refusalId = (window as unknown as Record<string, unknown>)
+            .__STT_DELETE_REFUSAL_ID__;
+          if (
+            typeof refusal === "string" &&
+            (typeof refusalId !== "string" || refusalId === String(args?.id ?? ""))
+          ) {
+            throw refusal;
+          }
           const row = models.find((model) => model.id === String(args?.id ?? ""));
           if (row) {
             row.downloaded = false;
             row.selected = false;
+          }
+          const ttsRow = ttsModels.find((model) => model.id === String(args?.id ?? ""));
+          if (ttsRow) {
+            ttsRow.downloaded = false;
+            ttsRow.selected = false;
           }
           return null;
         }
@@ -104,7 +151,7 @@ async function openModels(page: Page): Promise<void> {
         return null;
       },
     };
-  });
+  }, Boolean(options.ttsInstalled));
   await page.goto("/?view=settings");
   await page.waitForFunction(() => {
     const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
@@ -311,4 +358,89 @@ test("a refused speech model removal says why and keeps the Remove action", asyn
     "Couldn't remove the model — the file is in use",
   );
   await expect(page.getByRole("button", { name: "Remove" })).toBeVisible();
+});
+
+function ttsRow(page: Page) {
+  return page
+    .getByText("Text to speech", { exact: true })
+    .locator("xpath=ancestor::div[contains(@class,'items-start')][1]");
+}
+
+test("a downloaded voice bundle can be removed and downloaded again from Settings", async ({
+  page,
+}) => {
+  await openModels(page, { ttsInstalled: true });
+  const calls = () =>
+    page.evaluate(
+      () => (window as unknown as Record<string, unknown>).__CALLS__ as Call[],
+    );
+
+  // A corrupt Kokoro model or voicepack is refused before the engine opens but
+  // Settings still shows the bundle On-Device; Remove clears both files through
+  // the shell's shared delete command so Download is one click away.
+  const row = ttsRow(page);
+  const remove = row.getByRole("button", { name: "Remove" });
+  await expect(remove).toBeVisible();
+  await remove.click();
+
+  await expect
+    .poll(async () => {
+      const seen = await calls();
+      return ["kokoro-onnx-fp32", "kokoro-voices"].every((id) =>
+        seen.some((call) => call.cmd === "stt_delete" && call.args?.id === id),
+      );
+    })
+    .toBe(true);
+  await expect(row.getByText(/Not Installed/)).toBeVisible();
+  await expect(row.getByRole("button", { name: "Download" })).toBeVisible();
+
+  await row.getByRole("button", { name: "Download" }).click();
+  await expect
+    .poll(async () =>
+      (await calls()).some((call) => call.cmd === "tts_download_kokoro"),
+    )
+    .toBe(true);
+});
+
+test("a refused voice bundle removal says why and keeps the Remove action", async ({ page }) => {
+  await openModels(page, { ttsInstalled: true });
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__STT_DELETE_REFUSAL__ = "the file is in use";
+  });
+
+  const row = ttsRow(page);
+  await row.getByRole("button", { name: "Remove" }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn't remove the model — the file is in use",
+  );
+  await expect(row.getByRole("button", { name: "Remove" })).toBeVisible();
+});
+
+test("a partially removed voice bundle keeps Remove available for the leftover file", async ({
+  page,
+}) => {
+  await openModels(page, { ttsInstalled: true });
+  await page.evaluate(() => {
+    const scope = window as unknown as Record<string, unknown>;
+    scope.__STT_DELETE_REFUSAL__ = "the file is in use";
+    scope.__STT_DELETE_REFUSAL_ID__ = "kokoro-voices";
+  });
+
+  const row = ttsRow(page);
+  await row.getByRole("button", { name: "Remove" }).click();
+
+  await expect(page.getByRole("alert")).toContainText(
+    "Couldn't remove the model — the file is in use",
+  );
+  await expect(row.getByText("Incomplete")).toBeVisible();
+  await expect(row.getByRole("button", { name: "Remove" })).toBeVisible();
+
+  await page.evaluate(() => {
+    delete (window as unknown as Record<string, unknown>).__STT_DELETE_REFUSAL__;
+    delete (window as unknown as Record<string, unknown>).__STT_DELETE_REFUSAL_ID__;
+  });
+  await row.getByRole("button", { name: "Remove" }).click();
+  await expect(row.getByText(/Not Installed/)).toBeVisible();
+  await expect(row.getByRole("button", { name: "Download" })).toBeVisible();
 });

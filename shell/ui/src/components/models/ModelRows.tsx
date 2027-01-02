@@ -323,6 +323,7 @@ export function useModelSetup() {
   const sttDlRef = useRef<string | null>(null);
   const [sttDlId, setSttDlId] = useState<string | null>(null);
   const [sttRemoving, setSttRemoving] = useState(false);
+  const [ttsRemoving, setTtsRemoving] = useState(false);
   const pendingTtsSelectRef = useRef<string | null>(null);
   const pendingTtsCancelRef = useRef<string[]>([]);
   const rateTimerRef = useRef<number | null>(null);
@@ -496,6 +497,7 @@ export function useModelSetup() {
     ttsModels.find((m) => m.kind === "tts_model" && m.selected) ??
     ttsModels.find((m) => m.kind === "tts_model" && m.downloaded);
   const ttsVoicesEntry = ttsModels.find((m) => m.kind === "tts_voices");
+  const ttsAnyDownloaded = ttsModels.some((m) => m.downloaded);
   const kokoroReady = Boolean(kokoroModelEntry?.downloaded && ttsVoicesEntry?.downloaded);
   // A fresh profile stores `tts.voice = ""` and the shell speaks the language
   // default. Show that effective voice in the picker and let Test use it
@@ -603,6 +605,35 @@ export function useModelSetup() {
         );
       },
     );
+  };
+
+  // R4 recovery path: a corrupt Kokoro model or voicepack is refused by the
+  // engine while Settings still reports the bundle On-Device, so Remove clears
+  // both files through the shell's shared delete command and leaves Download
+  // one click away.
+  const removeKokoroModel = () => {
+    const ids = ttsModels.filter((m) => m.family === "kokoro").map((m) => m.id);
+    if (ids.length === 0) return;
+    setModelError(undefined);
+    setTtsRemoving(true);
+    const pendings = ids.map((id) => invokeTauriAsync("stt_delete", { id }));
+    if (pendings.some((pending) => !pending)) {
+      setTtsRemoving(false);
+      return;
+    }
+    Promise.allSettled(pendings as Promise<unknown>[]).then((results) => {
+      setTtsRemoving(false);
+      refreshTtsModels();
+      refreshVoices();
+      const rejected = results.find(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+      if (rejected) {
+        setModelError(
+          `Couldn't remove the model — ${failureReason(rejected.reason, "the delete was refused")}`,
+        );
+      }
+    });
   };
 
   const pickVoice = (picked: string) => {
@@ -887,6 +918,7 @@ export function useModelSetup() {
     kokoroVoices,
     sttDlId,
     sttRemoving,
+    ttsRemoving,
     testState,
     testError,
     voiceError,
@@ -914,12 +946,14 @@ export function useModelSetup() {
     pickSttLanguage,
     sttPct,
     kokoroReady,
+    ttsAnyDownloaded,
     ttsDownloading,
     ttsPct,
     pickSttModel,
     startSttDownload,
     cancelSttDownload,
     removeSttModel,
+    removeKokoroModel,
     pickVoice,
     downloadKokoro,
     cancelKokoroDownload,
@@ -1072,6 +1106,8 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     ttsDownloading,
     ttsPct,
     kokoroReady,
+    ttsAnyDownloaded,
+    ttsRemoving,
     ttsBundleBytes,
     voiceValue,
     voiceGroups,
@@ -1079,6 +1115,7 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
     voiceError,
     cancelKokoroDownload,
     downloadKokoro,
+    removeKokoroModel,
     pickVoice,
     testVoice,
     testState,
@@ -1105,10 +1142,24 @@ export function TtsRow({ setup, help }: { setup: ModelSetup; help: ReactNode }) 
               ) : (
                 <>
                   {!kokoroReady ? (
-                    <Tag>Not Installed · {gbValue(ttsBundleBytes)} GB</Tag>
+                    <Tag>
+                      {ttsAnyDownloaded
+                        ? "Incomplete"
+                        : `Not Installed · ${gbValue(ttsBundleBytes)} GB`}
+                    </Tag>
                   ) : (
                     <Tag tone="ok">On-Device</Tag>
                   )}
+                  {ttsAnyDownloaded ? (
+                    <button
+                      type="button"
+                      onClick={removeKokoroModel}
+                      disabled={ttsRemoving}
+                      className={CHANGE_BUTTON}
+                    >
+                      {ttsRemoving ? "Removing…" : "Remove"}
+                    </button>
+                  ) : null}
                   {!kokoroReady ? (
                     <button type="button" onClick={downloadKokoro} className={CHANGE_BUTTON}>
                       Download
