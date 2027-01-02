@@ -98,7 +98,7 @@ fallback.
   - Gate: `test -s docs/evidence/2026-12-31/live-conversation/ui-live-conversation.png` → exit 0
   - Evidence: `docs/evidence/2026-12-31/live-conversation/R7.md`
 
-![The result panel in an active live conversation state](docs/evidence/2026-12-31/live-conversation/ui-live-conversation.png)
+![The result panel in an active live conversation state](../evidence/2026-12-31/live-conversation/ui-live-conversation.png)
 
 ## 5. Out of scope
 
