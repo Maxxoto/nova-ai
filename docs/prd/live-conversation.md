@@ -12,7 +12,7 @@ depends: []
 # Live conversation
 
 - **Owner:** Maxxoto
-- **Status:** Proposed — Phase 0 spike scaffolded, requirements open
+- **Status:** Implemented (2027-01-02) — 7/7 requirements ticked, awaiting review in [#376](https://github.com/Maxxoto/nova-ai/pull/376)
 - **Refs:** `shell/src-tauri/src/voice.rs:55-208` (PTT records one take then transcribes) ·
   `shell/src-tauri/src/lib.rs:713-745` (`run_ptt_transcription` sends one `session.ask`) ·
   `shell/src-tauri/src/tts.rs:472-536` (read-aloud starts from a completed answer) ·
@@ -62,7 +62,7 @@ fallback.
 - **Metric:** Count of the feature's six shipped guarantees that hold: configuration requires LiveKit and Resemble WebSocket credentials and refuses offline mode, the Tauri client joins a LiveKit room and exchanges audio, local STT serves final transcripts without cloud STT, the agent calls the existing brain tools/memory/citations across turns, barge-in silences playback and aborts the turn, and the UI shows an explicit live session with a captured screenshot
 - **Command:** `bash scripts/northstar/live-conversation.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 6
-- **Last measured:** not yet measured
+- **Last measured:** 6 — 2027-01-02
 
 ## 3. Requirements
 
@@ -81,6 +81,7 @@ fallback.
 - [x] R4 — When the agent answers a live turn, it shall use the existing sidecar brain for tools, memory, capture context and citation guard, and shall keep multi-turn context across the session.
   - Serves: "the live agent must not become a second brain with missing citations."
   - Gate: `uv run pytest -q tests/unit/test_live_brain_bridge.py` → `1 passed`
+  - Evidence: `docs/evidence/2026-12-31/live-conversation/R4.md`
 - [x] R5 — When the user speaks while Ruoxi is speaking, playback shall stop within 200 ms, queued and late Resemble audio chunks shall be discarded, and the active turn shall be aborted.
   - Serves: "a live assistant must be interruptible without hearing stale audio."
   - Gate: `uv run pytest -q tests/unit/test_live_barge_in.py` → `1 passed`
@@ -134,3 +135,6 @@ fallback.
   Stop control is captured in both themes at
   `docs/evidence/2026-12-31/live-conversation/ui-live-conversation.png` by the new
   `live-conversation` capture group, and the image gate passes.
+- 2027-01-02 — Measured the northstar at 6/6 (`bash scripts/northstar/live-conversation.sh`
+  → `6`, exit 0), adding the missing measurement script the section named, and linked the
+  R4 evidence file the ticked box omitted · evidence: docs/evidence/2027-01-02/live-conversation/northstar.md
