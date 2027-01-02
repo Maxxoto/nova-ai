@@ -363,6 +363,12 @@ async function openTimelineWithStub(page: Page, count: number): Promise<void> {
           if (await holdRefresh()) stub.heldCompleted += 1;
           return result;
         }
+        if (cmd === "capture_delete") {
+          const id = String(args?.captureId ?? "");
+          const index = rows.findIndex((row) => row.capture_id === id);
+          if (index >= 0) rows.splice(index, 1);
+          return null;
+        }
         if (cmd === "capture_thumbnail") return null;
         return null;
       },
@@ -633,5 +639,99 @@ test("Timeline store views: keeps the newer refresh when an older in-flight refr
   await expect(storeCard.getByText("28", { exact: true })).toBeVisible();
   await expect(scopeCard).toContainText(
     "Counts cover every one of your 28 captures.",
+  );
+});
+
+test("Timeline single-capture delete keeps a newer focus refresh when its older stats answer lands last", async ({
+  page,
+}) => {
+  await openTimelineWithStub(page, 26);
+  const storeCard = page.locator("section", {
+    has: page.getByRole("heading", { name: "Store" }),
+  });
+  const scopeCard = page.locator("section", {
+    has: page.getByRole("heading", { name: "Captures by scope" }),
+  });
+  await expect(page.locator("[data-capture-id]")).toHaveCount(26);
+  await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        window.__STORE_VIEWS_TIMELINE_STUB__.calls.some(
+          (call) =>
+            call.cmd === "plugin:event|listen" &&
+            call.args?.event === "tauri://focus",
+        ),
+      ),
+    )
+    .toBe(true);
+
+  // Delete one card from the viewer; hold the store-stats confirmation it
+  // issues after the optimistic decrement so it can land late.
+  await page.locator('[data-capture-id="cap_01"]').first().click();
+  const viewer = page.getByRole("dialog", { name: "Capture 1" });
+  await expect(viewer).toBeVisible();
+  await viewer.getByRole("button", { name: "Delete capture" }).click();
+  const beforeDeleteStats = await page.evaluate(
+    () => window.__STORE_VIEWS_TIMELINE_STUB__.calls.length,
+  );
+  await page.evaluate(() => {
+    window.__STORE_VIEWS_TIMELINE_STUB__.holdCount = 1;
+  });
+  const confirm = page.getByRole("dialog", { name: "Delete this capture?" });
+  await confirm.getByLabel("Confirmation").fill("DELETE");
+  await confirm.getByRole("button", { name: "Delete capture" }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(
+        (since) =>
+          window.__STORE_VIEWS_TIMELINE_STUB__.calls
+            .slice(since)
+            .some((call) => call.cmd === "capture_store_stats"),
+        beforeDeleteStats,
+      ),
+    )
+    .toBe(true);
+  await expect(page.locator("[data-capture-id]")).toHaveCount(25);
+
+  // A new capture arrives and the window regains focus: the fresh pass sees
+  // 26 captures before the held delete confirmation (25) is released.
+  await page.evaluate(
+    ({ captureId, tsMs }) => {
+      const stub = window.__STORE_VIEWS_TIMELINE_STUB__;
+      stub.rows.unshift({
+        capture_id: captureId,
+        ts_ms: tsMs,
+        scope: "window",
+        app: "Terminal",
+        window_title: "Capture 27",
+        w_px: 1200,
+        h_px: 800,
+        scale: 2,
+        bytes: 140_000,
+      });
+      window.__emitTauri("tauri://focus");
+    },
+    { captureId: "cap_27", tsMs: Date.UTC(2026, 11, 24, 12, 1, 0) },
+  );
+  await expect(page.locator('[data-capture-id="cap_27"]')).toBeVisible();
+  await expect(page.locator("[data-capture-id]")).toHaveCount(26);
+  await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
+
+  // Release the older delete confirmation last; it must not overwrite the
+  // newer 26-capture store count beside the 26 cards.
+  await page.evaluate(() => {
+    window.__STORE_VIEWS_TIMELINE_STUB__.releaseRefresh();
+  });
+  await expect
+    .poll(async () =>
+      page.evaluate(() => window.__STORE_VIEWS_TIMELINE_STUB__.heldCompleted),
+    )
+    .toBe(1);
+  await settleUi(page);
+  await expect(page.locator("[data-capture-id]")).toHaveCount(26);
+  await expect(storeCard.getByText("26", { exact: true })).toBeVisible();
+  await expect(scopeCard).toContainText(
+    "Counts cover every one of your 26 captures.",
   );
 });

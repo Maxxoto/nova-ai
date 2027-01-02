@@ -690,8 +690,14 @@ export default function TimelineView({
                     oldest_ms: prev.oldest_ms,
                   },
             );
+            /* The confirmation is one refresh pass like any other: if a
+               focus or filter change starts a newer pass before this answer
+               lands, the newer store count wins instead of flipping back. */
+            const deleteGeneration = generationRef.current;
             invokeTauriAsync("capture_store_stats")?.then(
-              (raw) => setStats(normalizeCaptureStats(raw)),
+              (raw) => {
+                if (deleteGeneration === generationRef.current) setStats(normalizeCaptureStats(raw));
+              },
               () => undefined,
             );
             setNotice("Capture deleted from this Mac. Nothing left the machine.");
