@@ -54,8 +54,8 @@ if present shell/ui/src &&
   test ! -e shell/ui/src/components/brief/DailyBrief.tsx &&
   nomatch -E -i 'DailyBrief|components/brief|view=brief|daily[ _-]brief' -- \
     shell/ui/src shell/ui/scripts &&
-  b=$(git ls-files -- shell/ui/src | grep -E '(^|/)(brief/|[^/]*[Dd]aily[ _-]?[Bb]rief)' || true) &&
-  test -z "$b"; then
+  files=$(git ls-files -- shell/ui/src) &&
+  ! printf '%s\n' "$files" | grep -E -i '(^|/)(brief/|[^/]*daily[ _-]?brief)' >/dev/null; then
   n=$((n + 1))
 fi
 
