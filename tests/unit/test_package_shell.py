@@ -76,6 +76,23 @@ def test_the_brain_mapping_only_reaches_the_packaging_config() -> None:
     assert bundle["bundle"]["resources"] == {"resources/brain": "brain"}
 
 
+def test_root_readme_points_packaging_at_the_staged_brain_script() -> None:
+    """The root README is the first place a new user is sent to build a
+    release. Its old bare ``tauri build`` command skipped
+    ``tauri.bundle.conf.json`` (so the DMG carried no brain), and the DMG
+    section still said the brain was not bundled. Keep the advertised path on
+    the script that checks the staged brain and merges the bundle config."""
+    readme = (REPO / "README.md").read_text()
+    release = readme.split("To build a release:", 1)[1].split(
+        "Shell details are", 1
+    )[0]
+
+    assert "tauri-apps/cli" not in release
+    assert "scripts/build-brain.sh" in release
+    assert "make shell-package" in release
+    assert "The brain sidecar is **not bundled**" not in readme
+
+
 def test_build_hooks_keep_the_staged_brain_instead_of_rebuilding_it() -> None:
     """The packaging command runs its own check for the staged brain, so a
     Tauri build hook that deletes and re-freezes it turns a ready package into
