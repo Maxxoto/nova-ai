@@ -31,7 +31,6 @@ n=0
 # failure so it is never mistaken for a below-target count (exit 1).
 infra_fail() {
   printf '%s northstar: %s\n' "$northstar_slug" "$1" >&2
-  echo 0
   exit 2
 }
 
