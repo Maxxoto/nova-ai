@@ -914,9 +914,13 @@ class SidecarServer:
             # Anywhere else the marker takes the horizontal gap before it with
             # it, and the gap after it only when punctuation or a closing
             # bracket follows, so the artifact stays closed without rewriting
-            # unrelated prose, code indentation or hard breaks.
+            # unrelated prose, code indentation or hard breaks. When a word
+            # follows the marker directly ("to [mem_X]Finder"), the gap before
+            # it is the word separator and stays; only the marker is removed.
             cleaned = re.sub(
-                rf"[ \t]*\[{marker}\][ \t]*(?=[.,;:!?)\]}}])|[ \t]*\[{marker}\]",
+                rf"[ \t]*\[{marker}\][ \t]*(?=[.,;:!?)\]}}])"
+                rf"|[ \t]*\[{marker}\](?=[ \t\r\n]|$)"
+                rf"|\[{marker}\]",
                 "",
                 cleaned,
             )
@@ -1098,7 +1102,7 @@ class SidecarServer:
                 tool_hits.extend(
                     {"id": found} for found in re.findall(_MEMORY_ID_RE, tool_result)
                 )
-            elif tool_name in _CAPTURE_ID_TOOLS:
+            if tool_name in _CAPTURE_ID_TOOLS:
                 tool_hits.extend(
                     {"id": found} for found in re.findall(_CAPTURE_ID_RE, tool_result)
                 )

@@ -892,7 +892,7 @@ def test_invented_citation_is_stripped(tmp_path: Path) -> None:
         {"content": "", "tool_calls": [
             {"id": "c1", "name": "memory_search", "arguments": "{\"query\": \"krebs cycle\"}"}
         ]},
-        {"content": "Krebs happens in the mitochondria [mem_COLD] [mem_FAKE].",
+        {"content": "Krebs happens in the mitochondria [mem_COLD] [mem_FAKE] [cap_FAKE].",
          "tool_calls": []},
     ])
     sidecar = SidecarProcess(
@@ -927,6 +927,7 @@ def test_invented_citation_is_stripped(tmp_path: Path) -> None:
         assert final is not None
         answer = str(final["result"]["answer"])
         assert "[mem_FAKE]" not in answer, "an id no lookup returned must be removed"
+        assert "[cap_FAKE]" not in answer, "an invented capture id must be removed too"
         assert "[mem_COLD]" in answer, "the id the tool returned must survive"
     finally:
         sidecar.close()
@@ -1038,6 +1039,7 @@ def test_invented_citation_removal_preserves_unrelated_text(tmp_path: Path) -> N
         "ATP [mem_FAKE] .\n"
         "(ATP [mem_FAKE] )\n"
         "a [mem_FAKE] b\n"
+        "According to [mem_FAKE]Finder\n"
         "[mem_FAKE] Krebs\n"
         "    [mem_FAKE] indented\n"
         "    [mem_FAKE]   \n"
@@ -1084,6 +1086,7 @@ def test_invented_citation_removal_preserves_unrelated_text(tmp_path: Path) -> N
             "ATP.\n"
             "(ATP)\n"
             "a b\n"
+            "According to Finder\n"
             "Krebs\n"
             "    indented\n"
             "\n"
