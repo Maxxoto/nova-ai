@@ -10,7 +10,7 @@ import type { CaptureInfo, NetState, PanelState, ResearchView } from "./types";
 /** Renders the answer's inline markdown (**bold**) as real <strong> runs, and a
  *  citation id as the chip a reader can scan past instead of the literal
  *  `[mem_01J8…]` the sidecar keeps in the text. */
-function renderInline(text: string): ReactNode[] {
+export function renderInline(text: string): ReactNode[] {
   return text.split(/(\*\*[^*]+\*\*|\[(?:mem|cap)_[A-Za-z0-9]+\])/g).map((part, index) => {
     if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
       return (

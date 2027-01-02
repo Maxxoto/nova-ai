@@ -126,6 +126,25 @@ class FakeRoom:
         track = SimpleNamespace(kind="audio", frames=[b"\x02\x00" * (FRAME_BYTES // 2)])
         for cb in self.handlers.get("track_subscribed", []):
             cb(track, object(), object())
+        # The agent also publishes the turn/phase transcript packets.
+        for payload in (
+            {"type": "phase", "phase": "thinking"},
+            {"type": "turn", "role": "user", "text": "Hello there", "at": 1700},
+            {
+                "type": "turn",
+                "role": "assistant",
+                "text": "Hi [cap_1]",
+                "at": 1701,
+                "citations": ["cap_1"],
+            },
+        ):
+            packet = SimpleNamespace(topic="ruoxi.live", data=json.dumps(payload).encode())
+            for cb in self.handlers.get("data_received", []):
+                cb(packet)
+        # A foreign topic is ignored instead of reaching the stderr protocol.
+        packet = SimpleNamespace(topic="other", data=b'{"type":"phase","phase":"speaking"}')
+        for cb in self.handlers.get("data_received", []):
+            cb(packet)
 
     async def disconnect(self) -> None:
         self.disconnected = True
@@ -188,6 +207,20 @@ def test_run_joins_publishes_microphone_and_plays_agent_audio() -> None:
     ]
     assert len(levels) == 1
     assert 0.0 < levels[0] <= 1.0
+    phases = [
+        json.loads(line[len("LIVE_PHASE "):])["phase"]
+        for line in output.splitlines()
+        if line.startswith("LIVE_PHASE ")
+    ]
+    assert phases == ["thinking"]
+    turns = [
+        json.loads(line[len("LIVE_TURN "):])
+        for line in output.splitlines()
+        if line.startswith("LIVE_TURN ")
+    ]
+    assert [turn["role"] for turn in turns] == ["user", "assistant"]
+    assert turns[0]["text"] == "Hello there"
+    assert turns[1]["citations"] == ["cap_1"]
     assert "lk-secret" not in output
     assert "resemble-secret" not in output
     assert room.disconnected is True

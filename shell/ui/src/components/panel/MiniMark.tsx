@@ -26,6 +26,7 @@ export default function MiniMark({
   state,
   paused = false,
   live = "idle",
+  liveMicLevel = 0,
   onOpen,
   reducedMotion = false,
 }: {
@@ -33,6 +34,7 @@ export default function MiniMark({
   paused?: boolean;
   /** R2: the collapsed mark still shows that the shell's live session runs. */
   live?: LiveSessionState;
+  liveMicLevel?: number;
   onOpen: () => void;
   reducedMotion?: boolean;
 }) {
@@ -40,6 +42,7 @@ export default function MiniMark({
   /* The mini disc cannot hold a chip at 44 px, so the pause takes the state
      line and the tooltip — the same words the panel header shows. */
   const liveWord = live === "live" || live === "connecting" ? "live" : null;
+  const liveLevel = Math.max(0, Math.min(1, Number.isFinite(liveMicLevel) ? liveMicLevel : 0));
   const word = liveWord ?? (paused ? PAUSED_CHIP : WORD[state]);
   const answered = canonical === "answered";
   const title = `Ruoxi · ${word}${answered ? " — open to read" : ""}`;
@@ -78,6 +81,7 @@ export default function MiniMark({
       {canonical === "thinking" ? (
         <span className="mini-spin" aria-hidden="true" data-tauri-drag-region />
       ) : null}
+      {liveWord ? <span className="mini-live-ring" aria-hidden="true" data-tauri-drag-region /> : null}
       <span className="mini-mark" aria-hidden="true" data-tauri-drag-region>
         <span className="mini-glyph">
           <svg
@@ -100,7 +104,21 @@ export default function MiniMark({
           <i />
         </span>
       ) : null}
-      {canonical === "listening" ? (
+      {liveWord ? (
+        <span
+          className="mini-live-bars"
+          aria-hidden="true"
+          data-tauri-drag-region
+          data-mic-level={liveLevel.toFixed(2)}
+        >
+          {[0.45, 0.8, 1, 0.7, 0.5].map((weight, index) => (
+            <i
+              key={index}
+              style={{ height: `${Math.max(2, Math.round(2 + liveLevel * weight * 8))}px` }}
+            />
+          ))}
+        </span>
+      ) : canonical === "listening" ? (
         <span className="mini-bars" aria-hidden="true" data-tauri-drag-region>
           <i />
           <i />

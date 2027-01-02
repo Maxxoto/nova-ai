@@ -24,6 +24,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+use crate::search::SecretStore;
 use serde_json::{json, Value};
 use tauri::Emitter;
 
@@ -36,6 +38,213 @@ pub const EVENT: &str = "live:state";
 
 /// The microphone-level event the panel's live waveform listens for.
 pub const LEVEL_EVENT: &str = "live:level";
+
+/// Turn and phase events bridge the live agent's transcript into the panel.
+pub const TURN_EVENT: &str = "live:turn";
+pub const PHASE_EVENT: &str = "live:phase";
+
+/// Provider and Keychain identity for the one user-owned live credential.
+pub const DEFAULT_PROVIDER: &str = "resemble";
+pub const DEFAULT_VOICE_UUID: &str = "79e2f1dc";
+pub const KEYCHAIN_USER_RESEMBLE: &str = "resemble-api-key";
+
+/// The English female Resemble voices the picker offers. Kept beside the
+/// shell so a missing network never empties the list; `resemble` names the
+/// provider the key belongs to.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct LiveVoice {
+    pub uuid: &'static str,
+    pub name: &'static str,
+    pub language: &'static str,
+    pub voice_type: &'static str,
+}
+
+const LIVE_VOICES: &[LiveVoice] = &[
+    LiveVoice { uuid: "00b1fd4e", name: "Beatrice Pendergast", language: "en-GB", voice_type: "professional" },
+    LiveVoice { uuid: "33e64cd2", name: "Paula J", language: "en-GB", voice_type: "professional" },
+    LiveVoice { uuid: "91b49260", name: "Abigail", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "ecbe5d97", name: "Amelia", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "c99f388c", name: "Anaya", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "b27f3cc0", name: "Annika", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "a72d9fca", name: "Aurora", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "fa66d263", name: "Beth", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "79e2f1dc", name: "Brandy Sky", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "e6ec3ca4", name: "Brenley", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "e57e23ff", name: "Britney", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "96b91cf9", name: "Charlotte", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "c1faa6af", name: "Chloe", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "0b15fe25", name: "Christina", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "e8d6d3c8", name: "Darlene", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "0842fdf9", name: "Deanna", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "8d93c97d", name: "Deborah", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "082cb68f", name: "Dorothy", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "637c2521", name: "Elaine", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "61fcb769", name: "Evelyn", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "cfb9967c", name: "Fiona", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "7213a9ea", name: "Grace", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "ac948df2", name: "Helena", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "b119524c", name: "Julie Hoverson", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "28b4cc5a", name: "Kate", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "c9ee13b4", name: "Katya", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "2211cb8c", name: "Kessi", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "c49e1b04", name: "Laura", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "4e972f71", name: "Lauren", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "55f5b8dc", name: "Linda", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "8d516bf5", name: "Lisa", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "4884d94a", name: "Liz", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "fb2d2858", name: "Lucy", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "819fcc57", name: "Luma", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "ae8223ca", name: "Luna", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "1cf47426", name: "Marisol", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "7d94218f", name: "Maureen", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "08975946", name: "Meera", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "1c49e774", name: "Melody", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "db37643c", name: "Niki", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "a9fc5a41", name: "Nova", language: "en-US", voice_type: "rapid" },
+    LiveVoice { uuid: "07c1d6b5", name: "Olga", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "ef49f972", name: "Olivia", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "33eecc17", name: "Primrose", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "19eae884", name: "Radio Nikole", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "e28236ee", name: "Samantha", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "af72c1ac", name: "Siobhan", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "adb84c77", name: "Tanja", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "f453b918", name: "Vicky", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "1ff0045f", name: "Vivian", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "f2906c4a", name: "Willow (Whispering)", language: "en-US", voice_type: "professional" },
+    LiveVoice { uuid: "c815cd7a", name: "Willow II (Whispering)", language: "en-US", voice_type: "professional" },
+];
+
+pub fn voice_catalog() -> Vec<LiveVoice> {
+    LIVE_VOICES.to_vec()
+}
+
+pub fn known_voice(uuid: &str) -> bool {
+    LIVE_VOICES.iter().any(|voice| voice.uuid == uuid)
+}
+
+fn default_live_provider() -> String {
+    DEFAULT_PROVIDER.to_string()
+}
+
+fn default_live_voice() -> String {
+    DEFAULT_VOICE_UUID.to_string()
+}
+
+/// The user-facing live conversation settings: provider, voice and whether
+/// a Resemble key is on file in the Keychain. The LiveKit connection stays
+/// preconfigured outside this struct.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct LiveConversationSettings {
+    #[serde(default = "default_live_provider")]
+    pub provider: String,
+    #[serde(default = "default_live_voice")]
+    pub voice: String,
+    #[serde(default)]
+    pub key_set: bool,
+}
+
+impl Default for LiveConversationSettings {
+    fn default() -> Self {
+        Self {
+            provider: default_live_provider(),
+            voice: default_live_voice(),
+            key_set: false,
+        }
+    }
+}
+
+impl LiveConversationSettings {
+    /// Closed lists like the other settings: an unknown provider or voice is
+    /// repaired on load so a typo never reaches the live start path.
+    pub fn normalize(&mut self) {
+        if self.provider.trim() != DEFAULT_PROVIDER {
+            self.provider = default_live_provider();
+        }
+        if !known_voice(self.voice.trim()) {
+            self.voice = default_live_voice();
+        }
+    }
+}
+
+struct ResembleKeychainStore {
+    entry: keyring::Entry,
+}
+
+impl ResembleKeychainStore {
+    fn new() -> Result<Self, String> {
+        let entry = keyring::Entry::new(crate::llm::KEYCHAIN_SERVICE, KEYCHAIN_USER_RESEMBLE)
+            .map_err(|e| format!("keychain unavailable: {e}"))?;
+        Ok(Self { entry })
+    }
+}
+
+impl crate::search::SecretStore for ResembleKeychainStore {
+    fn get(&self) -> Result<Option<String>, String> {
+        match self.entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(format!("keychain read failed: {e}")),
+        }
+    }
+
+    fn set(&self, value: &str) -> Result<(), String> {
+        self.entry
+            .set_password(value)
+            .map_err(|e| format!("keychain write failed: {e}"))
+    }
+
+    fn delete(&self) -> Result<(), String> {
+        match self.entry.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(format!("keychain delete failed: {e}")),
+        }
+    }
+}
+
+pub fn stored_resemble_key() -> Option<String> {
+    crate::search::read_key(&ResembleKeychainStore::new().ok()?)
+}
+
+#[tauri::command]
+pub fn live_voice_catalog() -> Vec<LiveVoice> {
+    voice_catalog()
+}
+
+#[tauri::command]
+pub fn live_resemble_key_set() -> bool {
+    stored_resemble_key().is_some()
+}
+
+/// Saves or clears the one user-owned live key. A settings write failure rolls
+/// the key back so the row and the Keychain never disagree.
+#[tauri::command]
+pub fn live_resemble_save_key(app: tauri::AppHandle, key: String) -> Result<bool, String> {
+    let store = ResembleKeychainStore::new()?;
+    let previous = store.get()?;
+    let set = crate::search::write_key(&store, &key)?;
+    let saved = match crate::settings::update(&app, |settings| {
+        settings.live_conversation.key_set = set;
+        settings.clone()
+    }) {
+        Ok(saved) => saved,
+        Err(error) => {
+            let _ = match previous {
+                Some(value) => store.set(&value),
+                None => store.delete(),
+            };
+            return Err(error);
+        }
+    };
+    use tauri::Emitter;
+    let _ = app.emit("settings:changed", &saved);
+    Ok(set)
+}
+
+#[tauri::command]
+pub fn live_resemble_clear_key(app: tauri::AppHandle) -> Result<bool, String> {
+    live_resemble_save_key(app, String::new())
+}
 
 pub const REQUIRED: [&str; 5] = [
     "LIVEKIT_URL",
@@ -77,12 +286,26 @@ impl LiveConfig {
     /// any variable is read, and every refusal names the setting, never its
     /// value.
     pub fn from_env(env: &HashMap<String, String>, offline: bool) -> Result<Self, String> {
+        Self::resolve(env, offline, &LiveConversationSettings::default(), None)
+    }
+
+    /// Builds the live config from the preconfigured LiveKit connection (env)
+    /// plus the user's Resemble provider settings and Keychain key. The env
+    /// Resemble values remain a developer fallback for the local spike.
+    pub fn resolve(
+        env: &HashMap<String, String>,
+        offline: bool,
+        live: &LiveConversationSettings,
+        resemble_key: Option<String>,
+    ) -> Result<Self, String> {
         if offline {
             return Err("live conversation is disabled in offline mode".to_string());
         }
-        let missing: Vec<&str> = REQUIRED
-            .iter()
-            .copied()
+        if live.provider.trim() != DEFAULT_PROVIDER {
+            return Err("unsupported live conversation provider".to_string());
+        }
+        let missing: Vec<&str> = ["LIVEKIT_URL", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"]
+            .into_iter()
             .filter(|name| {
                 env.get(*name)
                     .map(|value| value.trim().is_empty())
@@ -99,6 +322,17 @@ impl LiveConfig {
         if !(livekit_url.starts_with("ws://") || livekit_url.starts_with("wss://")) {
             return Err("LIVEKIT_URL must start with ws:// or wss://".to_string());
         }
+        let resemble_api_key = resemble_key
+            .map(|key| key.trim().to_string())
+            .filter(|key| !key.is_empty())
+            .or_else(|| {
+                env.get("RESEMBLE_API_KEY")
+                    .map(|key| key.trim().to_string())
+                    .filter(|key| !key.is_empty())
+            })
+            .ok_or_else(|| "missing required setting: RESEMBLE_API_KEY".to_string())?;
+        let mut normalized = live.clone();
+        normalized.normalize();
         let room = env
             .get("LIVEKIT_ROOM")
             .map(|value| value.trim())
@@ -109,8 +343,8 @@ impl LiveConfig {
             livekit_url,
             livekit_api_key: env["LIVEKIT_API_KEY"].trim().to_string(),
             livekit_api_secret: env["LIVEKIT_API_SECRET"].trim().to_string(),
-            resemble_api_key: env["RESEMBLE_API_KEY"].trim().to_string(),
-            resemble_voice_uuid: env["RESEMBLE_VOICE_UUID"].trim().to_string(),
+            resemble_api_key,
+            resemble_voice_uuid: normalized.voice,
             room,
         })
     }
@@ -267,7 +501,7 @@ impl LiveState {
 
 /// The payload `live:state` carries (and the start/stop/state commands return).
 pub fn state_payload(state: LiveState, room: Option<&str>, error: Option<&str>) -> Value {
-    let mut payload = json!({ "state": state.as_str() });
+    let mut payload = json!({ "state": state.as_str(), "muted": current_muted() });
     if let Some(room) = room {
         if !room.is_empty() {
             payload["room"] = json!(room);
@@ -282,6 +516,15 @@ pub fn state_payload(state: LiveState, room: Option<&str>, error: Option<&str>) 
 }
 
 static STATE_CODE: AtomicU8 = AtomicU8::new(0);
+static MUTED: AtomicBool = AtomicBool::new(false);
+
+pub fn current_muted() -> bool {
+    MUTED.load(Ordering::SeqCst)
+}
+
+pub fn set_muted(muted: bool) {
+    MUTED.store(muted, Ordering::SeqCst);
+}
 static ACTIVE_ROOM: Mutex<String> = Mutex::new(String::new());
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
 
@@ -328,6 +571,10 @@ type StateSink = Arc<dyn Fn(LiveState, Option<String>) + Send + Sync>;
 /// Receives clamped microphone input levels (0.0..=1.0) parsed from
 /// `LIVE_LEVEL {"mic": …}` client lines.
 type LevelSink = Arc<dyn Fn(f32) + Send + Sync>;
+
+/// Receives structured live events parsed from the client's stderr:
+/// `live:turn` (`{role,text}`) and `live:phase` (`{phase}`).
+pub type EventSink = Arc<dyn Fn(&str, Value) + Send + Sync>;
 
 enum AudioMode {
     /// Real microphone and output device (the shipping path).
@@ -382,6 +629,45 @@ fn session_slot() -> &'static Mutex<Option<SessionHandle>> {
     SESSION.get_or_init(|| Mutex::new(None))
 }
 
+fn parse_live_event(line: &str) -> Option<(&'static str, Value)> {
+    if let Some(rest) = line.strip_prefix("LIVE_TURN ") {
+        let payload: Value = serde_json::from_str(rest.trim()).ok()?;
+        let role = payload.get("role").and_then(Value::as_str)?;
+        if role != "user" && role != "assistant" {
+            return None;
+        }
+        let text = payload.get("text").and_then(Value::as_str)?.trim();
+        if text.is_empty() {
+            return None;
+        }
+        let mut clean = json!({ "role": role, "text": text });
+        if let Some(at) = payload.get("at").and_then(Value::as_i64) {
+            clean["at"] = json!(at);
+        }
+        if let Some(citations) = payload.get("citations").and_then(Value::as_array) {
+            let kept: Vec<Value> = citations
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| json!(value))
+                .collect();
+            if !kept.is_empty() {
+                clean["citations"] = Value::Array(kept);
+            }
+        }
+        return Some((TURN_EVENT, clean));
+    }
+    if let Some(rest) = line.strip_prefix("LIVE_PHASE ") {
+        let payload: Value = serde_json::from_str(rest.trim()).ok()?;
+        let phase = payload.get("phase").and_then(Value::as_str)?;
+        if !matches!(phase, "listening" | "thinking" | "speaking") {
+            return None;
+        }
+        return Some((PHASE_EVENT, json!({ "phase": phase })));
+    }
+    None
+}
+
 /// Spawns the configured room client and wires its stdio. `Silent` skips the
 /// audio devices so the lifecycle is provable without a microphone.
 fn spawn_client(
@@ -391,6 +677,7 @@ fn spawn_client(
     audio: AudioMode,
     on_state: StateSink,
     on_level: LevelSink,
+    on_event: EventSink,
 ) -> Result<SessionHandle, String> {
     let mut command = Command::new(&spec.program);
     command
@@ -418,6 +705,7 @@ fn spawn_client(
         let stop = Arc::clone(&stop);
         let on_state = Arc::clone(&on_state);
         let on_level = Arc::clone(&on_level);
+        let on_event = Arc::clone(&on_event);
         let reader = std::thread::Builder::new()
             .name("live-client-state".into())
             .spawn(move || {
@@ -444,6 +732,8 @@ fn spawn_client(
                                 on_level(mic.clamp(0.0, 1.0) as f32);
                             }
                         }
+                    } else if let Some((event, payload)) = parse_live_event(&line) {
+                        on_event(event, payload);
                     }
                 }
                 if !stop.load(Ordering::SeqCst) {
@@ -569,7 +859,7 @@ fn spawn_microphone(
         .build_input_stream(
             config,
             move |data: &[f32], _info: &cpal::InputCallbackInfo| {
-                if stop_cb.load(Ordering::SeqCst) {
+                if stop_cb.load(Ordering::SeqCst) || current_muted() {
                     return;
                 }
                 let mono = crate::mixer::downmix(data, channels as usize);
@@ -602,6 +892,9 @@ fn spawn_microphone(
             while !stop_thread.load(Ordering::SeqCst) {
                 match rx.recv_timeout(Duration::from_millis(100)) {
                     Ok(bytes) => {
+                        if current_muted() {
+                            continue;
+                        }
                         if stdin.write_all(&bytes).is_err() || stdin.flush().is_err() {
                             break;
                         }
@@ -698,7 +991,20 @@ fn start_session(
     let on_level: LevelSink = Arc::new(move |mic| {
         let _ = app_level.emit(LEVEL_EVENT, json!({ "mic": mic }));
     });
-    match spawn_client(config, spec, offline, AudioMode::Devices, on_state, on_level) {
+    let app_events = app.clone();
+    let on_event: EventSink = Arc::new(move |event, payload| {
+        let _ = app_events.emit(event, payload);
+    });
+    set_muted(false);
+    match spawn_client(
+        config,
+        spec,
+        offline,
+        AudioMode::Devices,
+        on_state,
+        on_level,
+        on_event,
+    ) {
         Ok(handle) => {
             *slot = Some(handle);
             Ok(state_payload(current_state(), Some(&config.room), None))
@@ -718,7 +1024,17 @@ fn start_session(
 pub fn live_conversation_start(app: tauri::AppHandle) -> Result<Value, String> {
     let settings = crate::settings::load(&app);
     let env: HashMap<String, String> = std::env::vars().collect();
-    let config = match LiveConfig::from_env(&env, settings.offline) {
+    let resemble_key = if settings.live_conversation.key_set {
+        stored_resemble_key()
+    } else {
+        None
+    };
+    let config = match LiveConfig::resolve(
+        &env,
+        settings.offline,
+        &settings.live_conversation,
+        resemble_key,
+    ) {
         Ok(config) => config,
         Err(error) => {
             // Record and announce the refusal so a panel reopened after an
@@ -770,8 +1086,18 @@ pub fn live_conversation_stop(app: tauri::AppHandle) -> Result<Value, String> {
         handle.stop();
     }
     set_current_state(LiveState::Stopped, None, None);
+    set_muted(false);
     emit_state(Some(&app), LiveState::Stopped, None);
     Ok(state_payload(LiveState::Stopped, Some(&room), None))
+}
+
+/// Mute or unmute the microphone without ending the live session.
+#[tauri::command]
+pub fn live_conversation_set_mute(app: tauri::AppHandle, muted: bool) -> Result<Value, String> {
+    set_muted(muted);
+    emit_state(Some(&app), current_state(), last_error());
+    let room = active_room();
+    Ok(state_payload(current_state(), Some(&room), last_error().as_deref()))
 }
 
 /// The current live-session state, for a panel that reloads or reopens while
@@ -900,7 +1226,7 @@ mod tests {
             let _ = tx.send((state, error));
         });
         let levels: LevelSink = Arc::new(|_| {});
-        let mut handle = spawn_client(&config, spec, false, AudioMode::Silent, sink, levels)
+        let mut handle = spawn_client(&config, spec, false, AudioMode::Silent, sink, levels, Arc::new(|_, _| {}))
             .expect("stub client");
         let observed = rx
             .recv_timeout(Duration::from_secs(3))
@@ -925,7 +1251,7 @@ mod tests {
         let levels: LevelSink = Arc::new(move |mic| {
             let _ = tx.send(mic);
         });
-        let _handle = spawn_client(&config, spec, false, AudioMode::Silent, states, levels)
+        let _handle = spawn_client(&config, spec, false, AudioMode::Silent, states, levels, Arc::new(|_, _| {}))
             .expect("stub client");
         let first = rx.recv_timeout(Duration::from_secs(3)).expect("first level");
         let second = rx.recv_timeout(Duration::from_secs(3)).expect("second level");
@@ -942,10 +1268,97 @@ mod tests {
         };
         let sink: StateSink = Arc::new(|_, _| {});
         let levels: LevelSink = Arc::new(|_| {});
-        let error = spawn_client(&config, spec, false, AudioMode::Silent, sink, levels)
+        let error = spawn_client(&config, spec, false, AudioMode::Silent, sink, levels, Arc::new(|_, _| {}))
             .err()
             .expect("missing program must fail");
         assert!(error.contains("live client failed to start"), "{error}");
+    }
+
+    #[test]
+    fn voice_catalog_offers_english_female_voices_and_defaults_to_brandy_sky() {
+        let voices = voice_catalog();
+        assert!(voices.len() >= 50);
+        assert!(known_voice(DEFAULT_VOICE_UUID));
+        let brandy = voices
+            .iter()
+            .find(|voice| voice.uuid == DEFAULT_VOICE_UUID)
+            .expect("default voice present");
+        assert_eq!(brandy.name, "Brandy Sky");
+        assert_eq!(brandy.language, "en-US");
+        assert!(voices.iter().all(|voice| voice.language.starts_with("en")));
+
+        let mut settings = LiveConversationSettings::default();
+        settings.provider = "other".into();
+        settings.voice = "not-a-voice".into();
+        settings.normalize();
+        assert_eq!(settings.provider, DEFAULT_PROVIDER);
+        assert_eq!(settings.voice, DEFAULT_VOICE_UUID);
+    }
+
+    #[test]
+    fn resolve_uses_the_keychain_key_and_selected_voice_over_dev_env() {
+        let mut env = env();
+        env.remove("RESEMBLE_API_KEY");
+        env.remove("RESEMBLE_VOICE_UUID");
+        let live = LiveConversationSettings {
+            provider: "resemble".into(),
+            voice: "91b49260".into(),
+            key_set: true,
+        };
+        let config = LiveConfig::resolve(&env, false, &live, Some("  resemble-keychain  ".into()))
+            .expect("keychain key and settings satisfy config");
+        assert_eq!(config.resemble_api_key, "resemble-keychain");
+        assert_eq!(config.resemble_voice_uuid, "91b49260");
+        let env_payload = config.client_env(false);
+        assert!(env_payload
+            .iter()
+            .any(|(name, value)| name == "RESEMBLE_API_KEY" && value == "resemble-keychain"));
+        assert!(env_payload
+            .iter()
+            .any(|(name, value)| name == "RESEMBLE_VOICE_UUID" && value == "91b49260"));
+
+        let error = LiveConfig::resolve(&env, false, &live, None).unwrap_err();
+        assert!(error.contains("RESEMBLE_API_KEY"), "{error}");
+    }
+
+    #[test]
+    fn turn_and_phase_lines_parse_into_the_panel_events() {
+        assert_eq!(TURN_EVENT, "live:turn");
+        assert_eq!(PHASE_EVENT, "live:phase");
+        let (event, payload) = parse_live_event(
+            r#"LIVE_TURN {"role":"user","text":"  hello there  ","at":1700}"#,
+        )
+        .expect("user turn");
+        assert_eq!(event, TURN_EVENT);
+        assert_eq!(payload["role"], "user");
+        assert_eq!(payload["text"], "hello there");
+        assert_eq!(payload["at"], 1700);
+
+        let (event, payload) = parse_live_event(
+            r#"LIVE_TURN {"role":"assistant","text":"Answer [cap_1]","citations":["cap_1"]}"#,
+        )
+        .expect("assistant turn");
+        assert_eq!(event, TURN_EVENT);
+        assert_eq!(payload["citations"][0], "cap_1");
+
+        let (event, payload) =
+            parse_live_event(r#"LIVE_PHASE {"phase":"speaking"}"#).expect("phase");
+        assert_eq!(event, PHASE_EVENT);
+        assert_eq!(payload["phase"], "speaking");
+
+        assert!(parse_live_event(r#"LIVE_TURN {"role":"system","text":"x"}"#).is_none());
+        assert!(parse_live_event(r#"LIVE_PHASE {"phase":"away"}"#).is_none());
+        assert!(parse_live_event(r#"LIVE_LEVEL {"mic":0.5}"#).is_none());
+    }
+
+    #[test]
+    fn mute_flag_is_reported_in_the_state_payload_and_clears_on_stop() {
+        set_muted(true);
+        let live = state_payload(LiveState::Live, Some("ruoxi-live"), None);
+        assert_eq!(live["muted"], true);
+        set_muted(false);
+        let stopped = state_payload(LiveState::Stopped, Some("ruoxi-live"), None);
+        assert_eq!(stopped["muted"], false);
     }
 
     /// Hiding or collapsing the panel is a window operation; it must never

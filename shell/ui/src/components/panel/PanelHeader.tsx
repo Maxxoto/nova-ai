@@ -3,7 +3,7 @@ import { invokeTauriAsync } from "../../tauri";
 import CloudIndicator from "./CloudIndicator";
 import { PAUSED_CHIP } from "./paused";
 import Orb from "./Orb";
-import type { NetState, PanelState } from "./types";
+import type { LiveSessionState, NetState, PanelState } from "./types";
 
 const LABELS: Record<PanelState, string> = {
   idle: "Ruoxi",
@@ -28,19 +28,41 @@ function PauseGlyph() {
   );
 }
 
+function LiveGlyph() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true" className="h-3 w-3">
+      <path d="M2.5 8v0M5.5 5v6M8.5 3v10M11.5 5v6M14.5 8v0" />
+    </svg>
+  );
+}
+
 export default function PanelHeader({
   state,
   net,
   inflight,
   paused = false,
   onCollapse,
+  liveState = "idle",
+  livePhase = "listening",
+  onLiveStart,
 }: {
   state: PanelState;
   net: NetState;
   inflight?: boolean;
   paused?: boolean;
   onCollapse?: () => void;
+  liveState?: LiveSessionState;
+  livePhase?: "listening" | "thinking" | "speaking";
+  onLiveStart?: () => void;
 }) {
+  const liveWord =
+    liveState === "live"
+      ? livePhase === "thinking"
+        ? "Thinking"
+        : livePhase === "speaking"
+          ? "Speaking"
+          : "Listening"
+      : null;
   return (
     <header
     data-tauri-drag-region="deep"
@@ -54,6 +76,33 @@ export default function PanelHeader({
   >
       <Orb state={state} size={22} />
       <span className="min-w-0 truncate font-ui text-[13px] font-semibold text-foreground">{LABELS[state]}</span>
+      {onLiveStart ? (
+        liveState === "connecting" ? (
+          <span className="panel-live-pill is-connecting" data-live-pill="connecting">
+            <span className="live-dot" aria-hidden="true" />
+            Connecting
+          </span>
+        ) : liveWord ? (
+          <span
+            className={`panel-live-pill is-live${livePhase === "speaking" ? " is-speaking" : livePhase === "thinking" ? " is-thinking" : ""}`}
+            data-live-pill={livePhase}
+          >
+            <span className="live-dot" aria-hidden="true" />
+            {liveWord}
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={onLiveStart}
+            aria-label="Start live conversation"
+            title="Start live conversation"
+            className={`panel-live-pill is-idle ${FOCUS_RING}`}
+          >
+            <LiveGlyph />
+            Live
+          </button>
+        )
+      ) : null}
       {paused ? (
         <span
           role="status"

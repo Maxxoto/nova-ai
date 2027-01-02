@@ -11,6 +11,8 @@ as the product path.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import sys
 from pathlib import Path
@@ -30,6 +32,13 @@ from live_barge_in import (  # noqa: E402
     install_barge_in,
 )
 from live_brain import SidecarBrainClient, build_live_llm  # noqa: E402
+from live_events import (  # noqa: E402
+    DATA_TOPIC,
+    agent_state_event,
+    conversation_item_event,
+    encode_event,
+    transcript_event,
+)
 from live_stt import build_live_stt  # noqa: E402
 
 LOGGER = logging.getLogger("ruoxi.live.spike")
@@ -90,6 +99,45 @@ async def entrypoint(ctx: JobContext) -> None:
         tts=GatedTts(_tts(config), barge_in),
     )
     install_barge_in(session, barge_in)
+
+    pending_publishes: set[asyncio.Task[None]] = set()
+
+    def publish_event(payload: dict | None) -> None:
+        if not payload:
+            return
+        room = getattr(ctx, "room", None)
+        participant = getattr(room, "local_participant", None)
+        if participant is None:
+            return
+        try:
+            task = asyncio.create_task(
+                participant.publish_data(encode_event(payload), reliable=True, topic=DATA_TOPIC)
+            )
+        except Exception:  # noqa: BLE001 - transcript bridge must not break audio
+            return
+        pending_publishes.add(task)
+
+        def _done(done: asyncio.Task[None]) -> None:
+            pending_publishes.discard(done)
+            try:
+                done.result()
+            except Exception:  # noqa: BLE001
+                pass
+
+        task.add_done_callback(_done)
+
+    session.on(
+        "user_input_transcribed",
+        lambda event: publish_event(transcript_event(event)),
+    )
+    session.on(
+        "conversation_item_added",
+        lambda event: publish_event(conversation_item_event(getattr(event, "item", None))),
+    )
+    session.on(
+        "agent_state_changed",
+        lambda event: publish_event(agent_state_event(event)),
+    )
     try:
         await session.start(room=ctx.room, agent=RuoxiSmokeAgent(config.smoke_phrase))
         await session.say(config.smoke_phrase)

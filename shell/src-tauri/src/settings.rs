@@ -359,6 +359,10 @@ pub struct Settings {
     /// should read "stored in Keychain" on the next launch.
     #[serde(default)]
     pub search_key_set: bool,
+    /// Live conversation provider choice, chosen voice and whether a Resemble
+    /// key is on file in the Keychain. The live connection stays preconfigured.
+    #[serde(default)]
+    pub live_conversation: crate::live_conversation::LiveConversationSettings,
 }
 
 static CAPTURE_REGION_HOTKEY_LOGGED: OnceLock<()> = OnceLock::new();
@@ -605,6 +609,7 @@ impl Settings {
             self.quota_gb = default_quota_gb();
         }
         self.live_context.normalize();
+        self.live_conversation.normalize();
         self.annotation.normalize();
         self.watch.normalize();
     }
@@ -686,6 +691,7 @@ impl Default for Settings {
             vault_path: None,
             meeting_context_summary: true,
             search_key_set: false,
+            live_conversation: crate::live_conversation::LiveConversationSettings::default(),
         }
     }
 }
@@ -1783,6 +1789,11 @@ mod tests {
             vault_path: Some(PathBuf::from("/Users/me/Obsidian/Brain")),
             meeting_context_summary: false,
             search_key_set: true,
+            live_conversation: crate::live_conversation::LiveConversationSettings {
+                provider: "resemble".to_string(),
+                voice: "91b49260".to_string(),
+                key_set: true,
+            },
         };
         let text = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&text).unwrap();

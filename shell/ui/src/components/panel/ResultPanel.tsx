@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState, type ReactElement } from "rea
 import { invokeTauriAsync } from "../../tauri";
 import { FOCUS_RING } from "../settings/primitives";
 import AnswerStream from "./AnswerStream";
-import LiveVoiceWave from "./LiveVoiceWave";
+import { LiveConversationView, LiveEndedView } from "./LiveConversationView";
+import type { LivePhase, LiveTurn } from "./LiveConversationView";
 import MeetingBanner from "./MeetingBanner";
 import PanelBanner from "./PanelBanner";
 import type { MeetingState } from "./meeting";
@@ -111,8 +112,16 @@ export type ResultPanelProps = {
   liveError?: string | null;
   /** Live microphone input level for the waveform, 0..1. */
   liveMicLevel?: number;
+  livePhase?: LivePhase;
+  liveTurns?: LiveTurn[];
+  liveMuted?: boolean;
+  liveStartedAt?: number | null;
+  liveEndedAt?: number | null;
+  liveEndedVisible?: boolean;
   onLiveStart?: () => void;
   onLiveStop?: () => void;
+  onLiveToggleMute?: () => void;
+  onDismissLiveEnded?: () => void;
 };
 
 export default function ResultPanel({
@@ -146,8 +155,16 @@ export default function ResultPanel({
   liveState = "idle",
   liveError,
   liveMicLevel = 0,
+  livePhase = "listening",
+  liveTurns = [],
+  liveMuted = false,
+  liveStartedAt = null,
+  liveEndedAt = null,
+  liveEndedVisible = false,
   onLiveStart,
   onLiveStop,
+  onLiveToggleMute,
+  onDismissLiveEnded,
 }: ResultPanelProps) {
   const [reading, setReading] = useState(false);
   const [entering, setEntering] = useState(true);
@@ -333,6 +350,7 @@ export default function ResultPanel({
   const inFlight =
     state === "ask" || state === "listening" || state === "transcribing" || state === "thinking" || state === "streaming";
   const canonical = canonicalStateOf(state);
+  const liveActive = onLiveStart !== undefined && (liveState === "connecting" || liveState === "live");
 
   return (
     <section
@@ -347,90 +365,84 @@ export default function ResultPanel({
         entering ? " is-entering" : ""
       }${leaving ? " is-leaving" : ""}${reducedMotion ? " reduced-motion" : ""}`}
     >
-      <PanelHeader state={state} net={net} inflight={inflight} paused={paused} onCollapse={onCollapse} />
+      <PanelHeader
+        state={state}
+        net={net}
+        inflight={inflight}
+        paused={paused}
+        onCollapse={onCollapse}
+        liveState={liveState}
+        livePhase={livePhase}
+        onLiveStart={onLiveStart}
+      />
       {meeting ? <MeetingBanner meeting={meeting} now={meetingNow} onStop={onStopMeeting} /> : null}
-      {onLiveStart ? (
-        <div
-          data-live-state={liveState}
-          className="flex items-center justify-between gap-2 border-b border-border px-3.5 py-2"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <div className="flex min-w-0 flex-col">
-              <span
-                role={liveState === "error" ? "alert" : "status"}
-                aria-live="polite"
-                className="font-ui text-[12px] font-medium leading-[1.4] text-foreground"
-              >
-                {liveState === "live"
-                  ? "Live conversation is active"
-                  : liveState === "connecting"
-                    ? "Connecting live conversation…"
-                    : liveState === "error"
-                      ? "Live conversation could not start"
-                      : "Live conversation is off"}
-              </span>
-              {liveState === "error" && liveError ? (
-                <span className="font-ui text-[11px] leading-[1.4] text-destructive">{liveError}</span>
-              ) : null}
-            </div>
-            {liveState === "live" || liveState === "connecting" ? (
-              <LiveVoiceWave level={liveMicLevel} active={liveState === "live"} />
-            ) : null}
-          </div>
-          {liveState === "live" || liveState === "connecting" ? (
-            <button
-              type="button"
-              onClick={onLiveStop}
-              title="Stop live conversation"
-              aria-label="Stop live conversation"
-              className={`flex-none rounded-pill border border-border bg-card px-2.5 py-1 font-ui text-[11px] font-semibold text-foreground transition-colors hover:bg-muted ${FOCUS_RING}`}
-            >
-              Stop live
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={onLiveStart}
-              title="Start live conversation"
-              aria-label="Start live conversation"
-              className={`flex-none rounded-pill border border-border bg-card px-2.5 py-1 font-ui text-[11px] font-semibold text-foreground transition-colors hover:bg-muted ${FOCUS_RING}`}
-            >
-              Start live
-            </button>
-          )}
-        </div>
-      ) : null}
       <div
         data-tauri-drag-region="deep"
         onMouseDown={beginDragIfNotControl}
-        className="panel-body panel-scroll max-h-[60vh] overflow-y-auto px-4 py-3.5"
+        data-live-state={onLiveStart ? liveState : undefined}
+        className={`panel-body panel-scroll overflow-y-auto ${
+          liveActive || liveEndedVisible
+            ? "max-h-[calc(100vh-58px)] px-0 py-0"
+            : "max-h-[60vh] px-4 py-3.5"
+        }`}
       >
-        {/* R2: the link's banner sits above the answer and never replaces it,
-            so a resting core is visible over an answer already on screen. */}
-        {resting ? (
-          <div className="mb-3">
-            <PanelBanner kind="degraded" phase={resting} onAction={onRestartBrain} />
-          </div>
-        ) : null}
-        <AnswerStream
-          state={state}
-          answer={answer}
-          errorMessage={errorMessage}
-          transcript={transcript}
-          capture={capture}
-          captureSkipped={captureSkipped}
-          liveContextRow={liveContextRow}
-          net={net}
-          research={research}
-          hotkeyLabel={hotkeyLabel}
-          onPttStart={onPttStart}
-          onPttStop={onPttStop}
-          onPttCancel={onPttCancel}
-          onRetry={onRetry}
-          onRestartBrain={onRestartBrain}
-        />
+        {liveActive ? (
+          <LiveConversationView
+            liveState={liveState}
+            liveError={liveError}
+            phase={livePhase}
+            turns={liveTurns}
+            micLevel={liveMicLevel}
+            muted={liveMuted}
+            contextRow={liveContextRow}
+            reducedMotion={reducedMotion}
+            onLiveStop={onLiveStop}
+            onToggleMute={onLiveToggleMute}
+          />
+        ) : liveEndedVisible ? (
+          <LiveEndedView
+            turns={liveTurns}
+            startedAt={liveStartedAt}
+            endedAt={liveEndedAt}
+            onBackToAnswer={onDismissLiveEnded}
+            onStart={onLiveStart}
+          />
+        ) : (
+          <>
+            {liveState === "error" && liveError ? (
+              <div role="alert" data-live-error className="live-offline-note">
+                <strong>Live conversation could not start</strong>
+                <span>{liveError}</span>
+              </div>
+            ) : null}
+            {/* R2: the link's banner sits above the answer and never replaces it,
+                so a resting core is visible over an answer already on screen. */}
+            {resting ? (
+              <div className="mb-3">
+                <PanelBanner kind="degraded" phase={resting} onAction={onRestartBrain} />
+              </div>
+            ) : null}
+            <AnswerStream
+              state={state}
+              answer={answer}
+              errorMessage={errorMessage}
+              transcript={transcript}
+              capture={capture}
+              captureSkipped={captureSkipped}
+              liveContextRow={liveContextRow}
+              net={net}
+              research={research}
+              hotkeyLabel={hotkeyLabel}
+              onPttStart={onPttStart}
+              onPttStop={onPttStop}
+              onPttCancel={onPttCancel}
+              onRetry={onRetry}
+              onRestartBrain={onRestartBrain}
+            />
+          </>
+        )}
       </div>
-      {inFlight ? (
+      {liveActive || liveEndedVisible ? null : inFlight ? (
         <div
           data-tauri-drag-region="deep"
           onMouseDown={beginDragIfNotControl}
