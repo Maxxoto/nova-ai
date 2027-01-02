@@ -75,7 +75,7 @@ fi
 
 # 2. The Tauri client joins the configured room, publishes microphone audio,
 #    plays the agent track, and survives panel collapse.
-if py_leg "live client room join and audio exchange" 2 tests/unit/test_live_client.py &&
+if py_leg "live client room join and audio exchange" 3 tests/unit/test_live_client.py &&
   northstar_rust_test live_conversation::tests::session_starts_the_client_and_reports_live_until_stopped &&
   northstar_rust_test live_conversation::tests::panel_hide_and_collapse_never_stop_the_live_session &&
   [ "$ui_ok" -eq 1 ]; then
@@ -102,7 +102,7 @@ fi
 
 # 5. Barge-in silences playback within 200 ms, discards late chunks and aborts
 #    the active turn.
-if py_leg "barge-in controller" 1 tests/unit/test_live_barge_in.py; then
+if py_leg "barge-in controller" 2 tests/unit/test_live_barge_in.py; then
   n=$((n + 1))
 else
   printf '%s northstar leg failed: barge-in silences playback and aborts the turn\n' "$northstar_slug" >&2
