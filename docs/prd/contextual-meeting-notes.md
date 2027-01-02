@@ -64,7 +64,7 @@ mode is on or the model cannot answer. The raw transcript remains untouched as p
 - **Metric:** Count of the six guarantees that hold on the 60 s Project Atlas meeting fixture: overlap duplicates removed with citations kept, source/speaker labels on transcript lines, Summary/Decisions/Action items populated with owners/deadlines, every claim cites a real chunk, live stop writes the structured note into the vault, offline mode produces a structured note with no model call
 - **Command:** `bash scripts/verify-meeting-context-notes.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 6
-- **Last measured:** 0 — 2026-12-23
+- **Last measured:** 6 — 2026-12-30
 
 ## 3. Requirements
 
@@ -147,3 +147,7 @@ Every requirement also satisfies the repository gate: `bash ~/.orca/automations/
 - 2026-12-23 — R7 done: `meeting_context_summary` defaults on, and when off the live stop
   path writes the flat-transcript note unchanged without asking the brain
   (`docs/evidence/2026-12-23/contextual-meeting-notes/R7.md`).
+- 2026-12-30 — northstar measured at 6/6: the command the PRD named
+  (`scripts/verify-meeting-context-notes.sh`) was not checked in, so it was added to run
+  the six fixture gates and the metric was recorded
+  (`docs/evidence/2026-12-30/contextual-meeting-notes/northstar.md`).
