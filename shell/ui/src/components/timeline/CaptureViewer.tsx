@@ -8,7 +8,6 @@ import {
   formatClock,
   formatDayLabel,
   formatDimensions,
-  formatInsertion,
   formatScope,
   stepWithin,
 } from "./format";
@@ -62,12 +61,14 @@ export default function CaptureViewer({
   onShow,
   onClose,
   onDeleted,
+  onDeleteFailed,
 }: {
   row: CaptureRow;
   day: CaptureRow[];
   onShow: (row: CaptureRow) => void;
   onClose: () => void;
   onDeleted: (row: CaptureRow) => void;
+  onDeleteFailed: () => void;
 }) {
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
@@ -296,20 +297,18 @@ export default function CaptureViewer({
     }
     pending.then(
       () => onDeleted(row),
-      () => setNote("Could not delete that capture. Nothing was removed."),
+      () => onDeleteFailed(),
     );
   };
 
   /* Every field the row carries, printed beside the pixels: the viewer exists to
      check what was captured, and a frame with no provenance is hard to trust. */
-  const insertion = formatInsertion(row.inserted);
   const metadata = [
     row.app?.trim() || "Unknown app",
     formatScope(row.scope),
     `${formatDayLabel(row.ts_ms)} ${formatClock(row.ts_ms)}`,
     formatDimensions(row),
     formatBytes(row.bytes),
-    ...(insertion ? [insertion] : []),
   ].join(" · ");
 
   const sized: CSSProperties | undefined = fit

@@ -334,8 +334,9 @@ supervises it. You do not start a second command.
 To build a release:
 
 ```bash
-cd shell/src-tauri && npx --yes @tauri-apps/cli@2 build
-# → target/release/bundle/dmg/Ruoxi_0.1.0_aarch64.dmg
+scripts/build-brain.sh      # freeze the Python brain into the bundle resource
+make shell-package          # check the staged brain, then bundle the .dmg
+# → shell/src-tauri/target/release/bundle/dmg/Ruoxi_0.1.0_aarch64.dmg
 ```
 
 Shell details are in [`shell/README.md`](shell/README.md). That file covers the dev
@@ -345,8 +346,9 @@ packaging notes.
 ### 📦 Run the unsigned DMG on another Mac
 
 The build uses ad-hoc signing and has no notarization. Gatekeeper does not know
-the app. The brain sidecar is **not bundled** and needs a Python with this repo's
-dependencies. On the target Mac:
+the app. `make shell-package` bundles the frozen brain staged by
+`scripts/build-brain.sh` as the app resource, and the shell defaults to that
+binary when `sidecar_command` is untouched. On the target Mac:
 
 1. Copy the DMG to the Mac. Drag `Ruoxi.app` into `/Applications`.
 2. Remove the quarantine flag that Gatekeeper adds to a copied binary. Without
@@ -371,8 +373,9 @@ dependencies. On the target Mac:
    the first start. Leave it on to stay fully on-device, and turn it off only when
    you want cloud answers.
 
-Two packaging gaps remain: signing with notarization (there is no Apple Developer
-account yet) and a bundled frozen Python runtime. Work item W6 tracks both.
+Signing with notarization remains open (there is no Apple Developer account yet);
+the frozen brain is staged separately with `scripts/build-brain.sh` before
+`make shell-package`. Work item W6 tracks the packaging path.
 
 ### 🔐 Permissions and why each one exists
 

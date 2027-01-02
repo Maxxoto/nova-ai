@@ -100,7 +100,7 @@ test("the saved Launch at login switch is drawn in Settings and persists through
       .filter((call) => call.cmd === "set_settings")
       .map((call) => call.args?.settings ?? {}),
   );
-  expect(writes.length).toBeGreaterThan(0);
+  expect(writes.length).toBe(1);
   expect(writes[writes.length - 1].launch_at_login).toBe(false);
   expect(writes[writes.length - 1].theme).toBe("night");
   expect(writes[writes.length - 1].panel_open_as).toBe("panel");
@@ -1552,4 +1552,72 @@ test("Meeting context summary persists its toggle and rolls back a refused write
 
   await page.reload();
   await expect(page.getByRole("switch", { name: label })).toHaveAttribute("aria-checked", "false");
+});
+
+/**
+ * `offer-the-meeting-summary-switch` measure audit (2026-12-31): the Offline
+ * mode switch promised "nothing leaves this Mac" but shared the optimistic
+ * write that swallowed a rejected `set_settings`: the switch stayed on while the
+ * shell kept cloud answers allowed and the person saw no reason. It must put
+ * the switch and the banner back and show the shell's refusal.
+ */
+test("a rejected Offline mode write puts the switch back and shows the reason", async ({ page }) => {
+  await page.addInitScript(() => {
+    const saved = window.localStorage.getItem("offline-mode-write");
+    const state = saved
+      ? (JSON.parse(saved) as Record<string, unknown>)
+      : {
+          offline: true,
+          theme: "dawn",
+          panel_open_as: "mini",
+          quota_gb: 5,
+          retention_days: null,
+        };
+    (window as unknown as Record<string, unknown>).__refuseOfflineWrite = false;
+    (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "get_settings") return { ...state };
+        if (cmd === "set_settings") {
+          if ((window as unknown as Record<string, unknown>).__refuseOfflineWrite) {
+            throw new Error("settings.json is read-only");
+          }
+          const next = (args?.settings ?? {}) as Record<string, unknown>;
+          Object.assign(state, next);
+          window.localStorage.setItem("offline-mode-write", JSON.stringify(state));
+          return null;
+        }
+        if (cmd === "capture_store_stats") return { count: 0, bytes: 0, oldest_ms: null };
+        if (cmd === "list_displays") return [];
+        if (cmd === "permissions_status") {
+          return { screen_recording: true, microphone: "granted", accessibility: true };
+        }
+        return null;
+      },
+    };
+  });
+  await page.goto("/?view=settings");
+
+  const toggle = page.getByRole("switch", { name: "Offline mode" });
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("Offline mode is on")).toBeVisible();
+
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__refuseOfflineWrite = true;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("Offline mode is on")).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't change Offline mode" })).toContainText(
+    "settings.json is read-only",
+  );
+
+  await page.evaluate(() => {
+    (window as unknown as Record<string, unknown>).__refuseOfflineWrite = false;
+  });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await expect(page.getByRole("alert").filter({ hasText: "Couldn't change Offline mode" })).toHaveCount(0);
+
+  await page.reload();
+  await expect(page.getByRole("switch", { name: "Offline mode" })).toHaveAttribute("aria-checked", "false");
 });

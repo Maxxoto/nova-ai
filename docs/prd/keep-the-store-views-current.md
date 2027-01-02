@@ -86,7 +86,7 @@ needed for these paths.
 - **Metric:** Count of the three end-to-end guarantees that hold: Settings Memory re-reads swept refs on focus, Timeline re-reads rows and store stats on focus and filter changes so counts and cards agree, and the committed capture shows the agreeing Timeline
 - **Command:** `bash scripts/northstar/keep-the-store-views-current.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** 3 — 2026-12-24
+- **Last measured:** 3 — 2026-12-31
 
 ## 3. Requirements
 
@@ -167,3 +167,4 @@ R3 image is captured from the built UI after the change.
   fixed sleep with a held-call completion count and asserting the scope caption after release.
 - 2026-12-24 — review follow-up: tightened the R2 gate to the `Timeline store views:` test namespace so a third Timeline test cannot silently invalidate the recorded `2 passed` gate.
 - 2026-12-24 — northstar measured: added the missing `scripts/northstar/keep-the-store-views-current.sh` command (both `store-views.spec.ts` gates plus the PRD's image link) and recorded `Last measured: 3 — 2026-12-24`; evidence `docs/evidence/2026-12-24/keep-the-store-views-current/northstar.md`.
+- 2026-12-31 — northstar measured `3` (target `3`) and audited the focus refresh path: guarded the single-capture delete's `capture_store_stats` confirmation with `generationRef` so a newer focus/filter refresh cannot be overwritten by a late delete count, with a Playwright test that failed before the fix; evidence `docs/evidence/2026-12-31/keep-the-store-views-current/northstar.md`.
