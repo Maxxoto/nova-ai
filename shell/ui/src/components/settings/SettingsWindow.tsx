@@ -475,6 +475,7 @@ function BrainSidecarRows({
       onSaved(saved);
       setCommandDraft(saved.sidecar_command);
       setArgsDraft(saved.sidecar_args.join(" "));
+      setNote({ tone: "muted", text: "Saved the brain sidecar command and arguments." });
     } catch (error) {
       setCommandDraft(sidecarCommand);
       setArgsDraft(savedArgs);
@@ -510,7 +511,10 @@ function BrainSidecarRows({
           autoComplete="off"
           placeholder="/Users/you/.venv/bin/python"
           aria-describedby={helpId}
-          onChange={(event) => setCommandDraft(event.target.value)}
+          onChange={(event) => {
+            setCommandDraft(event.target.value);
+            setNote(null);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !busy) void save();
           }}
@@ -528,7 +532,10 @@ function BrainSidecarRows({
           autoComplete="off"
           placeholder="-m app.interfaces.sidecar"
           aria-describedby={helpId}
-          onChange={(event) => setArgsDraft(event.target.value)}
+          onChange={(event) => {
+            setArgsDraft(event.target.value);
+            setNote(null);
+          }}
           onKeyDown={(event) => {
             if (event.key === "Enter" && !busy) void save();
           }}
@@ -556,7 +563,7 @@ function BrainSidecarRows({
         </button>
         {note ? (
           <p
-            role={note.tone === "error" ? "alert" : undefined}
+            role={note.tone === "error" ? "alert" : "status"}
             className={`font-ui text-[12px] leading-[1.5] ${
               note.tone === "error" ? "text-destructive" : "text-muted-foreground"
             }`}
