@@ -54,6 +54,12 @@ pub fn transition(
     Some(down)
 }
 
+/// A tap re-arm drops any hold whose key-up may have been lost while macOS had
+/// the tap disabled, so the next chord press is not swallowed as a repeat.
+pub fn rearm_transition(pressed: bool) -> Option<bool> {
+    pressed.then_some(false)
+}
+
 /// Whether a key event belongs to the configured push-to-talk chord and must
 /// be consumed before the focused app receives it. True for the target key's
 /// press when its modifiers are held, its auto-repeat while a hold is active,
@@ -146,6 +152,10 @@ pub fn spawn_listener(
                     let port = cb_tap.load(Ordering::Relaxed);
                     if !port.is_null() {
                         unsafe { CGEventTapEnable(port, true) };
+                    }
+                    let was_pressed = cb_pressed.swap(false, Ordering::Relaxed);
+                    if let Some(next) = rearm_transition(was_pressed) {
+                        let _ = tx.send(next);
                     }
                     return CallbackResult::Keep;
                 }
@@ -248,6 +258,13 @@ mod tests {
         assert!(!chord_event_consumed(8, true, false, false, v, true));
         assert!(!chord_event_consumed(v, false, false, false, v, true));
         assert!(!chord_event_consumed(v, true, true, false, v, true));
+    }
+
+    #[test]
+    fn rearming_a_disabled_tap_releases_a_stuck_hold() {
+        assert_eq!(rearm_transition(true), Some(false));
+        assert_eq!(rearm_transition(false), None);
+        assert_eq!(transition(false, TARGET, true, false, TARGET, true), Some(true));
     }
 
     #[test]
