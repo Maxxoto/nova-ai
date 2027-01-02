@@ -110,7 +110,7 @@ Nothing leaves this Mac and no new dependency is added (RFC-0021).
   proof shows the matched timeline
 - **Command:** `bash scripts/northstar/find-a-capture-by-its-text.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-24
+- **Last measured:** 5 — 2026-12-31
 
 ## 3. Requirements
 
@@ -211,3 +211,7 @@ from the shipping components.
 - 2026-12-24 — northstar command hardened after review: the image leg reads the
   PRD's own markdown link and checks that file, pnpm retries with the registry
   when the offline store is cold, and early failures diagnose on stderr.
+- 2026-12-31 — northstar measured at 5/5 again; the user-visible search audit found
+  the search box still promised day filtering after the whole-store query replaced
+  the browser filter, so `text` now also matches the capture's local day key and
+  displayed day label, covered by the R2 test and a day-label unit test.

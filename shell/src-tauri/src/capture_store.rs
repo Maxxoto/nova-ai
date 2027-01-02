@@ -491,11 +491,13 @@ impl CaptureStore {
                    AND (?3 IS NULL OR scope = ?3)
                  ORDER BY ts DESC, capture_id DESC",
             )?;
+            let clock_now = now_ms();
+            let clock_offset = local_utc_offset_secs();
             let rows = stmt.query_map(params![day, app, scope], row_to_record)?;
             let mut matched = Vec::new();
             for row in rows {
                 let record = row?;
-                if record_matches_text(&record, &needle) {
+                if record_matches_text(&record, &needle, clock_now, clock_offset) {
                     matched.push(record);
                 }
             }
@@ -936,8 +938,13 @@ pub fn plan_trim(
         .collect()
 }
 
-fn record_matches_text(record: &CaptureRecord, needle_lower: &str) -> bool {
-    [
+fn record_matches_text(
+    record: &CaptureRecord,
+    needle_lower: &str,
+    now_ms: u64,
+    offset_secs: i64,
+) -> bool {
+    let direct = [
         Some(record.capture_id.as_str()),
         record.app.as_deref(),
         record.window_title.as_deref(),
@@ -945,7 +952,18 @@ fn record_matches_text(record: &CaptureRecord, needle_lower: &str) -> bool {
     ]
     .into_iter()
     .flatten()
-    .any(|value| value.to_lowercase().contains(needle_lower))
+    .any(|value| value.to_lowercase().contains(needle_lower));
+    if direct {
+        return true;
+    }
+    // The search box also promises the visible day (its local key and the
+    // header label the timeline prints for that day).
+    if local_day(record.ts, offset_secs).day.contains(needle_lower) {
+        return true;
+    }
+    day_label(record.ts, now_ms, offset_secs)
+        .to_lowercase()
+        .contains(needle_lower)
 }
 
 fn row_to_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<CaptureRecord> {
@@ -1061,8 +1079,7 @@ pub struct LocalDay {
 /// range starts before the epoch), which is why the range is signed.
 pub fn local_day(ts_ms: u64, offset_secs: i64) -> LocalDay {
     let offset_ms = offset_secs.saturating_mul(1_000);
-    let local_ms = (ts_ms as i64).saturating_add(offset_ms);
-    let day_index = local_ms.div_euclid(86_400_000);
+    let day_index = local_day_index(ts_ms, offset_secs);
     let start_ms = day_index
         .saturating_mul(86_400_000)
         .saturating_sub(offset_ms);
@@ -1070,6 +1087,40 @@ pub fn local_day(ts_ms: u64, offset_secs: i64) -> LocalDay {
         day: day_string_from_days(day_index),
         start_ms,
         end_ms: start_ms.saturating_add(86_400_000),
+    }
+}
+
+fn local_day_index(ts_ms: u64, offset_secs: i64) -> i64 {
+    let offset_ms = offset_secs.saturating_mul(1_000);
+    (ts_ms as i64)
+        .saturating_add(offset_ms)
+        .div_euclid(86_400_000)
+}
+
+const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_NAMES: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// The local day label the timeline prints for a capture (`Thu · Sep 18`),
+/// with the year appended when the capture is not in the current year, matching
+/// `formatDayLabel` in the timeline UI.
+fn day_label(ts_ms: u64, now_ms: u64, offset_secs: i64) -> String {
+    let local = local_day(ts_ms, offset_secs);
+    let current = local_day(now_ms, offset_secs);
+    let mut parts = local.day.split('-');
+    let year: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let month: usize = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let day: u32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let weekday =
+        WEEKDAY_NAMES[(local_day_index(ts_ms, offset_secs) + 4).rem_euclid(7) as usize];
+    let month_name = MONTH_NAMES[month.saturating_sub(1).min(11)];
+    let base = format!("{weekday} · {month_name} {day}");
+    let current_year = current.day.split('-').next().and_then(|v| v.parse::<i32>().ok());
+    if current_year == Some(year) {
+        base
+    } else {
+        format!("{base}, {year}")
     }
 }
 
@@ -2722,6 +2773,18 @@ mod tests {
     }
 
     #[test]
+    fn day_label_matches_the_timeline_header() {
+        const JAKARTA: i64 = 25_200;
+        let instant = 1_758_211_353_000; // 2025-09-18 23:02 WIB
+        assert_eq!(day_label(instant, instant, JAKARTA), "Thu · Sep 18");
+        let next_year = instant + 365 * 86_400_000;
+        assert_eq!(
+            day_label(instant, next_year, JAKARTA),
+            "Thu · Sep 18, 2025"
+        );
+    }
+
+    #[test]
     fn a_local_day_is_the_range_its_timestamps_fall_in() {
         // 2025-09-17T18:00Z is 01:00 on the 18th in Jakarta: the UTC day the
         // index stores is the one before the day the timeline shows.
@@ -3192,6 +3255,26 @@ mod tests {
                 "text filter must match capture metadata: {expected}"
             );
         }
+        // The search box also promises the visible day: a query with the local
+        // day key matches every capture on that day and not the one before it.
+        let local_key = local_day(c1.ts, local_utc_offset_secs()).day;
+        let by_day = store
+            .timeline(&TimelineFilter {
+                text: Some(local_key),
+                limit: 10,
+                ..Default::default()
+            })
+            .expect("day match");
+        assert_eq!(
+            by_day.iter().map(|r| r.capture_id.clone()).collect::<Vec<_>>(),
+            vec![
+                c1.capture_id.clone(),
+                c2.capture_id.clone(),
+                c3.capture_id.clone(),
+                c4.capture_id.clone(),
+                c5.capture_id.clone()
+            ]
+        );
         let unmatched = store
             .timeline(&TimelineFilter {
                 text: Some("no-such-word".to_string()),
