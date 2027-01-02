@@ -64,6 +64,41 @@ for line in sys.stdin:
 """
 
 
+def test_gated_audio_stream_is_an_async_context_manager() -> None:
+    """LiveKit 1.9.8 enters a wrapped TTS stream with `async with`; the
+    barge-in wrapper must expose the context-manager protocol and close the
+    inner stream on exit."""
+
+    class FakeStream:
+        def __init__(self) -> None:
+            self.done = False
+            self.closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            if self.done:
+                raise StopAsyncIteration
+            self.done = True
+            return "chunk"
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    async def scenario() -> None:
+        controller = live_barge_in.BargeInController()
+        controller.begin_turn()
+        inner = FakeStream()
+        stream = live_barge_in.GatedAudioStream(inner, controller.generation, controller)
+        async with stream as entered:
+            assert entered is stream
+            assert await anext(entered) == "chunk"
+        assert inner.closed is True
+
+    asyncio.run(scenario())
+
+
 def test_barge_in_stops_playback_within_200ms_drops_late_chunks_and_aborts_turn(
     tmp_path: Path,
 ) -> None:

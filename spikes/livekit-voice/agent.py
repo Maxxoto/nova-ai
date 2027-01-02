@@ -50,14 +50,17 @@ class RuoxiSmokeAgent(Agent):
 
 
 def _tts(config: LiveVoiceConfig) -> resemble.TTS:
-    # Official LiveKit plugin. On a Resemble Business plan it uses the streaming
-    # WebSocket endpoint; otherwise it can fall back to REST for a smoke check.
+    # Official LiveKit plugin. Streaming uses the Resemble WebSocket API, which
+    # needs a Business plan; on other plans it answers 404. Use the plugin's
+    # REST chunked mode (synthesize) so a smoke test works on any plan.
+    # The installed plugin accepts only api_key, voice_uuid, model, tokenizer,
+    # sample_rate, http_session and use_streaming (not the config's
+    # precision/output_format knobs).
     return resemble.TTS(
         api_key=config.resemble_api_key,
         voice_uuid=config.resemble_voice_uuid,
         sample_rate=config.resemble_sample_rate,
-        precision=config.resemble_precision,
-        output_format=config.resemble_output_format,
+        use_streaming=False,
     )
 
 
@@ -90,8 +93,11 @@ async def entrypoint(ctx: JobContext) -> None:
     try:
         await session.start(room=ctx.room, agent=RuoxiSmokeAgent(config.smoke_phrase))
         await session.say(config.smoke_phrase)
-    finally:
+    except BaseException:
         await brain.aclose()
+        raise
+    # The sidecar stays open for the whole session; the shutdown callback
+    # above closes it when the job ends, not when the smoke phrase finishes.
 
 
 if __name__ == "__main__":

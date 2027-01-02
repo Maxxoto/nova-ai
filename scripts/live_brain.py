@@ -540,15 +540,53 @@ def last_user_text(chat_ctx: Any) -> str:
 
 
 def _make_chunk(llm_mod: Any, answer_id: str, content: str) -> Any:
-    message = llm_mod.ChatMessage(role="assistant", content=content)
+    # LiveKit 1.9.8 ChatChunk.delta is a ChoiceDelta with string content; older
+    # stubs/tests used a ChatMessage-shaped delta, which still works when the
+    # module does not expose ChoiceDelta.
+    delta_cls = getattr(llm_mod, "ChoiceDelta", None)
+    if delta_cls is not None:
+        delta = delta_cls(role="assistant", content=content)
+    else:
+        delta = llm_mod.ChatMessage(role="assistant", content=content)
     chunk_cls = llm_mod.ChatChunk
     try:
-        return chunk_cls(id=answer_id or "live", delta=message)
+        return chunk_cls(id=answer_id or "live", delta=delta)
     except TypeError:
         try:
-            return chunk_cls(delta=message)
+            return chunk_cls(delta=delta)
         except TypeError:
-            return chunk_cls(answer_id or "live", message)
+            return chunk_cls(answer_id or "live", delta)
+
+
+class _BrainChatStream:
+    """Async stream + context manager matching LiveKit 1.9.8's LLMStream use.
+
+    LiveKit's default llm_node enters `async with llm.chat(...) as stream:` and
+    iterates chunks. The bridge only needs those two protocols; closing the
+    context closes the underlying async generator.
+    """
+
+    def __init__(self, iterator: AsyncIterator[Any]) -> None:
+        self._iterator = iterator
+
+    def __aiter__(self) -> "_BrainChatStream":
+        return self
+
+    async def __anext__(self) -> Any:
+        return await self._iterator.__anext__()
+
+    async def aclose(self) -> None:
+        closer = getattr(self._iterator, "aclose", None)
+        if callable(closer):
+            result = closer()
+            if inspect.isawaitable(result):
+                await result
+
+    async def __aenter__(self) -> "_BrainChatStream":
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        await self.aclose()
 
 
 def build_live_llm(
@@ -579,13 +617,16 @@ def build_live_llm(
             except TypeError:
                 pass
 
-        async def chat(
+        def chat(
             self,
             chat_ctx: Any,
             tools: Any = None,
             conn_options: Any = None,
             **kwargs: Any,
-        ) -> AsyncIterator[Any]:
+        ) -> _BrainChatStream:
+            return _BrainChatStream(self._chat(chat_ctx))
+
+        async def _chat(self, chat_ctx: Any) -> AsyncIterator[Any]:
             transcript = last_user_text(chat_ctx)
             if not transcript:
                 return

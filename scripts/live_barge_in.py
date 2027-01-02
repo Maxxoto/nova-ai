@@ -201,6 +201,17 @@ class GatedAudioStream:
             except Exception:
                 pass
 
+    async def __aenter__(self) -> "GatedAudioStream":
+        enter = getattr(self._stream, "__aenter__", None)
+        if callable(enter):
+            result = enter()
+            if inspect.isawaitable(result):
+                await result
+        return self
+
+    async def __aexit__(self, *_exc: Any) -> None:
+        await self._close()
+
     def __getattr__(self, name: str) -> Any:
         return getattr(self._stream, name)
 

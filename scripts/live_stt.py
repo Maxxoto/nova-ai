@@ -236,57 +236,86 @@ _SENTINEL = object()
 
 
 class _LocalSttStream:
-    """A LiveKit RecognizeStream-compatible utterance buffer."""
+    """A long-lived, multi-turn LiveKit RecognizeStream-compatible stream.
+
+    LiveKit's session buffers audio here and calls ``flush()`` at the end of a
+    spoken turn (the adapter advertises ``manual_flush``). Each flush freezes
+    the frames of that turn, transcribes them in order, and emits one final
+    transcript event; later frames belong to the next turn. It never ends at a
+    turn boundary — only ``aclose`` (or ``end_input`` for offline callers)
+    ends the stream.
+    """
+
+    _INPUT_END = object()
 
     def __init__(self, owner: "_LiveStt", language: str | None = None) -> None:
         self._owner = owner
         self._language = language
         self._frames: list[Any] = []
-        self._ended = False
+        self._segments: asyncio.Queue[Any] = asyncio.Queue()
+        self._events: asyncio.Queue[Any] = asyncio.Queue()
+        self._worker: asyncio.Task[Any] | None = None
         self._closed = False
-        self._queue: asyncio.Queue[Any] = asyncio.Queue()
-        self._task: asyncio.Task[Any] | None = None
+        self.start_time_offset = 0.0
+
+    @property
+    def manual_flush(self) -> bool:
+        """LiveKit 1.9.8 only flushes a stream that declares manual flush."""
+        return True
 
     def push_frame(self, frame: Any) -> None:
         if self._closed:
             return
-        if self._ended:
-            raise LocalSttError("audio frame pushed after end_input")
         self._frames.append(frame)
 
-    def end_input(self) -> None:
-        """The user ended the spoken turn: transcribe what was buffered."""
-        if self._ended:
-            return
-        self._ended = True
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            return
-        self._task = loop.create_task(self._finalize())
+    def _ensure_worker(self) -> None:
+        if self._worker is None or self._worker.done():
+            self._worker = asyncio.get_running_loop().create_task(self._worker_loop())
 
     def flush(self) -> None:
-        self.end_input()
-
-    async def _finalize(self) -> None:
+        """The spoken turn ended: snapshot its frames for transcription."""
+        if self._closed:
+            return
+        frames = self._frames
+        self._frames = []
+        if not frames:
+            return
         try:
-            text = await self._owner._transcribe_frames(self._frames, self._language)
-            await self._queue.put(_make_event(self._owner._stt_mod, text, self._language))
-        except Exception as exc:  # noqa: BLE001 - raised to the caller below
-            await self._queue.put(exc)
-        finally:
-            await self._queue.put(_SENTINEL)
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._ensure_worker()
+        self._segments.put_nowait(frames)
+
+    def end_input(self) -> None:
+        """Offline/test helper: finalize the buffered turn, then end iteration."""
+        if self._closed:
+            return
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self.flush()
+        self._ensure_worker()
+        self._segments.put_nowait(self._INPUT_END)
+
+    async def _worker_loop(self) -> None:
+        while True:
+            frames = await self._segments.get()
+            if frames is self._INPUT_END:
+                self._events.put_nowait(_SENTINEL)
+                return
+            try:
+                text = await self._owner._transcribe_frames(frames, self._language)
+                self._events.put_nowait(_make_event(self._owner._stt_mod, text, self._language))
+            except Exception as exc:  # noqa: BLE001 - raised to the caller below
+                self._events.put_nowait(exc)
 
     def __aiter__(self) -> "_LocalSttStream":
         return self
 
     async def __anext__(self) -> Any:
-        if not self._ended:
-            while not self._ended:
-                await asyncio.sleep(0.01)
-        if self._task is None and not self._closed:
-            self._task = asyncio.get_running_loop().create_task(self._finalize())
-        item = await self._queue.get()
+        item = await self._events.get()
         if item is _SENTINEL:
             raise StopAsyncIteration
         if isinstance(item, Exception):
@@ -294,13 +323,16 @@ class _LocalSttStream:
         return item
 
     async def aclose(self) -> None:
+        if self._closed:
+            return
         self._closed = True
-        if self._task is not None and not self._task.done():
-            self._task.cancel()
+        if self._worker is not None and not self._worker.done():
+            self._worker.cancel()
             try:
-                await self._task
+                await self._worker
             except (asyncio.CancelledError, Exception):
                 pass
+        self._events.put_nowait(_SENTINEL)
 
     async def __aenter__(self) -> "_LocalSttStream":
         return self
@@ -376,9 +408,14 @@ def build_live_stt(
             caps_cls = getattr(module, "STTCapabilities", None)
             if caps_cls is not None:
                 try:
-                    capabilities = caps_cls(streaming=True, interim_results=False)
+                    capabilities = caps_cls(
+                        streaming=True, interim_results=False, manual_flush=True
+                    )
                 except TypeError:
-                    capabilities = None
+                    try:
+                        capabilities = caps_cls(streaming=True, interim_results=False)
+                    except TypeError:
+                        capabilities = None
             try:
                 super().__init__(capabilities=capabilities)
             except TypeError:

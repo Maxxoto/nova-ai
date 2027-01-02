@@ -36,8 +36,14 @@ class FakeChatMessage:
         return self.content
 
 
+class FakeChoiceDelta:
+    def __init__(self, *, role: str | None = None, content: str | None = None) -> None:
+        self.role = role
+        self.content = content
+
+
 class FakeChatChunk:
-    def __init__(self, *, id: str = "", delta: FakeChatMessage) -> None:
+    def __init__(self, *, id: str = "", delta: FakeChoiceDelta) -> None:
         self.id = id
         self.delta = delta
 
@@ -59,6 +65,7 @@ def _fake_llm_module() -> types.ModuleType:
     module.LLM = FakeLLM
     module.ChatChunk = FakeChatChunk
     module.ChatMessage = FakeChatMessage
+    module.ChoiceDelta = FakeChoiceDelta
     return module
 
 
@@ -170,10 +177,11 @@ def test_live_turn_uses_sidecar_brain_and_keeps_context(tmp_path: Path) -> None:
                 client, context_provider=context, llm_mod=llm_mod
             )
             first: list[str] = []
-            async for chunk in adapter.chat(
+            async with adapter.chat(
                 FakeChatContext("what do I know about krebs")
-            ):
-                first.append(chunk.delta.content)
+            ) as stream:
+                async for chunk in stream:
+                    first.append(chunk.delta.content)
             second: list[str] = []
             async for chunk in adapter.chat(FakeChatContext("and next?")):
                 second.append(chunk.delta.content)

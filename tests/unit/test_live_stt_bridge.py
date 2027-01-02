@@ -40,9 +40,16 @@ class FakeSpeechEvent:
 
 
 class FakeCapabilities:
-    def __init__(self, *, streaming: bool = False, interim_results: bool = False) -> None:
+    def __init__(
+        self,
+        *,
+        streaming: bool = False,
+        interim_results: bool = False,
+        manual_flush: bool = False,
+    ) -> None:
         self.streaming = streaming
         self.interim_results = interim_results
+        self.manual_flush = manual_flush
 
 
 class FakeSTT:
@@ -111,6 +118,7 @@ def test_livekit_stt_adapter_transcribes_an_endpointed_turn_locally(tmp_path: Pa
         assert isinstance(adapter, FakeSTT)
         assert adapter.capabilities.streaming is True
         assert adapter.capabilities.interim_results is False
+        assert adapter.capabilities.manual_flush is True
 
         # 60 ms of 48 kHz mono PCM16 in three 20 ms LiveKit frames = 2880
         # samples in, 960 samples (1920 bytes) at whisper's 16 kHz out.
@@ -134,20 +142,32 @@ def test_livekit_stt_adapter_transcribes_an_endpointed_turn_locally(tmp_path: Pa
         try:
             async def run_turn():
                 stream = adapter.stream(language="en")
+                assert stream.manual_flush is True
                 for frame in frames:
                     stream.push_frame(frame)
+                stream.flush()
+                first = await anext(stream)
+                # The same stream serves the next spoken turn: another flush
+                # produces the second final transcript without ending the stream.
+                for frame in frames:
+                    stream.push_frame(frame)
+                stream.flush()
+                second = await anext(stream)
                 stream.end_input()
-                return [event async for event in stream]
+                rest = [event async for event in stream]
+                return [first, second], rest
 
-            events = asyncio.run(run_turn())
+            events, rest = asyncio.run(run_turn())
         finally:
             socket.socket.connect = original_connect
             socket.create_connection = original_create
 
-        assert len(events) == 1
+        assert len(events) == 2
+        assert rest == []
         assert events[0].type == "final_transcript"
         assert events[0].alternatives[0].text == "local whisper transcript"
         assert events[0].alternatives[0].language == "en"
+        assert events[1].type == "final_transcript"
         captured = capture.read_bytes()
         assert len(captured) == 1920, "48 kHz audio is resampled to 16 kHz mono"
         assert array.array("h", captured)[0] == 1000
