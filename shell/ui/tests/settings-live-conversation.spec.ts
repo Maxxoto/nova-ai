@@ -5,8 +5,8 @@ import { expect, test, type Page } from "@playwright/test";
  * female voice picker from the Resemble catalog, and one Resemble API key
  * stored through the Keychain commands. The LiveKit connection is not exposed.
  */
-async function openSettings(page: Page): Promise<void> {
-  await page.addInitScript(() => {
+async function openSettings(page: Page, fallbackOnly = false): Promise<void> {
+  await page.addInitScript((fallbackOnly) => {
     const storage = window.localStorage;
     const calls: { cmd: string; args?: Record<string, unknown> }[] = [];
     (window as unknown as Record<string, unknown>).__CALLS__ = calls;
@@ -32,6 +32,7 @@ async function openSettings(page: Page): Promise<void> {
           };
         }
         if (cmd === "live_voice_catalog") {
+          if (fallbackOnly) return null;
           return [
             { uuid: "79e2f1dc", name: "Brandy Sky", language: "en-US", voice_type: "professional" },
             { uuid: "91b49260", name: "Abigail", language: "en-US", voice_type: "rapid" },
@@ -78,7 +79,7 @@ async function openSettings(page: Page): Promise<void> {
         return null;
       },
     };
-  });
+  }, fallbackOnly);
   await page.goto("/?view=settings");
 }
 
@@ -145,4 +146,19 @@ test("the live settings expose no LiveKit service address, key, secret or sessio
   for (const label of ["Service address", "Service key", "Service secret", "Session name", "Audio devices"]) {
     await expect(page.getByText(label, { exact: true })).toHaveCount(0);
   }
+});
+
+
+test("the voice picker lists the English female fallback catalog before the shell answers", async ({ page }) => {
+  await openSettings(page, true);
+  const voice = page.getByLabel("Voice", { exact: true });
+  await expect(voice).toHaveValue("79e2f1dc");
+  const labels = await voice.locator("option").allTextContents();
+  expect(labels.length).toBe(52);
+  expect(labels[0]).toBe("Brandy Sky · English (US)");
+  for (const label of labels) {
+    expect(label).toMatch(/ · English \(US\)| · English \(UK\)$/);
+  }
+  await expect(voice.locator("option", { hasText: "Abigail" })).toHaveCount(1);
+  await expect(voice.locator("option", { hasText: "Beatrice Pendergast · English (UK)" })).toHaveCount(1);
 });

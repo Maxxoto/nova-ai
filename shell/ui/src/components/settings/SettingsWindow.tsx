@@ -25,6 +25,8 @@ import {
   Toggle,
 } from "./primitives";
 import MemorySection from "./MemorySection";
+import { FALLBACK_LIVE_VOICES } from "./liveVoices";
+import type { LiveVoice } from "./liveVoices";
 import {
   CLEAR_FAILED_NOTICE,
   CLEAR_FALLBACK_NOTICE,
@@ -102,7 +104,6 @@ const DEFAULT_LIVE_CONVERSATION: LiveConversationSettings = {
   voice: "79e2f1dc",
   key_set: false,
 };
-type LiveVoice = { uuid: string; name: string; language: string; voice_type: string };
 const DEFAULT_LIVE_VOICE: LiveVoice = {
   uuid: "79e2f1dc",
   name: "Brandy Sky",
@@ -1336,7 +1337,7 @@ function LiveConversationRows({
   onChange: (patch: Partial<Settings>) => void;
 }) {
   const live = settings.live_conversation;
-  const [voices, setVoices] = useState<LiveVoice[]>([DEFAULT_LIVE_VOICE]);
+  const [voices, setVoices] = useState<LiveVoice[]>(FALLBACK_LIVE_VOICES);
   const [keySet, setKeySet] = useState(live.key_set);
   const [editingKey, setEditingKey] = useState(false);
   const [keyDraft, setKeyDraft] = useState("");
@@ -1358,7 +1359,12 @@ function LiveConversationRows({
             voice_type: String(item.voice_type ?? "professional"),
           }))
           .filter((item) => item.uuid && item.name);
-        if (rows.length > 0) setVoices(rows);
+        if (rows.length > 0) {
+          const merged = rows.some((voice) => voice.uuid === DEFAULT_LIVE_VOICE.uuid)
+            ? rows
+            : [DEFAULT_LIVE_VOICE, ...rows];
+          setVoices(merged);
+        }
       },
       () => undefined,
     );
