@@ -89,7 +89,7 @@ aborted turn appends nothing to the session history.
 - **Metric:** abort guarantees holding, out of 3 (no tool step after Esc, settle before the held LLM returns, no aborted turn in history)
 - **Command:** `out=$(uv run pytest -q tests/unit/test_sidecar.py::test_abort_stops_new_tool_steps tests/unit/test_sidecar.py::test_abort_settles_before_the_llm_returns tests/unit/test_sidecar.py::test_aborted_turn_leaves_no_history --tb=no); n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | awk '{print $1}'); echo "${n:-0}"; [ "${n:-0}" -ge 3 ]` → one number on stdout, exit 0 only when all three pass
 - **Target:** 3
-- **Last measured:** 3 — 2026-12-22
+- **Last measured:** 3 — 2026-12-30
 
 ## 3. Requirements
 
@@ -144,3 +144,6 @@ prints `GATE: PASS`.
   abort path emitting `panel:error`, so Esc now returns to the ready-to-ask state instead
   of painting "Couldn't reach the model" with a Retry button (evidence:
   `docs/evidence/2026-12-22/abort-cancels-the-turn/northstar.md`).
+- 2026-12-30 — northstar re-measured 3 against target 3; audit of the Esc/abort path
+  found no dead control or friction (evidence:
+  `docs/evidence/2026-12-30/abort-cancels-the-turn/northstar.md`).
