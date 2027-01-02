@@ -69,12 +69,19 @@ northstar_rust_leg settings::tests::sidecar_config_validation_refuses_bad_comman
 northstar_rust_leg settings::tests::sidecar_config_save_recycles_brain_only_on_change \
   "a changed valid config requests one brain recycle while an unchanged one requests none"
 
-image="docs/evidence/2026-12-24/configure-the-brain-sidecar/ui-brain-settings.png"
-if [ -f "$image" ] && [ -s "$image" ]; then
+# Read the image link from the PRD itself and check that file, so a re-capture
+# into a new dated directory is measured instead of demanding the newest file.
+prd="docs/prd/configure-the-brain-sidecar.md"
+image="$(
+  grep -oE '\]\(((\./)?docs/evidence/[^)]*configure-the-brain-sidecar/[^)]*\.png)\)' "$prd" 2>/dev/null |
+    sed -E 's/^\]\((.*)\)$/\1/' |
+    tail -n 1
+)"
+if [ -n "$image" ] && [ -f "$image" ] && [ -s "$image" ]; then
   n=$((n + 1))
 else
-  printf '%s northstar leg failed: the shipping Settings evidence image exists (%s)\n' \
-    "$northstar_slug" "$image" >&2
+  printf '%s northstar leg failed: PRD does not carry a non-empty Settings evidence image link (%s)\n' \
+    "$northstar_slug" "${image:-no link}" >&2
 fi
 
 echo "$n"
