@@ -78,10 +78,11 @@ def offline_mode() -> bool:
 _TOKEN_PAUSE_S = 0.02
 _UPSTREAM_TIMEOUT_S = float(os.environ.get("RUOXI_UPSTREAM_TIMEOUT_S", "5.0"))
 
-# Tools whose result payload carries memory ids the answer may cite, and the
-# shapes those ids take. `run_tool_loop` hands each result back through
-# `on_tool_result`, so the citation guard sees what the model was shown.
+# Tools whose result payload carries memory or capture ids the answer may
+# cite, and the shapes those ids take. `run_tool_loop` hands each result back
+# through `on_tool_result`, so the citation guard sees what the model was shown.
 _MEMORY_ID_TOOLS = frozenset({"memory_search", "memory_lookup"})
+_CAPTURE_ID_TOOLS = frozenset({"capture_lookup", "timeline_query"})
 _MEMORY_ID_RE = r"\bmem_[A-Za-z0-9]+"
 _CAPTURE_ID_RE = r"\bcap_[A-Za-z0-9]+"
 
@@ -913,9 +914,13 @@ class SidecarServer:
             # Anywhere else the marker takes the horizontal gap before it with
             # it, and the gap after it only when punctuation or a closing
             # bracket follows, so the artifact stays closed without rewriting
-            # unrelated prose, code indentation or hard breaks.
+            # unrelated prose, code indentation or hard breaks. When a word
+            # follows the marker directly ("to [mem_X]Finder"), the gap before
+            # it is the word separator and stays; only the marker is removed.
             cleaned = re.sub(
-                rf"[ \t]*\[{marker}\][ \t]*(?=[.,;:!?)\]}}])|[ \t]*\[{marker}\]",
+                rf"[ \t]*\[{marker}\][ \t]*(?=[.,;:!?)\]}}])"
+                rf"|[ \t]*\[{marker}\](?=[ \t\r\n]|$)"
+                rf"|\[{marker}\]",
                 "",
                 cleaned,
             )
@@ -1097,7 +1102,7 @@ class SidecarServer:
                 tool_hits.extend(
                     {"id": found} for found in re.findall(_MEMORY_ID_RE, tool_result)
                 )
-            elif tool_name == "capture_lookup":
+            if tool_name in _CAPTURE_ID_TOOLS:
                 tool_hits.extend(
                     {"id": found} for found in re.findall(_CAPTURE_ID_RE, tool_result)
                 )
