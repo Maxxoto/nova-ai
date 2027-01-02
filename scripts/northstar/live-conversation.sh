@@ -111,7 +111,7 @@ fi
 # 6. The panel shows an explicit live-session state with a visible Stop control
 #    and the PRD links the captured screenshot on disk.
 image="$(
-  grep -oE '\]\(((\./)?(\.\./)?(docs/)?evidence/[^)]*live-conversation/ui-live-conversation\.png)\)' \
+  grep -oE '\]\(((\./)?(docs/|\.\./)evidence/[^)]*live-conversation/ui-live-conversation\.png)\)' \
     docs/prd/live-conversation.md 2>/dev/null |
     sed -E 's/^\]\((.*)\)$/\1/' |
     tail -n 1
@@ -119,6 +119,7 @@ image="$(
 image_path="$image"
 case "$image" in
   ../*) image_path="docs/prd/$image" ;;
+  ./*) image_path="${image#./}" ;;
 esac
 if [ "$ui_ok" -eq 1 ] && [ -n "$image" ] && [ -f "$image_path" ] && [ -s "$image_path" ]; then
   n=$((n + 1))
