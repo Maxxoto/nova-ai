@@ -34,7 +34,10 @@ $ echo $?
 
 ## User-visible path audit
 
-Audited on `feat/pan-a-zoomed-capture` at head `d0c47d33` on 2026-12-31. The
+Audited on `feat/pan-a-zoomed-capture` at head `d0c47d33` on 2026-12-31.
+`d0c47d33` is the last code-bearing commit on this PR: `38e19073` and the
+follow-up clarify touch only `docs/evidence/` and `docs/prd/`, so the measured
+code tree is the tree that lands. The
 viewer's Zoom out, Zoom in, Fit, Reveal in Finder, Delete, and Close controls are
 all wired in `shell/ui/src/components/timeline/CaptureViewer.tsx`: the zoom
 buttons call `zoomBy` with clamping and disabled states at 1×/8×, Fit resets
@@ -55,6 +58,14 @@ $ pnpm build
 No dead control or new friction was found in this feature's path, so no scope
 was added.
 
+## What changed since 2026-12-24
+
+The re-measurement ran after `d0c47d33` merged `stage` into the branch
+(`git log --oneline 532213f3..d0c47d33`). The gate counts moved from 162 pytest /
+450 Rust to 175 pytest / 443 Rust because that stage sync removed the
+write-in-place feature (#362) and added the intervening stage tests, not because
+of any change in the viewer.
+
 ## Gate
 
 ```
@@ -69,5 +80,10 @@ rust: 443 passed
 GATE: PASS
 ```
 
+- **Gate harness:** `gate.sh` is the local-only harness under
+  `~/.orca/automations/nova-ai-loop/`; the repo-tracked check is
+  `bash scripts/northstar/pan-a-zoomed-capture.sh` above. The 10 pytest warnings
+  are dependency deprecations (Pydantic V2 class-based config and LangGraph
+  `Send` import); the `S1: pyyaml missing` line is the local environment probe.
 - **Verdict:** PASS — measured `3` against target `3` on 2026-12-31; all three
   guarantees hold and the viewer path has no dead control.

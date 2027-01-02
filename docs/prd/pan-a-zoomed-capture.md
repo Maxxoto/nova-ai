@@ -151,6 +151,7 @@ from the shipping UI once R1 lands.
   `e08e5509`, gave the audit's `shell/ui/tests/zoom.spec.ts` path one spelling, and
   recorded the 8-test / `pnpm build` run at the measured head.
 - 2026-12-31 — Northstar re-measured at 3/3 via
-  `bash scripts/northstar/pan-a-zoomed-capture.sh` on head `d0c47d33`; the viewer's
+  `bash scripts/northstar/pan-a-zoomed-capture.sh` on head `d0c47d33` (the last
+  code-bearing commit; the evidence commit that follows is docs-only); the viewer's
   zoom/pan path was audited again (8 Playwright tests and `pnpm build` passed) and no
   dead control or friction was found.
