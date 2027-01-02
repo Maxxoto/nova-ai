@@ -111,7 +111,7 @@ the front-matter (`join(", ")` / `split(',')`) and the index.
 - **Metric:** Count of the feature's five guarantees that hold: a deleted capture's ref is replaced by `[deleted-capture]` while the note body and other refs stay, the marker survives a reopen from Markdown, delete reports every removed capture id, clearing the local store sweeps memory refs in the same pass, and the clearing UI reports the swept counts and refreshes the Memory list, including after a partial failure (the Playwright spec `shell/ui/tests/deleted-capture-refs.spec.ts`)
 - **Command:** `out=$(cd shell/src-tauri && cargo test --lib -- --exact memory::tests::deleting_a_capture_marks_its_ref memory::tests::a_marked_ref_survives_reopen capture_store::tests::delete_all_reports_the_ids_it_removed capture_store::tests::clearing_the_store_marks_memory_refs 2>/dev/null); st=$?; n=$(printf '%s\n' "$out" | grep -oE '[0-9]+ passed' | grep -oE '[0-9]+' | head -n1); n="${n:-0}"; if pnpm --dir shell/ui exec playwright test tests/deleted-capture-refs.spec.ts >/dev/null 2>&1; then ui=1; else ui=0; fi; n=$((n + ui)); echo "$n"; test "$st" -eq 0 && test "$n" -eq 5` → one number on stdout, exit 0 only at the target
 - **Target:** 5
-- **Last measured:** 5 — 2026-12-30
+- **Last measured:** 5 — 2027-01-02
 
 ## 3. Requirements
 
@@ -196,3 +196,6 @@ build, so each names its own `cargo test` command above as well.
 - 2026-12-30 — measure job: measured `5` again; at target, made a failed single-capture
   delete from the viewer close the dialog, re-read the store and say the delete may be
   incomplete instead of claiming nothing was removed, test-first (`9 passed`).
+- 2027-01-02 — measure job: measured `5` again; at target, made a failed Archive/Restore
+  from the Settings Memory list clear its busy state and say the note is unchanged
+  instead of leaving the button disabled forever with no feedback, test-first (`10 passed`).
