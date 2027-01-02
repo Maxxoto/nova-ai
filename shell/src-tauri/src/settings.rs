@@ -404,6 +404,9 @@ impl Settings {
         let mut ptt = original_ptt.clone();
         let mut dismiss = original_dismiss.clone();
 
+        // Four passes are enough: each non-converged pass resets at least one
+        // slot to a fixed default, and the inner PTT/dismiss loop converges in
+        // at most two changes plus a pass that observes no movement.
         let mut converged = false;
         for _ in 0..4 {
             // Step 1: walk capture slots in Region → Window → Fullscreen order.
@@ -437,6 +440,9 @@ impl Settings {
             // the other slot. Repeat to a fixed point so the slot that reset to
             // its default cannot leave the two sharing one chord.
             let pair_before = (ptt.clone(), dismiss.clone());
+            // Each slot can reset to its own distinct default at most once,
+            // so the pair stops changing within two resets and the next pass
+            // observes it unchanged.
             for _ in 0..4 {
                 let pass_before = (ptt.clone(), dismiss.clone());
                 if ptt.trim().is_empty()
