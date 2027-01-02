@@ -79,7 +79,7 @@ method is added. RFC-0028 records the rule and the alternatives.
   shows the tray and panel naming the content window
 - **Command:** `bash scripts/northstar/skip-auxiliary-windows.sh` → one number on stdout, exit 0 only when the count equals the target
 - **Target:** 3
-- **Last measured:** 3 — 2026-12-24
+- **Last measured:** 3 — 2026-12-31
 
 ## 3. Requirements
 
@@ -164,3 +164,4 @@ image-and-manifest gate; R4 adds a bash script with its own gate.
   in `window_layers`, redacted personal details from the R3 screenshot and manifest, and
   extracted the shared Rust-test helper in `scripts/northstar/lib.sh`.
 - 2026-12-24 — northstar measured: `bash scripts/northstar/skip-auxiliary-windows.sh` printed `3` and exited 0 (`Last measured: 3 — 2026-12-24`); audit of the picker, live-context pump and manual capture path found no dead control or friction, and evidence is in `docs/evidence/2026-12-24/skip-auxiliary-windows/northstar.md`.
+- 2026-12-31 — northstar measured: `bash scripts/northstar/skip-auxiliary-windows.sh` printed `3` and exited 0 (`Last measured: 3 — 2026-12-31`); the Settings live-context controls and picker/pump path were audited and found wired with no dead control or friction, evidence in `docs/evidence/2026-12-31/skip-auxiliary-windows/northstar.md`.
