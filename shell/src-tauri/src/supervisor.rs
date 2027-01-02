@@ -823,21 +823,26 @@ fn classify_ask_line(line: &str, ask_id: u64) -> AskSignal {
             let live_seconds = result
                 .pointer("/live_source/seconds")
                 .and_then(Value::as_u64);
-            let draw_ops = result
+            let (draw_ops, refused) = result
                 .get("draw_ops")
                 .and_then(Value::as_array)
                 .map(|ops| {
-                    ops.iter()
-                        .filter_map(|op| {
-                            serde_json::from_value::<crate::annotations::DrawOp>(op.clone()).ok()
-                        })
-                        .collect()
+                    let mut parsed = Vec::new();
+                    let mut refused = 0u64;
+                    for op in ops {
+                        match serde_json::from_value::<crate::annotations::DrawOp>(op.clone()) {
+                            Ok(op) => parsed.push(op),
+                            Err(_) => refused += 1,
+                        }
+                    }
+                    (parsed, refused)
                 })
                 .unwrap_or_default();
             let dropped = result
                 .get("draw_ops_dropped")
                 .and_then(Value::as_u64)
-                .unwrap_or(0);
+                .unwrap_or(0)
+                + refused;
             return AskSignal::Complete {
                 answer: answer.to_string(),
                 live_refs,
@@ -1357,7 +1362,8 @@ mod tests {
             panic!("a result is a complete answer");
         };
         assert_eq!(answer, "here");
-        assert_eq!(dropped, 3);
+        // 3 refused by the sidecar plus the 1 op this shell could not deserialize.
+        assert_eq!(dropped, 4);
         assert_eq!(draw_ops.len(), 2);
         assert_eq!(draw_ops[0].shape, "arrow");
         assert_eq!(draw_ops[1].text.as_deref(), Some("hypotenuse"));

@@ -46,13 +46,3 @@ ALL CHECKS PASSED
 rust: 443 passed
 GATE: PASS
 ```
-
-## Gate
-
-```text
-$ bash ~/.orca/automations/nova-ai-loop/gate.sh
-181 passed, 10 warnings in 26.14s
-ALL CHECKS PASSED
-rust: 443 passed
-GATE: PASS
-```
