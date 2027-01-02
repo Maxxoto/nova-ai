@@ -18,6 +18,7 @@ import type { MeetingState } from "./components/panel/meeting";
 import MiniMark from "./components/panel/MiniMark";
 import { PAUSED_WORDS } from "./components/panel/paused";
 import ResultPanel from "./components/panel/ResultPanel";
+import type { LivePhase, LiveTurn } from "./components/panel/LiveConversationView";
 import { isLiveSessionState, isNetState, isPanelState, isRestingPhase, NET_STATES, PANEL_STATES } from "./components/panel/types";
 import type { CaptureInfo, CaptureScope, LiveSessionState, NetState, PanelState, ResearchStep, ResearchView, RestingPhase } from "./components/panel/types";
 import Section from "./components/Section";
@@ -30,6 +31,7 @@ import { invokeTauri, invokeTauriAsync, listenTauri } from "./tauri";
 import type { TauriUnlisten } from "./tauri";
 
 const SHIPPED_IDLE = IDLE_CONCEPTS[1]; /* board record — the tray's resting mark is the v4 capture frame */
+const MAX_LIVE_TURNS = 200;
 
 /** The refusal `BrainLink::send` returns before it queues anything while the
  *  link is down (`shell/src-tauri/src/brain.rs:52-58`). A rejection carrying it
@@ -71,12 +73,22 @@ type ErrorPayload = { message: string };
 type ResearchPlanPayload = { questions?: string[] };
 type ToolStepPayload = { step?: number; of?: number; tool?: string };
 type AbortedPayload = { answer?: string };
-type LiveStatePayload = { state?: unknown; room?: unknown; error?: unknown };
+type LiveStatePayload = { state?: unknown; room?: unknown; error?: unknown; muted?: unknown };
 type LiveLevelPayload = { mic?: unknown };
+type LivePhasePayload = { phase?: unknown };
+type LiveTurnPayload = { role?: unknown; text?: unknown; at?: unknown; citations?: unknown };
+
+function isLivePhase(value: unknown): value is LivePhase {
+  return value === "listening" || value === "thinking" || value === "speaking";
+}
 
 /** R2 of `docs/prd/live-conversation.md`: adopt the shell's `live:state`
- *  payload (`{ state, room, error }`) with a conservative fallback. */
-function parseLiveSession(raw: unknown): { state: LiveSessionState; error: string | null } {
+ *  payload (`{ state, room, error, muted }`) with a conservative fallback. */
+function parseLiveSession(raw: unknown): {
+  state: LiveSessionState;
+  error: string | null;
+  muted: boolean;
+} {
   const record = raw && typeof raw === "object" ? (raw as LiveStatePayload) : {};
   const state =
     typeof record.state === "string" && isLiveSessionState(record.state) ? record.state : null;
@@ -84,7 +96,7 @@ function parseLiveSession(raw: unknown): { state: LiveSessionState; error: strin
     typeof record.error === "string" && record.error.trim().length > 0
       ? record.error.trim()
       : null;
-  return { state: state ?? "idle", error };
+  return { state: state ?? "idle", error, muted: record.muted === true };
 }
 
 function liveRefusal(error: unknown): string {
@@ -368,11 +380,23 @@ export default function App() {
   const [liveSession, setLiveSession] = useState<LiveSessionState>("idle");
   const [liveSessionError, setLiveSessionError] = useState<string | null>(null);
   const [liveMicLevel, setLiveMicLevel] = useState(0);
+  const [livePhase, setLivePhase] = useState<LivePhase>("listening");
+  const [liveTurns, setLiveTurns] = useState<LiveTurn[]>([]);
+  const [liveMuted, setLiveMuted] = useState(false);
+  const [liveStartedAt, setLiveStartedAt] = useState<number | null>(null);
+  const [liveEndedAt, setLiveEndedAt] = useState<number | null>(null);
+  const [liveEndedDismissed, setLiveEndedDismissed] = useState(false);
+  const liveTurnSeq = useRef(0);
   const adoptLiveSession = (raw: unknown) => {
     const next = parseLiveSession(raw);
     setLiveSession(next.state);
     setLiveSessionError(next.error);
+    setLiveMuted(next.muted);
     if (next.state !== "live") setLiveMicLevel(0);
+    if (next.state === "connecting") setLivePhase("listening");
+    if (next.state === "stopped") {
+      setLiveEndedAt((prev) => prev ?? Date.now());
+    }
   };
   /* R2 of `bring-the-brain-back`: the brain link is the shell's to announce
      (`panel:resting` / `panel:ready`), and it is kept beside `liveState` so
@@ -742,6 +766,38 @@ export default function App() {
           setLiveMicLevel(mic);
         }),
       );
+      track(
+        await listenTauri<LivePhasePayload>("live:phase", (payload) => {
+          if (isLivePhase(payload?.phase)) setLivePhase(payload.phase);
+        }),
+      );
+      track(
+        await listenTauri<LiveTurnPayload>("live:turn", (payload) => {
+          const role = payload?.role;
+          const text = typeof payload?.text === "string" ? payload.text.trim() : "";
+          if ((role !== "user" && role !== "assistant") || !text) return;
+          const at =
+            typeof payload?.at === "number" && Number.isFinite(payload.at) ? payload.at : Date.now();
+          const citations = Array.isArray(payload?.citations)
+            ? payload.citations.filter((item): item is string => typeof item === "string")
+            : undefined;
+          liveTurnSeq.current += 1;
+          const turn: LiveTurn = {
+            id: `live-turn-${liveTurnSeq.current}`,
+            role,
+            text,
+            at,
+            citations,
+          };
+          setLiveTurns((prev) => {
+            const next = [...prev, turn];
+            return next.length > MAX_LIVE_TURNS ? next.slice(-MAX_LIVE_TURNS) : next;
+          });
+          // The agent normally sends an explicit phase; these are the safe
+          // fallbacks if a turn arrives first.
+          setLivePhase(role === "user" ? "thinking" : "speaking");
+        }),
+      );
       const pendingLive = invokeTauriAsync("live_conversation_state");
       pendingLive?.then(
         (raw) => {
@@ -860,6 +916,12 @@ export default function App() {
     }
     setLiveSession("connecting");
     setLiveSessionError(null);
+    setLivePhase("listening");
+    setLiveTurns([]);
+    setLiveMuted(false);
+    setLiveStartedAt(Date.now());
+    setLiveEndedAt(null);
+    setLiveEndedDismissed(false);
     const pending = invokeTauriAsync("live_conversation_start");
     pending?.then(
       (raw) => adoptLiveSession(raw),
@@ -878,6 +940,17 @@ export default function App() {
         setLiveSession("error");
         setLiveSessionError(liveRefusal(error));
       },
+    );
+  };
+
+  const toggleLiveMute = () => {
+    const next = !liveMuted;
+    setLiveMuted(next);
+    if (next) setLiveMicLevel(0);
+    const pending = invokeTauriAsync("live_conversation_set_mute", { muted: next });
+    pending?.then(
+      (raw) => adoptLiveSession(raw),
+      () => setLiveMuted(!next),
     );
   };
 
@@ -950,6 +1023,7 @@ export default function App() {
           state={isTauri ? liveState : panelViewState}
           paused={isTauri ? livePaused : panelViewPaused}
           live={isTauri ? liveSession : undefined}
+          liveMicLevel={isTauri ? liveMicLevel : undefined}
           onOpen={() => setPanelMode("panel")}
           reducedMotion={reducedMotion}
         />
@@ -987,8 +1061,21 @@ export default function App() {
           liveState={isTauri ? liveSession : undefined}
           liveError={isTauri ? liveSessionError : null}
           liveMicLevel={isTauri ? liveMicLevel : undefined}
+          livePhase={isTauri ? livePhase : undefined}
+          liveTurns={isTauri ? liveTurns : undefined}
+          liveMuted={isTauri ? liveMuted : undefined}
+          liveStartedAt={isTauri ? liveStartedAt : null}
+          liveEndedAt={isTauri ? liveEndedAt : null}
+          liveEndedVisible={
+            isTauri &&
+            liveSession === "stopped" &&
+            liveStartedAt !== null &&
+            !liveEndedDismissed
+          }
           onLiveStart={isTauri ? startLive : undefined}
           onLiveStop={isTauri ? stopLive : undefined}
+          onLiveToggleMute={isTauri ? toggleLiveMute : undefined}
+          onDismissLiveEnded={() => setLiveEndedDismissed(true)}
           /* R2: the click asks the shell for a fresh budget. `invokeTauri` is
              the shell boundary itself, so the dev harness records the same
              command the app sends instead of a stand-in. */

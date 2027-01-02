@@ -33,7 +33,13 @@ import os
 import sys
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, BinaryIO, Mapping
+
+_SCRIPT_DIR = Path(__file__).resolve().parent
+if str(_SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPT_DIR))
+from live_events import parse_agent_packet  # noqa: E402
 
 SAMPLE_RATE = 48_000
 FRAME_MS = 20
@@ -180,6 +186,12 @@ def _emit_level(stderr: BinaryIO, mic: float) -> None:
     stderr.flush()
 
 
+def _emit_event(stderr: BinaryIO, prefix: str, payload: Mapping[str, Any]) -> None:
+    line = prefix + " " + json.dumps(dict(payload), separators=(",", ":")) + "\n"
+    stderr.write(line.encode("utf-8"))
+    stderr.flush()
+
+
 def _load_rtc():
     try:
         from livekit import rtc  # type: ignore
@@ -226,9 +238,16 @@ async def run(
         if getattr(track, "kind", None) == module.TrackKind.KIND_AUDIO:
             tasks.append(asyncio.create_task(play_agent_track(track)))
 
+    def on_data_received(packet: Any) -> None:
+        topic = getattr(packet, "topic", "")
+        parsed = parse_agent_packet(getattr(packet, "data", None), topic=topic)
+        if parsed is not None:
+            _emit_event(stderr, parsed[0], parsed[1])
+
     # Subscribe before joining: the agent's track can already be published
     # when the room joins, and a handler installed afterwards would miss it.
     room.on("track_subscribed", on_track_subscribed)
+    room.on("data_received", on_data_received)
     _emit(stderr, "connecting")
     try:
         await asyncio.wait_for(room.connect(config.livekit_url, token), connect_timeout)

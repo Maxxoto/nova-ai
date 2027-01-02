@@ -70,6 +70,9 @@ async function openPanelAsShell(page: Page): Promise<void> {
           live.error = "";
           return Promise.resolve({ ...live });
         }
+        if (cmd === "live_conversation_set_mute") {
+          return Promise.resolve({ ...live, muted: Boolean(args?.muted) });
+        }
         if (cmd === "get_settings") {
           return Promise.resolve({ ...settings });
         }
@@ -124,22 +127,22 @@ test("starting a live conversation reaches the shell and survives collapsing the
 
   await expect.poll(async () => (await callsOf(page, "live_conversation_start")).length).toBe(1);
   const liveStatus = page.locator('[data-live-state]').getByRole("status");
-  await expect(liveStatus).toContainText("Connecting live conversation");
+  await expect(liveStatus).toContainText("Connecting.");
+  await expect(page.getByRole("button", { name: "Cancel live conversation" })).toBeVisible();
 
   await emitLiveState(page, "live");
-  await expect(liveStatus).toContainText("Live conversation is active");
-  const stop = page.getByRole("button", { name: "Stop live conversation" });
+  await expect(liveStatus).toContainText("Listening.");
+  const stop = page.getByRole("button", { name: "End live conversation" });
   await expect(stop).toBeVisible();
 
-  // The live microphone waveform appears in the band and grows with the
-  // shell's live:level mic input, so the person sees their voice is reaching
-  // Ruoxi before any transcript arrives.
+  // The live stage waveform grows with the shell's live:level mic input, so
+  // the person sees their voice reaching Ruoxi before any transcript arrives.
   const wave = page.locator("[data-live-wave]");
   await expect(wave).toBeVisible();
   await expect(wave).toHaveAttribute("data-active", "true");
   await expect(wave).toHaveAttribute("data-mic-level", "0.00");
   const bars = wave.locator(".live-wave-bar");
-  await expect(bars).toHaveCount(5);
+  await expect(bars).toHaveCount(9);
   await emitLiveLevel(page, 0.8);
   await expect(wave).toHaveAttribute("data-mic-level", "0.80");
   const heights = await bars.evaluateAll((els) =>
@@ -147,20 +150,59 @@ test("starting a live conversation reaches the shell and survives collapsing the
   );
   expect(Math.max(...heights)).toBeGreaterThan(10);
 
+  // Transcript and phase: agent turn events fill the thread and the state
+  // word follows thinking/speaking without ending the session.
+  await page.evaluate(() => {
+    const emit = (window as unknown as Record<string, unknown>).__EMIT__ as (
+      event: string,
+      payload: unknown,
+    ) => void;
+    emit("live:phase", { phase: "thinking" });
+    emit("live:turn", { role: "user", text: "What changed in the spacing?", at: 1700 });
+  });
+  await expect(liveStatus).toContainText("Thinking.");
+  const thread = page.locator(".live-thread");
+  await expect(thread).toContainText("What changed in the spacing?");
+  await expect(thread).toContainText("You");
+  await page.evaluate(() => {
+    const emit = (window as unknown as Record<string, unknown>).__EMIT__ as (
+      event: string,
+      payload: unknown,
+    ) => void;
+    emit("live:phase", { phase: "speaking" });
+    emit("live:turn", { role: "assistant", text: "The gap is 8px [cap_1]", at: 1701, citations: ["cap_1"] });
+  });
+  await expect(liveStatus).toContainText("Speaking.");
+  await expect(thread).toContainText("The gap is 8px");
+  await expect(thread.locator(".live-turn-dot.agent")).toHaveCount(1);
+
+  // Mute is a toggle that limits the mic without ending the session.
+  await page.getByRole("button", { name: "Mute microphone" }).click();
+  await expect.poll(async () => (await callsOf(page, "live_conversation_set_mute")).length).toBe(1);
+  await expect(page.getByRole("button", { name: "Unmute microphone" })).toBeVisible();
+  await page.getByRole("button", { name: "Unmute microphone" }).click();
+  await expect.poll(async () => (await callsOf(page, "live_conversation_set_mute")).length).toBe(2);
+
   // Collapse to the 44px mini mark: the shell session stays alive and the
   // panel sends no stop command while the panel is out of the way.
   await page.getByRole("button", { name: "Collapse to mini" }).click();
   const mini = page.locator('[data-live="true"]');
   await expect(mini).toBeVisible();
+  await expect(mini.locator(".mini-live-ring")).toBeVisible();
   expect((await callsOf(page, "live_conversation_stop")).length).toBe(0);
 
-  // Reopen: the live state came from the shell and the stop control is back.
+  // Reopen: the live state came from the shell and the end control is back.
   await mini.dblclick();
-  await expect(page.getByRole("button", { name: "Stop live conversation" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "End live conversation" })).toBeVisible();
   expect((await callsOf(page, "live_conversation_stop")).length).toBe(0);
 
-  await page.getByRole("button", { name: "Stop live conversation" }).click();
+  await page.getByRole("button", { name: "End live conversation" }).click();
   await expect.poll(async () => (await callsOf(page, "live_conversation_stop")).length).toBe(1);
+  await expect(page.locator("[data-live-ended]")).toContainText("Live ended");
+  await expect(page.locator("[data-live-ended]")).toContainText("2 turns");
+  await expect(page.getByRole("button", { name: "Last capture answer" })).toBeVisible();
+  await page.getByRole("button", { name: "Last capture answer" }).click();
+  await expect(page.locator("[data-live-ended]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Start live conversation" })).toBeVisible();
   await expect(page.locator("[data-live-wave]")).toHaveCount(0);
 
@@ -177,4 +219,47 @@ test("starting a live conversation reaches the shell and survives collapsing the
     "live conversation is disabled in offline mode",
   );
   expect((await callsOf(page, "live_conversation_start")).length).toBe(1);
+});
+
+test("a repeated stopped state does not resurrect the dismissed ended summary", async ({ page }) => {
+  await openPanelAsShell(page);
+  await page.waitForFunction(() => {
+    const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
+      | Map<string, number[]>
+      | undefined;
+    return (listeners?.get("live:state") ?? []).length > 0;
+  });
+  await page.getByRole("button", { name: "Start live conversation" }).click();
+  await emitLiveState(page, "live");
+  await emitLiveState(page, "stopped");
+  await expect(page.locator("[data-live-ended]")).toBeVisible();
+  await page.getByRole("button", { name: "Last capture answer" }).click();
+  await expect(page.locator("[data-live-ended]")).toHaveCount(0);
+  await emitLiveState(page, "stopped");
+  await expect(page.locator("[data-live-ended]")).toHaveCount(0);
+});
+
+test("the live transcript keeps only the most recent 200 turns", async ({ page }) => {
+  await openPanelAsShell(page);
+  await page.waitForFunction(() => {
+    const listeners = (window as unknown as Record<string, unknown>).__LISTENERS__ as
+      | Map<string, number[]>
+      | undefined;
+    return (listeners?.get("live:state") ?? []).length > 0;
+  });
+  await page.getByRole("button", { name: "Start live conversation" }).click();
+  await emitLiveState(page, "live");
+  await page.evaluate(() => {
+    const emit = (window as unknown as Record<string, unknown>).__EMIT__ as (
+      event: string,
+      payload: unknown,
+    ) => void;
+    for (let index = 1; index <= 205; index += 1) {
+      emit("live:turn", { role: "user", text: `turn ${index}`, at: index });
+    }
+  });
+  const turns = page.locator("[data-live-turn]");
+  await expect(turns).toHaveCount(200);
+  await expect(page.locator(".live-turn-text").first()).toHaveText("turn 6");
+  await expect(page.locator(".live-turn-text").last()).toHaveText("turn 205");
 });

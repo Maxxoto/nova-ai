@@ -176,7 +176,12 @@ pub fn run() {
             meeting_capture::meeting_stop,
             live_conversation::live_conversation_start,
             live_conversation::live_conversation_stop,
-            live_conversation::live_conversation_state
+            live_conversation::live_conversation_state,
+            live_conversation::live_conversation_set_mute,
+            live_conversation::live_voice_catalog,
+            live_conversation::live_resemble_key_set,
+            live_conversation::live_resemble_save_key,
+            live_conversation::live_resemble_clear_key
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]

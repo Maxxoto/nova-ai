@@ -6,9 +6,13 @@ LiveKit or Resemble packages. Secrets are never included in errors or repr.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 from dataclasses import dataclass, field
-from typing import Mapping
+from pathlib import Path
+from typing import Callable, Mapping
 
 REQUIRED = (
     "LIVEKIT_URL",
@@ -63,6 +67,77 @@ def offline_requested(env: Mapping[str, str] | None = None) -> bool:
     return source.get("RUOXI_OFFLINE", "").strip().lower() in OFFLINE_VALUES
 
 
+DEFAULT_SETTINGS_FILE = (
+    Path.home() / "Library" / "Application Support" / "com.ruoxi.shell" / "settings.json"
+)
+
+
+def _local_keychain_key() -> str | None:
+    """Read the Resemble key the shell saved under its Keychain account.
+
+    Best-effort: a locked Keychain or non-macOS host returns None and the
+    caller keeps the environment value. The key is never logged.
+    """
+    if sys.platform != "darwin":
+        return None
+    try:
+        result = subprocess.run(
+            [
+                "security",
+                "find-generic-password",
+                "-s",
+                "com.ruoxi.shell",
+                "-a",
+                "resemble-api-key",
+                "-w",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    value = result.stdout.strip()
+    return value or None
+
+
+def apply_user_settings(
+    source: Mapping[str, str],
+    resemble_key: str,
+    voice_uuid: str,
+    *,
+    keychain_reader: Callable[[], str | None] | None = None,
+) -> tuple[str, str]:
+    """Overlay the Settings voice and Keychain key written by the shell.
+
+    Environment values stay the developer fallback; when the profile names a
+    Resemble voice it wins, and a saved Keychain entry replaces the env key.
+    """
+    raw_path = source.get("RUOXI_LIVE_SETTINGS_FILE", "").strip()
+    path = Path(raw_path) if raw_path else DEFAULT_SETTINGS_FILE
+    try:
+        profile = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return resemble_key, voice_uuid
+    live = profile.get("live_conversation") if isinstance(profile, dict) else None
+    if not isinstance(live, dict):
+        return resemble_key, voice_uuid
+    if str(live.get("provider") or "resemble").strip().lower() != "resemble":
+        return resemble_key, voice_uuid
+    selected_voice = live.get("voice")
+    if isinstance(selected_voice, str) and selected_voice.strip():
+        voice_uuid = selected_voice.strip()
+    if live.get("key_set") is True:
+        reader = keychain_reader or _local_keychain_key
+        stored = reader()
+        if stored:
+            resemble_key = stored.strip()
+    return resemble_key, voice_uuid
+
+
 def load(env: Mapping[str, str] | None = None, *, offline: bool = False) -> LiveVoiceConfig:
     """Read and validate live-voice settings from `env` (or `os.environ`).
 
@@ -73,11 +148,30 @@ def load(env: Mapping[str, str] | None = None, *, offline: bool = False) -> Live
     if offline or offline_requested(source):
         raise ConfigError("live conversation is disabled in offline mode")
 
-    missing = [name for name in REQUIRED if not source.get(name, "").strip()]
-    if missing:
+    livekit_url = source.get("LIVEKIT_URL", "").strip()
+    if not livekit_url:
+        missing = [name for name in REQUIRED if not source.get(name, "").strip()]
         raise ConfigError("missing required environment variable(s): " + ", ".join(missing))
 
-    livekit_url = source["LIVEKIT_URL"].strip()
+    resemble_key = source.get("RESEMBLE_API_KEY", "").strip()
+    voice_uuid = source.get("RESEMBLE_VOICE_UUID", "").strip()
+    # The agent process reads the shell's Settings profile; callers passing a
+    # plain env map (tests and the Phase 0 loader) stay pure unless they name
+    # RUOXI_LIVE_SETTINGS_FILE explicitly.
+    if env is None or source.get("RUOXI_LIVE_SETTINGS_FILE", "").strip():
+        resemble_key, voice_uuid = apply_user_settings(source, resemble_key, voice_uuid)
+
+    missing: list[str] = []
+    if not source.get("LIVEKIT_API_KEY", "").strip():
+        missing.append("LIVEKIT_API_KEY")
+    if not source.get("LIVEKIT_API_SECRET", "").strip():
+        missing.append("LIVEKIT_API_SECRET")
+    if not resemble_key:
+        missing.append("RESEMBLE_API_KEY")
+    if not voice_uuid:
+        missing.append("RESEMBLE_VOICE_UUID")
+    if missing:
+        raise ConfigError("missing required environment variable(s): " + ", ".join(missing))
     if not livekit_url.startswith(("ws://", "wss://")):
         raise ConfigError("LIVEKIT_URL must start with ws:// or wss://")
 
@@ -101,8 +195,8 @@ def load(env: Mapping[str, str] | None = None, *, offline: bool = False) -> Live
         livekit_url=livekit_url,
         livekit_api_key=source["LIVEKIT_API_KEY"].strip(),
         livekit_api_secret=source["LIVEKIT_API_SECRET"].strip(),
-        resemble_api_key=source["RESEMBLE_API_KEY"].strip(),
-        resemble_voice_uuid=source["RESEMBLE_VOICE_UUID"].strip(),
+        resemble_api_key=resemble_key,
+        resemble_voice_uuid=voice_uuid,
         resemble_sample_rate=sample_rate,
         resemble_precision=precision,
         resemble_output_format=output_format,

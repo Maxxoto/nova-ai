@@ -25,6 +25,8 @@ import {
   Toggle,
 } from "./primitives";
 import MemorySection from "./MemorySection";
+import { FALLBACK_LIVE_VOICES } from "./liveVoices";
+import type { LiveVoice } from "./liveVoices";
 import {
   CLEAR_FAILED_NOTICE,
   CLEAR_FALLBACK_NOTICE,
@@ -93,6 +95,22 @@ const MIN_WATCH_INTERVAL_MS = 250;
 const MAX_WATCH_INTERVAL_MS = 30000;
 const WATCH_INTERVAL_CHOICES = [1000, 2000, 5000, 10000] as const;
 
+/** Live conversation settings: provider, chosen English female voice, and
+ *  whether the Resemble key is in the Keychain. The live connection stays
+ *  preconfigured by the shell. */
+type LiveConversationSettings = { provider: string; voice: string; key_set: boolean };
+const DEFAULT_LIVE_CONVERSATION: LiveConversationSettings = {
+  provider: "resemble",
+  voice: "79e2f1dc",
+  key_set: false,
+};
+const DEFAULT_LIVE_VOICE: LiveVoice = {
+  uuid: "79e2f1dc",
+  name: "Brandy Sky",
+  language: "en-US",
+  voice_type: "professional",
+};
+
 /** The four modifiers the backend hotkey parser accepts (`global-hotkey`). */
 type HotkeyModifier = "Cmd" | "Ctrl" | "Alt" | "Shift";
 
@@ -144,6 +162,8 @@ type Settings = {
   live_context: LiveContextSettings;
   /** `coach-the-game` — how a watched window is sampled and answered. */
   watch: WatchSettings;
+  /** Live conversation provider, voice and Keychain key flag. */
+  live_conversation: LiveConversationSettings;
 };
 
 const DEFAULT_SETTINGS: Settings = {
@@ -170,6 +190,7 @@ const DEFAULT_SETTINGS: Settings = {
   annotation: DEFAULT_ANNOTATION,
   live_context: DEFAULT_LIVE_CONTEXT,
   watch: DEFAULT_WATCH,
+  live_conversation: DEFAULT_LIVE_CONVERSATION,
 };
 
 type CaptureStats = { count: number; bytes: number; oldest_ms: number | null };
@@ -657,6 +678,17 @@ function normalizeWatch(raw: unknown): WatchSettings {
   };
 }
 
+function normalizeLiveConversation(raw: unknown): LiveConversationSettings {
+  const record = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const provider = typeof record.provider === "string" && record.provider.trim() ? record.provider.trim() : "resemble";
+  const voice = typeof record.voice === "string" && record.voice.trim() ? record.voice.trim() : DEFAULT_LIVE_VOICE.uuid;
+  return {
+    provider: provider === "resemble" ? "resemble" : "resemble",
+    voice,
+    key_set: record.key_set === true,
+  };
+}
+
 function watchIntervalOptions(storedMs: number): { value: string; label: string }[] {
   const values = new Set<number>(WATCH_INTERVAL_CHOICES);
   values.add(storedMs);
@@ -757,6 +789,7 @@ function normalizeSettings(raw: unknown): Settings {
     annotation: normalizeAnnotation(record.annotation),
     live_context: normalizeLiveContext(record.live_context),
     watch: normalizeWatch(record.watch),
+    live_conversation: normalizeLiveConversation(record.live_conversation),
   };
 }
 
@@ -1289,6 +1322,222 @@ function HotkeyRow({
         </>
       }
     />
+  );
+}
+
+/** Settings → Voice → Live conversation: Resemble provider, English female
+ *  voice picker from the shipped Resemble catalog, and the one Resemble key
+ *  stored in the Keychain. LiveKit connection and session name stay
+ *  preconfigured by the shell. */
+function LiveConversationRows({
+  settings,
+  onChange,
+}: {
+  settings: Settings;
+  onChange: (patch: Partial<Settings>) => void;
+}) {
+  const live = settings.live_conversation;
+  const [voices, setVoices] = useState<LiveVoice[]>(FALLBACK_LIVE_VOICES);
+  const [keySet, setKeySet] = useState(live.key_set);
+  const [editingKey, setEditingKey] = useState(false);
+  const [keyDraft, setKeyDraft] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const [keyError, setKeyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const pending = invokeTauriAsync("live_voice_catalog");
+    pending?.then(
+      (raw) => {
+        if (!active || !Array.isArray(raw)) return;
+        const rows = (raw as unknown[])
+          .filter((item): item is Record<string, unknown> => !!item && typeof item === "object")
+          .map((item) => ({
+            uuid: String(item.uuid ?? ""),
+            name: String(item.name ?? ""),
+            language: String(item.language ?? "en-US"),
+            voice_type: String(item.voice_type ?? "professional"),
+          }))
+          .filter((item) => item.uuid && item.name);
+        if (rows.length > 0) {
+          const merged = rows.some((voice) => voice.uuid === DEFAULT_LIVE_VOICE.uuid)
+            ? rows
+            : [DEFAULT_LIVE_VOICE, ...rows];
+          setVoices(merged);
+        }
+      },
+      () => undefined,
+    );
+    const pendingKey = invokeTauriAsync("live_resemble_key_set");
+    pendingKey?.then(
+      (raw) => {
+        if (active) setKeySet(raw === true);
+      },
+      () => undefined,
+    );
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const options = voices.some((voice) => voice.uuid === live.voice)
+    ? voices
+    : [DEFAULT_LIVE_VOICE, ...voices];
+
+  const saveKey = () => {
+    const key = keyDraft.trim();
+    if (!key || savingKey) return;
+    setSavingKey(true);
+    setKeyError(null);
+    const pending = invokeTauriAsync("live_resemble_save_key", { key });
+    if (!pending) {
+      setSavingKey(false);
+      return;
+    }
+    pending.then(
+      (raw) => {
+        setSavingKey(false);
+        setKeySet(raw === true);
+        setKeyDraft("");
+        setEditingKey(false);
+        onChange({ live_conversation: { ...live, key_set: raw === true } });
+      },
+      (reason) => {
+        setSavingKey(false);
+        setKeyError(
+          typeof reason === "string" && reason.trim()
+            ? reason.trim()
+            : "Could not save the Resemble key.",
+        );
+      },
+    );
+  };
+
+  const clearKey = () => {
+    if (savingKey) return;
+    setSavingKey(true);
+    setKeyError(null);
+    const pending = invokeTauriAsync("live_resemble_clear_key");
+    if (!pending) {
+      setSavingKey(false);
+      return;
+    }
+    pending.then(
+      () => {
+        setSavingKey(false);
+        setKeySet(false);
+        setKeyDraft("");
+        setEditingKey(false);
+        onChange({ live_conversation: { ...live, key_set: false } });
+      },
+      (reason) => {
+        setSavingKey(false);
+        setKeyError(
+          typeof reason === "string" && reason.trim()
+            ? reason.trim()
+            : "Could not clear the Resemble key.",
+        );
+      },
+    );
+  };
+
+  return (
+    <div className="mt-3 flex flex-col border-t border-border pt-3.5">
+      <div className="flex flex-col gap-1 pb-1">
+        <h3 className="font-ui text-[14px] font-semibold leading-[1.4] text-foreground">
+          Live conversation
+        </h3>
+        <p className="max-w-[70ch] font-ui text-[13px] leading-[1.45] text-muted-foreground">
+          Answer aloud in a conversation instead of a single reply. The live service connection and session
+          name are preconfigured; choose the provider, an English female voice and your Resemble key.
+        </p>
+      </div>
+      <Row
+        label="Live conversation provider"
+        help="Resemble is the only provider supported for now."
+        side={
+          <select
+            aria-label="Live conversation provider"
+            value="resemble"
+            onChange={() => onChange({ live_conversation: { ...live, provider: "resemble" } })}
+            className={`h-7 rounded-sm border border-border bg-card px-1.5 font-ui text-[12px] text-foreground focus:border-primary ${FOCUS_RING}`}
+          >
+            <option value="resemble">Resemble</option>
+          </select>
+        }
+      />
+      <Row
+        label="Voice"
+        help="Pick the English female voice Ruoxi speaks with. The list comes from Resemble."
+        side={
+          <select
+            aria-label="Voice"
+            value={live.voice}
+            onChange={(event) =>
+              onChange({ live_conversation: { ...live, voice: event.target.value } })
+            }
+            className={`h-7 max-w-[250px] rounded-sm border border-border bg-card px-1.5 font-ui text-[12px] text-foreground focus:border-primary ${FOCUS_RING}`}
+          >
+            {options.map((voice) => (
+              <option key={voice.uuid} value={voice.uuid}>
+                {voice.name} · {voice.language === "en-GB" ? "English (UK)" : "English (US)"}
+              </option>
+            ))}
+          </select>
+        }
+      />
+      <Row
+        label="Resemble API key"
+        help="Streams the spoken answer. Stored securely in the macOS Keychain."
+        side={
+          keySet && !editingKey ? (
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-[11px] tracking-[0.12em] text-muted-foreground">••••••••••••</span>
+              <Tag tone="ok">Saved securely</Tag>
+              <button type="button" onClick={() => setEditingKey(true)} className={CHANGE_BUTTON}>
+                Change
+              </button>
+            </div>
+          ) : (
+            <div className="flex items-center gap-2">
+              <input
+                type="password"
+                aria-label="Resemble API key"
+                value={keyDraft}
+                onChange={(event) => setKeyDraft(event.target.value)}
+                placeholder={keySet ? "Type a replacement key" : "Paste Resemble API key"}
+                autoComplete="off"
+                spellCheck={false}
+                className={`h-8 w-[230px] rounded-sm border border-border-strong bg-card px-2.5 font-ui text-[12px] text-foreground placeholder:text-muted-foreground focus:border-primary ${FOCUS_RING}`}
+              />
+              <button
+                type="button"
+                onClick={saveKey}
+                disabled={savingKey || !keyDraft.trim()}
+                className={PRIMARY_BUTTON_SM}
+              >
+                {savingKey ? "Saving…" : "Save"}
+              </button>
+              {keySet ? (
+                <>
+                  <button type="button" onClick={() => { setEditingKey(false); setKeyDraft(""); }} className={GHOST_BUTTON_SM}>
+                    Cancel
+                  </button>
+                  <button type="button" onClick={clearKey} disabled={savingKey} className={DANGER_BUTTON}>
+                    Clear
+                  </button>
+                </>
+              ) : null}
+            </div>
+          )
+        }
+      />
+      {keyError ? (
+        <p role="alert" className="pb-1 pt-0.5 font-ui text-[12px] leading-[1.45] text-destructive">
+          {keyError}
+        </p>
+      ) : null}
+    </div>
   );
 }
 
@@ -2164,6 +2413,10 @@ export default function SettingsWindow({
                 ]}
               />
             }
+          />
+          <LiveConversationRows
+            settings={settings}
+            onChange={(patch) => setField(patch)}
           />
         </div>
       </Section>
