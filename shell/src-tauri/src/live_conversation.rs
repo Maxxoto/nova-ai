@@ -518,6 +518,20 @@ fn spawn_client(
     })
 }
 
+/// The channel count to open: mono when the device offers it, otherwise the
+/// lowest supported channel count. The stream is opened with this same value
+/// and the callback downmixes by it, so the two can never disagree.
+fn preferred_input_channels(supported: &[u16]) -> Option<u16> {
+    let mut channels: Vec<u16> = supported
+        .iter()
+        .copied()
+        .filter(|count| *count >= 1)
+        .collect();
+    channels.sort_by_key(|count| if *count == 1 { 0 } else { *count });
+    channels.dedup();
+    channels.first().copied()
+}
+
 fn spawn_microphone(
     mut stdin: ChildStdin,
     stop: Arc<AtomicBool>,
@@ -528,20 +542,24 @@ fn spawn_microphone(
     let device = host
         .default_input_device()
         .ok_or("no microphone found — check the input device")?;
-    let supported = device
+    let ranges: Vec<cpal::SupportedStreamConfigRange> = device
         .supported_input_configs()
         .map_err(|e| format!("microphone configs: {e}"))?
-        .into_iter()
-        .find(|config: &cpal::SupportedStreamConfigRange| {
+        .filter(|config| {
             config.channels() >= 1 && config.sample_format() == cpal::SampleFormat::F32
         })
+        .collect();
+    let supported_channels: Vec<u16> = ranges.iter().map(|config| config.channels()).collect();
+    let chosen_channels = preferred_input_channels(&supported_channels)
+        .ok_or("microphone does not provide f32 input")?;
+    let supported = ranges
+        .into_iter()
+        .find(|config| config.channels() == chosen_channels)
         .ok_or("microphone does not provide f32 input")?;
     let picked = supported.with_max_sample_rate().config();
+    debug_assert_eq!(picked.channels, chosen_channels);
     let channels = picked.channels;
-    let config = cpal::StreamConfig {
-        channels: 1,
-        ..picked
-    };
+    let config = picked;
     let input_rate = config.sample_rate;
     let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(32);
     let stop_cb = Arc::clone(&stop);
@@ -601,6 +619,9 @@ fn spawn_playback(mut stdout: std::process::ChildStdout, stop: Arc<AtomicBool>) 
     use rodio::{buffer::SamplesBuffer, DeviceSinkBuilder, Player};
 
     let sink = DeviceSinkBuilder::open_default_sink().map_err(|e| format!("audio device: {e}"))?;
+    // Chunks are appended without a bound, so a catch-up burst after a stall
+    // can add playback latency; R5 barge-in clears the queue. A bounded buffer
+    // belongs with the playback work if that becomes a problem.
     let player = Player::connect_new(&sink.mixer());
     let channels = std::num::NonZeroU16::new(1).expect("nonzero channels");
     let rate = std::num::NonZeroU32::new(SAMPLE_RATE).expect("nonzero rate");
@@ -839,6 +860,14 @@ mod tests {
         let spec = resolve_client_spec(&overridden);
         assert_eq!(spec.program, "/opt/venv/bin/python");
         assert_eq!(spec.args, vec!["-u".to_string(), "/tmp/client.py".to_string()]);
+    }
+
+    #[test]
+    fn input_channels_prefer_mono_and_fall_back_to_the_lowest_supported() {
+        assert_eq!(preferred_input_channels(&[2, 1]), Some(1));
+        assert_eq!(preferred_input_channels(&[4, 2]), Some(2));
+        assert_eq!(preferred_input_channels(&[0]), None);
+        assert_eq!(preferred_input_channels(&[]), None);
     }
 
     #[test]

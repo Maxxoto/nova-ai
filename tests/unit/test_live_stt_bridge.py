@@ -105,6 +105,10 @@ def test_livekit_stt_adapter_transcribes_an_endpointed_turn_locally(tmp_path: Pa
         "LIVEKIT_API_KEY": "lk-key",
         "RESEMBLE_API_KEY": "resemble-key",
         "DEEPGRAM_API_KEY": "deepgram-key",
+        "ANTHROPIC_API_KEY": "anthropic-key",
+        "OPENAI_BASE_URL": "https://example.invalid",
+        "HF_TOKEN": "hf-token",
+        "GOOGLE_APPLICATION_CREDENTIALS": "/tmp/creds.json",
     }
     import os
 
@@ -172,9 +176,18 @@ def test_livekit_stt_adapter_transcribes_an_endpointed_turn_locally(tmp_path: Pa
         assert len(captured) == 1920, "48 kHz audio is resampled to 16 kHz mono"
         assert array.array("h", captured)[0] == 1000
         bridge_env = env_dump.read_text().split("\n")
-        assert "LIVEKIT_API_KEY" not in bridge_env
-        assert "RESEMBLE_API_KEY" not in bridge_env
-        assert "DEEPGRAM_API_KEY" not in bridge_env
+        for credential in (
+            "LIVEKIT_API_KEY",
+            "RESEMBLE_API_KEY",
+            "DEEPGRAM_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_BASE_URL",
+            "HF_TOKEN",
+            "GOOGLE_APPLICATION_CREDENTIALS",
+        ):
+            assert credential not in bridge_env
+        assert "PATH" in bridge_env
+        assert "HOME" in bridge_env
         source = STT_PATH.read_text()
         for provider in ("deepgram", "assemblyai", "elevenlabs", "openai", "azure", "google"):
             assert f"import {provider}" not in source
@@ -190,3 +203,24 @@ def test_livekit_stt_adapter_transcribes_an_endpointed_turn_locally(tmp_path: Pa
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
+
+def test_closing_an_unended_stream_wakes_the_reader() -> None:
+    """Tearing down an utterance without end_input must wake a waiting
+    __anext__ with StopAsyncIteration instead of blocking forever."""
+    adapter = live_stt.build_live_stt(
+        bridge=live_stt.LocalSttBridge(command=[sys.executable, "-c", "print('unused')"]),
+        stt_mod=_fake_stt_module(),
+    )
+
+    async def run() -> str:
+        stream = adapter.stream(language="en")
+        reader = asyncio.create_task(stream.__anext__())
+        await asyncio.sleep(0)
+        await stream.aclose()
+        try:
+            await asyncio.wait_for(reader, timeout=1.0)
+        except StopAsyncIteration:
+            return "stopped"
+        return "value"
+
+    assert asyncio.run(run()) == "stopped"
