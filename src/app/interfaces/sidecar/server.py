@@ -812,6 +812,22 @@ class SidecarServer:
             source = f"{scope} of {app}"
             if title:
                 source += f' — "{title}"'
+            # A marked region frame stores the whole display with the
+            # dragged box outlined and everything else dimmed (RFC-0003 §4.5).
+            # Without this sentence the model can read the dim wash as part of
+            # the UI instead of the user's selection.
+            selection = record.get("selection")
+            if (
+                isinstance(selection, dict)
+                and isinstance(selection.get("w"), (int, float))
+                and isinstance(selection.get("h"), (int, float))
+                and selection["w"] > 0
+                and selection["h"] > 0
+            ):
+                source += (
+                    " — whole display with the user's selection outlined "
+                    "and the rest dimmed"
+                )
             ts = record.get("ts")
             if isinstance(ts, (int, float)) and ts > 0:
                 from datetime import datetime
